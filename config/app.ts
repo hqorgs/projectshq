@@ -9,12 +9,12 @@ import { env } from '@stacksjs/env'
  * you have any questions, feel free to reach out via Discord or GitHub Discussions.
  */
 export default {
-  name: env.APP_NAME ?? 'Projectshq',
+  name: env.APP_NAME ?? 'ProjectsHQ',
   // Shown on the starter page, the coming-soon page, and any page that sets
   // no description of its own.
-  description: '',
+  description: 'Project management, Kanban boards, sprints, and automatic two-way GitHub Issues sync.',
   env: env.APP_ENV ?? 'local',
-  url: env.APP_URL ?? 'projectshq.localhost',
+  url: env.APP_URL ?? 'projectshq.org',
   redirectUrls: [],
   debug: env.DEBUG ?? false,
   key: env.APP_KEY,

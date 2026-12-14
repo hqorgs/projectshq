@@ -3,7 +3,15 @@
   "type": "module",
   "version": "0.0.0",
   "private": true,
-  "description": "Projectshq",
+  "description": "ProjectsHQ - Project management, Kanban boards, sprints, and automatic two-way GitHub Issues sync built with Stacks",
+  "homepage": "https://projectshq.org",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hqorgs/projectshq.git"
+  },
+  "bugs": {
+    "url": "https://github.com/hqorgs/projectshq/issues"
+  },
   "engines": {
     "bun": "1.4.4"
   },
