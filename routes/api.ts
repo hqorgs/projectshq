@@ -22,6 +22,7 @@ import {
   jsonResponse,
   readJsonBody,
   recordActivity,
+  resolveUserTeamContext,
   slugify,
 } from '../app/Support/access'
 import { decryptSecret, maskSecret } from '../app/Support/crypto'
@@ -111,7 +112,8 @@ route.get('/workspace', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
+  const teamContext = await resolveUserTeamContext(user.id, request)
   const boards = ((await db.unsafe(
     `SELECT b.*,
             (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.is_archived = 0) AS card_count,
@@ -164,6 +166,8 @@ route.get('/workspace', async (request: any) => {
   return jsonResponse({
     user,
     workspace,
+    team: teamContext.activeTeam,
+    teams: teamContext.teams,
     boards,
     activities,
     stats: {
@@ -207,7 +211,7 @@ route.patch('/workspace', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const body = await readJsonBody(request)
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : workspace.name
   const description = typeof body.description === 'string' ? body.description.trim().slice(0, 500) : workspace.description
@@ -229,7 +233,7 @@ route.post('/boards', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const body = await readJsonBody(request)
   const name = String(body.name || '').trim().slice(0, 120)
   if (!name)
@@ -933,7 +937,7 @@ route.get('/github/status', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ connected: false, has_env_token: Boolean(process.env.GITHUB_TOKEN), repos: [] })
@@ -966,7 +970,7 @@ route.post('/github/connect', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const body = await readJsonBody(request)
   const token = String(body.use_env_token ? (process.env.GITHUB_TOKEN || '') : (body.access_token || '')).trim()
   if (!token)
@@ -1007,7 +1011,7 @@ route.patch('/github/settings', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'GitHub not connected' }, 404)
@@ -1031,7 +1035,7 @@ route.delete('/github/disconnect', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ ok: true })
@@ -1044,7 +1048,7 @@ route.post('/github/discover', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'Connect a GitHub account first' }, 400)
@@ -1061,7 +1065,7 @@ route.patch('/github/repos/:repoId', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'GitHub not connected' }, 404)
@@ -1088,7 +1092,7 @@ route.post('/github/sync', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const workspace = await ensureUserWorkspace(user)
+  const workspace = await ensureUserWorkspace(user, request)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'Connect a GitHub account first' }, 400)

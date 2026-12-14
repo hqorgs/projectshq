@@ -251,5 +251,5 @@ export default {
    *
    * @default []
    */
-  admins: [],
+  admins: ['chris@stacksjs.com', 'glenn@stacksjs.com'],
 } satisfies AuthConfig

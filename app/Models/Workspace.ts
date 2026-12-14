@@ -15,6 +15,7 @@ export default defineModel({
 
   indexes: [
     { name: 'workspaces_owner_idx', columns: ['owner_id'] },
+    { name: 'workspaces_team_idx', columns: ['team_id'] },
   ],
 
   attributes: {
@@ -45,6 +46,11 @@ export default defineModel({
       required: true,
       fillable: true,
       validation: { rule: schema.number().min(1) },
+    },
+    team_id: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1).optional() },
     },
     default_github_orgs_json: {
       nullable: true,

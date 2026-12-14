@@ -1,6 +1,24 @@
-import { Auth, findToken } from '@stacksjs/auth'
+import { Auth, findToken, selectActiveTeam } from '@stacksjs/auth'
 import { authCookieToken } from '@stacksjs/auth/cookie'
 import { db } from '@stacksjs/database'
+
+export interface TeamSummary {
+  id: number
+  name: string
+  description: string | null
+  role: string
+  current: boolean
+  memberCount: number
+}
+
+export interface TeamMemberSummary {
+  id: number
+  user_id: number
+  name: string
+  email: string
+  role: string
+  status: string
+}
 
 export interface SessionUser {
   id: number
@@ -16,6 +34,7 @@ export interface WorkspaceRow {
   description: string | null
   accent_color: string
   owner_id: number
+  team_id: number | null
   default_github_orgs_json: string | null
   created_at: string
   updated_at: string | null
@@ -157,22 +176,121 @@ export async function createDefaultColumns(boardId: number): Promise<ColumnRow[]
   )) as unknown as ColumnRow[]) ?? []
 }
 
-/** Ensure the signed-in user has a workspace, starter board, columns, and sample sprint/cards. */
-export async function ensureUserWorkspace(user: SessionUser): Promise<WorkspaceRow> {
+function readActiveTeamCookie(request?: any): number | null {
+  if (!request)
+    return null
+  try {
+    const fromCookies = typeof request?.cookies?.get === 'function' ? request.cookies.get('active_team') : null
+    if (fromCookies) {
+      const n = Number(fromCookies)
+      if (Number.isFinite(n) && n > 0)
+        return n
+    }
+    const headers = request?.headers
+    const rawCookie = typeof headers?.get === 'function' ? headers.get('cookie') : (headers?.cookie || '')
+    if (typeof rawCookie === 'string') {
+      const match = rawCookie.match(/(?:^|;\s*)active_team=([^;]+)/)
+      if (match?.[1]) {
+        const n = Number(decodeURIComponent(match[1]))
+        if (Number.isFinite(n) && n > 0)
+          return n
+      }
+    }
+  }
+  catch {}
+  return null
+}
+
+/** Resolve all active Stacks teams for a user and the active team context. */
+export async function resolveUserTeamContext(userId: number, request?: any): Promise<{
+  activeTeam: (TeamSummary & { members: TeamMemberSummary[] }) | null
+  teams: TeamSummary[]
+}> {
+  try {
+    const rows = ((await db.unsafe(
+      `SELECT tm.team_id, tm.role, t.name, t.description, t.member_count
+         FROM team_members tm
+         JOIN teams t ON t.id = tm.team_id
+        WHERE tm.user_id = ? AND tm.status = 'active' AND t.status = 'active'
+        ORDER BY t.id ASC`,
+      [userId],
+    )) as unknown as Array<{ team_id: number, role: string, name: string, description: string | null, member_count: number }>) ?? []
+
+    if (rows.length === 0)
+      return { activeTeam: null, teams: [] }
+
+    const picked = selectActiveTeam({
+      memberships: rows.map(r => ({ team_id: Number(r.team_id), role: r.role || 'member' })),
+      activeTeamId: readActiveTeamCookie(request),
+    })
+
+    const teams: TeamSummary[] = rows.map(r => ({
+      id: Number(r.team_id),
+      name: String(r.name),
+      description: r.description ?? null,
+      role: String(r.role || 'member'),
+      current: Number(r.team_id) === picked.teamId,
+      memberCount: Number(r.member_count || 0),
+    }))
+
+    const current = teams.find(t => t.current) ?? teams[0] ?? null
+    if (!current)
+      return { activeTeam: null, teams }
+
+    const members = ((await db.unsafe(
+      `SELECT tm.id, tm.user_id, u.name, u.email, tm.role, tm.status
+         FROM team_members tm
+         JOIN users u ON u.id = tm.user_id
+        WHERE tm.team_id = ? AND tm.status = 'active'
+        ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name ASC`,
+      [current.id],
+    )) as unknown as TeamMemberSummary[]) ?? []
+
+    return {
+      activeTeam: { ...current, memberCount: members.length || current.memberCount, members },
+      teams,
+    }
+  }
+  catch {
+    return { activeTeam: null, teams: [] }
+  }
+}
+
+/** Ensure the signed-in user (or their active Stacks Team) has a workspace, starter board, columns, and sample sprint/cards. */
+export async function ensureUserWorkspace(user: SessionUser, request?: any): Promise<WorkspaceRow> {
+  const { activeTeam } = await resolveUserTeamContext(user.id, request)
+
+  if (activeTeam) {
+    const teamWs = (await db.unsafe(
+      'SELECT * FROM workspaces WHERE team_id = ? ORDER BY id ASC LIMIT 1',
+      [activeTeam.id],
+    )) as unknown as WorkspaceRow[]
+    if (teamWs?.[0])
+      return teamWs[0]
+  }
+
   const existing = (await db.unsafe(
     'SELECT * FROM workspaces WHERE owner_id = ? ORDER BY id ASC LIMIT 1',
     [user.id],
   )) as unknown as WorkspaceRow[]
 
-  if (existing?.[0])
+  if (existing?.[0]) {
+    if (activeTeam && !existing[0].team_id) {
+      await db.unsafe('UPDATE workspaces SET team_id = ?, updated_at = ? WHERE id = ?', [activeTeam.id, new Date().toISOString(), existing[0].id])
+      return { ...existing[0], team_id: activeTeam.id }
+    }
     return existing[0]
+  }
 
   const now = new Date().toISOString()
-  const baseSlug = `${slugify(user.name.split(' ')[0] || 'hq')}-workspace-${user.id}`
+  const baseSlug = activeTeam
+    ? `${slugify(activeTeam.name)}-team-${activeTeam.id}`
+    : `${slugify(user.name.split(' ')[0] || 'hq')}-workspace-${user.id}`
+  const wsName = activeTeam ? activeTeam.name : 'HQ Engineering'
   await db.unsafe(
-    `INSERT INTO workspaces (name, slug, description, accent_color, owner_id, default_github_orgs_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    ['HQ Engineering', baseSlug, 'Primary workspace for boards, sprints, and synced GitHub repositories.', '#2563eb', user.id, '[]', now, now],
+    `INSERT INTO workspaces (name, slug, description, accent_color, owner_id, team_id, default_github_orgs_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [wsName, baseSlug, 'Primary workspace for boards, sprints, and synced GitHub repositories.', '#2563eb', user.id, activeTeam?.id ?? null, '[]', now, now],
   )
 
   const created = ((await db.unsafe(
@@ -313,9 +431,19 @@ export async function findOwnedBoard(userId: number, boardId: number): Promise<(
     `SELECT b.*, w.owner_id AS workspace_owner_id
        FROM boards b
        JOIN workspaces w ON w.id = b.workspace_id
-      WHERE b.id = ? AND w.owner_id = ?
+      WHERE b.id = ?
+        AND (
+          w.owner_id = ?
+          OR (
+            w.team_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM team_members tm
+               WHERE tm.team_id = w.team_id AND tm.user_id = ? AND tm.status = 'active'
+            )
+          )
+        )
       LIMIT 1`,
-    [boardId, userId],
+    [boardId, userId, userId],
   )) as unknown as Array<BoardRow & { workspace_owner_id: number }>
   return rows?.[0] ?? null
 }
@@ -326,9 +454,19 @@ export async function findOwnedCard(userId: number, cardId: number): Promise<any
        FROM cards c
        JOIN boards b ON b.id = c.board_id
        JOIN workspaces w ON w.id = b.workspace_id
-      WHERE c.id = ? AND w.owner_id = ?
+      WHERE c.id = ?
+        AND (
+          w.owner_id = ?
+          OR (
+            w.team_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM team_members tm
+               WHERE tm.team_id = w.team_id AND tm.user_id = ? AND tm.status = 'active'
+            )
+          )
+        )
       LIMIT 1`,
-    [cardId, userId],
+    [cardId, userId, userId],
   )) as unknown as any[]
   return rows?.[0] ?? null
 }

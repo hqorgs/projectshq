@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { db } from '@stacksjs/database'
 import { refreshDatabase } from '@stacksjs/testing/database'
-import { createDefaultColumns, ensureUserWorkspace, findOwnedBoard } from '../../app/Support/access'
+import { createDefaultColumns, ensureUserWorkspace, findOwnedBoard, findOwnedCard, resolveUserTeamContext } from '../../app/Support/access'
 
 describe('ProjectsHQ local SQLite workspace and boards', () => {
   const email = `workspace-${Date.now()}@projectshq.test`
@@ -63,5 +63,49 @@ describe('ProjectsHQ local SQLite workspace and boards', () => {
     const cols = await createDefaultColumns(b!.id)
     expect(cols.length).toBe(5)
     expect(cols[4]?.github_state_mapping).toBe('closed')
+  })
+
+  it('shares workspace, boards, and cards across Stacks Team members', async () => {
+    const now = new Date().toISOString()
+    const teammateEmail = `teammate-${Date.now()}@stacksjs.com`
+    await db.unsafe(
+      'INSERT INTO users (name, email, password, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+      ['Glenn', teammateEmail, 'hashed-password', now, now],
+    )
+    const teammate = ((await db.unsafe('SELECT id FROM users WHERE email = ? LIMIT 1', [teammateEmail])) as unknown as Array<{ id: number }>)[0]!
+
+    await db.unsafe(
+      'INSERT INTO teams (uuid, name, description, member_count, status, created_at, updated_at) VALUES (?, ?, ?, 2, \'active\', ?, ?)',
+      [`team-test-${Date.now()}`, 'Stacks Core Team', 'Shared Stacks & HQ engineering team', now, now],
+    )
+    const team = ((await db.unsafe('SELECT id FROM teams ORDER BY id DESC LIMIT 1')) as unknown as Array<{ id: number }>)[0]!
+
+    await db.unsafe(
+      'INSERT INTO team_members (uuid, team_id, user_id, role, status, created_at, updated_at) VALUES (?, ?, ?, \'owner\', \'active\', ?, ?)',
+      [`tm-1-${Date.now()}`, team.id, userId, now, now],
+    )
+    await db.unsafe(
+      'INSERT INTO team_members (uuid, team_id, user_id, role, status, created_at, updated_at) VALUES (?, ?, ?, \'admin\', \'active\', ?, ?)',
+      [`tm-2-${Date.now()}`, team.id, teammate.id, now, now],
+    )
+
+    const ownerWs = await ensureUserWorkspace({ id: userId, name: 'Board Owner', email })
+    const mateWs = await ensureUserWorkspace({ id: teammate.id, name: 'Glenn', email: teammateEmail })
+    expect(ownerWs.team_id).toBe(team.id)
+    expect(mateWs.id).toBe(ownerWs.id)
+
+    const ctx = await resolveUserTeamContext(teammate.id)
+    expect(ctx.activeTeam?.id).toBe(team.id)
+    expect(ctx.activeTeam?.members.length).toBe(2)
+
+    const board = ((await db.unsafe('SELECT id FROM boards WHERE workspace_id = ? ORDER BY id ASC LIMIT 1', [ownerWs.id])) as unknown as Array<{ id: number }>)[0]!
+    const card = ((await db.unsafe('SELECT id FROM cards WHERE board_id = ? ORDER BY id ASC LIMIT 1', [board.id])) as unknown as Array<{ id: number }>)[0]!
+    expect((await findOwnedBoard(teammate.id, board.id))?.id).toBe(board.id)
+    expect((await findOwnedCard(teammate.id, card.id))?.id).toBe(card.id)
+
+    await db.unsafe('DELETE FROM team_members WHERE team_id = ?', [team.id])
+    await db.unsafe('DELETE FROM teams WHERE id = ?', [team.id])
+    await db.unsafe('UPDATE workspaces SET team_id = NULL WHERE id = ?', [ownerWs.id])
+    await db.unsafe('DELETE FROM users WHERE id = ?', [teammate.id])
   })
 })
