@@ -198,12 +198,18 @@ export default {
    */
   passwordReset: {
     /**
+     * Where the emailed reset link points. `{token}` and `{email}` are filled in
+     * by Stacks's password-reset sender.
+     */
+    url: '/reset-password?token={token}&email={email}',
+
+    /**
      * Token expiration time in minutes.
      * After this time, the reset link becomes invalid.
      *
      * @default 60
      */
-    expire: env.AUTH_PASSWORD_RESET_EXPIRE ||60,
+    expire: env.AUTH_PASSWORD_RESET_EXPIRE || 60,
 
     /**
      * Throttle time in seconds between password reset requests.

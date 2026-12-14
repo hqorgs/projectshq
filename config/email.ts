@@ -3,14 +3,14 @@ import { env } from '@stacksjs/env'
 
 export default {
   from: {
-    name: env.MAIL_FROM_NAME || 'Projectshq',
-    address: env.MAIL_FROM_ADDRESS || 'hello@example.com',
+    name: env.MAIL_FROM_NAME || 'ProjectsHQ',
+    address: env.MAIL_FROM_ADDRESS || 'noreply@projectshq.org',
   },
 
-  domain: env.MAIL_DOMAIN || env.APP_DOMAIN || 'example.com',
+  domain: env.MAIL_DOMAIN || env.APP_DOMAIN || 'projectshq.org',
   mailboxes: [],
   forwards: {},
-  url: env.APP_URL || 'projectshq.localhost',
+  url: env.APP_URL || 'https://projectshq.org',
   charset: 'UTF-8',
 
   server: {
