@@ -1,0 +1,2315 @@
+@extends('default')
+@section('content')
+<script server>
+const pageTitle = 'Workspace'
+const pageDescription = 'ProjectsHQ workspace for Kanban boards, sprints, roadmaps, and two-way GitHub Issues sync.'
+const canonicalPath = '/dashboard'
+
+const __token = (typeof requestContext !== 'undefined' && requestContext.cookie && requestContext.cookie('auth-token')) || ''
+let authenticated = false
+if (__token) {
+  try {
+    const { sessionUser } = await import('../../app/Support/access')
+    authenticated = Boolean(await sessionUser(__token))
+  }
+  catch {
+    authenticated = false
+  }
+}
+
+defineClientPayload({ authenticated })
+</script>
+
+<script client>
+import type {
+  PhqActivity,
+  PhqBoard,
+  PhqCard,
+  PhqChecklistItem,
+  PhqColumn,
+  PhqComment,
+  PhqGithubRepo,
+  PhqGithubStatus,
+  PhqSprint,
+  PhqUser,
+  PhqWorkspace,
+  PhqWorkspacePayload,
+  WorkspaceSection,
+} from '../functions/projectshq-api'
+import {
+  apiJson,
+  cardTypeIcon,
+  dueDateBadge,
+  formatRelativeDate,
+  priorityColor,
+  priorityLabel,
+  readCheckboxVal,
+  readInputVal,
+} from '../functions/projectshq-api'
+
+const colorMode = useColorMode()
+const theme = state(colorMode.mode)
+const isDark = derived(() => theme() === 'dark')
+function toggleTheme(): void {
+  colorMode.set(colorMode.mode === 'dark' ? 'light' : 'dark')
+  theme.set(colorMode.mode)
+}
+
+// Navigation & shell state
+const activeSection = state<WorkspaceSection>('board')
+const sidebarOpen = state(false)
+const switcherOpen = state(false)
+const commandOpen = state(false)
+const commandQuery = state('')
+const loading = state(true)
+const notice = state('')
+const errorBanner = state('')
+
+// Workspace data
+const user = state<PhqUser | null>(null)
+const workspace = state<PhqWorkspace | null>(null)
+const boards = state<PhqBoard[]>([])
+const activeBoardId = state<number | null>(null)
+const columns = state<PhqColumn[]>([])
+const cards = state<PhqCard[]>([])
+const sprints = state<PhqSprint[]>([])
+const activities = state<PhqActivity[]>([])
+const stats = state({
+  totalCards: 0,
+  doneCards: 0,
+  openCards: 0,
+  inProgressCards: 0,
+  urgentOpen: 0,
+  githubSyncedCards: 0,
+  syncedReposCount: 0,
+  totalReposCount: 0,
+})
+const priorityBreakdown = state<Array<{ priority: string, count: number }>>([])
+const github = state<PhqGithubStatus>({ connected: false, repos: [] })
+
+// Filters
+const searchQuery = state('')
+const priorityFilter = state<'all' | 'urgent' | 'high' | 'medium' | 'low'>('all')
+const typeFilter = state<'all' | 'task' | 'bug' | 'feature' | 'epic' | 'issue'>('all')
+const sprintFilter = state<string>('all')
+const githubOnlyFilter = state(false)
+const selectedCardIds = state<number[]>([])
+
+// Drag and drop
+const draggingCardId = state<number | null>(null)
+const dragOverColumnId = state<number | null>(null)
+
+// Inline quick-add card per column
+const quickAddColumnId = state<number | null>(null)
+const quickAddTitle = state('')
+const quickAddPriority = state<'urgent' | 'high' | 'medium' | 'low'>('medium')
+const quickAddPostGithub = state(false)
+const quickAddBusy = state(false)
+
+// New board modal
+const newBoardOpen = state(false)
+const newBoardName = state('')
+const newBoardPrefix = state('')
+const newBoardDesc = state('')
+const newBoardColor = state('#2563eb')
+const newBoardRepo = state('')
+const newBoardBusy = state(false)
+
+// New column inline form
+const newColOpen = state(false)
+const newColName = state('')
+const newColColor = state('#3b82f6')
+const newColWip = state('')
+const newColBusy = state(false)
+
+// New sprint form
+const newSprintOpen = state(false)
+const newSprintName = state('')
+const newSprintGoal = state('')
+const newSprintStart = state('')
+const newSprintEnd = state('')
+const newSprintBusy = state(false)
+
+// Card detail drawer
+const selectedCard = state<PhqCard | null>(null)
+const drawerChecklists = state<PhqChecklistItem[]>([])
+const drawerComments = state<PhqComment[]>([])
+const drawerLoading = state(false)
+const drawerSaving = state(false)
+const draftTitle = state('')
+const draftDesc = state('')
+const draftPriority = state<'urgent' | 'high' | 'medium' | 'low'>('medium')
+const draftType = state<'task' | 'bug' | 'feature' | 'epic' | 'issue'>('task')
+const draftColumnId = state<number>(0)
+const draftSprintId = state<string>('')
+const draftPoints = state<string>('')
+const draftDueDate = state<string>('')
+const draftAssignee = state<string>('')
+const draftLabelInput = state('')
+const draftChecklistTitle = state('')
+const draftCommentBody = state('')
+const draftCommentPostGh = state(true)
+const draftPushRepo = state('')
+const pushGithubBusy = state(false)
+const deleteCardConfirm = state(false)
+
+// GitHub Sync Hub state
+const ghTokenInput = state('')
+const ghOrgsInput = state('')
+const ghWebhookSecretInput = state('')
+const ghConnectBusy = state(false)
+const ghSyncBusy = state(false)
+const ghSyncingRepoId = state<number | null>(null)
+const ghRepoSearch = state('')
+const ghRepoOwnerFilter = state('all')
+const ghOnlyOpenIssues = state(false)
+
+// Derived helpers
+const activeBoard = derived(() => boards().find(b => b.id === activeBoardId()) ?? boards()[0] ?? null)
+
+const sidebarThemeClass = derived(() => {
+  const sec = activeSection()
+  return `phq-sidebar-${sec}`
+})
+
+const filteredCards = derived(() => {
+  const q = searchQuery().trim().toLowerCase()
+  const prio = priorityFilter()
+  const typ = typeFilter()
+  const sp = sprintFilter()
+  const ghOnly = githubOnlyFilter()
+
+  return cards().filter((c) => {
+    if (prio !== 'all' && c.priority !== prio)
+      return false
+    if (typ !== 'all' && c.card_type !== typ)
+      return false
+    if (sp === 'backlog' && c.sprint_id !== null)
+      return false
+    if (sp !== 'all' && sp !== 'backlog' && String(c.sprint_id ?? '') !== sp)
+      return false
+    if (ghOnly && !c.github_issue_number)
+      return false
+    if (q) {
+      const labelsText = (c.labels || []).map(l => l.name).join(' ')
+      const hay = `${c.card_key} ${c.title} ${c.description || ''} ${c.github_repo || ''} ${c.assignee_name || ''} ${labelsText}`.toLowerCase()
+      if (!hay.includes(q))
+        return false
+    }
+    return true
+  })
+})
+
+const activeSprint = derived(() => sprints().find(s => s.status === 'active') ?? null)
+
+const completionScore = derived(() => {
+  const s = stats()
+  if (s.totalCards === 0)
+    return 100
+  return Math.round((s.doneCards / s.totalCards) * 100)
+})
+
+const repoOwners = derived(() => {
+  const owners = new Set<string>()
+  for (const r of github().repos || []) {
+    if (r.owner)
+      owners.add(r.owner)
+  }
+  return ['all', ...Array.from(owners).sort()]
+})
+
+const filteredRepos = derived(() => {
+  const q = ghRepoSearch().trim().toLowerCase()
+  const owner = ghRepoOwnerFilter()
+  const onlyOpen = ghOnlyOpenIssues()
+  return (github().repos || []).filter((r) => {
+    if (owner !== 'all' && r.owner !== owner)
+      return false
+    if (onlyOpen && Number(r.open_issues_count || 0) <= 0)
+      return false
+    if (q && !`${r.full_name} ${r.description || ''}`.toLowerCase().includes(q))
+      return false
+    return true
+  })
+})
+
+const commandMatches = derived(() => {
+  const q = commandQuery().trim().toLowerCase()
+  const boardItems = boards()
+    .filter(b => !q || `${b.name} ${b.key_prefix} ${b.github_repo_full_name || ''}`.toLowerCase().includes(q))
+    .slice(0, 6)
+  const cardItems = cards()
+    .filter(c => !q || `${c.card_key} ${c.title} ${c.github_repo || ''}`.toLowerCase().includes(q))
+    .slice(0, 8)
+  return { boardItems, cardItems }
+})
+
+const scheduledCards = derived(() => {
+  return [...cards()]
+    .filter(c => Boolean(c.due_date))
+    .sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || '')))
+})
+
+const unscheduledCards = derived(() => cards().filter(c => !c.due_date))
+
+function flashNotice(msg: string): void {
+  notice.set(msg)
+  setTimeout(() => {
+    if (notice() === msg)
+      notice.set('')
+  }, 3500)
+}
+
+function cardsInColumn(colId: number): PhqCard[] {
+  return filteredCards().filter(c => Number(c.column_id) === Number(colId))
+}
+
+function columnNameById(colId: number): string {
+  return columns().find(c => Number(c.id) === Number(colId))?.name ?? 'Unknown'
+}
+
+function columnColorById(colId: number): string {
+  return columns().find(c => Number(c.id) === Number(colId))?.color ?? '#64748b'
+}
+
+function isColumnClosed(colId: number): boolean {
+  return columns().find(c => Number(c.id) === Number(colId))?.github_state_mapping === 'closed'
+}
+
+function cardsInSprint(sprintId: number | null): PhqCard[] {
+  return cards().filter(c => (sprintId === null ? c.sprint_id === null : Number(c.sprint_id) === Number(sprintId)))
+}
+
+function sprintProgress(sprintId: number): { total: number, done: number, pct: number, pointsDone: number, pointsTotal: number } {
+  const list = cardsInSprint(sprintId)
+  let done = 0
+  let pointsDone = 0
+  let pointsTotal = 0
+  for (const c of list) {
+    const pts = Number(c.story_points || 0)
+    pointsTotal += pts
+    if (isColumnClosed(c.column_id)) {
+      done++
+      pointsDone += pts
+    }
+  }
+  const pct = list.length > 0 ? Math.round((done / list.length) * 100) : 0
+  return { total: list.length, done, pct, pointsDone, pointsTotal }
+}
+
+async function loadBoard(boardId: number): Promise<void> {
+  activeBoardId.set(boardId)
+  selectedCardIds.set([])
+  try {
+    const data = await apiJson<{ board: PhqBoard, columns: PhqColumn[], cards: PhqCard[], sprints: PhqSprint[] }>(`/api/boards/${boardId}`)
+    columns.set(data.columns || [])
+    cards.set(data.cards || [])
+    sprints.set(data.sprints || [])
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Failed to load board')
+  }
+}
+
+async function loadWorkspace(preserveBoard = true): Promise<void> {
+  loading.set(true)
+  errorBanner.set('')
+  try {
+    const data = await apiJson<PhqWorkspacePayload>('/api/workspace')
+    user.set(data.user)
+    workspace.set(data.workspace)
+    boards.set(data.boards || [])
+    activities.set(data.activities || [])
+    stats.set(data.stats)
+    priorityBreakdown.set(data.priorityBreakdown || [])
+    github.set(data.github || { connected: false, repos: [] })
+
+    const currentId = activeBoardId()
+    const targetBoard = (preserveBoard && currentId && data.boards.some(b => b.id === currentId))
+      ? currentId
+      : (data.boards[0]?.id ?? null)
+
+    if (targetBoard)
+      await loadBoard(targetBoard)
+  }
+  catch (err: any) {
+    if (err?.status === 401) {
+      navigate('/login', { reload: true })
+      return
+    }
+    errorBanner.set(err instanceof Error ? err.message : 'Could not load workspace')
+  }
+  finally {
+    loading.set(false)
+  }
+}
+
+function selectBoard(boardId: number, jumpToBoard = false): void {
+  switcherOpen.set(false)
+  commandOpen.set(false)
+  sidebarOpen.set(false)
+  if (jumpToBoard && activeSection() === 'github')
+    activeSection.set('board')
+  void loadBoard(boardId)
+}
+
+async function signOut(): Promise<void> {
+  try {
+    await fetch('/logout', { method: 'POST', credentials: 'same-origin' })
+  }
+  catch {}
+  navigate('/login', { reload: true })
+}
+
+// Create board
+async function submitNewBoard(e: Event): Promise<void> {
+  e.preventDefault()
+  const name = newBoardName().trim()
+  if (!name || newBoardBusy())
+    return
+  newBoardBusy.set(true)
+  try {
+    const res = await apiJson<{ board: PhqBoard }>('/api/boards', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        key_prefix: newBoardPrefix().trim() || undefined,
+        description: newBoardDesc().trim() || undefined,
+        color: newBoardColor(),
+        github_repo_full_name: newBoardRepo().trim() || null,
+      }),
+    })
+    newBoardName.set('')
+    newBoardPrefix.set('')
+    newBoardDesc.set('')
+    newBoardRepo.set('')
+    newBoardOpen.set(false)
+    await loadWorkspace(false)
+    await loadBoard(res.board.id)
+    activeSection.set('board')
+    flashNotice(`Created board ${res.board.name}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create board')
+  }
+  finally {
+    newBoardBusy.set(false)
+  }
+}
+
+// Create column
+async function submitNewColumn(e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const name = newColName().trim()
+  if (!b || !name || newColBusy())
+    return
+  newColBusy.set(true)
+  try {
+    await apiJson(`/api/boards/${b.id}/columns`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        color: newColColor(),
+        wip_limit: newColWip().trim() ? Number(newColWip().trim()) : null,
+      }),
+    })
+    newColName.set('')
+    newColWip.set('')
+    newColOpen.set(false)
+    await loadBoard(b.id)
+    flashNotice(`Added column "${name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not add column')
+  }
+  finally {
+    newColBusy.set(false)
+  }
+}
+
+async function deleteColumn(colId: number): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  try {
+    await apiJson(`/api/columns/${colId}`, { method: 'DELETE' })
+    await loadBoard(b.id)
+    flashNotice('Column removed and cards moved safely.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete column')
+  }
+}
+
+// Quick add card
+function openQuickAdd(colId: number): void {
+  quickAddColumnId.set(colId)
+  quickAddTitle.set('')
+  quickAddPriority.set('medium')
+  quickAddPostGithub.set(Boolean(activeBoard()?.github_repo_full_name && github().connected))
+}
+
+async function submitQuickAdd(e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const colId = quickAddColumnId()
+  const title = quickAddTitle().trim()
+  if (!b || !colId || !title || quickAddBusy())
+    return
+  quickAddBusy.set(true)
+  try {
+    const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/boards/${b.id}/cards`, {
+      method: 'POST',
+      body: JSON.stringify({
+        column_id: colId,
+        title,
+        priority: quickAddPriority(),
+        sprint_id: activeSprint()?.id ?? null,
+        post_to_github: quickAddPostGithub(),
+        github_repo: b.github_repo_full_name || undefined,
+      }),
+    })
+    quickAddTitle.set('')
+    quickAddColumnId.set(null)
+    await loadBoard(b.id)
+    void loadWorkspace(true)
+    if (res.githubError)
+      errorBanner.set(`Card saved locally, but GitHub post failed: ${res.githubError}`)
+    else if (res.card.github_issue_number)
+      flashNotice(`Created ${res.card.card_key} and posted to GitHub #${res.card.github_issue_number}.`)
+    else
+      flashNotice(`Created ${res.card.card_key}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create card')
+  }
+  finally {
+    quickAddBusy.set(false)
+  }
+}
+
+// Drag & Drop + quick move
+function onCardDragStart(cardId: number, e: DragEvent): void {
+  draggingCardId.set(cardId)
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(cardId))
+  }
+}
+
+function onColumnDragOver(colId: number, e: DragEvent): void {
+  e.preventDefault()
+  if (dragOverColumnId() !== colId)
+    dragOverColumnId.set(colId)
+}
+
+function onColumnDragLeave(colId: number): void {
+  if (dragOverColumnId() === colId)
+    dragOverColumnId.set(null)
+}
+
+async function onColumnDrop(colId: number, e: DragEvent): Promise<void> {
+  e.preventDefault()
+  dragOverColumnId.set(null)
+  const cardId = draggingCardId()
+  draggingCardId.set(null)
+  if (!cardId)
+    return
+  await moveCardToColumn(cardId, colId)
+}
+
+async function moveCardToColumn(cardId: number, colId: number): Promise<void> {
+  const b = activeBoard()
+  const card = cards().find(c => c.id === cardId)
+  if (!b || !card || Number(card.column_id) === Number(colId))
+    return
+  // Optimistic update
+  cards.set(cards().map(c => c.id === cardId ? { ...c, column_id: colId } : c))
+  try {
+    const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/cards/${cardId}/move`, {
+      method: 'POST',
+      body: JSON.stringify({ column_id: colId, position: 0 }),
+    })
+    cards.set(cards().map(c => c.id === cardId ? res.card : c))
+    if (selectedCard()?.id === cardId) {
+      selectedCard.set(res.card)
+      draftColumnId.set(res.card.column_id)
+    }
+    if (res.githubError)
+      errorBanner.set(`Moved card, but GitHub sync failed: ${res.githubError}`)
+    else if (res.card.github_issue_number)
+      flashNotice(`Moved ${res.card.card_key} and synced GitHub #${res.card.github_issue_number} (${res.card.github_state}).`)
+    void loadWorkspace(true)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Move failed')
+    await loadBoard(b.id)
+  }
+}
+
+async function nudgeCardColumn(card: PhqCard, delta: -1 | 1): Promise<void> {
+  const cols = columns()
+  const idx = cols.findIndex(c => Number(c.id) === Number(card.column_id))
+  const next = cols[idx + delta]
+  if (next)
+    await moveCardToColumn(card.id, next.id)
+}
+
+// Card detail drawer
+async function openCardDrawer(card: PhqCard): Promise<void> {
+  selectedCard.set(card)
+  draftTitle.set(card.title)
+  draftDesc.set(card.description || '')
+  draftPriority.set(card.priority)
+  draftType.set(card.card_type)
+  draftColumnId.set(card.column_id)
+  draftSprintId.set(card.sprint_id ? String(card.sprint_id) : '')
+  draftPoints.set(card.story_points !== null && card.story_points !== undefined ? String(card.story_points) : '')
+  draftDueDate.set(card.due_date ? card.due_date.slice(0, 10) : '')
+  draftAssignee.set(card.assignee_name || '')
+  draftLabelInput.set('')
+  draftChecklistTitle.set('')
+  draftCommentBody.set('')
+  draftCommentPostGh.set(Boolean(card.github_issue_number))
+  draftPushRepo.set(card.github_repo || activeBoard()?.github_repo_full_name || github().repos[0]?.full_name || '')
+  deleteCardConfirm.set(false)
+  drawerChecklists.set([])
+  drawerComments.set([])
+  drawerLoading.set(true)
+  try {
+    const detail = await apiJson<{ card: PhqCard, checklists: PhqChecklistItem[], comments: PhqComment[] }>(`/api/cards/${card.id}`)
+    selectedCard.set(detail.card)
+    drawerChecklists.set(detail.checklists || [])
+    drawerComments.set(detail.comments || [])
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not load card details')
+  }
+  finally {
+    drawerLoading.set(false)
+  }
+}
+
+function closeCardDrawer(): void {
+  selectedCard.set(null)
+  deleteCardConfirm.set(false)
+}
+
+async function saveCardChanges(): Promise<void> {
+  const card = selectedCard()
+  if (!card || drawerSaving())
+    return
+  drawerSaving.set(true)
+  try {
+    const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/cards/${card.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        title: draftTitle().trim() || card.title,
+        description: draftDesc(),
+        priority: draftPriority(),
+        card_type: draftType(),
+        column_id: draftColumnId(),
+        sprint_id: draftSprintId() ? Number(draftSprintId()) : null,
+        story_points: draftPoints().trim() ? Number(draftPoints().trim()) : null,
+        due_date: draftDueDate().trim() || null,
+        assignee_name: draftAssignee().trim() || null,
+        labels: card.labels || [],
+      }),
+    })
+    selectedCard.set(res.card)
+    cards.set(cards().map(c => c.id === card.id ? res.card : c))
+    if (res.githubError)
+      errorBanner.set(`Saved locally, but GitHub push failed: ${res.githubError}`)
+    else
+      flashNotice(`Saved ${res.card.card_key}.`)
+    void loadWorkspace(true)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not save card')
+  }
+  finally {
+    drawerSaving.set(false)
+  }
+}
+
+async function addLabelToSelected(e: Event): Promise<void> {
+  e.preventDefault()
+  const card = selectedCard()
+  const raw = draftLabelInput().trim()
+  if (!card || !raw)
+    return
+  const palette = ['#2563eb', '#7c3aed', '#0d9488', '#ea580c', '#e11d48', '#10b981']
+  const color = palette[(card.labels?.length || 0) % palette.length] || '#2563eb'
+  const nextLabels = [...(card.labels || []), { name: raw, color }]
+  selectedCard.set({ ...card, labels: nextLabels })
+  draftLabelInput.set('')
+  await saveCardChanges()
+}
+
+async function removeLabelFromSelected(labelName: string): Promise<void> {
+  const card = selectedCard()
+  if (!card)
+    return
+  const nextLabels = (card.labels || []).filter(l => l.name !== labelName)
+  selectedCard.set({ ...card, labels: nextLabels })
+  await saveCardChanges()
+}
+
+async function pushSelectedToGitHub(): Promise<void> {
+  const card = selectedCard()
+  if (!card || pushGithubBusy())
+    return
+  pushGithubBusy.set(true)
+  try {
+    const res = await apiJson<{ action: string, card: PhqCard }>(`/api/cards/${card.id}/push-github`, {
+      method: 'POST',
+      body: JSON.stringify({ github_repo: draftPushRepo() || undefined }),
+    })
+    selectedCard.set(res.card)
+    cards.set(cards().map(c => c.id === card.id ? res.card : c))
+    flashNotice(res.action === 'created'
+      ? `Posted to GitHub as ${res.card.github_repo}#${res.card.github_issue_number}.`
+      : `Synced changes to ${res.card.github_repo}#${res.card.github_issue_number}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not push card to GitHub')
+  }
+  finally {
+    pushGithubBusy.set(false)
+  }
+}
+
+async function addChecklistItem(e: Event): Promise<void> {
+  e.preventDefault()
+  const card = selectedCard()
+  const title = draftChecklistTitle().trim()
+  if (!card || !title)
+    return
+  try {
+    const res = await apiJson<{ item: PhqChecklistItem }>(`/api/cards/${card.id}/checklists`, {
+      method: 'POST',
+      body: JSON.stringify({ title }),
+    })
+    drawerChecklists.set([...drawerChecklists(), res.item])
+    draftChecklistTitle.set('')
+    cards.set(cards().map(c => c.id === card.id ? { ...c, checklist_total: (c.checklist_total || 0) + 1 } : c))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not add subtask')
+  }
+}
+
+async function toggleChecklistItem(item: PhqChecklistItem): Promise<void> {
+  const card = selectedCard()
+  if (!card)
+    return
+  const nextVal = !item.is_completed
+  try {
+    const res = await apiJson<{ item: PhqChecklistItem }>(`/api/checklists/${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_completed: nextVal }),
+    })
+    const nextList = drawerChecklists().map(i => i.id === item.id ? res.item : i)
+    drawerChecklists.set(nextList)
+    const done = nextList.filter(i => i.is_completed).length
+    cards.set(cards().map(c => c.id === card.id ? { ...c, checklist_done: done, checklist_total: nextList.length } : c))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update subtask')
+  }
+}
+
+async function deleteChecklistItem(itemId: number): Promise<void> {
+  const card = selectedCard()
+  if (!card)
+    return
+  try {
+    await apiJson(`/api/checklists/${itemId}`, { method: 'DELETE' })
+    const nextList = drawerChecklists().filter(i => i.id !== itemId)
+    drawerChecklists.set(nextList)
+    const done = nextList.filter(i => i.is_completed).length
+    cards.set(cards().map(c => c.id === card.id ? { ...c, checklist_done: done, checklist_total: nextList.length } : c))
+  }
+  catch {}
+}
+
+async function submitComment(e: Event): Promise<void> {
+  e.preventDefault()
+  const card = selectedCard()
+  const body = draftCommentBody().trim()
+  if (!card || !body)
+    return
+  try {
+    const res = await apiJson<{ comment: PhqComment, githubError?: string | null }>(`/api/cards/${card.id}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ body, post_to_github: draftCommentPostGh() && Boolean(card.github_issue_number) }),
+    })
+    drawerComments.set([...drawerComments(), res.comment])
+    draftCommentBody.set('')
+    cards.set(cards().map(c => c.id === card.id ? { ...c, comment_count: (c.comment_count || 0) + 1 } : c))
+    if (res.githubError)
+      errorBanner.set(`Comment saved locally, but GitHub post failed: ${res.githubError}`)
+    else if (res.comment.posted_to_github)
+      flashNotice('Posted comment to GitHub Issue.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not post comment')
+  }
+}
+
+async function deleteSelectedCard(): Promise<void> {
+  const card = selectedCard()
+  if (!card)
+    return
+  if (!deleteCardConfirm()) {
+    deleteCardConfirm.set(true)
+    return
+  }
+  try {
+    await apiJson(`/api/cards/${card.id}`, { method: 'DELETE' })
+    cards.set(cards().filter(c => c.id !== card.id))
+    closeCardDrawer()
+    flashNotice(`Deleted ${card.card_key}.`)
+    void loadWorkspace(true)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete card')
+  }
+}
+
+// List bulk actions
+function toggleSelectCard(cardId: number): void {
+  const cur = selectedCardIds()
+  if (cur.includes(cardId))
+    selectedCardIds.set(cur.filter(id => id !== cardId))
+  else
+    selectedCardIds.set([...cur, cardId])
+}
+
+async function runBulkAction(payload: Record<string, unknown>): Promise<void> {
+  const ids = selectedCardIds()
+  const b = activeBoard()
+  if (!b || ids.length === 0)
+    return
+  try {
+    await apiJson('/api/cards/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ ids, ...payload }),
+    })
+    selectedCardIds.set([])
+    await loadBoard(b.id)
+    flashNotice(`Updated ${ids.length} card(s).`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Bulk update failed')
+  }
+}
+
+async function inlineUpdateCard(cardId: number, patch: Record<string, unknown>): Promise<void> {
+  try {
+    const res = await apiJson<{ card: PhqCard }>(`/api/cards/${cardId}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    })
+    cards.set(cards().map(c => c.id === cardId ? res.card : c))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Update failed')
+  }
+}
+
+// Sprints
+async function submitNewSprint(e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const name = newSprintName().trim()
+  if (!b || !name || newSprintBusy())
+    return
+  newSprintBusy.set(true)
+  try {
+    await apiJson(`/api/boards/${b.id}/sprints`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        goal: newSprintGoal().trim() || null,
+        start_date: newSprintStart() || null,
+        end_date: newSprintEnd() || null,
+      }),
+    })
+    newSprintName.set('')
+    newSprintGoal.set('')
+    newSprintStart.set('')
+    newSprintEnd.set('')
+    newSprintOpen.set(false)
+    await loadBoard(b.id)
+    flashNotice(`Created sprint "${name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create sprint')
+  }
+  finally {
+    newSprintBusy.set(false)
+  }
+}
+
+async function startSprint(sprintId: number): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  await apiJson(`/api/sprints/${sprintId}/start`, { method: 'POST' })
+  await loadBoard(b.id)
+  flashNotice('Sprint is now active.')
+}
+
+async function completeSprint(sprintId: number): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  await apiJson(`/api/sprints/${sprintId}/complete`, { method: 'POST' })
+  await loadBoard(b.id)
+  flashNotice('Sprint completed. Unfinished cards moved back to backlog.')
+}
+
+// GitHub Sync Hub actions
+async function connectGitHub(useEnvToken = false): Promise<void> {
+  if (ghConnectBusy())
+    return
+  ghConnectBusy.set(true)
+  errorBanner.set('')
+  try {
+    const res = await apiJson<{ account_login: string, repos: PhqGithubRepo[] }>('/api/github/connect', {
+      method: 'POST',
+      body: JSON.stringify({
+        access_token: useEnvToken ? undefined : ghTokenInput().trim(),
+        use_env_token: useEnvToken,
+        watched_orgs: ghOrgsInput().trim() || undefined,
+        webhook_secret: ghWebhookSecretInput().trim() || undefined,
+      }),
+    })
+    ghTokenInput.set('')
+    await loadWorkspace(true)
+    flashNotice(`Connected @${res.account_login} and discovered ${res.repos.length} repositories.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'GitHub connection failed')
+  }
+  finally {
+    ghConnectBusy.set(false)
+  }
+}
+
+async function disconnectGitHub(): Promise<void> {
+  await apiJson('/api/github/disconnect', { method: 'DELETE' })
+  await loadWorkspace(true)
+  flashNotice('Disconnected GitHub account.')
+}
+
+async function toggleGithubSetting(key: 'auto_sync_enabled' | 'auto_push_enabled' | 'sync_prs'): Promise<void> {
+  const cur = github()
+  const nextVal = !cur[key]
+  await apiJson('/api/github/settings', {
+    method: 'PATCH',
+    body: JSON.stringify({ [key]: nextVal }),
+  })
+  github.set({ ...cur, [key]: nextVal })
+}
+
+async function rediscoverRepos(): Promise<void> {
+  if (ghSyncBusy())
+    return
+  ghSyncBusy.set(true)
+  try {
+    const res = await apiJson<{ repos: PhqGithubRepo[] }>('/api/github/discover', { method: 'POST' })
+    github.set({ ...github(), repos: res.repos })
+    flashNotice(`Discovered ${res.repos.length} accessible repositories.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Discovery failed')
+  }
+  finally {
+    ghSyncBusy.set(false)
+  }
+}
+
+async function toggleRepoSync(repo: PhqGithubRepo): Promise<void> {
+  const next = !repo.sync_enabled
+  const res = await apiJson<{ repo: PhqGithubRepo }>(`/api/github/repos/${repo.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ sync_enabled: next }),
+  })
+  github.set({
+    ...github(),
+    repos: github().repos.map(r => r.id === repo.id ? res.repo : r),
+  })
+}
+
+async function toggleRepoDedicatedBoard(repo: PhqGithubRepo): Promise<void> {
+  const next = !repo.auto_create_board
+  const res = await apiJson<{ repo: PhqGithubRepo }>(`/api/github/repos/${repo.id}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ auto_create_board: next, board_id: null }),
+  })
+  github.set({
+    ...github(),
+    repos: github().repos.map(r => r.id === repo.id ? res.repo : r),
+  })
+}
+
+async function syncOneRepo(repo: PhqGithubRepo): Promise<void> {
+  if (ghSyncingRepoId() !== null)
+    return
+  ghSyncingRepoId.set(repo.id)
+  try {
+    if (!repo.sync_enabled) {
+      await apiJson(`/api/github/repos/${repo.id}`, { method: 'PATCH', body: JSON.stringify({ sync_enabled: true }) })
+    }
+    const res = await apiJson<{ result: { created: number, updated: number, notModified: boolean } }>('/api/github/sync', {
+      method: 'POST',
+      body: JSON.stringify({ repo_id: repo.id, force: true }),
+    })
+    await loadWorkspace(true)
+    flashNotice(res.result.notModified
+      ? `${repo.full_name} is already up to date.`
+      : `Synced ${repo.full_name}: ${res.result.created} created, ${res.result.updated} updated.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : `Sync failed for ${repo.full_name}`)
+  }
+  finally {
+    ghSyncingRepoId.set(null)
+  }
+}
+
+async function syncAllRepos(enableAll = false): Promise<void> {
+  if (ghSyncBusy())
+    return
+  ghSyncBusy.set(true)
+  errorBanner.set('')
+  try {
+    const res = await apiJson<{ reposSynced: number, created: number, updated: number, errors: string[] }>('/api/github/sync', {
+      method: 'POST',
+      body: JSON.stringify({ enable_all: enableAll, force: false }),
+    })
+    await loadWorkspace(true)
+    flashNotice(`Synced ${res.reposSynced} repo(s): ${res.created} created, ${res.updated} updated.`)
+    if (res.errors?.length)
+      errorBanner.set(res.errors.slice(0, 2).join(' | '))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'GitHub sync failed')
+  }
+  finally {
+    ghSyncBusy.set(false)
+  }
+}
+
+function onWorkspaceKeydown(e: KeyboardEvent): void {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+    e.preventDefault()
+    commandOpen.set(!commandOpen())
+    commandQuery.set('')
+    return
+  }
+  if (e.key === 'Escape') {
+    if (commandOpen())
+      commandOpen.set(false)
+    else if (newBoardOpen())
+      newBoardOpen.set(false)
+    else if (selectedCard())
+      closeCardDrawer()
+  }
+}
+
+onMount(() => {
+  if (authenticated)
+    void loadWorkspace(false)
+  else
+    loading.set(false)
+})
+</script>
+
+@if(!authenticated)
+  <div class="flex flex-col items-center justify-center px-6 py-20 min-h-[100dvh] text-ink bg-canvas">
+    <div class="p-8 max-w-md w-full text-center panel">
+      <div class="flex items-center justify-center mb-5 mx-auto h-12 w-12 text-white bg-[#2563eb] rounded-2xl">
+        <i class="h-6 w-6 i-hugeicons-kanban"></i>
+      </div>
+      <h1 class="font-bold text-2xl tracking-tight">Sign in to ProjectsHQ</h1>
+      <p class="mt-2 text-muted text-sm">Log in or create an account to open your boards, sprints, and synced GitHub repositories.</p>
+      <div class="flex gap-3 justify-center mt-6">
+        <a href="/login" class="px-5 py-2.5 text-sm btn-primary">Log in</a>
+        <a href="/register" class="px-5 py-2.5 text-sm btn-ghost">Create account</a>
+      </div>
+    </div>
+  </div>
+@else
+  <div class="flex min-h-[100dvh] text-ink bg-canvas" @keydown="onWorkspaceKeydown">
+    <!-- Mobile backdrop -->
+    <div :if="sidebarOpen()" class="lg:hidden fixed inset-0 z-30 bg-black/50" @click="sidebarOpen.set(false)"></div>
+
+    <!-- Persistent BugHQ-style Colored Left Sidebar -->
+    <aside
+      class="flex fixed left-0 top-0 z-40 lg:sticky flex-col justify-between shrink-0 p-3.5 h-[100dvh] w-[256px] duration-200 transition-transform select-none"
+      :class="sidebarThemeClass() + (sidebarOpen() ? ' translate-x-0' : ' -translate-x-full lg:translate-x-0')"
+    >
+      <div class="flex flex-1 flex-col min-h-0">
+        <!-- Top Workspace / Board Switcher (BugHQ style) -->
+        <div class="relative mb-3">
+          <button
+            type="button"
+            class="flex gap-2 items-center px-2.5 h-10 w-full text-left bg-white/15 hover:bg-white/20 border border-white/20 rounded-xl transition-colors"
+            @click="switcherOpen.set(!switcherOpen())"
+          >
+            <span class="flex items-center justify-center h-6 w-6 bg-white/20 rounded-lg">
+              <i class="h-3.5 w-3.5 text-white i-hugeicons-folder-02"></i>
+            </span>
+            <span class="flex-1 font-semibold text-white text-xs truncate" :text="workspace()?.name || 'ProjectsHQ'"></span>
+            <span class="text-[10px] text-white/60 mono">⌘K</span>
+          </button>
+
+          <div :if="switcherOpen()" class="absolute left-0 right-0 top-12 z-50 p-2 bg-[#0b1120]/95 border border-white/20 rounded-xl shadow-xl backdrop-blur">
+            <div class="px-2 py-1 font-semibold text-[10px] text-white/50 tracking-wider uppercase">Switch board</div>
+            <div class="flex overflow-y-auto flex-col gap-0.5 max-h-48 phq-scroll">
+              <button
+                :for="b in boards()"
+                type="button"
+                class="flex gap-2 items-center px-2 py-1.5 text-left text-white/90 text-xs hover:bg-white/15 rounded-lg"
+                :style="activeBoard()?.id === b.id ? 'background: rgba(255,255,255,0.20)' : ''"
+                @click="selectBoard(b.id, true)"
+              >
+                <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+                <span class="flex-1 font-medium truncate" :text="b.name"></span>
+                <span class="text-[10px] text-white/60 mono" :text="b.key_prefix"></span>
+              </button>
+            </div>
+            <div class="my-1.5 h-px bg-white/15"></div>
+            <button
+              type="button"
+              class="flex gap-2 items-center px-2 py-1.5 w-full text-white/90 text-xs hover:bg-white/15 rounded-lg"
+              @click="switcherOpen.set(false); newBoardOpen.set(true)"
+            >
+              <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+              <span>New board</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Top Overview Item -->
+        <button
+          type="button"
+          class="flex gap-2.5 items-center px-2.5 h-10 w-full text-left rounded-xl transition-colors"
+          :style="activeSection() === 'overview' ? 'background: rgba(255,255,255,0.22)' : 'background: transparent'"
+          @click="activeSection.set('overview'); sidebarOpen.set(false)"
+        >
+          <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#60a5fa] to-[#2563eb] rounded-lg shadow-sm">
+            <i class="h-3.5 w-3.5 text-white i-hugeicons-sparkles"></i>
+          </span>
+          <span class="flex-1 font-semibold text-sm text-white">Overview</span>
+          <span class="text-[10px] text-white/50 mono">1</span>
+        </button>
+
+        <div class="mx-1 my-2.5 h-px bg-white/15"></div>
+
+        <!-- Primary Color-Coded Sections -->
+        <nav class="flex flex-col gap-1">
+          <button
+            type="button"
+            class="flex gap-2.5 items-center px-2.5 h-10 w-full text-left hover:bg-white/12 rounded-xl transition-colors"
+            :style="activeSection() === 'board' ? 'background: rgba(255,255,255,0.22)' : ''"
+            @click="activeSection.set('board'); sidebarOpen.set(false)"
+          >
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#fb923c] to-[#ea580c] rounded-lg shadow-sm">
+              <i class="h-3.5 w-3.5 text-white i-hugeicons-kanban"></i>
+            </span>
+            <span class="flex-1 font-medium text-sm text-white">Board</span>
+            <span :if="stats().openCards > 0" class="px-2 py-0.5 font-bold text-[#0f172a] text-[10px] bg-white rounded-full mono" :text="String(stats().openCards)"></span>
+          </button>
+
+          <button
+            type="button"
+            class="flex gap-2.5 items-center px-2.5 h-10 w-full text-left hover:bg-white/12 rounded-xl transition-colors"
+            :style="activeSection() === 'list' ? 'background: rgba(255,255,255,0.22)' : ''"
+            @click="activeSection.set('list'); sidebarOpen.set(false)"
+          >
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#a78bfa] to-[#7c3aed] rounded-lg shadow-sm">
+              <i class="h-3.5 w-3.5 text-white i-hugeicons-list-view"></i>
+            </span>
+            <span class="flex-1 font-medium text-sm text-white">List</span>
+            <span class="text-[10px] text-white/50 mono">3</span>
+          </button>
+
+          <button
+            type="button"
+            class="flex gap-2.5 items-center px-2.5 h-10 w-full text-left hover:bg-white/12 rounded-xl transition-colors"
+            :style="activeSection() === 'sprints' ? 'background: rgba(255,255,255,0.22)' : ''"
+            @click="activeSection.set('sprints'); sidebarOpen.set(false)"
+          >
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#818cf8] to-[#4f46e5] rounded-lg shadow-sm">
+              <i class="h-3.5 w-3.5 text-white i-hugeicons-timer-02"></i>
+            </span>
+            <span class="flex-1 font-medium text-sm text-white">Sprints</span>
+            <span :if="activeSprint()" class="h-2 w-2 bg-[#4ade80] rounded-full" title="Active sprint"></span>
+          </button>
+
+          <button
+            type="button"
+            class="flex gap-2.5 items-center px-2.5 h-10 w-full text-left hover:bg-white/12 rounded-xl transition-colors"
+            :style="activeSection() === 'roadmap' ? 'background: rgba(255,255,255,0.22)' : ''"
+            @click="activeSection.set('roadmap'); sidebarOpen.set(false)"
+          >
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#34d399] to-[#059669] rounded-lg shadow-sm">
+              <i class="h-3.5 w-3.5 text-white i-hugeicons-calendar-03"></i>
+            </span>
+            <span class="flex-1 font-medium text-sm text-white">Roadmap</span>
+            <span class="text-[10px] text-white/50 mono">5</span>
+          </button>
+
+          <button
+            type="button"
+            class="flex gap-2.5 items-center px-2.5 h-10 w-full text-left hover:bg-white/12 rounded-xl transition-colors"
+            :style="activeSection() === 'github' ? 'background: rgba(255,255,255,0.22)' : ''"
+            @click="activeSection.set('github'); sidebarOpen.set(false)"
+          >
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#2dd4bf] to-[#0d9488] rounded-lg shadow-sm">
+              <i class="h-3.5 w-3.5 text-white i-hugeicons-github"></i>
+            </span>
+            <span class="flex-1 font-medium text-sm text-white">GitHub Sync</span>
+            <span :if="stats().syncedReposCount > 0" class="px-2 py-0.5 font-bold text-[#0f172a] text-[10px] bg-white rounded-full mono" :text="String(stats().syncedReposCount)"></span>
+          </button>
+        </nav>
+
+        <div class="mx-1 my-3 h-px bg-white/15"></div>
+
+        <!-- Boards List -->
+        <div class="flex items-center justify-between mb-1.5 px-2">
+          <span class="font-semibold text-[10px] text-white/60 tracking-wider uppercase">Boards</span>
+          <button
+            type="button"
+            class="flex items-center justify-center h-5 w-5 text-white/80 hover:text-white hover:bg-white/15 rounded"
+            title="New board"
+            aria-label="New board"
+            @click="newBoardOpen.set(true)"
+          >
+            <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+          </button>
+        </div>
+
+        <div class="flex overflow-y-auto flex-1 flex-col gap-0.5 pr-0.5 phq-scroll">
+          <button
+            :for="b in boards()"
+            type="button"
+            class="flex gap-2 items-center px-2.5 py-2 w-full text-left hover:bg-white/12 rounded-lg transition-colors"
+            :style="activeBoard()?.id === b.id ? 'background: rgba(255,255,255,0.18)' : ''"
+            @click="selectBoard(b.id, true)"
+          >
+            <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+            <span class="flex-1 font-medium text-white text-xs truncate" :text="b.name"></span>
+            <i :if="b.github_repo_full_name" class="h-3 w-3 text-white/75 i-hugeicons-github" title="Linked to GitHub"></i>
+            <span class="text-[10px] text-white/65 mono" :text="String(b.open_count ?? b.card_count ?? 0)"></span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Bottom Sidebar Footer (BugHQ-style GitHub Sync Pulse + Theme + Sign Out) -->
+      <div class="flex flex-col gap-2 pt-3 border-t border-white/15">
+        <button
+          type="button"
+          class="flex flex-col gap-1.5 p-2.5 w-full text-left bg-white/12 hover:bg-white/18 rounded-xl transition-colors"
+          @click="activeSection.set('github')"
+        >
+          <div class="flex gap-2 items-center justify-between">
+            <span class="font-semibold text-[11px] text-white truncate" :text="github().connected ? ('@' + github().account_login) : 'GitHub Not Connected'"></span>
+            <span class="text-[10px] text-white/75 mono" :text="github().connected ? (stats().syncedReposCount + '/' + stats().totalReposCount) : 'Connect'"></span>
+          </div>
+          <div class="overflow-hidden h-1 bg-white/20 rounded-full">
+            <div class="h-full bg-white rounded-full" :style="'width: ' + (github().connected ? Math.max(12, Math.min(100, Math.round((stats().syncedReposCount / Math.max(1, stats().totalReposCount)) * 100))) : 0) + '%'"></div>
+          </div>
+        </button>
+
+        <div class="flex gap-1 items-center justify-between px-1">
+          <button type="button" @click="toggleTheme()" class="flex gap-1.5 items-center px-2 py-1.5 text-white/85 text-xs hover:text-white hover:bg-white/12 rounded-lg">
+            <i :if="isDark()" class="h-3.5 w-3.5 i-hugeicons-sun-03"></i>
+            <i :if="!isDark()" class="h-3.5 w-3.5 i-hugeicons-moon-02"></i>
+            <span :text="isDark() ? 'Light' : 'Dark'"></span>
+          </button>
+          <button type="button" @click="signOut()" class="flex gap-1.5 items-center px-2 py-1.5 text-white/80 text-xs hover:text-white hover:bg-white/12 rounded-lg" title="Sign out">
+            <i class="h-3.5 w-3.5 i-hugeicons-logout-01"></i>
+            <span>Log out</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Column -->
+    <div class="flex flex-1 flex-col min-w-0">
+      <!-- Top App Toolbar -->
+      <header class="flex sticky top-0 z-20 flex-wrap gap-3 items-center justify-between px-5 py-3 bg-canvas/95 border-b border-line backdrop-blur">
+        <div class="flex gap-3 items-center min-w-0">
+          <button type="button" class="flex lg:hidden items-center justify-center h-9 w-9 btn-ghost" @click="sidebarOpen.set(true)" aria-label="Open menu">
+            <i class="h-4 w-4 i-hugeicons-menu-01"></i>
+          </button>
+
+          <div class="min-w-0">
+            <div class="flex gap-2 items-center">
+              <h1 class="font-bold text-lg tracking-tight truncate" :text="activeSection() === 'overview' ? 'Workspace Overview' : (activeSection() === 'github' ? 'GitHub Sync Hub' : (activeBoard()?.name || 'Board'))"></h1>
+              <span :if="activeBoard() && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-2 py-0.5 text-[11px] text-muted bg-recessed border border-line rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
+              <span :if="activeBoard()?.github_repo_full_name && activeSection() !== 'overview' && activeSection() !== 'github'" class="hidden sm:inline-flex gap-1 items-center px-2 py-0.5 text-[11px] text-muted bg-recessed border border-line rounded-full mono">
+                <i class="h-3 w-3 i-hugeicons-github"></i>
+                <span :text="activeBoard()?.github_repo_full_name || ''"></span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex gap-2 items-center">
+          <button type="button" class="flex gap-2 items-center px-3 h-9 text-muted text-xs btn-ghost" @click="commandOpen.set(true); commandQuery.set('')">
+            <i class="h-3.5 w-3.5 i-hugeicons-search-01"></i>
+            <span class="hidden sm:inline">Search or jump...</span>
+            <span class="text-[10px] opacity-70 mono">⌘K</span>
+          </button>
+
+          <button
+            :if="github().connected"
+            type="button"
+            class="flex gap-1.5 items-center px-3 h-9 text-xs btn-ghost"
+            :disabled="ghSyncBusy()"
+            @click="syncAllRepos(false)"
+          >
+            <i class="h-3.5 w-3.5 i-hugeicons-refresh"></i>
+            <span :text="ghSyncBusy() ? 'Syncing...' : 'Sync GitHub'"></span>
+          </button>
+
+          <button
+            :if="activeBoard() && columns().length > 0"
+            type="button"
+            class="flex gap-1.5 items-center px-3.5 h-9 text-xs btn-primary"
+            @click="activeSection.set('board'); openQuickAdd(columns()[0].id)"
+          >
+            <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+            <span>New Card</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Global Feedback Banners -->
+      <div :if="notice()" class="flex items-center justify-between mt-3 mx-5 px-4 py-2.5 font-medium text-[#16a34a] text-xs bg-[#16a34a]/10 border border-[#16a34a]/30 rounded-xl">
+        <span :text="notice()"></span>
+        <button type="button" class="opacity-70 hover:opacity-100" @click="notice.set('')">&times;</button>
+      </div>
+      <div :if="errorBanner()" class="flex items-center justify-between mt-3 mx-5 px-4 py-2.5 font-medium text-[#e11d48] text-xs bg-[#e11d48]/10 border border-[#e11d48]/30 rounded-xl">
+        <span :text="errorBanner()"></span>
+        <button type="button" class="opacity-70 hover:opacity-100" @click="errorBanner.set('')">&times;</button>
+      </div>
+
+      <!-- Loading State -->
+      <div :if="loading()" class="flex flex-1 items-center justify-center p-16 text-sm text-subtle">
+        Loading workspace...
+      </div>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 1: OVERVIEW HUB                                          -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'overview'" class="flex flex-1 flex-col gap-6 mx-auto p-5 md:p-7 max-w-6xl w-full">
+        <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-6 panel">
+          <div class="flex gap-5 items-center">
+            <div class="flex flex-col items-center justify-center shrink-0 h-24 w-24 bg-recessed border-[#2563eb] border-[7px] rounded-full">
+              <span class="font-bold text-2xl mono" :text="completionScore() + '%'"></span>
+              <span class="font-semibold text-[9px] text-subtle tracking-wider uppercase">Done</span>
+            </div>
+            <div>
+              <h2 class="font-bold text-2xl tracking-tight" :text="stats().openCards === 0 ? 'All clear across your workspace' : (stats().openCards + ' open cards across ' + boards().length + ' board(s)')"></h2>
+              <p class="mt-1 text-muted text-sm">Local SQLite boards synced automatically with your GitHub repositories.</p>
+              <div class="flex flex-wrap gap-2 mt-3">
+                <button type="button" class="px-3.5 py-1.5 text-xs btn-primary" @click="activeSection.set('board')">Open Board</button>
+                <button type="button" class="px-3.5 py-1.5 text-xs btn-ghost" @click="activeSection.set('github')" :text="github().connected ? 'Manage GitHub Repos' : 'Connect GitHub'"></button>
+                <button type="button" class="px-3.5 py-1.5 text-xs btn-ghost" @click="newBoardOpen.set(true)">+ New Board</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 4 Hairline KPI Stats -->
+        <div class="grid overflow-hidden grid-cols-2 lg:grid-cols-4 border-line divide-y lg:divide-x lg:divide-y-0 panel">
+          <div class="p-5 border-line">
+            <div class="font-medium text-subtle text-xs tracking-wider uppercase">Open cards</div>
+            <div class="mt-2 font-bold text-3xl mono" :text="String(stats().openCards)"></div>
+          </div>
+          <div class="p-5 border-line">
+            <div class="font-medium text-subtle text-xs tracking-wider uppercase">In progress</div>
+            <div class="mt-2 font-bold text-[#f59e0b] text-3xl mono" :text="String(stats().inProgressCards)"></div>
+          </div>
+          <div class="p-5 border-line">
+            <div class="font-medium text-subtle text-xs tracking-wider uppercase">Completed</div>
+            <div class="mt-2 font-bold text-[#10b981] text-3xl mono" :text="String(stats().doneCards)"></div>
+          </div>
+          <div class="p-5 border-line">
+            <div class="font-medium text-subtle text-xs tracking-wider uppercase">GitHub synced</div>
+            <div class="mt-2 font-bold text-[#2563eb] text-3xl mono" :text="String(stats().githubSyncedCards)"></div>
+          </div>
+        </div>
+
+        <!-- 2-Column Overview Grid: Boards + Activity -->
+        <div class="grid gap-5 grid-cols-1 lg:grid-cols-12">
+          <div class="flex flex-col gap-4 lg:col-span-7">
+            <div class="p-5 panel">
+              <div class="flex items-center justify-between mb-4">
+                <h3 class="font-semibold text-sm">Your Boards</h3>
+                <button type="button" class="font-medium text-[#2563eb] text-xs hover:underline" @click="newBoardOpen.set(true)">+ New board</button>
+              </div>
+              <div class="grid gap-3 grid-cols-1 sm:grid-cols-2">
+                <button
+                  :for="b in boards()"
+                  type="button"
+                  class="flex flex-col gap-2 p-4 text-left phq-card"
+                  @click="selectBoard(b.id, true); activeSection.set('board')"
+                >
+                  <div class="flex gap-2 items-center justify-between">
+                    <span class="flex gap-2 items-center font-semibold text-sm">
+                      <span class="h-2.5 w-2.5 rounded-full" :style="'background: ' + b.color"></span>
+                      <span :text="b.name"></span>
+                    </span>
+                    <span class="px-1.5 py-0.5 text-[10px] text-muted bg-recessed rounded mono" :text="b.key_prefix"></span>
+                  </div>
+                  <p class="line-clamp-2 text-muted text-xs" :text="b.description || 'Kanban board and issue tracker.'"></p>
+                  <div class="flex items-center justify-between pt-1 text-[11px] text-subtle mono">
+                    <span :text="(b.open_count ?? 0) + ' open / ' + (b.card_count ?? 0) + ' total'"></span>
+                    <span :if="b.github_repo_full_name" class="max-w-[140px] truncate" :text="b.github_repo_full_name || ''"></span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <!-- Priority Breakdown -->
+            <div class="p-5 panel">
+              <h3 class="mb-3 font-semibold text-sm">Open Priority Breakdown</h3>
+              <div class="flex flex-wrap gap-2">
+                <button
+                  :for="row in priorityBreakdown()"
+                  type="button"
+                  class="flex gap-2 items-center px-3 py-2 text-xs hover:border-[#2563eb] panel-subtle"
+                  @click="priorityFilter.set(row.priority as any); activeSection.set('list')"
+                >
+                  <span class="h-2 w-2 rounded-full" :style="'background: ' + priorityColor(row.priority)"></span>
+                  <span class="font-medium" :text="priorityLabel(row.priority)"></span>
+                  <span class="font-bold mono" :text="String(row.count)"></span>
+                </button>
+                <div :if="priorityBreakdown().length === 0" class="text-subtle text-xs">No open cards yet.</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Recent Activity Feed -->
+          <div class="lg:col-span-5 p-5 panel">
+            <h3 class="mb-4 font-semibold text-sm">Recent Activity</h3>
+            <div class="flex flex-col divide-[var(--border-2)] divide-y">
+              <div :for="act in activities()" class="py-2.5 first:pt-0 last:pb-0">
+                <div class="leading-snug text-ink text-xs" :text="act.summary"></div>
+                <div class="flex gap-2 items-center mt-1 text-[11px] text-subtle">
+                  <span class="font-medium" :text="act.actor_name"></span>
+                  <span>/</span>
+                  <span class="mono" :text="formatRelativeDate(act.created_at)"></span>
+                </div>
+              </div>
+              <div :if="activities().length === 0" class="py-8 text-center text-subtle text-xs">No activity recorded yet.</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 2: KANBAN BOARD (TRELLO-GRADE DRAG & DROP)               -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'board'" class="flex flex-1 flex-col min-h-0">
+        <!-- Filter & Action Bar -->
+        <div class="flex flex-wrap gap-2.5 items-center justify-between px-5 py-3 bg-surface border-b border-line">
+          <div class="flex flex-wrap gap-1.5 items-center">
+            <input
+              type="search"
+              class="px-3 py-1.5 w-52 text-xs phq-input"
+              placeholder="Filter cards, keys, repos..."
+              :value="searchQuery()"
+              @input="searchQuery.set(readInputVal($event))"
+            >
+            <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'all' ? 'background: var(--accent); color: #fff; border-color: var(--accent)' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('all')">All</button>
+            <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'urgent' ? 'background: #e11d48; color: #fff; border-color: #e11d48' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('urgent')">Urgent</button>
+            <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'high' ? 'background: #f97316; color: #fff; border-color: #f97316' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('high')">High</button>
+            <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'medium' ? 'background: #3b82f6; color: #fff; border-color: #3b82f6' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('medium')">Medium</button>
+            <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'low' ? 'background: #64748b; color: #fff; border-color: #64748b' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('low')">Low</button>
+            <button type="button" class="flex gap-1 items-center px-2.5 py-1 text-xs border pill" :style="githubOnlyFilter() ? 'background: #0d9488; color: #fff; border-color: #0d9488' : 'border-color: var(--border); color: var(--text-2)'" @click="githubOnlyFilter.set(!githubOnlyFilter())">
+              <i class="h-3 w-3 i-hugeicons-github"></i>
+              <span>GitHub only</span>
+            </button>
+          </div>
+
+          <div class="flex gap-2 items-center">
+            <select class="px-2.5 py-1.5 text-xs phq-input" :value="sprintFilter()" @change="sprintFilter.set(readInputVal($event))">
+              <option value="all">All sprints</option>
+              <option value="backlog">Backlog only</option>
+              <option :for="sp in sprints()" :value="String(sp.id)" :text="sp.name + ' (' + sp.status + ')'"></option>
+            </select>
+            <button type="button" class="px-3 py-1.5 text-xs btn-ghost" @click="newColOpen.set(!newColOpen())">+ Column</button>
+          </div>
+        </div>
+
+        <!-- Inline Add Column Bar -->
+        <form :if="newColOpen()" class="flex flex-wrap gap-2 items-center px-5 py-2.5 bg-recessed border-b border-line" @submit="submitNewColumn">
+          <input type="text" required class="px-3 py-1.5 w-48 text-xs phq-input" placeholder="Column name (e.g. QA)" :value="newColName()" @input="newColName.set(readInputVal($event))">
+          <input type="number" min="0" class="px-3 py-1.5 w-28 text-xs phq-input" placeholder="WIP limit" :value="newColWip()" @input="newColWip.set(readInputVal($event))">
+          <input type="color" class="h-8 w-8 border border-line rounded cursor-pointer" :value="newColColor()" @input="newColColor.set(readInputVal($event))">
+          <button type="submit" :disabled="newColBusy()" class="px-3 py-1.5 text-xs btn-primary">Add Column</button>
+          <button type="button" class="px-2.5 py-1.5 text-xs btn-ghost" @click="newColOpen.set(false)">Cancel</button>
+        </form>
+
+        <!-- Horizontal Kanban Columns -->
+        <div class="overflow-x-auto flex-1 p-5 phq-scroll">
+          <div class="flex gap-4 items-start min-h-[calc(100dvh-210px)]">
+            <div
+              :for="col in columns()"
+              class="flex flex-col shrink-0 p-3 w-[308px] transition-colors panel-subtle"
+              :class="dragOverColumnId() === col.id ? 'phq-col-drop' : ''"
+              @dragover="onColumnDragOver(col.id, $event)"
+              @dragleave="onColumnDragLeave(col.id)"
+              @drop="onColumnDrop(col.id, $event)"
+            >
+              <!-- Column Header -->
+              <div class="flex gap-2 items-center justify-between pb-2.5 px-1">
+                <div class="flex gap-2 items-center min-w-0">
+                  <span class="shrink-0 h-2.5 w-2.5 rounded-full" :style="'background: ' + col.color"></span>
+                  <h2 class="font-semibold text-sm truncate" :text="col.name"></h2>
+                  <span
+                    class="px-2 py-0.5 text-[11px] rounded-full mono"
+                    :style="col.wip_limit && cardsInColumn(col.id).length > col.wip_limit ? 'background: #e11d48; color: #fff' : 'background: var(--panel); color: var(--text-3)'"
+                    :text="col.wip_limit ? (cardsInColumn(col.id).length + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)"
+                  ></span>
+                </div>
+                <div class="flex gap-1 items-center">
+                  <span :if="col.github_state_mapping === 'closed'" class="px-1.5 py-0.5 font-medium text-[#10b981] text-[9px] bg-[#10b981]/10 rounded mono" title="Moving a synced card here closes its GitHub issue">closes GH</span>
+                  <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink rounded" title="Add card" @click="openQuickAdd(col.id)">
+                    <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+                  </button>
+                  <button :if="columns().length > 1" type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-[#e11d48] rounded" title="Remove column" @click="deleteColumn(col.id)">
+                    <i class="h-3 w-3 i-hugeicons-delete-02"></i>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Cards Stack -->
+              <div class="flex flex-col gap-2.5 min-h-[80px]">
+                <div
+                  :for="card in cardsInColumn(col.id)"
+                  draggable="true"
+                  class="flex gap-2.5 p-3 cursor-grab active:cursor-grabbing group phq-card"
+                  @dragstart="onCardDragStart(card.id, $event)"
+                  @click="openCardDrawer(card)"
+                >
+                  <!-- BugHQ-style left priority rail -->
+                  <span class="self-stretch shrink-0 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
+
+                  <div class="flex-1 min-w-0">
+                    <div class="flex gap-2 items-center justify-between">
+                      <div class="flex gap-1.5 items-center text-[11px] text-subtle mono">
+                        <i class="h-3.5 w-3.5" :class="cardTypeIcon(card.card_type)"></i>
+                        <span :text="card.card_key"></span>
+                      </div>
+                      <div class="flex gap-1 items-center opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink bg-recessed rounded" title="Move left" @click.stop="nudgeCardColumn(card, -1)">
+                          <i class="h-3 w-3 i-hugeicons-arrow-left-01"></i>
+                        </button>
+                        <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink bg-recessed rounded" title="Move right" @click.stop="nudgeCardColumn(card, 1)">
+                          <i class="h-3 w-3 i-hugeicons-arrow-right-01"></i>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="mt-1.5 font-medium leading-snug text-ink text-sm" :text="card.title"></div>
+
+                    <!-- Labels -->
+                    <div :if="card.labels && card.labels.length > 0" class="flex flex-wrap gap-1 mt-2">
+                      <span
+                        :for="lbl in card.labels.slice(0, 4)"
+                        class="px-1.5 py-0.5 font-medium text-[10px] rounded-md"
+                        :style="'background: ' + lbl.color + '20; color: ' + lbl.color"
+                        :text="lbl.name"
+                      ></span>
+                    </div>
+
+                    <!-- Metadata Footer -->
+                    <div class="flex flex-wrap gap-2 items-center justify-between mt-2.5 pt-2 text-[11px] text-subtle border-[var(--border-2)] border-t">
+                      <div class="flex flex-wrap gap-2 items-center">
+                        <span :if="card.github_issue_number" class="inline-flex gap-1 items-center px-1.5 py-0.5 text-[10px] text-muted bg-recessed rounded mono">
+                          <i class="h-3 w-3 i-hugeicons-github"></i>
+                          <span :text="'#' + card.github_issue_number"></span>
+                        </span>
+                        <span :if="card.checklist_total > 0" class="inline-flex gap-1 items-center mono">
+                          <i class="h-3 w-3 i-hugeicons-check-list"></i>
+                          <span :text="card.checklist_done + '/' + card.checklist_total"></span>
+                        </span>
+                        <span :if="card.comment_count > 0" class="inline-flex gap-1 items-center mono">
+                          <i class="h-3 w-3 i-hugeicons-comment-01"></i>
+                          <span :text="String(card.comment_count)"></span>
+                        </span>
+                        <span :if="card.story_points !== null && card.story_points !== undefined" class="px-1.5 py-0.5 text-[10px] bg-recessed rounded mono" :text="card.story_points + 'p'"></span>
+                      </div>
+
+                      <span
+                        :if="dueDateBadge(card.due_date)"
+                        class="font-medium text-[10px] mono"
+                        :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')"
+                        :text="dueDateBadge(card.due_date)?.label || ''"
+                      ></span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Inline Quick Add Composer -->
+              <form :if="quickAddColumnId() === col.id" class="flex flex-col gap-2 mt-2.5 p-2.5 panel" @submit="submitQuickAdd">
+                <input
+                  type="text"
+                  required
+                  class="px-2.5 py-1.5 w-full text-xs phq-input"
+                  placeholder="Card title..."
+                  :value="quickAddTitle()"
+                  @input="quickAddTitle.set(readInputVal($event))"
+                >
+                <div class="flex gap-2 items-center justify-between">
+                  <select class="px-2 py-1 text-[11px] phq-input" :value="quickAddPriority()" @change="quickAddPriority.set(readInputVal($event) as any)">
+                    <option value="urgent">Urgent</option>
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                  <label :if="github().connected && activeBoard()?.github_repo_full_name" class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+                    <input type="checkbox" :checked="quickAddPostGithub()" @change="quickAddPostGithub.set(readCheckboxVal($event))">
+                    <span>Post to GitHub</span>
+                  </label>
+                </div>
+                <div class="flex gap-1.5 justify-end">
+                  <button type="button" class="px-2.5 py-1 text-xs btn-ghost" @click="quickAddColumnId.set(null)">Cancel</button>
+                  <button type="submit" :disabled="quickAddBusy()" class="px-3 py-1 text-xs btn-primary" :text="quickAddBusy() ? 'Adding...' : 'Add Card'"></button>
+                </div>
+              </form>
+
+              <button
+                :if="quickAddColumnId() !== col.id"
+                type="button"
+                class="flex gap-1.5 items-center mt-2.5 px-2.5 py-2 w-full text-subtle text-xs hover:text-ink hover:bg-surface rounded-lg transition-colors"
+                @click="openQuickAdd(col.id)"
+              >
+                <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+                <span>Add card</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 3: LIST / TABLE VIEW (ASANA & LINEAR STYLE)              -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'list'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
+        <div class="flex flex-wrap gap-2.5 items-center justify-between">
+          <div class="flex flex-wrap gap-2 items-center">
+            <input type="search" class="px-3 py-1.5 w-60 text-xs phq-input" placeholder="Search title, key, label, repo..." :value="searchQuery()" @input="searchQuery.set(readInputVal($event))">
+            <select class="px-2.5 py-1.5 text-xs phq-input" :value="priorityFilter()" @change="priorityFilter.set(readInputVal($event) as any)">
+              <option value="all">All priorities</option>
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <select class="px-2.5 py-1.5 text-xs phq-input" :value="typeFilter()" @change="typeFilter.set(readInputVal($event) as any)">
+              <option value="all">All types</option>
+              <option value="task">Task</option>
+              <option value="bug">Bug</option>
+              <option value="feature">Feature</option>
+              <option value="epic">Epic</option>
+              <option value="issue">GitHub Issue</option>
+            </select>
+          </div>
+          <div class="text-subtle text-xs mono" :text="filteredCards().length + ' card(s)'"></div>
+        </div>
+
+        <!-- Bulk Action Strip -->
+        <div :if="selectedCardIds().length > 0" class="flex flex-wrap gap-2 items-center justify-between px-4 py-2.5 bg-recessed panel">
+          <span class="font-semibold text-xs" :text="selectedCardIds().length + ' selected'"></span>
+          <div class="flex flex-wrap gap-2 items-center">
+            <select class="px-2.5 py-1 text-xs phq-input" @change="runBulkAction({ column_id: Number(readInputVal($event)) })">
+              <option value="">Move to column...</option>
+              <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
+            </select>
+            <select class="px-2.5 py-1 text-xs phq-input" @change="runBulkAction({ priority: readInputVal($event) })">
+              <option value="">Set priority...</option>
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <button type="button" class="px-2.5 py-1 text-[#e11d48] text-xs btn-ghost" @click="runBulkAction({ archive: true })">Archive</button>
+            <button type="button" class="px-2.5 py-1 text-xs btn-ghost" @click="selectedCardIds.set([])">Clear</button>
+          </div>
+        </div>
+
+        <div class="overflow-x-auto panel">
+          <table class="w-full text-left border-collapse">
+            <thead>
+              <tr class="font-semibold text-[11px] text-subtle tracking-wider uppercase border-b border-line">
+                <th class="pl-4 pr-2 py-3 w-8"></th>
+                <th class="px-2 py-3 w-24">Key</th>
+                <th class="px-3 py-3">Title</th>
+                <th class="px-3 py-3 w-36">Status</th>
+                <th class="px-3 py-3 w-28">Priority</th>
+                <th class="px-3 py-3 w-20 text-right">Points</th>
+                <th class="px-3 py-3 w-28">Due</th>
+                <th class="pl-3 pr-4 py-3 w-32">GitHub</th>
+              </tr>
+            </thead>
+            <tbody class="text-sm divide-[var(--border-2)] divide-y">
+              <tr :for="card in filteredCards()" class="hover:bg-recessed/60 transition-colors">
+                <td class="pl-4 pr-2 py-3">
+                  <input type="checkbox" :checked="selectedCardIds().includes(card.id)" @change="toggleSelectCard(card.id)">
+                </td>
+                <td class="px-2 py-3">
+                  <div class="flex gap-2 items-center">
+                    <span class="shrink-0 h-5 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
+                    <span class="text-subtle text-xs mono" :text="card.card_key"></span>
+                  </div>
+                </td>
+                <td class="px-3 py-3">
+                  <button type="button" class="font-medium text-ink text-left hover:text-[#2563eb]" @click="openCardDrawer(card)" :text="card.title"></button>
+                </td>
+                <td class="px-3 py-3">
+                  <select class="px-2 py-1 w-full text-xs phq-input" :value="String(card.column_id)" @change="moveCardToColumn(card.id, Number(readInputVal($event)))">
+                    <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
+                  </select>
+                </td>
+                <td class="px-3 py-3">
+                  <select class="px-2 py-1 w-full text-xs phq-input" :value="card.priority" @change="inlineUpdateCard(card.id, { priority: readInputVal($event) })">
+                    <option value="urgent">Urgent</option>
+                    <option value="high">High</option>
+                    <option value="medium">Medium</option>
+                    <option value="low">Low</option>
+                  </select>
+                </td>
+                <td class="px-3 py-3 text-right text-subtle text-xs mono" :text="card.story_points !== null && card.story_points !== undefined ? String(card.story_points) : '-'"></td>
+                <td class="px-3 py-3 text-xs mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')" :text="card.due_date ? card.due_date.slice(0, 10) : '-'"></td>
+                <td class="pl-3 pr-4 py-3">
+                  <a :if="card.github_url" :href="card.github_url" target="_blank" rel="noreferrer" class="inline-flex gap-1 items-center text-[#2563eb] text-xs hover:underline mono">
+                    <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
+                    <span :text="'#' + card.github_issue_number"></span>
+                  </a>
+                  <span :if="!card.github_url" class="text-subtle text-xs">Local</span>
+                </td>
+              </tr>
+              <tr :if="filteredCards().length === 0">
+                <td colspan="8" class="py-12 text-center text-subtle text-xs">No cards match your current filters.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 4: SPRINTS & BACKLOG (JIRA-STYLE CYCLE PLANNER)          -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'sprints'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
+        <div class="flex flex-wrap gap-3 items-center justify-between">
+          <div>
+            <h2 class="font-bold text-xl tracking-tight">Sprints & Backlog</h2>
+            <p class="text-muted text-xs">Plan cycles, track story points, and groom your backlog.</p>
+          </div>
+          <button type="button" class="px-3.5 py-2 text-xs btn-primary" @click="newSprintOpen.set(!newSprintOpen())">+ New Sprint</button>
+        </div>
+
+        <form :if="newSprintOpen()" class="grid gap-3 grid-cols-1 md:grid-cols-4 p-4 panel" @submit="submitNewSprint">
+          <input type="text" required class="px-3 py-2 text-xs phq-input" placeholder="Sprint name (e.g. Cycle 02)" :value="newSprintName()" @input="newSprintName.set(readInputVal($event))">
+          <input type="text" class="px-3 py-2 text-xs phq-input" placeholder="Sprint goal" :value="newSprintGoal()" @input="newSprintGoal.set(readInputVal($event))">
+          <input type="date" class="px-3 py-2 text-xs phq-input" :value="newSprintStart()" @input="newSprintStart.set(readInputVal($event))">
+          <div class="flex gap-2">
+            <input type="date" class="flex-1 px-3 py-2 text-xs phq-input" :value="newSprintEnd()" @input="newSprintEnd.set(readInputVal($event))">
+            <button type="submit" :disabled="newSprintBusy()" class="px-3 py-2 text-xs btn-primary">Create</button>
+          </div>
+        </form>
+
+        <!-- Sprint Cards -->
+        <div :for="sp in sprints()" class="flex flex-col gap-4 p-5 panel">
+          <div class="flex flex-wrap gap-3 items-start justify-between">
+            <div>
+              <div class="flex gap-2 items-center">
+                <h3 class="font-bold text-base" :text="sp.name"></h3>
+                <span
+                  class="px-2 py-0.5 font-semibold text-[10px] uppercase rounded-full mono"
+                  :style="sp.status === 'active' ? 'background: #10b98120; color: #10b981' : (sp.status === 'completed' ? 'background: #64748b20; color: #64748b' : 'background: #3b82f620; color: #3b82f6')"
+                  :text="sp.status"
+                ></span>
+                <span :if="sp.start_date || sp.end_date" class="text-subtle text-xs mono" :text="(sp.start_date || '?') + ' -> ' + (sp.end_date || '?')"></span>
+              </div>
+              <p :if="sp.goal" class="mt-1 text-muted text-xs" :text="sp.goal || ''"></p>
+            </div>
+            <div class="flex gap-2 items-center">
+              <button :if="sp.status === 'planned'" type="button" class="px-3 py-1.5 text-xs btn-primary" @click="startSprint(sp.id)">Start Sprint</button>
+              <button :if="sp.status === 'active'" type="button" class="px-3 py-1.5 text-xs btn-ghost" @click="completeSprint(sp.id)">Complete Sprint</button>
+            </div>
+          </div>
+
+          <div class="flex gap-3 items-center">
+            <div class="overflow-hidden flex-1 h-2 bg-recessed rounded-full">
+              <div class="h-full bg-[#2563eb] rounded-full transition-all" :style="'width: ' + sprintProgress(sp.id).pct + '%'"></div>
+            </div>
+            <span class="text-muted text-xs mono" :text="sprintProgress(sp.id).done + '/' + sprintProgress(sp.id).total + ' done (' + sprintProgress(sp.id).pointsDone + '/' + sprintProgress(sp.id).pointsTotal + ' pts)'"></span>
+          </div>
+
+          <div class="flex flex-col divide-[var(--border-2)] divide-y">
+            <div :for="card in cardsInSprint(sp.id)" class="flex gap-3 items-center justify-between py-2.5">
+              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="openCardDrawer(card)">
+                <span class="shrink-0 h-4 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
+                <span class="shrink-0 text-subtle text-xs mono" :text="card.card_key"></span>
+                <span class="font-medium text-sm truncate" :text="card.title"></span>
+              </button>
+              <div class="flex gap-2 items-center shrink-0">
+                <span class="px-2 py-0.5 text-[11px] text-muted bg-recessed rounded" :text="columnNameById(card.column_id)"></span>
+                <button type="button" class="px-2 py-1 text-[11px] btn-ghost" @click="inlineUpdateCard(card.id, { sprint_id: null })">Move to Backlog</button>
+              </div>
+            </div>
+            <div :if="cardsInSprint(sp.id).length === 0" class="py-4 text-subtle text-xs">No cards assigned to this sprint yet.</div>
+          </div>
+        </div>
+
+        <!-- Backlog Panel -->
+        <div class="p-5 panel">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="font-semibold text-sm">Backlog</h3>
+            <span class="text-subtle text-xs mono" :text="cardsInSprint(null).length + ' card(s)'"></span>
+          </div>
+          <div class="flex flex-col divide-[var(--border-2)] divide-y">
+            <div :for="card in cardsInSprint(null)" class="flex gap-3 items-center justify-between py-2.5">
+              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="openCardDrawer(card)">
+                <span class="shrink-0 h-4 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
+                <span class="shrink-0 text-subtle text-xs mono" :text="card.card_key"></span>
+                <span class="font-medium text-sm truncate" :text="card.title"></span>
+              </button>
+              <button
+                :if="activeSprint()"
+                type="button"
+                class="shrink-0 px-2.5 py-1 text-xs btn-ghost"
+                @click="inlineUpdateCard(card.id, { sprint_id: activeSprint()?.id })"
+                :text="'+ Add to ' + (activeSprint()?.name || 'Sprint')"
+              ></button>
+            </div>
+            <div :if="cardsInSprint(null).length === 0" class="py-6 text-center text-subtle text-xs">Backlog is empty. Every card is assigned to a sprint.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 5: ROADMAP / TIMELINE                                    -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'roadmap'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
+        <div>
+          <h2 class="font-bold text-xl tracking-tight">Roadmap & Schedule</h2>
+          <p class="text-muted text-xs">Chronological delivery schedule ordered by due date.</p>
+        </div>
+
+        <div class="p-5 panel">
+          <h3 class="mb-4 font-semibold text-sm">Scheduled Milestones</h3>
+          <div class="flex flex-col gap-2.5">
+            <button
+              :for="card in scheduledCards()"
+              type="button"
+              class="flex flex-wrap gap-3 items-center justify-between p-3.5 text-left phq-card"
+              @click="openCardDrawer(card)"
+            >
+              <div class="flex flex-1 gap-3 items-center min-w-0">
+                <span class="shrink-0 h-8 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
+                <div class="min-w-0">
+                  <div class="flex gap-2 items-center">
+                    <span class="text-subtle text-xs mono" :text="card.card_key"></span>
+                    <span class="font-medium text-sm truncate" :text="card.title"></span>
+                  </div>
+                  <div class="flex gap-2 items-center mt-1 text-[11px] text-subtle">
+                    <span :text="columnNameById(card.column_id)"></span>
+                    <span :if="card.github_repo" class="mono" :text="card.github_repo + '#' + card.github_issue_number"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="flex gap-3 items-center shrink-0">
+                <span class="px-2.5 py-1 text-xs bg-recessed rounded-full mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-2)')" :text="card.due_date ? card.due_date.slice(0, 10) : ''"></span>
+              </div>
+            </button>
+            <div :if="scheduledCards().length === 0" class="py-8 text-center text-subtle text-xs">No cards have due dates set yet. Open any card to schedule a due date.</div>
+          </div>
+        </div>
+
+        <div :if="unscheduledCards().length > 0" class="p-5 panel">
+          <h3 class="mb-3 font-semibold text-sm">Unscheduled Cards</h3>
+          <div class="grid gap-2.5 grid-cols-1 md:grid-cols-2">
+            <button
+              :for="card in unscheduledCards()"
+              type="button"
+              class="flex gap-2.5 items-center p-3 text-left hover:border-[#2563eb] panel-subtle"
+              @click="openCardDrawer(card)"
+            >
+              <span class="shrink-0 h-4 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
+              <span class="shrink-0 text-subtle text-xs mono" :text="card.card_key"></span>
+              <span class="font-medium text-xs truncate" :text="card.title"></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 6: GITHUB SYNC HUB (AUTO-DISCOVER & TWO-WAY SYNC)        -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'github'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
+        <!-- Connection Panel -->
+        <div class="p-6 panel">
+          <div :if="!github().connected" class="flex flex-col gap-4 max-w-2xl">
+            <div class="flex gap-3 items-center">
+              <div class="flex items-center justify-center h-11 w-11 text-white bg-[#0d9488] rounded-xl">
+                <i class="h-6 w-6 i-hugeicons-github"></i>
+              </div>
+              <div>
+                <h2 class="font-bold text-lg">Connect GitHub for Automatic Two-Way Sync</h2>
+                <p class="text-muted text-xs">Discover all personal and organization repositories, sync issues into boards, and post new cards or comments directly to GitHub.</p>
+              </div>
+            </div>
+
+            <div class="flex flex-col gap-3">
+              <div class="flex flex-col gap-1">
+                <label class="font-medium text-muted text-xs">GitHub Personal Access Token (classic `repo` or fine-grained Issues R/W)</label>
+                <input type="password" class="px-3.5 py-2.5 text-sm mono phq-input" placeholder="ghp_... or github_pat_..." :value="ghTokenInput()" @input="ghTokenInput.set(readInputVal($event))">
+              </div>
+
+              <div class="grid gap-3 grid-cols-1 md:grid-cols-2">
+                <div class="flex flex-col gap-1">
+                  <label class="font-medium text-muted text-xs">Filter organizations / owners (optional, comma-separated)</label>
+                  <input type="text" class="px-3.5 py-2 text-xs phq-input" placeholder="Leave blank for ALL accessible repos (e.g. hqorgs, stacksjs)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readInputVal($event))">
+                </div>
+                <div class="flex flex-col gap-1">
+                  <label class="font-medium text-muted text-xs">Webhook secret (optional)</label>
+                  <input type="password" class="px-3.5 py-2 text-xs phq-input" placeholder="Used to verify X-Hub-Signature-256" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-2.5 pt-1">
+                <button type="button" :disabled="ghConnectBusy()" class="px-4 py-2 text-xs btn-primary" @click="connectGitHub(false)" :text="ghConnectBusy() ? 'Connecting & Discovering...' : 'Connect & Discover All Repos'"></button>
+                <button :if="github().has_env_token" type="button" :disabled="ghConnectBusy()" class="px-4 py-2 text-xs btn-ghost" @click="connectGitHub(true)">Use Server GITHUB_TOKEN</button>
+              </div>
+            </div>
+          </div>
+
+          <div :if="github().connected" class="flex flex-col gap-4">
+            <div class="flex flex-wrap gap-4 items-center justify-between">
+              <div class="flex gap-3 items-center">
+                <div class="flex items-center justify-center h-11 w-11 text-white bg-[#0d9488] rounded-xl">
+                  <i class="h-6 w-6 i-hugeicons-github"></i>
+                </div>
+                <div>
+                  <div class="flex gap-2 items-center">
+                    <h2 class="font-bold text-base" :text="'Connected as @' + (github().account_login || '')"></h2>
+                    <span class="px-2 py-0.5 font-semibold text-[#10b981] text-[10px] bg-[#10b981]/15 rounded-full">Active</span>
+                  </div>
+                  <div class="flex flex-wrap gap-2 items-center mt-0.5 text-subtle text-xs mono">
+                    <span :text="github().token_preview || ''"></span>
+                    <span>/</span>
+                    <span :text="github().last_synced_at ? ('Last synced ' + formatRelativeDate(github().last_synced_at)) : 'Never synced yet'"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="flex flex-wrap gap-2 items-center">
+                <button type="button" :disabled="ghSyncBusy()" class="px-3.5 py-2 text-xs btn-primary" @click="syncAllRepos(true)" :text="ghSyncBusy() ? 'Syncing...' : 'Enable & Sync All Repos'"></button>
+                <button type="button" :disabled="ghSyncBusy()" class="px-3 py-2 text-xs btn-ghost" @click="syncAllRepos(false)">Sync Enabled</button>
+                <button type="button" :disabled="ghSyncBusy()" class="px-3 py-2 text-xs btn-ghost" @click="rediscoverRepos()">Re-discover</button>
+                <button type="button" class="px-3 py-2 text-[#e11d48] text-xs btn-ghost" @click="disconnectGitHub()">Disconnect</button>
+              </div>
+            </div>
+
+            <div :if="github().last_sync_summary" class="px-3.5 py-2 text-muted text-xs bg-recessed rounded-lg mono" :text="github().last_sync_summary || ''"></div>
+
+            <div class="flex flex-wrap gap-5 pt-2 text-xs border-line border-t">
+              <label class="flex gap-2 items-center cursor-pointer">
+                <input type="checkbox" :checked="Boolean(github().auto_sync_enabled)" @change="toggleGithubSetting('auto_sync_enabled')">
+                <span>Auto-sync every 5 minutes</span>
+              </label>
+              <label class="flex gap-2 items-center cursor-pointer">
+                <input type="checkbox" :checked="Boolean(github().auto_push_enabled)" @change="toggleGithubSetting('auto_push_enabled')">
+                <span>Auto-push card edits and Done moves to GitHub</span>
+              </label>
+              <label class="flex gap-2 items-center cursor-pointer">
+                <input type="checkbox" :checked="Boolean(github().sync_prs)" @change="toggleGithubSetting('sync_prs')">
+                <span>Include Pull Requests alongside Issues</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <!-- Discovered Repositories Directory -->
+        <div :if="github().connected" class="flex flex-col gap-4 p-5 panel">
+          <div class="flex flex-wrap gap-3 items-center justify-between">
+            <div class="flex flex-wrap gap-2 items-center">
+              <input type="search" class="px-3 py-1.5 w-60 text-xs phq-input" placeholder="Search repositories..." :value="ghRepoSearch()" @input="ghRepoSearch.set(readInputVal($event))">
+              <select class="px-2.5 py-1.5 text-xs phq-input" :value="ghRepoOwnerFilter()" @change="ghRepoOwnerFilter.set(readInputVal($event))">
+                <option :for="own in repoOwners()" :value="own" :text="own === 'all' ? 'All owners / orgs' : own"></option>
+              </select>
+              <label class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
+                <input type="checkbox" :checked="ghOnlyOpenIssues()" @change="ghOnlyOpenIssues.set(readCheckboxVal($event))">
+                <span>Has open issues</span>
+              </label>
+            </div>
+            <span class="text-subtle text-xs mono" :text="filteredRepos().length + ' repo(s)'"></span>
+          </div>
+
+          <div class="overflow-x-auto">
+            <table class="w-full text-left border-collapse">
+              <thead>
+                <tr class="font-semibold text-[11px] text-subtle tracking-wider uppercase border-b border-line">
+                  <th class="pr-3 py-2.5">Repository</th>
+                  <th class="px-3 py-2.5 w-24 text-right">Open Issues</th>
+                  <th class="px-3 py-2.5 w-36">Board Target</th>
+                  <th class="px-3 py-2.5 w-24 text-center">Auto-Sync</th>
+                  <th class="pl-3 py-2.5 w-28 text-right">Action</th>
+                </tr>
+              </thead>
+              <tbody class="text-xs divide-[var(--border-2)] divide-y">
+                <tr :for="repo in filteredRepos()" class="hover:bg-recessed/50">
+                  <td class="pr-3 py-3">
+                    <div class="flex gap-2 items-center">
+                      <span class="font-semibold text-ink mono" :text="repo.full_name"></span>
+                      <span :if="repo.is_private" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed rounded">private</span>
+                    </div>
+                    <div :if="repo.description" class="mt-0.5 max-w-md text-subtle truncate" :text="repo.description || ''"></div>
+                  </td>
+                  <td class="px-3 py-3 font-semibold text-right mono" :text="String(repo.open_issues_count || 0)"></td>
+                  <td class="px-3 py-3">
+                    <button type="button" class="px-2 py-1 text-[11px] btn-ghost" @click="toggleRepoDedicatedBoard(repo)" :text="repo.auto_create_board ? 'Dedicated board' : 'Unified GH board'"></button>
+                  </td>
+                  <td class="px-3 py-3 text-center">
+                    <input type="checkbox" :checked="Boolean(repo.sync_enabled)" @change="toggleRepoSync(repo)">
+                  </td>
+                  <td class="pl-3 py-3 text-right">
+                    <button
+                      type="button"
+                      class="px-2.5 py-1 text-[11px] btn-ghost"
+                      :disabled="ghSyncingRepoId() === repo.id"
+                      @click="syncOneRepo(repo)"
+                      :text="ghSyncingRepoId() === repo.id ? 'Syncing...' : 'Sync now'"
+                    ></button>
+                  </td>
+                </tr>
+                <tr :if="filteredRepos().length === 0">
+                  <td colspan="5" class="py-8 text-center text-subtle">No repositories match this filter.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Inbound Webhook Info -->
+        <div class="p-5 panel">
+          <h3 class="font-semibold text-sm">Real-time GitHub Webhook (Optional)</h3>
+          <p class="mt-1 text-muted text-xs">Point any repository or organization webhook to this endpoint for instant issue and comment sync between scheduled polls.</p>
+          <div class="mt-3 px-3.5 py-2.5 text-xs bg-recessed border border-line rounded-lg mono">
+            POST https://projectshq.org/api/webhooks/github (Events: issues, issue_comment)
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- ================================================================ -->
+    <!-- SLIDE-OVER CARD DETAIL DRAWER                                    -->
+    <!-- ================================================================ -->
+    <div :if="selectedCard()" class="flex fixed inset-0 z-50 justify-end bg-black/45 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
+      <div class="flex overflow-hidden flex-col h-[100dvh] max-w-2xl w-full bg-surface border-l border-line shadow-2xl">
+        <!-- Drawer Header -->
+        <div class="flex gap-3 items-center justify-between px-6 py-4 border-b border-line">
+          <div class="flex gap-2.5 items-center min-w-0">
+            <span class="shrink-0 h-3 w-3 rounded-full" :style="'background: ' + priorityColor(draftPriority())"></span>
+            <span class="font-semibold text-subtle text-xs mono" :text="selectedCard()?.card_key || ''"></span>
+            <a :if="selectedCard()?.github_url" :href="selectedCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="inline-flex gap-1 items-center px-2 py-0.5 text-[#2563eb] text-[11px] bg-[#2563eb]/10 rounded-full mono">
+              <i class="h-3 w-3 i-hugeicons-github"></i>
+              <span :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
+            </a>
+          </div>
+          <div class="flex gap-2 items-center">
+            <button type="button" :disabled="drawerSaving()" class="px-3.5 py-1.5 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
+            <button type="button" class="flex items-center justify-center h-8 w-8 btn-ghost" @click="closeCardDrawer()" aria-label="Close">
+              <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
+            </button>
+          </div>
+        </div>
+
+        <!-- Drawer Body -->
+        <div class="flex overflow-y-auto flex-1 flex-col gap-6 p-6 phq-scroll">
+          <div class="flex flex-col gap-3">
+            <input type="text" class="px-3.5 py-2.5 w-full font-bold text-lg phq-input" :value="draftTitle()" @input="draftTitle.set(readInputVal($event))">
+            <textarea rows="5" class="px-3.5 py-2.5 w-full leading-relaxed text-sm phq-input" placeholder="Write description, acceptance criteria, or notes (Markdown supported)..." :value="draftDesc()" @input="draftDesc.set(readInputVal($event))"></textarea>
+          </div>
+
+          <!-- Properties Grid -->
+          <div class="grid gap-3 grid-cols-2 sm:grid-cols-3 p-4 panel-subtle">
+            <div class="flex flex-col gap-1">
+              <label class="text-[11px] text-subtle">Column</label>
+              <select class="px-2.5 py-1.5 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event)))">
+                <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
+              </select>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-[11px] text-subtle">Priority</label>
+              <select class="px-2.5 py-1.5 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any)">
+                <option value="urgent">Urgent</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-[11px] text-subtle">Type</label>
+              <select class="px-2.5 py-1.5 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any)">
+                <option value="task">Task</option>
+                <option value="bug">Bug</option>
+                <option value="feature">Feature</option>
+                <option value="epic">Epic</option>
+                <option value="issue">GitHub Issue</option>
+              </select>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-[11px] text-subtle">Sprint</label>
+              <select class="px-2.5 py-1.5 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event))">
+                <option value="">Backlog</option>
+                <option :for="sp in sprints()" :value="String(sp.id)" :text="sp.name"></option>
+              </select>
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-[11px] text-subtle">Story Points</label>
+              <input type="number" min="0" class="px-2.5 py-1.5 text-xs phq-input" placeholder="e.g. 3" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))">
+            </div>
+            <div class="flex flex-col gap-1">
+              <label class="text-[11px] text-subtle">Due Date</label>
+              <input type="date" class="px-2.5 py-1.5 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))">
+            </div>
+          </div>
+
+          <!-- Labels -->
+          <div class="flex flex-col gap-2">
+            <div class="font-semibold text-muted text-xs">Labels</div>
+            <div class="flex flex-wrap gap-1.5 items-center">
+              <span
+                :for="lbl in (selectedCard()?.labels || [])"
+                class="inline-flex gap-1.5 items-center px-2 py-0.5 font-medium text-xs rounded-full"
+                :style="'background: ' + lbl.color + '20; color: ' + lbl.color"
+              >
+                <span :text="lbl.name"></span>
+                <button type="button" class="opacity-70 hover:opacity-100" @click="removeLabelFromSelected(lbl.name)">&times;</button>
+              </span>
+              <form class="flex gap-1.5 items-center" @submit="addLabelToSelected">
+                <input type="text" class="px-2.5 py-1 w-32 text-xs phq-input" placeholder="+ Add label" :value="draftLabelInput()" @input="draftLabelInput.set(readInputVal($event))">
+              </form>
+            </div>
+          </div>
+
+          <!-- Two-Way GitHub Push Box -->
+          <div class="flex flex-col gap-2.5 p-4 panel-subtle">
+            <div class="flex gap-2 items-center justify-between">
+              <div class="flex gap-2 items-center font-semibold text-xs">
+                <i class="h-4 w-4 i-hugeicons-github"></i>
+                <span>GitHub Two-Way Sync</span>
+              </div>
+              <span class="text-[11px] text-subtle mono" :text="selectedCard()?.github_sync_status || 'local'"></span>
+            </div>
+
+            <div :if="selectedCard()?.github_issue_number" class="flex flex-wrap gap-2 items-center justify-between">
+              <div class="text-muted text-xs">
+                Linked to <span class="font-semibold mono" :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
+                (<span :text="selectedCard()?.github_state || 'open'"></span>)
+              </div>
+              <button type="button" :disabled="pushGithubBusy()" class="px-3 py-1.5 text-xs btn-ghost" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Pushing...' : 'Push Updates to GitHub'"></button>
+            </div>
+
+            <div :if="!selectedCard()?.github_issue_number" class="flex flex-wrap gap-2 items-center">
+              <select :if="github().repos.length > 0" class="flex-1 px-2.5 py-1.5 text-xs phq-input" :value="draftPushRepo()" @change="draftPushRepo.set(readInputVal($event))">
+                <option value="">Select repository...</option>
+                <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
+              </select>
+              <input :if="github().repos.length === 0" type="text" class="flex-1 px-2.5 py-1.5 text-xs phq-input" placeholder="owner/repo" :value="draftPushRepo()" @input="draftPushRepo.set(readInputVal($event))">
+              <button type="button" :disabled="pushGithubBusy() || !github().connected" class="px-3.5 py-1.5 text-xs btn-primary" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Posting...' : 'Post as GitHub Issue'"></button>
+            </div>
+          </div>
+
+          <!-- Checklists / Subtasks -->
+          <div class="flex flex-col gap-2.5">
+            <div class="flex items-center justify-between">
+              <h3 class="font-semibold text-muted text-xs tracking-wider uppercase">Checklists</h3>
+              <span class="text-subtle text-xs mono" :text="drawerChecklists().filter(i => i.is_completed).length + '/' + drawerChecklists().length"></span>
+            </div>
+            <div class="flex flex-col gap-1.5">
+              <div :for="item in drawerChecklists()" class="flex gap-2.5 items-center justify-between px-3 py-2 panel-subtle">
+                <label class="flex flex-1 gap-2.5 items-center text-xs cursor-pointer">
+                  <input type="checkbox" :checked="item.is_completed" @change="toggleChecklistItem(item)">
+                  <span :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" :text="item.title"></span>
+                </label>
+                <button type="button" class="text-subtle hover:text-[#e11d48]" @click="deleteChecklistItem(item.id)">&times;</button>
+              </div>
+            </div>
+            <form class="flex gap-2" @submit="addChecklistItem">
+              <input type="text" class="flex-1 px-3 py-1.5 text-xs phq-input" placeholder="Add subtask..." :value="draftChecklistTitle()" @input="draftChecklistTitle.set(readInputVal($event))">
+              <button type="submit" class="px-3 py-1.5 text-xs btn-ghost">Add</button>
+            </form>
+          </div>
+
+          <!-- Comments -->
+          <div class="flex flex-col gap-3">
+            <h3 class="font-semibold text-muted text-xs tracking-wider uppercase">Comments</h3>
+            <div class="flex flex-col gap-2.5">
+              <div :for="cm in drawerComments()" class="p-3 panel-subtle">
+                <div class="flex gap-2 items-center justify-between text-[11px] text-subtle">
+                  <span class="font-semibold text-ink" :text="cm.author_name"></span>
+                  <div class="flex gap-2 items-center">
+                    <span :if="cm.posted_to_github" class="px-1.5 py-0.5 text-[#0d9488] text-[10px] bg-[#0d9488]/15 rounded mono">GitHub</span>
+                    <span class="mono" :text="formatRelativeDate(cm.created_at)"></span>
+                  </div>
+                </div>
+                <p class="mt-1.5 text-ink text-xs whitespace-pre-wrap" :text="cm.body"></p>
+              </div>
+              <div :if="!drawerLoading() && drawerComments().length === 0" class="text-subtle text-xs">No comments yet.</div>
+            </div>
+
+            <form class="flex flex-col gap-2" @submit="submitComment">
+              <textarea rows="2" class="px-3 py-2 w-full text-xs phq-input" placeholder="Write a comment..." :value="draftCommentBody()" @input="draftCommentBody.set(readInputVal($event))"></textarea>
+              <div class="flex gap-2 items-center justify-between">
+                <label :if="selectedCard()?.github_issue_number" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
+                  <input type="checkbox" :checked="draftCommentPostGh()" @change="draftCommentPostGh.set(readCheckboxVal($event))">
+                  <span>Also post to GitHub Issue</span>
+                </label>
+                <span :if="!selectedCard()?.github_issue_number"></span>
+                <button type="submit" class="px-3.5 py-1.5 text-xs btn-primary">Post Comment</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Danger Footer -->
+          <div class="flex items-center justify-between pt-4 border-line border-t">
+            <span class="text-[11px] text-subtle mono" :text="'Created ' + formatRelativeDate(selectedCard()?.created_at)"></span>
+            <button
+              type="button"
+              class="px-3 py-1.5 text-xs border rounded-lg"
+              :style="deleteCardConfirm() ? 'background: #e11d48; color: #fff; border-color: #e11d48' : 'color: #e11d48; border-color: var(--border)'"
+              @click="deleteSelectedCard()"
+              :text="deleteCardConfirm() ? 'Click again to delete' : 'Delete Card'"
+            ></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================ -->
+    <!-- NEW BOARD MODAL                                                  -->
+    <!-- ================================================================ -->
+    <div :if="newBoardOpen()" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
+      <form class="flex flex-col gap-4 p-6 max-w-md w-full shadow-2xl panel" @submit="submitNewBoard">
+        <div class="flex items-center justify-between">
+          <h2 class="font-bold text-lg">Create Board</h2>
+          <button type="button" class="text-subtle hover:text-ink" @click="newBoardOpen.set(false)">&times;</button>
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label class="font-medium text-muted text-xs">Board Name</label>
+          <input type="text" required class="px-3 py-2 text-sm phq-input" placeholder="e.g. Stacks Core, Mobile App" :value="newBoardName()" @input="newBoardName.set(readInputVal($event))">
+        </div>
+
+        <div class="grid gap-3 grid-cols-2">
+          <div class="flex flex-col gap-1">
+            <label class="font-medium text-muted text-xs">Key Prefix</label>
+            <input type="text" maxlength="8" class="px-3 py-2 text-sm uppercase mono phq-input" placeholder="PHQ" :value="newBoardPrefix()" @input="newBoardPrefix.set(readInputVal($event))">
+          </div>
+          <div class="flex flex-col gap-1">
+            <label class="font-medium text-muted text-xs">Accent Color</label>
+            <input type="color" class="h-10 w-full border border-line rounded-lg cursor-pointer" :value="newBoardColor()" @input="newBoardColor.set(readInputVal($event))">
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label class="font-medium text-muted text-xs">Description</label>
+          <input type="text" class="px-3 py-2 text-xs phq-input" placeholder="Short goal or scope" :value="newBoardDesc()" @input="newBoardDesc.set(readInputVal($event))">
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label class="font-medium text-muted text-xs">Link GitHub Repository (optional)</label>
+          <select :if="github().repos.length > 0" class="px-3 py-2 text-xs phq-input" :value="newBoardRepo()" @change="newBoardRepo.set(readInputVal($event))">
+            <option value="">None (local board)</option>
+            <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
+          </select>
+          <input :if="github().repos.length === 0" type="text" class="px-3 py-2 text-xs phq-input" placeholder="owner/repo" :value="newBoardRepo()" @input="newBoardRepo.set(readInputVal($event))">
+        </div>
+
+        <div class="flex gap-2 justify-end pt-2">
+          <button type="button" class="px-3.5 py-2 text-xs btn-ghost" @click="newBoardOpen.set(false)">Cancel</button>
+          <button type="submit" :disabled="newBoardBusy()" class="px-4 py-2 text-xs btn-primary" :text="newBoardBusy() ? 'Creating...' : 'Create Board'"></button>
+        </div>
+      </form>
+    </div>
+
+    <!-- ================================================================ -->
+    <!-- COMMAND PALETTE (CMD+K)                                          -->
+    <!-- ================================================================ -->
+    <div :if="commandOpen()" class="flex fixed inset-0 z-50 items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="commandOpen.set(false)">
+      <div class="overflow-hidden max-w-lg w-full shadow-2xl panel">
+        <div class="flex gap-2.5 items-center px-4 py-3 border-b border-line">
+          <i class="h-4 w-4 text-subtle i-hugeicons-search-01"></i>
+          <input
+            type="search"
+            class="flex-1 text-ink text-sm bg-transparent outline-none"
+            placeholder="Jump to board, card, or action..."
+            :value="commandQuery()"
+            @input="commandQuery.set(readInputVal($event))"
+          >
+          <span class="text-[10px] text-subtle mono">ESC</span>
+        </div>
+
+        <div class="flex overflow-y-auto flex-col gap-2 p-2 max-h-80 phq-scroll">
+          <div>
+            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Boards</div>
+            <button
+              :for="b in commandMatches().boardItems"
+              type="button"
+              class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg"
+              @click="selectBoard(b.id, true); activeSection.set('board')"
+            >
+              <span class="h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+              <span class="flex-1 font-medium" :text="b.name"></span>
+              <span class="text-subtle mono" :text="b.key_prefix"></span>
+            </button>
+          </div>
+
+          <div :if="commandMatches().cardItems.length > 0">
+            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Cards</div>
+            <button
+              :for="c in commandMatches().cardItems"
+              type="button"
+              class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg"
+              @click="commandOpen.set(false); openCardDrawer(c)"
+            >
+              <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + priorityColor(c.priority)"></span>
+              <span class="shrink-0 text-subtle mono" :text="c.card_key"></span>
+              <span class="flex-1 truncate" :text="c.title"></span>
+            </button>
+          </div>
+
+          <div>
+            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Quick Actions</div>
+            <button type="button" class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg" @click="commandOpen.set(false); newBoardOpen.set(true)">
+              <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+              <span>Create new board</span>
+            </button>
+            <button type="button" class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg" @click="commandOpen.set(false); activeSection.set('github')">
+              <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
+              <span>Open GitHub Sync Hub</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+@endif
+@endsection
