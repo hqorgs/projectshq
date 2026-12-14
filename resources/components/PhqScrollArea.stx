@@ -1,0 +1,15 @@
+<script server>
+const extraClass = String($props.className || $props.class || '').trim()
+export const scrollClasses = `flex-1 min-h-0 ${extraClass}`.trim()
+export const contentClass = String($props.contentClass || 'flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]').trim()
+export const testID = String($props.testID || '').trim()
+</script>
+
+<ScrollView
+  @if(testID)testID="{{ testID }}"@endif
+  class="{{ scrollClasses }}"
+>
+  <View class="{{ contentClass }}">
+    <slot />
+  </View>
+</ScrollView>

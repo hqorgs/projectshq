@@ -161,6 +161,7 @@ const priorityFilter = state<'all' | CardPriority>('all')
 const typeFilter = state<'all' | CardType>('all')
 const githubOnly = state(false)
 const sortBy = state<CardSortMode>('position')
+const focusedColumnId = state<number | null>(null)
 
 // Quick card composer
 const composerOpen = state(false)
@@ -211,6 +212,13 @@ function flashNotice(msg: string): void {
 
 const boards = derived<ProjectsBoard[]>(() => workspace()?.boards ?? [])
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
+const visibleColumns = derived<ProjectsColumn[]>(() => {
+  const cols = columns()
+  const focused = focusedColumnId()
+  if (focused != null && cols.some(c => Number(c.id) === Number(focused)))
+    return cols.filter(c => Number(c.id) === Number(focused))
+  return cols
+})
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
 const sprints = derived<ProjectsSprint[]>(() => boardData()?.sprints ?? [])
 const githubInfo = derived(() => workspace()?.github ?? { connected: false, repos: [] })
@@ -353,13 +361,28 @@ function toggleBulkSelect(cardId: number): void {
     selectedBulkIds.set([...cur, cardId])
 }
 
+function pickBestBoardId(list: readonly ProjectsBoard[], preferredId: number | null | undefined, allowEmptyPreferred: boolean): number | null {
+  if (list.length === 0)
+    return null
+  const preferred = preferredId != null ? list.find(b => Number(b.id) === Number(preferredId)) : undefined
+  if (preferred && (allowEmptyPreferred || Number(preferred.card_count || preferred.open_count || 0) > 0))
+    return preferred.id
+  const richest = [...list].sort((a, b) => Number(b.open_count || b.card_count || 0) - Number(a.open_count || a.card_count || 0))[0]
+  return richest?.id ?? preferred?.id ?? list[0]?.id ?? null
+}
+
+function formatSyncError(err: unknown, fallback: string): string {
+  const msg = err instanceof Error ? err.message : fallback
+  if (/unauthorized|401/i.test(msg))
+    return 'Session expired or unauthorized. Click Reconnect to refresh your ProjectsHQ token.'
+  return msg
+}
+
 function hydrateFromCache(p: ProjectsProfile): void {
   const cachedWs = loadCachedWorkspace(p.id)
   if (cachedWs) {
     workspace.set(cachedWs)
-    const targetBoard = p.activeBoardId && cachedWs.boards.some(b => Number(b.id) === Number(p.activeBoardId))
-      ? p.activeBoardId
-      : (cachedWs.boards[0]?.id ?? null)
+    const targetBoard = pickBestBoardId(cachedWs.boards, p.activeBoardId, false)
     if (targetBoard != null) {
       activeBoardId.set(targetBoard)
       const cachedBoard = loadCachedBoard(p.id, targetBoard)
@@ -373,6 +396,8 @@ async function loadBoardById(boardId: number): Promise<void> {
   const p = profile()
   if (!p)
     return
+  focusedColumnId.set(null)
+  selectedCardId.set(null)
   activeBoardId.set(boardId)
   updateProfileBoardId(p.id, boardId)
   const cached = loadCachedBoard(p.id, boardId)
@@ -385,7 +410,7 @@ async function loadBoardById(boardId: number): Promise<void> {
       composerColumnId.set(snap.columns[0].id)
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Unable to load board.')
+    errorText.set(formatSyncError(err, 'Unable to load board.'))
   }
 }
 
@@ -404,12 +429,11 @@ async function refresh(silent = false): Promise<void> {
   try {
     const ws = await fetchWorkspace(p)
     workspace.set(ws)
-    const desiredId = activeBoardId() ?? p.activeBoardId ?? ws.boards[0]?.id ?? null
-    const validId = desiredId != null && ws.boards.some(b => Number(b.id) === Number(desiredId))
-      ? desiredId
-      : (ws.boards[0]?.id ?? null)
+    const desiredId = activeBoardId() ?? p.activeBoardId ?? null
+    const validId = pickBestBoardId(ws.boards, desiredId, activeBoardId() != null)
     if (validId != null) {
       activeBoardId.set(validId)
+      updateProfileBoardId(p.id, validId)
       const snap = await fetchBoard(p, validId)
       boardData.set(snap)
       if (composerColumnId() == null && snap.columns[0])
@@ -417,7 +441,7 @@ async function refresh(silent = false): Promise<void> {
     }
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Could not refresh ProjectsHQ workspace.')
+    errorText.set(formatSyncError(err, 'Could not refresh ProjectsHQ workspace.'))
   }
   finally {
     if (!silent)
@@ -1196,7 +1220,7 @@ onMount(() => {
             <Icon symbol="rectangle.3.group.fill" class="h-[11px] w-[11px]" style="color: #ffffff" />
           </View>
           <Text class="flex-1 font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="activeBoard()?.name || profile()?.name || 'ProjectsHQ'" />
-          <Text class="font-medium text-[10px]" style="color: #ffffff78" :text="'⌘K'" />
+          <Text class="pt-[2px] font-medium text-[10px]" style="color: #ffffff78" :text="'⌘K'" />
           <Icon :if="switcherOpen()" symbol="chevron.up" class="h-[10px] w-[10px]" style="color: #ffffffbf" />
           <Icon :if="!switcherOpen()" symbol="chevron.up.chevron.down" class="h-[10px] w-[10px]" style="color: #ffffffbf" />
         </Pressable>
@@ -1259,9 +1283,7 @@ onMount(() => {
           <View :if="newBoardOpen()" class="flex-col gap-[6px] mt-[6px] p-[6px] rounded-[8px]" style="background-color: #ffffff14">
             <TextInput class="px-[6px] h-[24px] text-[11px] rounded-[6px]" style="background-color: windowBackground" placeholder="Board name" :value="newBoardName()" @input="newBoardName.set(readEventText($event))" />
             <TextInput class="px-[6px] h-[24px] text-[11px] rounded-[6px]" style="background-color: windowBackground" placeholder="Key prefix (e.g. APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(readEventText($event))" />
-            <Pressable class="items-center justify-center h-[24px] rounded-[6px]" style="background-color: #ffffff" @click="handleCreateBoard()">
-              <Text class="font-bold text-[11px]" style="color: #1e3a8a" :text="'Create Board'" />
-            </Pressable>
+            <PhqPillButton variant="primary" height="24px" rounded="6px" className="w-full" label="Create Board" @press="handleCreateBoard()" />
           </View>
 
           <Pressable
@@ -1285,7 +1307,7 @@ onMount(() => {
           <Icon symbol="sparkles" class="h-[14px] w-[14px]" style="color: #F4C99E" />
         </View>
         <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :text="'Overview'" />
-        <Text class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘1'" />
+        <Text class="pt-[2px] font-medium text-[10px]" style="color: #ffffff66" :text="'⌘1'" />
       </Pressable>
 
       <View class="mx-[4px] my-[10px] h-[1px]" style="background-color: #ffffff22" />
@@ -1302,10 +1324,13 @@ onMount(() => {
             <Icon symbol="rectangle.3.group.fill" class="h-[14px] w-[14px]" style="color: #ffffff" />
           </View>
           <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Board'" />
-          <View :if="stats().openCards > 0" class="items-center justify-center px-[6px] h-[20px] min-w-[20px] rounded-full" style="background-color: #ffffff">
-            <Text class="font-bold text-[11px] text-center" :style="'color: ' + activeTheme().badgeText" :text="formatCount(stats().openCards)" />
-          </View>
-          <Text :if="stats().openCards === 0" class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘2'" />
+          <PhqBadge
+            :if="stats().openCards > 0"
+            :label="formatCount(stats().openCards)"
+            bg="#ffffff"
+            :color="activeTheme().badgeText"
+          />
+          <Text :if="stats().openCards === 0" class="pt-[2px] font-medium text-[10px] text-center" style="color: #ffffff66" :text="'⌘2'" />
         </Pressable>
 
         <Pressable
@@ -1318,7 +1343,7 @@ onMount(() => {
             <Icon symbol="list.bullet.rectangle.portrait.fill" class="h-[14px] w-[14px]" style="color: #ffffff" />
           </View>
           <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'List & Triage'" />
-          <Text class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘3'" />
+          <Text class="pt-[2px] font-medium text-[10px]" style="color: #ffffff66" :text="'⌘3'" />
         </Pressable>
 
         <Pressable
@@ -1331,7 +1356,7 @@ onMount(() => {
             <Icon symbol="flag.checkered" class="h-[14px] w-[14px]" style="color: #ffffff" />
           </View>
           <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Sprints'" />
-          <Text class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘4'" />
+          <Text class="pt-[2px] font-medium text-[10px]" style="color: #ffffff66" :text="'⌘4'" />
         </Pressable>
 
         <Pressable
@@ -1344,10 +1369,14 @@ onMount(() => {
             <Icon symbol="arrow.triangle.2.circlepath.circle.fill" class="h-[14px] w-[14px]" style="color: #DBA29E" />
           </View>
           <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'GitHub Sync'" />
-          <View :if="stats().syncedReposCount > 0" class="items-center justify-center px-[6px] h-[20px] min-w-[20px] rounded-full" style="background-color: #ffffff28">
-            <Text class="font-bold text-[10px] text-center" style="color: #ffffff" :text="String(stats().syncedReposCount)" />
-          </View>
-          <Text :if="stats().syncedReposCount === 0" class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘5'" />
+          <PhqBadge
+            :if="stats().syncedReposCount > 0"
+            :label="String(stats().syncedReposCount)"
+            bg="#ffffff28"
+            color="#ffffff"
+            size="xs"
+          />
+          <Text :if="stats().syncedReposCount === 0" class="pt-[2px] font-medium text-[10px] text-center" style="color: #ffffff66" :text="'⌘5'" />
         </Pressable>
       </View>
     </View>
@@ -1363,7 +1392,7 @@ onMount(() => {
           <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" style="color: #ffffffc8" />
         </View>
         <Text class="flex-1 font-medium text-[13px]" style="color: #ffffffe0" :text="'Settings'" />
-        <Text class="font-medium text-[10px]" style="color: #ffffff78" :text="'⌘,'" />
+        <Text class="pt-[2px] font-medium text-[10px]" style="color: #ffffff78" :text="'⌘,'" />
       </Pressable>
 
       <View class="mx-[4px] h-[1px]" style="background-color: #ffffff20" />
@@ -1390,221 +1419,66 @@ onMount(() => {
   </View>
 
   <!-- Main Content Stage -->
-  <View class="flex-1 flex-col min-w-0">
+  <View class="flex-1 flex-col min-h-0 min-w-0">
     <!-- Top Transparent Toolbar -->
-    <View class="flex-row items-center justify-between px-[24px] h-[48px]">
+    <View class="flex-row items-center justify-between shrink-0 px-[24px] h-[48px]">
       <View class="flex-row gap-[8px] items-center">
         <Text class="font-medium text-[12px]" style="color: #ffffffb8" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()!.fetchedAt) : 'ProjectsHQ'" />
-        <View :if="noticeText()" class="px-[10px] py-[3px] rounded-full" style="background-color: #ffffff24">
-          <Text class="font-medium text-[11px]" style="color: #ffffff" :text="noticeText()" />
-        </View>
+        <PhqBadge :if="noticeText()" :label="noticeText()" bg="#ffffff24" color="#ffffff" />
       </View>
-      <Text class="font-semibold text-[13px]" style="color: #ffffffeb" :text="activeSection() === 'overview' ? 'Overview' : (activeSection() === 'board' ? (activeBoard()?.name || 'Kanban Board') : (activeSection() === 'list' ? 'List & Triage' : (activeSection() === 'sprints' ? 'Sprints & Backlog' : 'GitHub Two-Way Sync')))" />
+      <Text class="font-semibold text-[13px] text-center" style="color: #ffffffeb" :text="activeSection() === 'overview' ? 'Overview' : (activeSection() === 'board' ? (activeBoard()?.name || 'Kanban Board') : (activeSection() === 'list' ? 'List & Triage' : (activeSection() === 'sprints' ? 'Sprints & Backlog' : 'GitHub Two-Way Sync')))" />
       <View class="flex-row gap-[8px] items-center">
-        <Pressable :if="profile() && githubInfo().connected" class="flex-row gap-[6px] items-center justify-center px-[12px] h-[28px] hover:bg-[#ffffff2c] rounded-full" style="background-color: #ffffff1c" @click="handleSyncAllGitHub(false)">
-          <Icon symbol="arrow.triangle.2.circlepath" class="h-[12px] w-[12px]" style="color: #ffffff" />
-          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="syncingGithub() ? 'Syncing...' : 'Sync GitHub'" />
-        </Pressable>
-        <Pressable :if="profile()" class="flex-row gap-[6px] items-center justify-center px-[12px] h-[28px] hover:bg-[#ffffff2c] rounded-full" style="background-color: #ffffff1c" @click="refresh()">
-          <Icon symbol="arrow.clockwise" class="h-[12px] w-[12px]" style="color: #ffffff" />
-          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="loading() ? 'Loading' : 'Refresh'" />
-        </Pressable>
-        <Pressable class="flex-row gap-[6px] items-center justify-center px-[12px] h-[28px] hover:bg-[#ffffff2c] rounded-full" style="background-color: #ffffff1c" @click="openExternalUrl(profileDashboardUrl())">
-          <Icon symbol="safari" class="h-[12px] w-[12px]" style="color: #ffffff" />
-          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Web'" />
-        </Pressable>
+        <PhqPillButton
+          :if="profile() && githubInfo().connected"
+          variant="pill"
+          symbol="arrow.triangle.2.circlepath"
+          :label="syncingGithub() ? 'Syncing...' : 'Sync GitHub'"
+          @press="handleSyncAllGitHub(false)"
+        />
+        <PhqPillButton
+          :if="profile()"
+          variant="pill"
+          symbol="arrow.clockwise"
+          :label="loading() ? 'Loading' : 'Refresh'"
+          @press="refresh()"
+        />
+        <PhqPillButton
+          variant="pill"
+          symbol="safari"
+          label="Web"
+          @press="openExternalUrl(profileDashboardUrl())"
+        />
       </View>
     </View>
 
     <!-- Error Banner -->
-    <View :if="errorText()" class="flex-row items-center justify-between mb-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #00000040; border-color: #ffffff38">
+    <View :if="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mb-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #00000040; border-color: #ffffff38">
       <Text class="flex-1 text-[12px]" style="color: #ffffff" :text="errorText()" />
-      <Pressable class="px-[10px] py-[4px] rounded-full" style="background-color: #ffffff24" @click="errorText.set('')">
-        <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Dismiss'" />
-      </Pressable>
+      <View class="flex-row gap-[6px] items-center">
+        <PhqPillButton
+          variant="pill"
+          bg="#ffffff"
+          color="#23284F"
+          height="26px"
+          label="Reconnect"
+          @press="openProjectsSettings('connect')"
+        />
+        <PhqPillButton
+          variant="pill"
+          bg="#ffffff24"
+          color="#ffffff"
+          height="26px"
+          label="Dismiss"
+          @press="errorText.set('')"
+        />
+      </View>
     </View>
 
-    <!-- UNCONNECTED AUTH STAGE -->
-    <ScrollView :if="!profile()" class="flex-1">
-      <View class="flex-col gap-[24px] items-center pb-[36px] pt-[24px] px-[32px]">
-        <View class="items-center justify-center h-[96px] w-[96px] bg-gradient-to-br from-[#23284F] to-[#403D6E] border-[2px] rounded-[24px] shadow-lg" style="border-color: #82689766">
-          <Icon symbol="rectangle.3.group.fill" class="h-[44px] w-[44px]" style="color: #ffffff" />
-        </View>
-        <View class="flex-col gap-[8px] items-center max-w-[540px]">
-          <Text class="font-bold text-[30px] text-center" style="color: #ffffff" :text="'Welcome to ProjectsHQ'" />
-          <Text class="text-[14px] text-center" style="color: #ffffffcc" :text="'Kanban boards, sprints, and automatic two-way GitHub Issues sync, native on macOS.'" />
-        </View>
-
-        <!-- Auth Mode Selector -->
-        <View class="flex-col gap-[12px] p-[22px] w-[520px] border rounded-[18px]" style="background-color: #ffffff16; border-color: #ffffff2e">
-          <View class="flex-row gap-[6px]">
-            <Pressable class="flex-1 items-center justify-center h-[32px] rounded-[9px]" :style="authMode() === 'login' ? 'background-color: #ffffff' : 'background-color: #ffffff18'" @click="authMode.set('login')">
-              <Text class="font-semibold text-[12px]" :style="authMode() === 'login' ? 'color: #1e3a8a' : 'color: #ffffff'" :text="'Sign In'" />
-            </Pressable>
-            <Pressable class="flex-1 items-center justify-center h-[32px] rounded-[9px]" :style="authMode() === 'register' ? 'background-color: #ffffff' : 'background-color: #ffffff18'" @click="authMode.set('register')">
-              <Text class="font-semibold text-[12px]" :style="authMode() === 'register' ? 'color: #1e3a8a' : 'color: #ffffff'" :text="'Create Account'" />
-            </Pressable>
-            <Pressable class="flex-1 items-center justify-center h-[32px] rounded-[9px]" :style="authMode() === 'token' ? 'background-color: #ffffff' : 'background-color: #ffffff18'" @click="authMode.set('token')">
-              <Text class="font-semibold text-[12px]" :style="authMode() === 'token' ? 'color: #1e3a8a' : 'color: #ffffff'" :text="'Bearer Token'" />
-            </Pressable>
-          </View>
-
-          <View class="flex-col gap-[4px]">
-            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Server URL'" />
-            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" />
-          </View>
-
-          <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[4px]">
-            <Text class="text-[11px]" style="color: #ffffffb8" :text="authMode() === 'register' ? 'Full Name' : 'Workspace Label (optional)'" />
-            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="Chris Breuer" :value="authName()" @input="authName.set(readEventText($event))" />
-          </View>
-
-          <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
-            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Email'" />
-            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="you@company.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" />
-          </View>
-
-          <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
-            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Password'" />
-            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(readEventText($event))" />
-          </View>
-
-          <View :if="authMode() === 'token'" class="flex-col gap-[4px]">
-            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Access Token'" />
-            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="Paste bearer token..." :value="authToken()" @input="authToken.set(readEventText($event))" />
-          </View>
-
-          <Pressable class="items-center justify-center mt-[4px] h-[38px] rounded-[10px]" style="background-color: #ffffff" @click="handleAuthSubmit()">
-            <Text class="font-bold text-[13px]" style="color: #1e3a8a" :text="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account & Launch' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In to ProjectsHQ'))" />
-          </Pressable>
-
-          <Pressable :if="authMode() === 'login'" class="items-center justify-center h-[24px]" @click="openExternalUrl(authUrl().replace(/\/+$/, '') + '/forgot-password')">
-            <Text class="font-medium text-[11px]" style="color: #ffffffcc" :text="'Forgot password? Reset on web'" />
-          </Pressable>
-        </View>
-      </View>
-    </ScrollView>
-
-    <!-- SECTION 1: OVERVIEW HUB -->
-    <ScrollView :if="profile() && activeSection() === 'overview'" class="flex-1">
-      <View class="flex-col gap-[22px] pb-[32px] pt-[12px] px-[28px]">
-        <!-- Hero Health Stage -->
-        <View class="flex-row gap-[26px] items-center">
-          <View class="gap-[2px] items-center justify-center h-[126px] w-[126px] border-[10px] rounded-full" :style="'background-color: #00000028; border-color: ' + health().color">
-            <Text class="font-bold text-[34px] text-center" style="color: #ffffff" :text="String(health().score)" />
-            <Text class="font-bold text-[9px] text-center" style="color: #ffffffcc" :text="health().label" />
-          </View>
-          <View class="flex-1 flex-col gap-[10px]">
-            <Text class="font-bold text-[26px]" style="color: #ffffff" :text="stats().openCards === 0 ? 'All boards are clear' : (formatCount(stats().openCards) + ' open cards across ' + boards().length + ' board' + (boards().length === 1 ? '' : 's'))" />
-            <Text class="text-[13px]" style="color: #ffffffcc" :text="(workspace()?.team ? ('Team ' + workspace()!.team!.name + ' (' + workspace()!.team!.memberCount + ' members) · ') : '') + 'Workspace ' + (workspace()?.workspace?.name || '') + ' synced with ' + profileHost() + '.'" />
-            <View class="flex-row flex-wrap gap-[8px] items-center">
-              <Pressable class="flex-row gap-[6px] items-center px-[14px] h-[34px] rounded-full" style="background-color: #ffffff" @click="activeSection.set('board')">
-                <Icon symbol="rectangle.3.group.fill" class="h-[13px] w-[13px]" style="color: #1e3a8a" />
-                <Text class="font-bold text-[12px]" style="color: #1e3a8a" :text="'Open Kanban Board'" />
-              </Pressable>
-              <Pressable class="flex-row gap-[6px] items-center px-[14px] h-[34px] border rounded-full" style="background-color: #ffffff14; border-color: #ffffff30" @click="activeSection.set('github')">
-                <Icon symbol="arrow.triangle.2.circlepath" class="h-[13px] w-[13px]" style="color: #ffffff" />
-                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="githubInfo().connected ? ('GitHub @' + (githubInfo().account_login || '')) : 'Connect GitHub Repos'" />
-              </Pressable>
-            </View>
-          </View>
-        </View>
-
-        <!-- Quick Capture Bar -->
-        <View class="flex-row gap-[10px] items-center p-[12px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff28">
-          <Icon symbol="plus.circle.fill" class="h-[18px] w-[18px]" style="color: #ffffff" />
-          <TextInput
-            class="flex-1 px-[10px] h-[32px] text-[13px] rounded-[8px]"
-            style="background-color: windowBackground"
-            :placeholder="'Quick capture card onto ' + (activeBoard()?.name || 'board') + '...'"
-            :value="quickCaptureTitle()"
-            @input="quickCaptureTitle.set(readEventText($event))"
-          />
-          <Pressable class="items-center justify-center px-[16px] h-[32px] rounded-[8px]" style="background-color: #ffffff" @click="handleQuickCapture()">
-            <Text class="font-bold text-[12px]" style="color: #1e3a8a" :text="composerBusy() ? 'Adding...' : 'Add Card'" />
-          </Pressable>
-        </View>
-
-        <!-- 2x2 Glass KPI Cards -->
-        <View class="flex-col gap-[12px]">
-          <View class="flex-row gap-[12px]">
-            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="priorityFilter.set('all'); activeSection.set('board')">
-              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'Open Cards'" />
-              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().openCards)" />
-              <Text class="text-[11px]" style="color: #ffffffa8" :text="formatCount(stats().doneCards) + ' completed total'" />
-            </Pressable>
-
-            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('board')">
-              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'In Progress'" />
-              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().inProgressCards)" />
-              <Text class="text-[11px]" style="color: #ffffffa8" :text="wipOverages() > 0 ? (wipOverages() + ' column over WIP limit') : 'Within WIP limits'" />
-            </Pressable>
-          </View>
-
-          <View class="flex-row gap-[12px]">
-            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="priorityFilter.set('urgent'); activeSection.set('list')">
-              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'Urgent Open'" />
-              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().urgentOpen)" />
-              <Text class="text-[11px]" style="color: #ffffffa8" :text="'Click to triage urgent work'" />
-            </Pressable>
-
-            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('github')">
-              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'GitHub Issues Synced'" />
-              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().githubSyncedCards)" />
-              <Text class="text-[11px]" style="color: #ffffffa8" :text="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'" />
-            </Pressable>
-          </View>
-        </View>
-
-        <!-- Boards Grid & Recent Activity -->
-        <View class="flex-row gap-[14px]">
-          <View class="flex-1 flex-col gap-[10px] p-[18px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
-            <View class="flex-row items-center justify-between">
-              <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Boards'" />
-              <Text class="text-[11px]" style="color: #ffffff99" :text="boards().length + ' total'" />
-            </View>
-            <Pressable
-              :for="b in boards()"
-              :key="'ov-b-' + b.id"
-              class="flex-row items-center justify-between p-[10px] hover:bg-[#ffffff20] rounded-[10px]"
-              style="background-color: #ffffff10"
-              @click="void loadBoardById(b.id); activeSection.set('board')"
-            >
-              <View class="flex-col gap-[2px]">
-                <Text class="font-semibold text-[13px]" style="color: #ffffff" :text="b.name" />
-                <Text class="text-[11px]" style="color: #ffffffa0" :text="b.github_repo_full_name ? ('GitHub: ' + b.github_repo_full_name) : ('Prefix ' + b.key_prefix)" />
-              </View>
-              <View class="px-[8px] py-[3px] rounded-full" style="background-color: #ffffff22">
-                <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="(b.open_count ?? 0) + ' open'" />
-              </View>
-            </Pressable>
-          </View>
-
-          <View class="flex-1 flex-col gap-[10px] p-[18px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
-            <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Recent Activity'" />
-            <View :if="(workspace()?.activities ?? []).length === 0" class="py-[12px]">
-              <Text class="text-[12px]" style="color: #ffffff99" :text="'Activity appears here as cards move and GitHub syncs.'" />
-            </View>
-            <View
-              :for="act in (workspace()?.activities ?? []).slice(0, 6)"
-              :key="'act-' + act.id"
-              class="flex-col gap-[2px] p-[8px] rounded-[9px]"
-              style="background-color: #ffffff10"
-            >
-              <Text class="font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="act.actor_name + ' ' + act.action + ' ' + act.subject" />
-              <Text class="text-[10px]" style="color: #ffffff99" :text="formatRelativeTime(act.created_at)" />
-            </View>
-          </View>
-        </View>
-      </View>
-    </ScrollView>
-
-    <!-- SECTION 2: KANBAN BOARD -->
-    <View :if="profile() && activeSection() === 'board'" class="flex-1 flex-col pb-[16px] px-[20px] min-w-0">
-      <!-- Board Filter & Action Bar -->
-      <View class="flex-row flex-wrap gap-[8px] items-center justify-between mb-[12px] p-[10px] border rounded-[14px]" style="background-color: #ffffff14; border-color: #ffffff24">
-        <View class="flex-1 flex-row gap-[8px] items-center">
-          <View class="flex-row gap-[6px] items-center px-[10px] h-[30px] w-[220px] rounded-[8px]" style="background-color: #ffffff1e">
+    <!-- Pinned Board Filter, Column Focus Strip & Card Composer -->
+    <View :if="profile() && activeSection() === 'board'" class="flex-col gap-[8px] shrink-0 pb-[10px] px-[24px]">
+      <View class="flex-row flex-wrap gap-[8px] items-center justify-between p-[10px] border rounded-[14px]" style="background-color: #ffffff14; border-color: #ffffff24">
+        <View class="flex-1 flex-row flex-wrap gap-[6px] items-center">
+          <View class="flex-row gap-[6px] items-center px-[10px] h-[30px] w-[210px] rounded-[8px]" style="background-color: #ffffff1e">
             <Icon symbol="magnifyingglass" class="h-[11px] w-[11px]" style="color: #ffffffcc" />
             <TextInput
               class="flex-1 h-[18px] text-[12px]"
@@ -1615,35 +1489,50 @@ onMount(() => {
               @input="searchQuery.set(readEventText($event))"
             />
           </View>
-          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="priorityFilter() === 'all' ? 'background-color: #ffffff' : 'background-color: #ffffff1c'" @click="priorityFilter.set('all')">
-            <Text class="font-semibold text-[11px]" :style="priorityFilter() === 'all' ? 'color: #0c4a6e' : 'color: #ffffff'" :text="'All'" />
-          </Pressable>
-          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="priorityFilter() === 'urgent' ? 'background-color: #ef4444' : 'background-color: #ffffff1c'" @click="priorityFilter.set('urgent')">
-            <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Urgent'" />
-          </Pressable>
-          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="priorityFilter() === 'high' ? 'background-color: #f97316' : 'background-color: #ffffff1c'" @click="priorityFilter.set('high')">
-            <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'High'" />
-          </Pressable>
-          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="githubOnly() ? 'background-color: #ffffff' : 'background-color: #ffffff1c'" @click="githubOnly.set(!githubOnly())">
-            <Text class="font-semibold text-[11px]" :style="githubOnly() ? 'color: #0c4a6e' : 'color: #ffffff'" :text="'GitHub Only'" />
-          </Pressable>
+          <PhqPillButton label="All" :active="priorityFilter() === 'all'" @press="priorityFilter.set('all')" />
+          <PhqPillButton
+            label="Urgent"
+            :bg="priorityFilter() === 'urgent' ? '#D7585E' : '#ffffff1c'"
+            color="#ffffff"
+            @press="priorityFilter.set('urgent')"
+          />
+          <PhqPillButton
+            label="High"
+            :bg="priorityFilter() === 'high' ? '#f97316' : '#ffffff1c'"
+            color="#ffffff"
+            @press="priorityFilter.set('high')"
+          />
+          <PhqPillButton label="GitHub Only" :active="githubOnly()" @press="githubOnly.set(!githubOnly())" />
         </View>
         <View class="flex-row gap-[6px] items-center">
-          <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff1c" @click="cycleSortMode()">
-            <Text class="font-medium text-[11px]" style="color: #ffffff" :text="sortLabel()" />
-          </Pressable>
-          <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff1c" @click="copyBoardDigest()">
-            <Text class="font-medium text-[11px]" style="color: #ffffff" :text="'Copy Digest'" />
-          </Pressable>
-          <Pressable class="flex-row gap-[5px] items-center justify-center px-[12px] h-[28px] rounded-[8px]" style="background-color: #ffffff" @click="composerOpen.set(!composerOpen())">
-            <Icon symbol="plus" class="h-[11px] w-[11px]" style="color: #0c4a6e" />
-            <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="'New Card'" />
-          </Pressable>
+          <PhqPillButton :label="sortLabel()" @press="cycleSortMode()" />
+          <PhqPillButton label="Copy Digest" @press="copyBoardDigest()" />
+          <PhqPillButton variant="primary" symbol="plus" label="New Card" @press="composerOpen.set(!composerOpen())" />
         </View>
       </View>
 
+      <!-- Column Focus Strip: jump to a single full-width column or view all columns side-by-side -->
+      <View :if="columns().length > 0" class="flex-row flex-wrap gap-[6px] items-center">
+        <PhqPillButton
+          variant="pill"
+          height="24px"
+          :active="focusedColumnId() === null"
+          :label="'All Columns (' + filteredCards().length + ')'"
+          @press="focusedColumnId.set(null)"
+        />
+        <PhqPillButton
+          :for="col in columns()"
+          :key="'cf-' + col.id"
+          variant="pill"
+          height="24px"
+          :active="Number(focusedColumnId()) === Number(col.id)"
+          :label="col.name + ' (' + cardsInColumn(col.id).length + ')'"
+          @press="focusedColumnId.set(Number(focusedColumnId()) === Number(col.id) ? null : col.id)"
+        />
+      </View>
+
       <!-- Collapsible New Card Composer -->
-      <View :if="composerOpen()" class="flex-col gap-[10px] mb-[12px] p-[14px] border rounded-[14px]" style="background-color: #00000040; border-color: #ffffff30">
+      <View :if="composerOpen()" class="flex-col gap-[10px] p-[14px] border rounded-[14px]" style="background-color: #00000040; border-color: #ffffff30">
         <View class="flex-row gap-[10px]">
           <TextInput class="flex-1 px-[10px] h-[32px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" />
           <TextInput class="px-[10px] h-[32px] w-[90px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" />
@@ -1651,253 +1540,320 @@ onMount(() => {
         <TextInput class="px-[10px] h-[32px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" />
         <View class="flex-row flex-wrap gap-[8px] items-center justify-between">
           <View class="flex-row gap-[6px] items-center">
-            <Pressable :for="prio in ['urgent', 'high', 'medium', 'low']" :key="'cp-' + prio" class="items-center justify-center px-[9px] h-[26px] rounded-[7px]" :style="composerPriority() === prio ? 'background-color: #ffffff' : 'background-color: #ffffff1e'" @click="composerPriority.set(prio)">
-              <Text class="font-semibold text-[11px]" :style="composerPriority() === prio ? 'color: #0c4a6e' : 'color: #ffffff'" :text="prio" />
-            </Pressable>
-            <Pressable :if="githubInfo().connected" class="flex-row gap-[5px] items-center px-[10px] h-[26px] rounded-[7px]" :style="composerPostGitHub() ? 'background-color: #10b981' : 'background-color: #ffffff1e'" @click="composerPostGitHub.set(!composerPostGitHub())">
-              <Icon :symbol="composerPostGitHub() ? 'checkmark.circle.fill' : 'circle'" class="h-[11px] w-[11px]" style="color: #ffffff" />
-              <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Post to GitHub'" />
-            </Pressable>
+            <PhqPillButton
+              :for="prio in ['urgent', 'high', 'medium', 'low']"
+              :key="'cp-' + prio"
+              height="26px"
+              :active="composerPriority() === prio"
+              :label="prio"
+              @press="composerPriority.set(prio)"
+            />
+            <PhqPillButton
+              :if="githubInfo().connected"
+              height="26px"
+              :symbol="composerPostGitHub() ? 'checkmark.circle.fill' : 'circle'"
+              :bg="composerPostGitHub() ? '#10b981' : '#ffffff1e'"
+              color="#ffffff"
+              label="Post to GitHub"
+              @press="composerPostGitHub.set(!composerPostGitHub())"
+            />
           </View>
           <View class="flex-row gap-[8px]">
-            <Pressable class="items-center justify-center px-[12px] h-[28px] rounded-[8px]" style="background-color: #ffffff1c" @click="composerOpen.set(false)">
-              <Text class="font-medium text-[11px]" style="color: #ffffff" :text="'Cancel'" />
-            </Pressable>
-            <Pressable class="items-center justify-center px-[14px] h-[28px] rounded-[8px]" style="background-color: #ffffff" @click="handleComposerSubmit()">
-              <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="composerBusy() ? 'Creating...' : 'Create Card'" />
-            </Pressable>
+            <PhqPillButton label="Cancel" @press="composerOpen.set(false)" />
+            <PhqPillButton variant="primary" :label="composerBusy() ? 'Creating...' : 'Create Card'" @press="handleComposerSubmit()" />
           </View>
-        </View>
-      </View>
-
-      <!-- Kanban Columns + Optional Side Inspector -->
-      <View class="flex-1 flex-row gap-[12px] min-h-0">
-        <ScrollView class="flex-1" :horizontal="true">
-          <View class="flex-row gap-[12px] pb-[8px]">
-            <View
-              :for="col in columns()"
-              :key="'col-' + col.id"
-              class="flex-col gap-[8px] p-[12px] w-[276px] border rounded-[16px]"
-              style="background-color: #00000033; border-color: #ffffff22"
-            >
-              <View class="flex-row items-center justify-between pb-[4px]">
-                <View class="flex-row gap-[7px] items-center">
-                  <View class="h-[9px] w-[9px] rounded-full" :style="'background-color: ' + (col.color || '#38bdf8')" />
-                  <Text class="font-bold text-[13px]" style="color: #ffffff" :text="col.name" />
-                </View>
-                <View class="flex-row gap-[5px] items-center">
-                  <View :if="isColumnOverWip(col)" class="px-[6px] py-[2px] rounded-full" style="background-color: #ef4444">
-                    <Text class="font-bold text-[9px]" style="color: #ffffff" :text="'WIP!'" />
-                  </View>
-                  <View class="px-[7px] py-[2px] rounded-full" style="background-color: #ffffff20">
-                    <Text class="font-bold text-[11px]" style="color: #ffffff" :text="String(cardsInColumn(col.id).length)" />
-                  </View>
-                </View>
-              </View>
-
-              <ScrollView class="flex-1">
-                <View class="flex-col gap-[8px]">
-                  <View
-                    :for="card in cardsInColumn(col.id)"
-                    :key="'card-' + card.id"
-                    class="flex-col gap-[8px] p-[12px] border rounded-[12px]"
-                    :style="Number(selectedCardId()) === Number(card.id) ? 'background-color: #ffffff2a; border-color: #ffffff88' : 'background-color: #ffffff14; border-color: #ffffff22'"
-                  >
-                    <Pressable class="flex-col gap-[6px]" @click="openCardInspector(card)">
-                      <View class="flex-row items-center justify-between">
-                        <Text class="font-mono font-semibold text-[10px]" style="color: #ffffffa8" :text="card.card_key" />
-                        <View class="flex-row gap-[4px] items-center">
-                          <View class="px-[6px] py-[2px] rounded-full" :style="'background-color: ' + priorityTone(card.priority).bg">
-                            <Text class="font-bold text-[9px]" :style="'color: ' + priorityTone(card.priority).fg" :text="priorityTone(card.priority).label" />
-                          </View>
-                          <View :if="card.github_issue_number" class="px-[6px] py-[2px] rounded-full" style="background-color: #ffffff24">
-                            <Text class="font-semibold text-[9px]" style="color: #ffffff" :text="'GH #' + card.github_issue_number" />
-                          </View>
-                        </View>
-                      </View>
-                      <Text class="font-semibold text-[13px]" style="color: #ffffff" :numberOfLines="3" :text="card.title" />
-                      <View class="flex-row gap-[8px] items-center">
-                        <Text class="text-[10px]" style="color: #ffffff99" :text="cardTypeLabel(card.card_type)" />
-                        <Text :if="card.story_points" class="text-[10px]" style="color: #ffffffb8" :text="card.story_points + ' pts'" />
-                        <Text :if="(card.checklist_total ?? 0) > 0" class="text-[10px]" style="color: #ffffffb8" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total + ' checks'" />
-                        <Text :if="(card.comment_count ?? 0) > 0" class="text-[10px]" style="color: #ffffffb8" :text="card.comment_count + ' notes'" />
-                      </View>
-                    </Pressable>
-
-                    <!-- 1-Click Left / Right Column Move Controls -->
-                    <View class="flex-row items-center justify-between pt-[4px] border-t" style="border-color: #ffffff1a">
-                      <Pressable :if="columnIndexById(card.column_id) > 0" class="px-[8px] py-[3px] rounded-[6px]" style="background-color: #ffffff1a" @click="stepCardColumn(card, -1)">
-                        <Text class="font-semibold text-[10px]" style="color: #ffffff" :text="'< Move Left'" />
-                      </Pressable>
-                      <View :if="columnIndexById(card.column_id) <= 0" class="w-[10px]" />
-                      <Pressable :if="columnIndexById(card.column_id) < columns().length - 1" class="px-[8px] py-[3px] rounded-[6px]" style="background-color: #ffffff24" @click="stepCardColumn(card, 1)">
-                        <Text class="font-semibold text-[10px]" style="color: #ffffff" :text="'Move Right >'" />
-                      </Pressable>
-                    </View>
-                  </View>
-
-                  <View :if="cardsInColumn(col.id).length === 0" class="items-center justify-center py-[20px] rounded-[10px]" style="background-color: #ffffff0a">
-                    <Text class="text-[11px]" style="color: #ffffff80" :text="'No cards in ' + col.name" />
-                  </View>
-                </View>
-              </ScrollView>
-            </View>
-          </View>
-        </ScrollView>
-
-        <!-- Card Detail Inspector Side Panel (when a card is selected) -->
-        <View :if="selectedCard()" class="flex-col shrink-0 p-[16px] w-[360px] border rounded-[16px]" style="background-color: #00000059; border-color: #ffffff30">
-          <View class="flex-row items-center justify-between pb-[10px] border-b" style="border-color: #ffffff22">
-            <View class="flex-row gap-[8px] items-center">
-              <Text class="font-bold font-mono text-[12px]" style="color: #ffffffcc" :text="selectedCard()!.card_key" />
-              <View :if="selectedCard()!.github_issue_number" class="px-[7px] py-[2px] rounded-full" style="background-color: #10b98133">
-                <Text class="font-semibold text-[10px]" style="color: #6ee7b7" :text="'GitHub #' + selectedCard()!.github_issue_number" />
-              </View>
-            </View>
-            <Pressable class="items-center justify-center h-[24px] w-[24px] rounded-full" style="background-color: #ffffff20" @click="closeCardInspector()">
-              <Icon symbol="xmark" class="h-[10px] w-[10px]" style="color: #ffffff" />
-            </Pressable>
-          </View>
-
-          <ScrollView class="flex-1 mt-[10px]">
-            <View class="flex-col gap-[12px]">
-              <View class="flex-col gap-[4px]">
-                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Title'" />
-                <TextInput class="px-[8px] h-[32px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :value="editTitle()" @input="editTitle.set(readEventText($event))" />
-              </View>
-
-              <View class="flex-col gap-[4px]">
-                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Description'" />
-                <TextInput class="px-[8px] py-[6px] h-[68px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Add details..." :value="editDescription()" @input="editDescription.set(readEventText($event))" />
-              </View>
-
-              <View class="flex-row gap-[8px] items-end">
-                <View class="flex-1 flex-col gap-[4px]">
-                  <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Story Points'" />
-                  <TextInput class="px-[8px] h-[28px] text-[12px] rounded-[7px]" style="background-color: windowBackground" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set(readEventText($event))" />
-                </View>
-                <Pressable class="items-center justify-center px-[14px] h-[28px] rounded-[7px]" style="background-color: #ffffff" @click="saveInspectorCard()">
-                  <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="detailBusy() ? 'Saving...' : 'Save Changes'" />
-                </Pressable>
-              </View>
-
-              <!-- Column Switcher -->
-              <View class="flex-col gap-[5px]">
-                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Column'" />
-                <View class="flex-row flex-wrap gap-[5px]">
-                  <Pressable
-                    :for="c in columns()"
-                    :key="'ins-col-' + c.id"
-                    class="px-[9px] py-[4px] rounded-[7px]"
-                    :style="Number(selectedCard()!.column_id) === Number(c.id) ? 'background-color: #ffffff' : 'background-color: #ffffff1c'"
-                    @click="moveCardToColumn(selectedCard()!, c.id)"
-                  >
-                    <Text class="font-semibold text-[11px]" :style="Number(selectedCard()!.column_id) === Number(c.id) ? 'color: #0c4a6e' : 'color: #ffffff'" :text="c.name" />
-                  </Pressable>
-                </View>
-              </View>
-
-              <!-- Priority Switcher -->
-              <View class="flex-col gap-[5px]">
-                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Priority'" />
-                <View class="flex-row gap-[5px]">
-                  <Pressable
-                    :for="pr in ['urgent', 'high', 'medium', 'low']"
-                    :key="'ins-pr-' + pr"
-                    class="flex-1 items-center justify-center h-[26px] rounded-[7px]"
-                    :style="selectedCard()!.priority === pr ? 'background-color: #ffffff' : 'background-color: #ffffff1c'"
-                    @click="setCardField(selectedCard()!, { priority: pr })"
-                  >
-                    <Text class="font-semibold text-[11px]" :style="selectedCard()!.priority === pr ? 'color: #0c4a6e' : 'color: #ffffff'" :text="pr" />
-                  </Pressable>
-                </View>
-              </View>
-
-              <!-- GitHub & AI Actions -->
-              <View class="flex-row flex-wrap gap-[6px]">
-                <Pressable :if="githubInfo().connected" class="flex-row gap-[5px] items-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #10b981" @click="handlePushCardToGitHub(selectedCard()!)">
-                  <Icon symbol="arrow.up.circle.fill" class="h-[11px] w-[11px]" style="color: #ffffff" />
-                  <Text class="font-bold text-[11px]" style="color: #ffffff" :text="selectedCard()!.github_issue_number ? 'Sync to GitHub' : 'Post as GitHub Issue'" />
-                </Pressable>
-                <Pressable :if="selectedCard()!.github_issue_url" class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff22" @click="openExternalUrl(selectedCard()!.github_issue_url!)">
-                  <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Open on GitHub'" />
-                </Pressable>
-                <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff22" @click="copySelectedAiPrompt()">
-                  <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Copy AI Prompt'" />
-                </Pressable>
-                <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ef444444" @click="handleDeleteCard(selectedCard()!)">
-                  <Text class="font-semibold text-[11px]" style="color: #fecaca" :text="'Delete'" />
-                </Pressable>
-              </View>
-
-              <!-- Checklists -->
-              <View class="flex-col gap-[6px] pt-[6px] border-t" style="border-color: #ffffff20">
-                <Text class="font-semibold text-[11px]" style="color: #ffffffcc" :text="'Checklist (' + detailChecklists().filter(i => i.is_completed).length + '/' + detailChecklists().length + ')'" />
-                <View :for="item in detailChecklists()" :key="'chk-' + item.id" class="flex-row gap-[8px] items-center">
-                  <Pressable class="flex-1 flex-row gap-[7px] items-center" @click="handleToggleChecklist(item)">
-                    <Icon :symbol="item.is_completed ? 'checkmark.square.fill' : 'square'" class="h-[14px] w-[14px]" :style="item.is_completed ? 'color: #34d399' : 'color: #ffffff99'" />
-                    <Text class="flex-1 text-[12px]" :style="item.is_completed ? 'color: #ffffff80' : 'color: #ffffff'" :text="item.title" />
-                  </Pressable>
-                  <Pressable class="px-[6px] py-[2px]" @click="handleRemoveChecklist(item)">
-                    <Text class="text-[11px]" style="color: #fca5a5" :text="'x'" />
-                  </Pressable>
-                </View>
-                <View class="flex-row gap-[6px]">
-                  <TextInput class="flex-1 px-[8px] h-[26px] text-[12px] rounded-[6px]" style="background-color: windowBackground" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" />
-                  <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[6px]" style="background-color: #ffffff28" @click="handleAddChecklist()">
-                    <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Add'" />
-                  </Pressable>
-                </View>
-              </View>
-
-              <!-- Comments -->
-              <View class="flex-col gap-[6px] pt-[6px] border-t" style="border-color: #ffffff20">
-                <Text class="font-semibold text-[11px]" style="color: #ffffffcc" :text="'Comments (' + detailComments().length + ')'" />
-                <View :for="cm in detailComments()" :key="'cm-' + cm.id" class="flex-col gap-[3px] p-[8px] rounded-[8px]" style="background-color: #ffffff12">
-                  <View class="flex-row items-center justify-between">
-                    <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="cm.author_name" />
-                    <Text class="text-[10px]" style="color: #ffffff88" :text="formatRelativeTime(cm.created_at)" />
-                  </View>
-                  <Text class="text-[12px]" style="color: #ffffffe0" :text="cm.body" />
-                </View>
-                <TextInput class="px-[8px] h-[30px] text-[12px] rounded-[7px]" style="background-color: windowBackground" placeholder="Write a comment..." :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" />
-                <View class="flex-row items-center justify-between">
-                  <Pressable :if="selectedCard()!.github_issue_number" class="flex-row gap-[5px] items-center" @click="commentPostGitHub.set(!commentPostGitHub())">
-                    <Icon :symbol="commentPostGitHub() ? 'checkmark.circle.fill' : 'circle'" class="h-[12px] w-[12px]" style="color: #6ee7b7" />
-                    <Text class="text-[11px]" style="color: #ffffffcc" :text="'Also post to GitHub'" />
-                  </Pressable>
-                  <View :if="!selectedCard()!.github_issue_number" class="w-[10px]" />
-                  <Pressable class="items-center justify-center px-[12px] h-[26px] rounded-[7px]" style="background-color: #ffffff" @click="handleAddComment()">
-                    <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="'Post'" />
-                  </Pressable>
-                </View>
-              </View>
-            </View>
-          </ScrollView>
         </View>
       </View>
     </View>
 
-    <!-- SECTION 3: LIST & BULK TRIAGE -->
-    <View :if="profile() && activeSection() === 'list'" class="flex-1 flex-col pb-[20px] px-[24px] min-w-0">
-      <!-- Bulk Selection Action Bar -->
-      <View :if="selectedBulkIds().length > 0" class="flex-row flex-wrap gap-[8px] items-center justify-between mb-[10px] p-[10px] border rounded-[12px]" style="background-color: #ffffff22; border-color: #ffffff40">
-        <Text class="font-bold text-[12px]" style="color: #ffffff" :text="selectedBulkIds().length + ' card(s) selected'" />
-        <View class="flex-row gap-[6px] items-center">
-          <Pressable :for="col in columns()" :key="'blk-' + col.id" class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ffffff22" @click="handleBulkMove(col.id)">
-            <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Move to ' + col.name" />
-          </Pressable>
-          <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ef4444" @click="handleBulkArchive()">
-            <Text class="font-bold text-[11px]" style="color: #ffffff" :text="'Archive'" />
-          </Pressable>
-          <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ffffff1a" @click="selectedBulkIds.set([])">
-            <Text class="font-medium text-[11px]" style="color: #ffffff" :text="'Clear'" />
-          </Pressable>
-        </View>
+    <!-- Pinned List Bulk Selection Bar -->
+    <View :if="profile() && activeSection() === 'list' && selectedBulkIds().length > 0" class="flex-row flex-wrap gap-[8px] items-center justify-between shrink-0 mb-[10px] mx-[24px] p-[10px] border rounded-[12px]" style="background-color: #ffffff22; border-color: #ffffff40">
+      <Text class="font-bold text-[12px]" style="color: #ffffff" :text="selectedBulkIds().length + ' card(s) selected'" />
+      <View class="flex-row flex-wrap gap-[6px] items-center">
+        <PhqPillButton
+          :for="col in columns()"
+          :key="'blk-' + col.id"
+          height="26px"
+          bg="#ffffff22"
+          :label="'Move to ' + col.name"
+          @press="handleBulkMove(col.id)"
+        />
+        <PhqPillButton variant="danger" height="26px" label="Archive" @press="handleBulkArchive()" />
+        <PhqPillButton height="26px" bg="#ffffff1a" label="Clear" @press="selectedBulkIds.set([])" />
       </View>
+    </View>
 
-      <ScrollView class="flex-1">
-        <View class="flex-col gap-[6px]">
+    <!-- Always-mounted Split-Pane + ScrollView stage so vertical scrolling works in every view -->
+    <View class="flex-1 flex-row min-h-0">
+      <PhqScrollArea testID="main-scroll" contentClass="flex-col gap-[16px] pb-[36px] pt-[8px] px-[24px]">
+        <!-- UNCONNECTED AUTH STAGE -->
+        <View :if="!profile()" class="flex-col gap-[24px] items-center pb-[24px] pt-[16px]">
+          <View class="items-center justify-center h-[96px] w-[96px] bg-gradient-to-br from-[#23284F] to-[#403D6E] border-[2px] rounded-[24px] shadow-lg" style="border-color: #82689766">
+            <Icon symbol="rectangle.3.group.fill" class="h-[44px] w-[44px]" style="color: #ffffff" />
+          </View>
+          <View class="flex-col gap-[8px] items-center max-w-[540px]">
+            <Text class="font-bold text-[30px] text-center" style="color: #ffffff" :text="'Welcome to ProjectsHQ'" />
+            <Text class="text-[14px] text-center" style="color: #ffffffcc" :text="'Kanban boards, sprints, and automatic two-way GitHub Issues sync, native on macOS.'" />
+          </View>
+
+          <!-- Auth Mode Selector -->
+          <View class="flex-col gap-[12px] p-[22px] w-[520px] border rounded-[18px]" style="background-color: #ffffff16; border-color: #ffffff2e">
+            <View class="flex-row gap-[6px]">
+              <PhqPillButton className="flex-1" height="32px" rounded="9px" label="Sign In" :active="authMode() === 'login'" @press="authMode.set('login')" />
+              <PhqPillButton className="flex-1" height="32px" rounded="9px" label="Create Account" :active="authMode() === 'register'" @press="authMode.set('register')" />
+              <PhqPillButton className="flex-1" height="32px" rounded="9px" label="Bearer Token" :active="authMode() === 'token'" @press="authMode.set('token')" />
+            </View>
+
+            <View class="flex-col gap-[4px]">
+              <Text class="text-[11px]" style="color: #ffffffb8" :text="'Server URL'" />
+              <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" />
+            </View>
+
+            <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[4px]">
+              <Text class="text-[11px]" style="color: #ffffffb8" :text="authMode() === 'register' ? 'Full Name' : 'Workspace Label (optional)'" />
+              <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="Chris Breuer" :value="authName()" @input="authName.set(readEventText($event))" />
+            </View>
+
+            <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
+              <Text class="text-[11px]" style="color: #ffffffb8" :text="'Email'" />
+              <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="you@company.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" />
+            </View>
+
+            <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
+              <Text class="text-[11px]" style="color: #ffffffb8" :text="'Password'" />
+              <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(readEventText($event))" />
+            </View>
+
+            <View :if="authMode() === 'token'" class="flex-col gap-[4px]">
+              <Text class="text-[11px]" style="color: #ffffffb8" :text="'Access Token'" />
+              <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="Paste bearer token..." :value="authToken()" @input="authToken.set(readEventText($event))" />
+            </View>
+
+            <PhqPillButton
+              variant="primary"
+              height="38px"
+              rounded="10px"
+              className="mt-[4px] w-full"
+              :label="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account & Launch' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In to ProjectsHQ'))"
+              @press="handleAuthSubmit()"
+            />
+
+            <Pressable :if="authMode() === 'login'" class="items-center justify-center h-[24px]" @click="openExternalUrl(authUrl().replace(/\/+$/, '') + '/forgot-password')">
+              <Text class="pt-[2px] font-medium text-[11px] text-center" style="color: #ffffffcc" :text="'Forgot password? Reset on web'" />
+            </Pressable>
+          </View>
+        </View>
+
+        <!-- SECTION 1: OVERVIEW HUB -->
+        <View :if="profile() && activeSection() === 'overview'" class="flex-col gap-[22px]">
+          <!-- Hero Health Stage -->
+          <View class="flex-row gap-[26px] items-center">
+            <View class="gap-[2px] items-center justify-center h-[126px] w-[126px] border-[10px] rounded-full" :style="'background-color: #00000028; border-color: ' + health().color">
+              <Text class="font-bold text-[34px] text-center" style="color: #ffffff" :text="String(health().score)" />
+              <Text class="font-bold text-[9px] text-center" style="color: #ffffffcc" :text="health().label" />
+            </View>
+            <View class="flex-1 flex-col gap-[10px]">
+              <Text class="font-bold text-[26px]" style="color: #ffffff" :text="stats().openCards === 0 ? 'All boards are clear' : (formatCount(stats().openCards) + ' open cards across ' + boards().length + ' board' + (boards().length === 1 ? '' : 's'))" />
+              <Text class="text-[13px]" style="color: #ffffffcc" :text="(workspace()?.team ? ('Team ' + workspace()!.team!.name + ' (' + workspace()!.team!.memberCount + ' members) · ') : '') + 'Workspace ' + (workspace()?.workspace?.name || '') + ' synced with ' + profileHost() + '.'" />
+              <View class="flex-row flex-wrap gap-[8px] items-center">
+                <PhqPillButton
+                  variant="primary"
+                  rounded="9999px"
+                  height="34px"
+                  symbol="rectangle.3.group.fill"
+                  label="Open Kanban Board"
+                  @press="activeSection.set('board')"
+                />
+                <PhqPillButton
+                  variant="pill"
+                  height="34px"
+                  bg="#ffffff18"
+                  symbol="arrow.triangle.2.circlepath"
+                  :label="githubInfo().connected ? ('GitHub @' + (githubInfo().account_login || '')) : 'Connect GitHub Repos'"
+                  @press="activeSection.set('github')"
+                />
+              </View>
+            </View>
+          </View>
+
+          <!-- Quick Capture Bar -->
+          <View class="flex-row gap-[10px] items-center p-[12px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff28">
+            <Icon symbol="plus.circle.fill" class="h-[18px] w-[18px]" style="color: #ffffff" />
+            <TextInput
+              class="flex-1 px-[10px] h-[32px] text-[13px] rounded-[8px]"
+              style="background-color: windowBackground"
+              :placeholder="'Quick capture card onto ' + (activeBoard()?.name || 'board') + '...'"
+              :value="quickCaptureTitle()"
+              @input="quickCaptureTitle.set(readEventText($event))"
+            />
+            <PhqPillButton
+              variant="primary"
+              height="32px"
+              :label="composerBusy() ? 'Adding...' : 'Add Card'"
+              @press="handleQuickCapture()"
+            />
+          </View>
+
+          <!-- 2x2 Glass KPI Cards -->
+          <View class="flex-col gap-[12px]">
+            <View class="flex-row gap-[12px]">
+              <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="priorityFilter.set('all'); activeSection.set('board')">
+                <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'Open Cards'" />
+                <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().openCards)" />
+                <Text class="text-[11px]" style="color: #ffffffa8" :text="formatCount(stats().doneCards) + ' completed total'" />
+              </Pressable>
+
+              <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('board')">
+                <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'In Progress'" />
+                <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().inProgressCards)" />
+                <Text class="text-[11px]" style="color: #ffffffa8" :text="wipOverages() > 0 ? (wipOverages() + ' column over WIP limit') : 'Within WIP limits'" />
+              </Pressable>
+            </View>
+
+            <View class="flex-row gap-[12px]">
+              <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="priorityFilter.set('urgent'); activeSection.set('list')">
+                <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'Urgent Open'" />
+                <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().urgentOpen)" />
+                <Text class="text-[11px]" style="color: #ffffffa8" :text="'Click to triage urgent work'" />
+              </Pressable>
+
+              <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('github')">
+                <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'GitHub Issues Synced'" />
+                <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().githubSyncedCards)" />
+                <Text class="text-[11px]" style="color: #ffffffa8" :text="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'" />
+              </Pressable>
+            </View>
+          </View>
+
+          <!-- Boards Grid & Recent Activity -->
+          <View class="flex-row gap-[14px] items-start">
+            <View class="flex-1 flex-col gap-[10px] p-[18px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+              <View class="flex-row items-center justify-between">
+                <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Boards'" />
+                <Text class="text-[11px]" style="color: #ffffff99" :text="boards().length + ' total'" />
+              </View>
+              <Pressable
+                :for="b in boards()"
+                :key="'ov-b-' + b.id"
+                class="flex-row items-center justify-between p-[10px] hover:bg-[#ffffff20] rounded-[10px]"
+                style="background-color: #ffffff10"
+                @click="void loadBoardById(b.id); activeSection.set('board')"
+              >
+                <View class="flex-1 flex-col gap-[2px] pr-[8px]">
+                  <Text class="font-semibold text-[13px]" style="color: #ffffff" :numberOfLines="1" :text="b.name" />
+                  <Text class="text-[11px]" style="color: #ffffffa0" :numberOfLines="1" :text="b.github_repo_full_name ? ('GitHub: ' + b.github_repo_full_name) : ('Prefix ' + b.key_prefix)" />
+                </View>
+                <PhqBadge :label="(b.open_count ?? 0) + ' open'" bg="#ffffff22" color="#ffffff" />
+              </Pressable>
+            </View>
+
+            <View class="flex-1 flex-col gap-[10px] p-[18px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+              <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Recent Activity'" />
+              <View :if="(workspace()?.activities ?? []).length === 0" class="py-[12px]">
+                <Text class="text-[12px]" style="color: #ffffff99" :text="'Activity appears here as cards move and GitHub syncs.'" />
+              </View>
+              <View
+                :for="act in (workspace()?.activities ?? []).slice(0, 6)"
+                :key="'act-' + act.id"
+                class="flex-col gap-[2px] p-[8px] rounded-[9px]"
+                style="background-color: #ffffff10"
+              >
+                <Text class="font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="act.actor_name + ' ' + act.action + ' ' + act.subject" />
+                <Text class="text-[10px]" style="color: #ffffff99" :text="formatRelativeTime(act.created_at)" />
+              </View>
+            </View>
+          </View>
+        </View>
+
+        <!-- SECTION 2: KANBAN BOARD (fluid columns with native full-stage scrolling) -->
+        <View :if="profile() && activeSection() === 'board'" class="flex-row gap-[10px] items-start">
+          <View
+            :for="col in visibleColumns()"
+            :key="'col-' + col.id"
+            class="flex-1 flex-col gap-[8px] p-[11px] min-w-0 border rounded-[16px]"
+            style="background-color: #00000033; border-color: #ffffff22"
+          >
+            <Pressable
+              class="flex-row gap-[6px] items-center justify-between pb-[4px]"
+              @click="focusedColumnId.set(Number(focusedColumnId()) === Number(col.id) ? null : col.id)"
+            >
+              <View class="flex-1 flex-row gap-[7px] items-center min-w-0">
+                <View class="shrink-0 h-[9px] w-[9px] rounded-full" :style="'background-color: ' + (col.color || '#826897')" />
+                <Text class="flex-1 font-bold text-[13px]" style="color: #ffffff" :numberOfLines="1" :text="col.name" />
+              </View>
+              <View class="flex-row gap-[4px] items-center shrink-0">
+                <PhqBadge :if="isColumnOverWip(col)" label="WIP!" bg="#D7585E" color="#ffffff" size="xs" />
+                <PhqBadge :label="String(cardsInColumn(col.id).length)" bg="#ffffff20" color="#ffffff" />
+              </View>
+            </Pressable>
+
+            <View class="flex-col gap-[8px]">
+              <View
+                :for="card in cardsInColumn(col.id)"
+                :key="'card-' + card.id"
+                class="flex-col gap-[8px] p-[11px] border rounded-[12px]"
+                :style="Number(selectedCardId()) === Number(card.id) ? 'background-color: #ffffff2a; border-color: #ffffff88' : 'background-color: #ffffff14; border-color: #ffffff22'"
+              >
+                <Pressable class="flex-col gap-[6px]" @click="openCardInspector(card)">
+                  <View class="flex-row gap-[4px] items-center justify-between">
+                    <Text class="font-mono font-semibold text-[10px]" style="color: #ffffffa8" :numberOfLines="1" :text="card.card_key" />
+                    <View class="flex-row gap-[4px] items-center">
+                      <PhqBadge
+                        :label="priorityTone(card.priority).label"
+                        :bg="priorityTone(card.priority).bg"
+                        :color="priorityTone(card.priority).fg"
+                        size="xs"
+                      />
+                      <PhqBadge
+                        :if="card.github_issue_number"
+                        :label="'#' + card.github_issue_number"
+                        bg="#ffffff24"
+                        color="#ffffff"
+                        size="xs"
+                        mono
+                      />
+                    </View>
+                  </View>
+                  <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="3" :text="card.title" />
+                  <View class="flex-row flex-wrap gap-[6px] items-center">
+                    <Text class="text-[10px]" style="color: #ffffff99" :text="cardTypeLabel(card.card_type)" />
+                    <Text :if="card.story_points" class="text-[10px]" style="color: #ffffffb8" :text="card.story_points + ' pts'" />
+                    <Text :if="(card.checklist_total ?? 0) > 0" class="text-[10px]" style="color: #ffffffb8" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
+                    <Text :if="(card.comment_count ?? 0) > 0" class="text-[10px]" style="color: #ffffffb8" :text="card.comment_count + ' notes'" />
+                  </View>
+                </Pressable>
+
+                <!-- 1-Click Left / Right Column Move Controls -->
+                <View class="flex-row items-center justify-between pt-[6px] border-t" style="border-color: #ffffff1a">
+                  <PhqPillButton
+                    :if="columnIndexById(card.column_id) > 0"
+                    height="22px"
+                    rounded="6px"
+                    bg="#ffffff1a"
+                    label="< Left"
+                    @press="stepCardColumn(card, -1)"
+                  />
+                  <View :if="columnIndexById(card.column_id) <= 0" class="w-[8px]" />
+                  <PhqPillButton
+                    :if="columnIndexById(card.column_id) < columns().length - 1"
+                    height="22px"
+                    rounded="6px"
+                    bg="#ffffff24"
+                    label="Right >"
+                    @press="stepCardColumn(card, 1)"
+                  />
+                </View>
+              </View>
+
+              <View :if="cardsInColumn(col.id).length === 0" class="items-center justify-center px-[8px] py-[20px] rounded-[10px]" style="background-color: #ffffff0a">
+                <Text class="pt-[2px] text-[11px] text-center" style="color: #ffffff80" :text="'No cards in ' + col.name" />
+              </View>
+            </View>
+          </View>
+        </View>
+
+        <!-- SECTION 3: LIST & BULK TRIAGE -->
+        <View :if="profile() && activeSection() === 'list'" class="flex-col gap-[6px]">
           <View
             :for="card in filteredCards()"
             :key="'lst-' + card.id"
@@ -1910,179 +1866,326 @@ onMount(() => {
             <Pressable class="flex-1 flex-row gap-[10px] items-center" @click="openCardInspector(card); activeSection.set('board')">
               <Text class="w-[72px] font-mono font-semibold text-[11px]" style="color: #ffffffb0" :text="card.card_key" />
               <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :numberOfLines="1" :text="card.title" />
-              <View class="px-[8px] py-[3px] rounded-full" :style="'background-color: ' + priorityTone(card.priority).bg">
-                <Text class="font-bold text-[10px]" :style="'color: ' + priorityTone(card.priority).fg" :text="priorityTone(card.priority).label" />
-              </View>
-              <View class="px-[8px] py-[3px] rounded-full" style="background-color: #ffffff1c">
-                <Text class="font-medium text-[10px]" style="color: #ffffff" :text="columnNameById(card.column_id)" />
-              </View>
-              <Text :if="card.github_issue_number" class="font-mono text-[11px]" style="color: #c4b5fd" :text="'#' + card.github_issue_number" />
+              <PhqBadge
+                :label="priorityTone(card.priority).label"
+                :bg="priorityTone(card.priority).bg"
+                :color="priorityTone(card.priority).fg"
+                size="xs"
+              />
+              <PhqBadge :label="columnNameById(card.column_id)" bg="#ffffff1c" color="#ffffff" size="xs" />
+              <Text :if="card.github_issue_number" class="font-mono text-[11px]" style="color: #DBA29E" :text="'#' + card.github_issue_number" />
             </Pressable>
           </View>
           <View :if="filteredCards().length === 0" class="items-center justify-center py-[36px] rounded-[14px]" style="background-color: #ffffff10">
-            <Text class="text-[13px]" style="color: #ffffffaa" :text="'No matching cards on this board.'" />
+            <Text class="text-[13px] text-center" style="color: #ffffffaa" :text="'No matching cards on this board.'" />
           </View>
         </View>
-      </ScrollView>
-    </View>
 
-    <!-- SECTION 4: SPRINTS & BACKLOG -->
-    <ScrollView :if="profile() && activeSection() === 'sprints'" class="flex-1">
-      <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
-        <View class="flex-row items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff26">
-          <View class="flex-1 flex-col gap-[4px]">
-            <Text class="font-bold text-[20px]" style="color: #ffffff" :text="activeSprint()?.name || 'No active sprint yet'" />
-            <Text class="text-[12px]" style="color: #ffffffbb" :text="activeSprint()?.goal || 'Create a sprint to organize upcoming work and track story point velocity.'" />
-            <View :if="activeSprint()" class="flex-row gap-[12px] items-center pt-[6px]">
-              <View class="overflow-hidden h-[7px] w-[220px] rounded-full" style="background-color: #ffffff24">
-                <View class="h-[7px] rounded-full" :style="'background-color: #34d399; width: ' + activeSprintStats().pct + '%'" />
+        <!-- SECTION 4: SPRINTS & BACKLOG -->
+        <View :if="profile() && activeSection() === 'sprints'" class="flex-col gap-[16px]">
+          <View class="flex-row items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff26">
+            <View class="flex-1 flex-col gap-[4px] pr-[12px]">
+              <Text class="font-bold text-[20px]" style="color: #ffffff" :text="activeSprint()?.name || 'No active sprint yet'" />
+              <Text class="text-[12px]" style="color: #ffffffbb" :text="activeSprint()?.goal || 'Create a sprint to organize upcoming work and track story point velocity.'" />
+              <View :if="activeSprint()" class="flex-row gap-[12px] items-center pt-[6px]">
+                <View class="overflow-hidden h-[7px] w-[220px] rounded-full" style="background-color: #ffffff24">
+                  <View class="h-[7px] rounded-full" :style="'background-color: #34d399; width: ' + activeSprintStats().pct + '%'" />
+                </View>
+                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="activeSprintStats().doneCards + '/' + activeSprintStats().totalCards + ' cards (' + activeSprintStats().pct + '%)'" />
               </View>
-              <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="activeSprintStats().doneCards + '/' + activeSprintStats().totalCards + ' cards (' + activeSprintStats().pct + '%)'" />
+            </View>
+            <View class="flex-row gap-[8px] items-center">
+              <PhqPillButton
+                :if="activeSprint() && activeSprint()!.status === 'planned'"
+                variant="pill"
+                height="34px"
+                bg="#34d399"
+                color="#042f2e"
+                label="Start Sprint"
+                @press="handleStartSprint(activeSprint()!)"
+              />
+              <PhqPillButton
+                :if="activeSprint() && activeSprint()!.status === 'active'"
+                variant="primary"
+                rounded="9999px"
+                height="34px"
+                label="Complete Sprint"
+                @press="handleCompleteSprint(activeSprint()!)"
+              />
+              <PhqPillButton
+                variant="pill"
+                height="34px"
+                bg="#ffffff22"
+                label="+ New Sprint"
+                @press="newSprintOpen.set(!newSprintOpen())"
+              />
             </View>
           </View>
-          <View class="flex-row gap-[8px]">
-            <Pressable :if="activeSprint() && activeSprint()!.status === 'planned'" class="items-center justify-center px-[14px] h-[34px] rounded-full" style="background-color: #34d399" @click="handleStartSprint(activeSprint()!)">
-              <Text class="font-bold text-[12px]" style="color: #042f2e" :text="'Start Sprint'" />
-            </Pressable>
-            <Pressable :if="activeSprint() && activeSprint()!.status === 'active'" class="items-center justify-center px-[14px] h-[34px] rounded-full" style="background-color: #ffffff" @click="handleCompleteSprint(activeSprint()!)">
-              <Text class="font-bold text-[12px]" style="color: #115e59" :text="'Complete Sprint'" />
-            </Pressable>
-            <Pressable class="items-center justify-center px-[14px] h-[34px] rounded-full" style="background-color: #ffffff22" @click="newSprintOpen.set(!newSprintOpen())">
-              <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'+ New Sprint'" />
-            </Pressable>
+
+          <View :if="newSprintOpen()" class="flex-row gap-[8px] items-center p-[14px] border rounded-[14px]" style="background-color: #00000038; border-color: #ffffff2c">
+            <TextInput class="px-[10px] h-[32px] w-[200px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" />
+            <TextInput class="flex-1 px-[10px] h-[32px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" />
+            <PhqPillButton variant="primary" height="32px" label="Create" @press="handleCreateSprint()" />
+          </View>
+
+          <!-- Sprint Scope vs Backlog -->
+          <View class="flex-row gap-[14px] items-start">
+            <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+              <Text class="font-bold text-[14px]" style="color: #ffffff" :text="'Sprint Scope (' + activeSprintCards().length + ')'" />
+              <View :for="card in activeSprintCards()" :key="'sp-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
+                <View class="flex-1 pr-[8px]">
+                  <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
+                  <Text class="text-[10px]" style="color: #ffffffa0" :text="columnNameById(card.column_id) + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
+                </View>
+                <PhqPillButton height="24px" rounded="7px" bg="#ffffff20" label="Backlog" @press="setCardField(card, { sprint_id: null })" />
+              </View>
+              <Text :if="activeSprintCards().length === 0" class="py-[12px] text-[12px]" style="color: #ffffff88" :text="'Add cards from the backlog to plan this sprint.'" />
+            </View>
+
+            <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+              <Text class="font-bold text-[14px]" style="color: #ffffff" :text="'Backlog Grooming (' + backlogCards().length + ')'" />
+              <View :for="card in backlogCards()" :key="'bk-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
+                <View class="flex-1 pr-[8px]">
+                  <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
+                  <Text class="text-[10px]" style="color: #ffffffa0" :text="priorityTone(card.priority).label + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
+                </View>
+                <PhqPillButton
+                  :if="activeSprint()"
+                  height="24px"
+                  rounded="7px"
+                  bg="#34d399"
+                  color="#042f2e"
+                  label="+ Add to Sprint"
+                  @press="setCardField(card, { sprint_id: activeSprint()!.id })"
+                />
+              </View>
+            </View>
           </View>
         </View>
 
-        <View :if="newSprintOpen()" class="flex-row gap-[8px] items-center p-[14px] border rounded-[14px]" style="background-color: #00000038; border-color: #ffffff2c">
-          <TextInput class="px-[10px] h-[32px] w-[200px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" />
-          <TextInput class="flex-1 px-[10px] h-[32px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" />
-          <Pressable class="items-center justify-center px-[14px] h-[32px] rounded-[8px]" style="background-color: #ffffff" @click="handleCreateSprint()">
-            <Text class="font-bold text-[12px]" style="color: #115e59" :text="'Create'" />
+        <!-- SECTION 5: GITHUB TWO-WAY SYNC -->
+        <View :if="profile() && activeSection() === 'github'" class="flex-col gap-[16px]">
+          <!-- Disconnected Connect Card -->
+          <View :if="!githubInfo().connected" class="flex-col gap-[12px] p-[20px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff26">
+            <Text class="font-bold text-[18px]" style="color: #ffffff" :text="'Connect GitHub for Automatic Issue Sync'" />
+            <Text class="text-[12px]" style="color: #ffffffbb" :text="'Paste a GitHub Personal Access Token (repo scope) to auto-discover all your personal and org repositories, pull issues into Kanban boards, and push new cards or column moves back to GitHub.'" />
+            <View class="flex-row gap-[10px]">
+              <TextInput class="flex-1 px-[10px] h-[34px] text-[12px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(readEventText($event))" />
+              <TextInput class="px-[10px] h-[34px] w-[220px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readEventText($event))" />
+            </View>
+            <View class="flex-row justify-end">
+              <PhqPillButton variant="primary" height="34px" rounded="9px" :label="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" @press="handleConnectGitHub()" />
+            </View>
+          </View>
+
+          <!-- Connected GitHub Status + Repo List -->
+          <View :if="githubInfo().connected" class="flex-col gap-[14px]">
+            <View class="flex-row flex-wrap gap-[12px] items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff26">
+              <View class="flex-col gap-[4px]">
+                <Text class="font-bold text-[18px]" style="color: #ffffff" :text="'GitHub @' + (githubInfo().account_login || 'connected')" />
+                <Text class="text-[12px]" style="color: #ffffffb8" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
+              </View>
+              <View class="flex-row flex-wrap gap-[8px] items-center">
+                <PhqPillButton variant="primary" rounded="9999px" height="32px" :label="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @press="handleSyncAllGitHub(false)" />
+                <PhqPillButton variant="success" rounded="9999px" height="32px" label="Enable & Sync All" @press="handleSyncAllGitHub(true)" />
+                <PhqPillButton variant="pill" height="32px" bg="#ffffff22" label="Discover Repos" @press="handleDiscoverRepos()" />
+                <PhqPillButton variant="pill" height="32px" bg="#D7585E44" color="#fecaca" label="Disconnect" @press="handleDisconnectGitHub()" />
+              </View>
+            </View>
+
+            <!-- Global Sync Switches -->
+            <View class="flex-row gap-[10px]">
+              <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('auto_sync_enabled')">
+                <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Auto-sync every 5m'" />
+                <PhqBadge :label="githubInfo().auto_sync_enabled ? 'ON' : 'OFF'" :bg="githubInfo().auto_sync_enabled ? '#10b98133' : '#ffffff18'" :color="githubInfo().auto_sync_enabled ? '#6ee7b7' : '#ffffff99'" size="xs" />
+              </Pressable>
+              <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('auto_push_enabled')">
+                <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Push card moves to GitHub'" />
+                <PhqBadge :label="githubInfo().auto_push_enabled ? 'ON' : 'OFF'" :bg="githubInfo().auto_push_enabled ? '#10b98133' : '#ffffff18'" :color="githubInfo().auto_push_enabled ? '#6ee7b7' : '#ffffff99'" size="xs" />
+              </Pressable>
+              <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('sync_prs')">
+                <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Include Pull Requests'" />
+                <PhqBadge :label="githubInfo().sync_prs ? 'ON' : 'OFF'" :bg="githubInfo().sync_prs ? '#10b98133' : '#ffffff18'" :color="githubInfo().sync_prs ? '#6ee7b7' : '#ffffff99'" size="xs" />
+              </Pressable>
+            </View>
+
+            <!-- Repo Filter + List -->
+            <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[10px]" style="background-color: #ffffff16">
+              <Icon symbol="magnifyingglass" class="h-[12px] w-[12px]" style="color: #ffffffbb" />
+              <TextInput class="flex-1 h-[20px] text-[12px]" style="color: #ffffff" :bordered="false" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="ghRepoSearch.set(readEventText($event))" />
+              <Text class="text-[11px]" style="color: #ffffff99" :text="filteredGitHubRepos().length + ' repos'" />
+            </View>
+
+            <View class="flex-col gap-[6px]">
+              <View
+                :for="repo in filteredGitHubRepos()"
+                :key="'gh-r-' + repo.id"
+                class="flex-row gap-[10px] items-center justify-between p-[12px] border rounded-[12px]"
+                style="background-color: #ffffff10; border-color: #ffffff20"
+              >
+                <View class="flex-1 flex-col gap-[2px]">
+                  <Text class="font-semibold text-[13px]" style="color: #ffffff" :text="repo.full_name" />
+                  <Text class="text-[11px]" style="color: #ffffff99" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · synced ' + formatRelativeTime(repo.last_synced_at)) : '')" />
+                </View>
+                <View class="flex-row gap-[6px] items-center">
+                  <PhqPillButton
+                    height="26px"
+                    rounded="7px"
+                    :bg="repo.sync_enabled ? '#10b981' : '#ffffff1c'"
+                    color="#ffffff"
+                    :label="repo.sync_enabled ? 'Syncing' : 'Paused'"
+                    @press="handleToggleRepoSync(repo)"
+                  />
+                  <PhqPillButton
+                    height="26px"
+                    rounded="7px"
+                    bg="#ffffff1c"
+                    :label="repo.auto_create_board ? 'Own Board' : 'Unified'"
+                    @press="handleToggleRepoBoardMode(repo)"
+                  />
+                  <PhqPillButton
+                    variant="primary"
+                    height="26px"
+                    rounded="7px"
+                    :label="ghBusyRepoId() === repo.id ? '...' : 'Sync'"
+                    @press="handleSyncSingleRepo(repo)"
+                  />
+                </View>
+              </View>
+            </View>
+          </View>
+        </View>
+      </PhqScrollArea>
+
+      <!-- Card Detail Inspector Side Pane (independent native scroll area) -->
+      <View :if="profile() && selectedCard()" class="flex-col shrink-0 mb-[16px] mr-[20px] p-[16px] w-[360px] border rounded-[16px]" style="background-color: #00000059; border-color: #ffffff30">
+        <View class="flex-row items-center justify-between shrink-0 pb-[10px] border-b" style="border-color: #ffffff22">
+          <View class="flex-row gap-[8px] items-center">
+            <Text class="font-bold font-mono text-[12px]" style="color: #ffffffcc" :text="selectedCard()!.card_key" />
+            <PhqBadge
+              :if="selectedCard()!.github_issue_number"
+              :label="'GitHub #' + selectedCard()!.github_issue_number"
+              bg="#10b98133"
+              color="#6ee7b7"
+              size="xs"
+            />
+          </View>
+          <Pressable class="items-center justify-center h-[24px] w-[24px] rounded-full" style="background-color: #ffffff20" @click="closeCardInspector()">
+            <Icon symbol="xmark" class="h-[10px] w-[10px]" style="color: #ffffff" />
           </Pressable>
         </View>
 
-        <!-- Sprint Scope vs Backlog -->
-        <View class="flex-row gap-[14px]">
-          <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
-            <Text class="font-bold text-[14px]" style="color: #ffffff" :text="'Sprint Scope (' + activeSprintCards().length + ')'" />
-            <View :for="card in activeSprintCards()" :key="'sp-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
-              <View class="flex-1 pr-[8px]">
-                <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
-                <Text class="text-[10px]" style="color: #ffffffa0" :text="columnNameById(card.column_id) + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
-              </View>
-              <Pressable class="px-[9px] py-[4px] rounded-[7px]" style="background-color: #ffffff20" @click="setCardField(card, { sprint_id: null })">
-                <Text class="font-semibold text-[10px]" style="color: #ffffff" :text="'Backlog'" />
-              </Pressable>
-            </View>
-            <Text :if="activeSprintCards().length === 0" class="py-[12px] text-[12px]" style="color: #ffffff88" :text="'Add cards from the backlog to plan this sprint.'" />
+        <PhqScrollArea testID="inspector-scroll" className="mt-[10px]" contentClass="flex-col gap-[12px] pb-[12px]">
+          <View class="flex-col gap-[4px]">
+            <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Title'" />
+            <TextInput class="px-[8px] h-[32px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :value="editTitle()" @input="editTitle.set(readEventText($event))" />
           </View>
 
-          <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
-            <Text class="font-bold text-[14px]" style="color: #ffffff" :text="'Backlog Grooming (' + backlogCards().length + ')'" />
-            <View :for="card in backlogCards()" :key="'bk-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
-              <View class="flex-1 pr-[8px]">
-                <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
-                <Text class="text-[10px]" style="color: #ffffffa0" :text="priorityTone(card.priority).label + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
-              </View>
-              <Pressable :if="activeSprint()" class="px-[9px] py-[4px] rounded-[7px]" style="background-color: #34d399" @click="setCardField(card, { sprint_id: activeSprint()!.id })">
-                <Text class="font-bold text-[10px]" style="color: #042f2e" :text="'+ Add to Sprint'" />
-              </Pressable>
+          <View class="flex-col gap-[4px]">
+            <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Description'" />
+            <TextInput class="px-[8px] py-[6px] h-[68px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Add details..." :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+          </View>
+
+          <View class="flex-row gap-[8px] items-end">
+            <View class="flex-1 flex-col gap-[4px]">
+              <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Story Points'" />
+              <TextInput class="px-[8px] h-[28px] text-[12px] rounded-[7px]" style="background-color: windowBackground" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set(readEventText($event))" />
+            </View>
+            <PhqPillButton variant="primary" height="28px" rounded="7px" :label="detailBusy() ? 'Saving...' : 'Save Changes'" @press="saveInspectorCard()" />
+          </View>
+
+          <!-- Column Switcher -->
+          <View class="flex-col gap-[5px]">
+            <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Column'" />
+            <View class="flex-row flex-wrap gap-[5px]">
+              <PhqPillButton
+                :for="c in columns()"
+                :key="'ins-col-' + c.id"
+                height="26px"
+                rounded="7px"
+                :active="Number(selectedCard()!.column_id) === Number(c.id)"
+                :label="c.name"
+                @press="moveCardToColumn(selectedCard()!, c.id)"
+              />
             </View>
           </View>
-        </View>
+
+          <!-- Priority Switcher -->
+          <View class="flex-col gap-[5px]">
+            <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Priority'" />
+            <View class="flex-row gap-[5px]">
+              <PhqPillButton
+                :for="pr in ['urgent', 'high', 'medium', 'low']"
+                :key="'ins-pr-' + pr"
+                className="flex-1"
+                height="26px"
+                rounded="7px"
+                :active="selectedCard()!.priority === pr"
+                :label="pr"
+                @press="setCardField(selectedCard()!, { priority: pr })"
+              />
+            </View>
+          </View>
+
+          <!-- GitHub & AI Actions -->
+          <View class="flex-row flex-wrap gap-[6px]">
+            <PhqPillButton
+              :if="githubInfo().connected"
+              variant="success"
+              symbol="arrow.up.circle.fill"
+              :label="selectedCard()!.github_issue_number ? 'Sync to GitHub' : 'Post as GitHub Issue'"
+              @press="handlePushCardToGitHub(selectedCard()!)"
+            />
+            <PhqPillButton
+              :if="selectedCard()!.github_issue_url"
+              bg="#ffffff22"
+              label="Open on GitHub"
+              @press="openExternalUrl(selectedCard()!.github_issue_url!)"
+            />
+            <PhqPillButton bg="#ffffff22" label="Copy AI Prompt" @press="copySelectedAiPrompt()" />
+            <PhqPillButton bg="#D7585E44" color="#fecaca" label="Delete" @press="handleDeleteCard(selectedCard()!)" />
+          </View>
+
+          <!-- Checklists -->
+          <View class="flex-col gap-[6px] pt-[6px] border-t" style="border-color: #ffffff20">
+            <Text class="font-semibold text-[11px]" style="color: #ffffffcc" :text="'Checklist (' + detailChecklists().filter(i => i.is_completed).length + '/' + detailChecklists().length + ')'" />
+            <View :for="item in detailChecklists()" :key="'chk-' + item.id" class="flex-row gap-[8px] items-center">
+              <Pressable class="flex-1 flex-row gap-[7px] items-center" @click="handleToggleChecklist(item)">
+                <Icon :symbol="item.is_completed ? 'checkmark.square.fill' : 'square'" class="h-[14px] w-[14px]" :style="item.is_completed ? 'color: #34d399' : 'color: #ffffff99'" />
+                <Text class="flex-1 text-[12px]" :style="item.is_completed ? 'color: #ffffff80' : 'color: #ffffff'" :text="item.title" />
+              </Pressable>
+              <Pressable class="items-center justify-center px-[6px] h-[22px]" @click="handleRemoveChecklist(item)">
+                <Text class="pt-[2px] text-[11px] text-center" style="color: #fca5a5" :text="'x'" />
+              </Pressable>
+            </View>
+            <View class="flex-row gap-[6px]">
+              <TextInput class="flex-1 px-[8px] h-[26px] text-[12px] rounded-[6px]" style="background-color: windowBackground" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" />
+              <PhqPillButton height="26px" rounded="6px" bg="#ffffff28" label="Add" @press="handleAddChecklist()" />
+            </View>
+          </View>
+
+          <!-- Comments -->
+          <View class="flex-col gap-[6px] pt-[6px] border-t" style="border-color: #ffffff20">
+            <Text class="font-semibold text-[11px]" style="color: #ffffffcc" :text="'Comments (' + detailComments().length + ')'" />
+            <View :for="cm in detailComments()" :key="'cm-' + cm.id" class="flex-col gap-[3px] p-[8px] rounded-[8px]" style="background-color: #ffffff12">
+              <View class="flex-row items-center justify-between">
+                <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="cm.author_name" />
+                <Text class="text-[10px]" style="color: #ffffff88" :text="formatRelativeTime(cm.created_at)" />
+              </View>
+              <Text class="text-[12px]" style="color: #ffffffe0" :text="cm.body" />
+            </View>
+            <TextInput class="px-[8px] h-[30px] text-[12px] rounded-[7px]" style="background-color: windowBackground" placeholder="Write a comment..." :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" />
+            <View class="flex-row items-center justify-between">
+              <Pressable :if="selectedCard()!.github_issue_number" class="flex-row gap-[5px] items-center" @click="commentPostGitHub.set(!commentPostGitHub())">
+                <Icon :symbol="commentPostGitHub() ? 'checkmark.circle.fill' : 'circle'" class="h-[12px] w-[12px]" style="color: #6ee7b7" />
+                <Text class="text-[11px]" style="color: #ffffffcc" :text="'Also post to GitHub'" />
+              </Pressable>
+              <View :if="!selectedCard()!.github_issue_number" class="w-[10px]" />
+              <PhqPillButton variant="primary" height="26px" rounded="7px" label="Post" @press="handleAddComment()" />
+            </View>
+          </View>
+        </PhqScrollArea>
       </View>
-    </ScrollView>
-
-    <!-- SECTION 5: GITHUB TWO-WAY SYNC -->
-    <ScrollView :if="profile() && activeSection() === 'github'" class="flex-1">
-      <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
-        <!-- Disconnected Connect Card -->
-        <View :if="!githubInfo().connected" class="flex-col gap-[12px] p-[20px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff26">
-          <Text class="font-bold text-[18px]" style="color: #ffffff" :text="'Connect GitHub for Automatic Issue Sync'" />
-          <Text class="text-[12px]" style="color: #ffffffbb" :text="'Paste a GitHub Personal Access Token (repo scope) to auto-discover all your personal and org repositories, pull issues into Kanban boards, and push new cards or column moves back to GitHub.'" />
-          <View class="flex-row gap-[10px]">
-            <TextInput class="flex-1 px-[10px] h-[34px] text-[12px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(readEventText($event))" />
-            <TextInput class="px-[10px] h-[34px] w-[220px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readEventText($event))" />
-          </View>
-          <View class="flex-row justify-end">
-            <Pressable class="items-center justify-center px-[18px] h-[34px] rounded-[9px]" style="background-color: #ffffff" @click="handleConnectGitHub()">
-              <Text class="font-bold text-[12px]" style="color: #0f172a" :text="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" />
-            </Pressable>
-          </View>
-        </View>
-
-        <!-- Connected GitHub Status + Repo List -->
-        <View :if="githubInfo().connected" class="flex-col gap-[14px]">
-          <View class="flex-row flex-wrap gap-[12px] items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff26">
-            <View class="flex-col gap-[4px]">
-              <Text class="font-bold text-[18px]" style="color: #ffffff" :text="'GitHub @' + (githubInfo().account_login || 'connected')" />
-              <Text class="text-[12px]" style="color: #ffffffb8" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
-            </View>
-            <View class="flex-row flex-wrap gap-[8px]">
-              <Pressable class="items-center justify-center px-[13px] h-[32px] rounded-full" style="background-color: #ffffff" @click="handleSyncAllGitHub(false)">
-                <Text class="font-bold text-[12px]" style="color: #0f172a" :text="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" />
-              </Pressable>
-              <Pressable class="items-center justify-center px-[13px] h-[32px] rounded-full" style="background-color: #10b981" @click="handleSyncAllGitHub(true)">
-                <Text class="font-bold text-[12px]" style="color: #ffffff" :text="'Enable & Sync All'" />
-              </Pressable>
-              <Pressable class="items-center justify-center px-[12px] h-[32px] rounded-full" style="background-color: #ffffff22" @click="handleDiscoverRepos()">
-                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Discover Repos'" />
-              </Pressable>
-              <Pressable class="items-center justify-center px-[12px] h-[32px] rounded-full" style="background-color: #ef444440" @click="handleDisconnectGitHub()">
-                <Text class="font-semibold text-[12px]" style="color: #fecaca" :text="'Disconnect'" />
-              </Pressable>
-            </View>
-          </View>
-
-          <!-- Global Sync Switches -->
-          <View class="flex-row gap-[10px]">
-            <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('auto_sync_enabled')">
-              <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Auto-sync every 5m'" />
-              <Text class="font-bold text-[11px]" :style="githubInfo().auto_sync_enabled ? 'color: #34d399' : 'color: #ffffff80'" :text="githubInfo().auto_sync_enabled ? 'ON' : 'OFF'" />
-            </Pressable>
-            <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('auto_push_enabled')">
-              <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Push card moves to GitHub'" />
-              <Text class="font-bold text-[11px]" :style="githubInfo().auto_push_enabled ? 'color: #34d399' : 'color: #ffffff80'" :text="githubInfo().auto_push_enabled ? 'ON' : 'OFF'" />
-            </Pressable>
-            <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('sync_prs')">
-              <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Include Pull Requests'" />
-              <Text class="font-bold text-[11px]" :style="githubInfo().sync_prs ? 'color: #34d399' : 'color: #ffffff80'" :text="githubInfo().sync_prs ? 'ON' : 'OFF'" />
-            </Pressable>
-          </View>
-
-          <!-- Repo Filter + List -->
-          <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[10px]" style="background-color: #ffffff16">
-            <Icon symbol="magnifyingglass" class="h-[12px] w-[12px]" style="color: #ffffffbb" />
-            <TextInput class="flex-1 h-[20px] text-[12px]" style="color: #ffffff" :bordered="false" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="ghRepoSearch.set(readEventText($event))" />
-            <Text class="text-[11px]" style="color: #ffffff99" :text="filteredGitHubRepos().length + ' repos'" />
-          </View>
-
-          <View class="flex-col gap-[6px]">
-            <View
-              :for="repo in filteredGitHubRepos()"
-              :key="'gh-r-' + repo.id"
-              class="flex-row gap-[10px] items-center justify-between p-[12px] border rounded-[12px]"
-              style="background-color: #ffffff10; border-color: #ffffff20"
-            >
-              <View class="flex-1 flex-col gap-[2px]">
-                <Text class="font-semibold text-[13px]" style="color: #ffffff" :text="repo.full_name" />
-                <Text class="text-[11px]" style="color: #ffffff99" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · synced ' + formatRelativeTime(repo.last_synced_at)) : '')" />
-              </View>
-              <View class="flex-row gap-[6px] items-center">
-                <Pressable class="items-center justify-center px-[9px] h-[26px] rounded-[7px]" :style="repo.sync_enabled ? 'background-color: #10b981' : 'background-color: #ffffff1c'" @click="handleToggleRepoSync(repo)">
-                  <Text class="font-bold text-[11px]" style="color: #ffffff" :text="repo.sync_enabled ? 'Syncing' : 'Paused'" />
-                </Pressable>
-                <Pressable class="items-center justify-center px-[9px] h-[26px] rounded-[7px]" style="background-color: #ffffff1c" @click="handleToggleRepoBoardMode(repo)">
-                  <Text class="font-medium text-[11px]" style="color: #ffffff" :text="repo.auto_create_board ? 'Own Board' : 'Unified'" />
-                </Pressable>
-                <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ffffff" @click="handleSyncSingleRepo(repo)">
-                  <Text class="font-bold text-[11px]" style="color: #0f172a" :text="ghBusyRepoId() === repo.id ? '...' : 'Sync'" />
-                </Pressable>
-              </View>
-            </View>
-          </View>
-        </View>
-      </View>
-    </ScrollView>
+    </View>
   </View>
 </View>

@@ -1,0 +1,104 @@
+<script server>
+export const label = $props.label ?? ''
+export const symbol = $props.symbol || ''
+export const active = $bool($props.active)
+export const variant = $props.variant || 'chip'
+export const bg = $props.bg || ''
+export const color = $props.color || ''
+export const iconColor = $props.iconColor || ''
+export const height = $props.height || ''
+export const rounded = $props.rounded || ''
+export const testID = $props.testID || ''
+const extraClass = String($props.className || $props.class || '').trim()
+const shrinkClass = extraClass.includes('flex-1') ? '' : 'shrink-0'
+export const rootClasses = `${shrinkClass} flex-row gap-[3px] items-center justify-center ${extraClass}`.replace(/\s+/g, ' ').trim()
+</script>
+<script client>
+const emit = defineEmits(['press', 'click'])
+const asText = (value: unknown): string => (value == null ? '' : String(value))
+const labelProp = useReactiveProp('label', {{ label }}, { parse: asText })
+const symbolProp = useReactiveProp('symbol', {{ symbol }}, { parse: asText })
+const activeProp = useReactiveProp('active', {{ active }})
+const variantProp = useReactiveProp('variant', {{ variant }}, { parse: asText })
+const bgProp = useReactiveProp('bg', {{ bg }}, { parse: asText })
+const colorProp = useReactiveProp('color', {{ color }}, { parse: asText })
+const iconColorProp = useReactiveProp('iconColor', {{ iconColor }}, { parse: asText })
+const heightProp = useReactiveProp('height', {{ height }}, { parse: asText })
+const roundedProp = useReactiveProp('rounded', {{ rounded }}, { parse: asText })
+
+const resolvedBg = derived(() => {
+  if (bgProp())
+    return bgProp()
+  const v = variantProp()
+  if (v === 'primary' || activeProp())
+    return '#ffffff'
+  if (v === 'danger')
+    return '#D7585E'
+  if (v === 'success')
+    return '#10b981'
+  return '#ffffff1c'
+})
+
+const resolvedColor = derived(() => {
+  if (colorProp())
+    return colorProp()
+  const v = variantProp()
+  if (v === 'primary' || activeProp())
+    return '#23284F'
+  return '#ffffff'
+})
+
+const resolvedHeight = derived(() => {
+  if (heightProp())
+    return heightProp()
+  return '28px'
+})
+
+const resolvedRadius = derived(() => {
+  if (roundedProp())
+    return roundedProp()
+  return variantProp() === 'pill' ? '9999px' : '8px'
+})
+
+const containerStyle = derived(() => {
+  const hasIcon = Boolean(symbolProp())
+  const pl = hasIcon ? 11 : 8
+  const pr = 8
+  return `background-color: ${resolvedBg()}; height: ${resolvedHeight()}; border-radius: ${resolvedRadius()}; padding-left: ${pl}px; padding-right: ${pr}px`
+})
+
+const labelTextStyle = derived(() => {
+  const v = variantProp()
+  const isPill = v === 'pill'
+  const fs = isPill ? 12 : 11
+  const pt = isPill ? 2 : 3
+  const fw = (v === 'primary' || activeProp()) ? '700' : '600'
+  return `color: ${resolvedColor()}; font-size: ${fs}px; font-weight: ${fw}; padding-top: ${pt}px; text-align: center`
+})
+
+function handlePress(event: unknown): void {
+  emit('press', event)
+  emit('click', event)
+}
+</script>
+
+<Pressable
+  @if(testID)testID="{{ testID }}"@endif
+  class="{{ rootClasses }}"
+  :style="containerStyle()"
+  @click="handlePress($event)"
+>
+  <Icon
+    :if="Boolean(symbolProp())"
+    :symbol="symbolProp()"
+    class="shrink-0 h-[12px] w-[12px]"
+    :style="'color: ' + (iconColorProp() || resolvedColor())"
+  />
+  <Text
+    :if="Boolean(labelProp())"
+    class="font-semibold text-center"
+    :style="labelTextStyle()"
+    :numberOfLines="1"
+    :text="labelProp()"
+  />
+</Pressable>
