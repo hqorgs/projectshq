@@ -162,6 +162,21 @@ const typeFilter = state<'all' | CardType>('all')
 const githubOnly = state(false)
 const sortBy = state<CardSortMode>('position')
 const focusedColumnId = state<number | null>(null)
+const mainScrollResetKey = state(1)
+const columnCardLimit = state(40)
+const listCardLimit = state(80)
+
+function resetMainScroll(): void {
+  mainScrollResetKey.set(mainScrollResetKey() + 1)
+}
+
+function selectSection(next: NavSection): void {
+  switcherOpen.set(false)
+  if (activeSection() !== next) {
+    activeSection.set(next)
+    resetMainScroll()
+  }
+}
 
 // Quick card composer
 const composerOpen = state(false)
@@ -243,6 +258,42 @@ const activeBoard = derived<ProjectsBoard | null>(() => {
   }
   return boardData()?.board ?? list[0] ?? null
 })
+
+const toolbarTitle = derived(() => {
+  const sec = activeSection()
+  if (sec === 'overview')
+    return 'Overview'
+  if (sec === 'board')
+    return activeBoard()?.name || 'Kanban Board'
+  if (sec === 'list')
+    return 'List & Triage'
+  if (sec === 'sprints')
+    return 'Sprints & Backlog'
+  return 'GitHub Two-Way Sync'
+})
+
+const syncStatusLabel = derived(() => {
+  const fetched = workspace()?.fetchedAt
+  return fetched ? `Synced ${fetched}` : 'ProjectsHQ'
+})
+
+function formatActivityLine(act: { actor_name?: string | null, action?: string | null, subject?: string | null }): string {
+  const actor = String(act.actor_name || '').trim()
+  const action = String(act.action || '').replace(/\./g, ' ').trim()
+  const subject = String(act.subject || '').trim()
+  return [actor, action, subject].filter(Boolean).join(' ')
+}
+
+function visibleCardsInColumn(colId: number): ProjectsCard[] {
+  return cardsInColumn(colId).slice(0, columnCardLimit())
+}
+
+function remainingCardsInColumn(colId: number): number {
+  return Math.max(0, cardsInColumn(colId).length - columnCardLimit())
+}
+
+const visibleListCards = derived<ProjectsCard[]>(() => filteredCards().slice(0, listCardLimit()))
+const remainingListCards = derived<number>(() => Math.max(0, filteredCards().length - listCardLimit()))
 
 const filteredCards = derived<ProjectsCard[]>(() => {
   const list = filterCards(cards(), {
@@ -398,6 +449,9 @@ async function loadBoardById(boardId: number): Promise<void> {
     return
   focusedColumnId.set(null)
   selectedCardId.set(null)
+  columnCardLimit.set(40)
+  listCardLimit.set(80)
+  resetMainScroll()
   activeBoardId.set(boardId)
   updateProfileBoardId(p.id, boardId)
   const cached = loadCachedBoard(p.id, boardId)
@@ -1301,7 +1355,7 @@ onMount(() => {
         testID="nav-overview"
         class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
         :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
-        @click="switcherOpen.set(false); activeSection.set('overview')"
+        @click="selectSection('overview')"
       >
         <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#23284F] to-[#403D6E] border rounded-[8px] shadow-sm" style="border-color: #ffffff28">
           <Icon symbol="sparkles" class="h-[14px] w-[14px]" style="color: #F4C99E" />
@@ -1318,7 +1372,7 @@ onMount(() => {
           testID="nav-board"
           class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
           :style="activeSection() === 'board' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
-          @click="switcherOpen.set(false); activeSection.set('board')"
+          @click="selectSection('board')"
         >
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#403D6E] to-[#826897] rounded-[8px] shadow-sm">
             <Icon symbol="rectangle.3.group.fill" class="h-[14px] w-[14px]" style="color: #ffffff" />
@@ -1337,7 +1391,7 @@ onMount(() => {
           testID="nav-list"
           class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
           :style="activeSection() === 'list' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
-          @click="switcherOpen.set(false); activeSection.set('list')"
+          @click="selectSection('list')"
         >
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#826897] to-[#403D6E] rounded-[8px] shadow-sm">
             <Icon symbol="list.bullet.rectangle.portrait.fill" class="h-[14px] w-[14px]" style="color: #ffffff" />
@@ -1350,7 +1404,7 @@ onMount(() => {
           testID="nav-sprints"
           class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
           :style="activeSection() === 'sprints' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
-          @click="switcherOpen.set(false); activeSection.set('sprints')"
+          @click="selectSection('sprints')"
         >
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#DBA29E] to-[#826897] rounded-[8px] shadow-sm">
             <Icon symbol="flag.checkered" class="h-[14px] w-[14px]" style="color: #ffffff" />
@@ -1363,7 +1417,7 @@ onMount(() => {
           testID="nav-github"
           class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
           :style="activeSection() === 'github' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
-          @click="switcherOpen.set(false); activeSection.set('github')"
+          @click="selectSection('github')"
         >
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#403D6E] to-[#23284F] border rounded-[8px] shadow-sm" style="border-color: #DBA29E44">
             <Icon symbol="arrow.triangle.2.circlepath.circle.fill" class="h-[14px] w-[14px]" style="color: #DBA29E" />
@@ -1423,10 +1477,10 @@ onMount(() => {
     <!-- Top Transparent Toolbar -->
     <View class="flex-row items-center justify-between shrink-0 px-[24px] h-[48px]">
       <View class="flex-row gap-[8px] items-center">
-        <Text class="font-medium text-[12px]" style="color: #ffffffb8" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()!.fetchedAt) : 'ProjectsHQ'" />
+        <Text class="font-medium text-[12px]" style="color: #ffffffb8" :text="syncStatusLabel()" />
         <PhqBadge :if="noticeText()" :label="noticeText()" bg="#ffffff24" color="#ffffff" />
       </View>
-      <Text class="font-semibold text-[13px] text-center" style="color: #ffffffeb" :text="activeSection() === 'overview' ? 'Overview' : (activeSection() === 'board' ? (activeBoard()?.name || 'Kanban Board') : (activeSection() === 'list' ? 'List & Triage' : (activeSection() === 'sprints' ? 'Sprints & Backlog' : 'GitHub Two-Way Sync')))" />
+      <Text class="font-semibold text-[13px] text-center" style="color: #ffffffeb" :text="toolbarTitle()" />
       <View class="flex-row gap-[8px] items-center">
         <PhqPillButton
           :if="profile() && githubInfo().connected"
@@ -1518,7 +1572,7 @@ onMount(() => {
           height="24px"
           :active="focusedColumnId() === null"
           :label="'All Columns (' + filteredCards().length + ')'"
-          @press="focusedColumnId.set(null)"
+          @press="focusedColumnId.set(null); resetMainScroll()"
         />
         <PhqPillButton
           :for="col in columns()"
@@ -1527,7 +1581,7 @@ onMount(() => {
           height="24px"
           :active="Number(focusedColumnId()) === Number(col.id)"
           :label="col.name + ' (' + cardsInColumn(col.id).length + ')'"
-          @press="focusedColumnId.set(Number(focusedColumnId()) === Number(col.id) ? null : col.id)"
+          @press="focusedColumnId.set(Number(focusedColumnId()) === Number(col.id) ? null : col.id); resetMainScroll()"
         />
       </View>
 
@@ -1585,7 +1639,7 @@ onMount(() => {
 
     <!-- Always-mounted Split-Pane + ScrollView stage so vertical scrolling works in every view -->
     <View class="flex-1 flex-row min-h-0">
-      <PhqScrollArea testID="main-scroll" contentClass="flex-col gap-[16px] pb-[36px] pt-[8px] px-[24px]">
+      <PhqScrollArea testID="main-scroll" :resetKey="mainScrollResetKey()" contentClass="flex-col gap-[16px] pb-[36px] pt-[8px] px-[24px]">
         <!-- UNCONNECTED AUTH STAGE -->
         <View :if="!profile()" class="flex-col gap-[24px] items-center pb-[24px] pt-[16px]">
           <View class="items-center justify-center h-[96px] w-[96px] bg-gradient-to-br from-[#23284F] to-[#403D6E] border-[2px] rounded-[24px] shadow-lg" style="border-color: #82689766">
@@ -1758,7 +1812,7 @@ onMount(() => {
                 class="flex-col gap-[2px] p-[8px] rounded-[9px]"
                 style="background-color: #ffffff10"
               >
-                <Text class="font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="act.actor_name + ' ' + act.action + ' ' + act.subject" />
+                <Text class="font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="formatActivityLine(act)" />
                 <Text class="text-[10px]" style="color: #ffffff99" :text="formatRelativeTime(act.created_at)" />
               </View>
             </View>
@@ -1789,33 +1843,24 @@ onMount(() => {
 
             <View class="flex-col gap-[8px]">
               <View
-                :for="card in cardsInColumn(col.id)"
+                :for="card in visibleCardsInColumn(col.id)"
                 :key="'card-' + card.id"
                 class="flex-col gap-[8px] p-[11px] border rounded-[12px]"
                 :style="Number(selectedCardId()) === Number(card.id) ? 'background-color: #ffffff2a; border-color: #ffffff88' : 'background-color: #ffffff14; border-color: #ffffff22'"
               >
                 <Pressable class="flex-col gap-[6px]" @click="openCardInspector(card)">
-                  <View class="flex-row gap-[4px] items-center justify-between">
-                    <Text class="font-mono font-semibold text-[10px]" style="color: #ffffffa8" :numberOfLines="1" :text="card.card_key" />
-                    <View class="flex-row gap-[4px] items-center">
-                      <PhqBadge
-                        :label="priorityTone(card.priority).label"
-                        :bg="priorityTone(card.priority).bg"
-                        :color="priorityTone(card.priority).fg"
-                        size="xs"
-                      />
-                      <PhqBadge
-                        :if="card.github_issue_number"
-                        :label="'#' + card.github_issue_number"
-                        bg="#ffffff24"
-                        color="#ffffff"
-                        size="xs"
-                        mono
-                      />
-                    </View>
+                  <View class="flex-row gap-[6px] items-center justify-between">
+                    <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #ffffffa8" :numberOfLines="1" :text="card.card_key" />
+                    <PhqBadge
+                      :label="priorityTone(card.priority).label"
+                      :bg="priorityTone(card.priority).bg"
+                      :color="priorityTone(card.priority).fg"
+                      size="xs"
+                    />
                   </View>
                   <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="3" :text="card.title" />
                   <View class="flex-row flex-wrap gap-[6px] items-center">
+                    <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" style="color: #DBA29E" :text="'GH #' + card.github_issue_number" />
                     <Text class="text-[10px]" style="color: #ffffff99" :text="cardTypeLabel(card.card_type)" />
                     <Text :if="card.story_points" class="text-[10px]" style="color: #ffffffb8" :text="card.story_points + ' pts'" />
                     <Text :if="(card.checklist_total ?? 0) > 0" class="text-[10px]" style="color: #ffffffb8" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
@@ -1845,6 +1890,15 @@ onMount(() => {
                 </View>
               </View>
 
+              <PhqPillButton
+                :if="remainingCardsInColumn(col.id) > 0"
+                className="w-full"
+                height="28px"
+                bg="#ffffff1a"
+                :label="'Show more (' + remainingCardsInColumn(col.id) + ' more)'"
+                @press="columnCardLimit.set(columnCardLimit() + 40)"
+              />
+
               <View :if="cardsInColumn(col.id).length === 0" class="items-center justify-center px-[8px] py-[20px] rounded-[10px]" style="background-color: #ffffff0a">
                 <Text class="pt-[2px] text-[11px] text-center" style="color: #ffffff80" :text="'No cards in ' + col.name" />
               </View>
@@ -1855,7 +1909,7 @@ onMount(() => {
         <!-- SECTION 3: LIST & BULK TRIAGE -->
         <View :if="profile() && activeSection() === 'list'" class="flex-col gap-[6px]">
           <View
-            :for="card in filteredCards()"
+            :for="card in visibleListCards()"
             :key="'lst-' + card.id"
             class="flex-row gap-[10px] items-center p-[12px] border rounded-[12px]"
             :style="isBulkSelected(card.id) ? 'background-color: #ffffff28; border-color: #ffffff66' : 'background-color: #ffffff12; border-color: #ffffff20'"
@@ -1863,7 +1917,7 @@ onMount(() => {
             <Pressable class="items-center justify-center h-[22px] w-[22px]" @click="toggleBulkSelect(card.id)">
               <Icon :symbol="isBulkSelected(card.id) ? 'checkmark.square.fill' : 'square'" class="h-[15px] w-[15px]" style="color: #ffffff" />
             </Pressable>
-            <Pressable class="flex-1 flex-row gap-[10px] items-center" @click="openCardInspector(card); activeSection.set('board')">
+            <Pressable class="flex-1 flex-row gap-[10px] items-center" @click="openCardInspector(card); selectSection('board')">
               <Text class="w-[72px] font-mono font-semibold text-[11px]" style="color: #ffffffb0" :text="card.card_key" />
               <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :numberOfLines="1" :text="card.title" />
               <PhqBadge
@@ -1876,6 +1930,14 @@ onMount(() => {
               <Text :if="card.github_issue_number" class="font-mono text-[11px]" style="color: #DBA29E" :text="'#' + card.github_issue_number" />
             </Pressable>
           </View>
+          <PhqPillButton
+            :if="remainingListCards() > 0"
+            className="mt-[4px] w-full"
+            height="30px"
+            bg="#ffffff1c"
+            :label="'Show more (' + remainingListCards() + ' remaining)'"
+            @press="listCardLimit.set(listCardLimit() + 80)"
+          />
           <View :if="filteredCards().length === 0" class="items-center justify-center py-[36px] rounded-[14px]" style="background-color: #ffffff10">
             <Text class="text-[13px] text-center" style="color: #ffffffaa" :text="'No matching cards on this board.'" />
           </View>
