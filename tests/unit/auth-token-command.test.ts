@@ -43,6 +43,9 @@ describe('buddy auth:token command helper', () => {
     expect(minted.user.email).toBe(TEST_EMAIL)
     expect(minted.name).toBe('buddy-cmd-test-device')
     expect(minted.access_token.length).toBeGreaterThan(20)
+    expect(minted.expires_at).not.toBeNull()
+    const daysUntilExpiry = (new Date(minted.expires_at!).getTime() - Date.now()) / (1000 * 60 * 60 * 24)
+    expect(daysUntilExpiry).toBeGreaterThan(300)
 
     const validated = await Auth.validateToken(minted.access_token)
     expect(validated).toBe(true)

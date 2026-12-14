@@ -27,6 +27,8 @@ export interface MintedCliToken {
   }
 }
 
+const DEFAULT_CLI_TOKEN_EXPIRY_MINUTES = 60 * 24 * 365 // 365 days
+
 export async function mintPersonalAccessTokenByEmail(options: {
   email: string
   name?: string
@@ -48,10 +50,12 @@ export async function mintPersonalAccessTokenByEmail(options: {
 
   const tokenName = (options.name || 'buddy-cli-token').trim() || 'buddy-cli-token'
   const scopes = options.scopes && options.scopes.length > 0 ? options.scopes : ['*']
+  const effectiveExpiry = options.expiresInMinutes && Number.isFinite(options.expiresInMinutes)
+    ? Math.max(1, Math.floor(options.expiresInMinutes))
+    : DEFAULT_CLI_TOKEN_EXPIRY_MINUTES
+
   const result = await createToken(Number(user.id), tokenName, scopes, {
-    ...(options.expiresInMinutes && Number.isFinite(options.expiresInMinutes)
-      ? { expiresInMinutes: Math.max(1, Math.floor(options.expiresInMinutes)) }
-      : {}),
+    expiresInMinutes: effectiveExpiry,
   })
 
   return {
@@ -76,7 +80,7 @@ export default defineCommand((cli) => {
     .option('--email <email>', 'User email address')
     .option('--name <name>', 'Token label', { default: 'native-desktop' })
     .option('--scopes <scopes>', 'Comma-separated scopes', { default: '*' })
-    .option('--expires-in-minutes <minutes>', 'Optional expiry in minutes')
+    .option('--expires-in-minutes <minutes>', 'Token expiry in minutes (default: 525600 / 365 days)')
     .option('--json', 'Output machine-readable JSON', { default: false })
     .action(async (options: AuthTokenOptions) => {
       try {
