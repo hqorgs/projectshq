@@ -1,20 +1,30 @@
 import process from 'node:process'
-import { schedule } from '@stacksjs/scheduler'
+import { db } from '@stacksjs/database'
+import { log } from '@stacksjs/logging'
+import { Schedule, schedule } from '@stacksjs/scheduler'
+import { syncAllEnabledRepos } from './Services/GitHub/sync'
 
 /**
  * **Scheduler**
  *
- * Define your scheduled tasks here. Jobs, actions, and shell commands
- * can all be scheduled with a fluent, expressive API.
- *
- * @see https://docs.stacksjs.com/scheduling
+ * Automatically pulls GitHub Issue updates across all connected repositories
+ * every five minutes when auto-sync is enabled.
  */
 export default function (): void {
-  // Run a custom action every five minutes
-  // schedule.action('CleanupTempFiles').everyFiveMinutes()
+  new Schedule(async () => {
+    const connections = ((await db.unsafe(
+      'SELECT id, account_login FROM github_connections WHERE auto_sync_enabled = 1',
+    )) as unknown as Array<{ id: number, account_login: string }>) ?? []
 
-  // Run a shell command daily at midnight
-  // schedule.command('echo "Daily maintenance complete"').daily()
+    for (const conn of connections) {
+      try {
+        await syncAllEnabledRepos(conn.id)
+      }
+      catch (err) {
+        log.error(`[ProjectsHQ] GitHub auto-sync failed for @${conn.account_login}:`, err)
+      }
+    }
+  }).withName('github-auto-sync').withoutOverlapping().everyFiveMinutes()
 }
 
 process.on('SIGINT', () => {

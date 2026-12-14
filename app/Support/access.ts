@@ -1,0 +1,356 @@
+import { Auth, findToken } from '@stacksjs/auth'
+import { authCookieToken } from '@stacksjs/auth/cookie'
+import { db } from '@stacksjs/database'
+
+export interface SessionUser {
+  id: number
+  name: string
+  email: string
+  avatar?: string | null
+}
+
+export interface WorkspaceRow {
+  id: number
+  name: string
+  slug: string
+  description: string | null
+  accent_color: string
+  owner_id: number
+  default_github_orgs_json: string | null
+  created_at: string
+  updated_at: string | null
+}
+
+export interface BoardRow {
+  id: number
+  workspace_id: number
+  name: string
+  slug: string
+  key_prefix: string
+  description: string | null
+  icon: string
+  color: string
+  default_view: string
+  github_repo_full_name: string | null
+  next_card_number: number
+  is_archived: number
+  position: number
+  created_at: string
+  updated_at: string | null
+}
+
+export interface ColumnRow {
+  id: number
+  board_id: number
+  name: string
+  slug: string
+  color: string
+  position: number
+  wip_limit: number | null
+  github_state_mapping: string
+  github_label_mapping: string | null
+}
+
+export function slugify(input: string): string {
+  const base = input
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+  return base || 'item'
+}
+
+export function deriveKeyPrefix(name: string): string {
+  const words = name.replace(/[^a-zA-Z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean)
+  if (words.length >= 2) {
+    const initials = words.map(w => w[0]).join('').toUpperCase().slice(0, 4)
+    if (initials.length >= 2)
+      return initials
+  }
+  const clean = name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4)
+  return clean || 'PRJ'
+}
+
+/** Resolve the authenticated user from a session token string. */
+export async function sessionUser(token: string | null | undefined): Promise<SessionUser | null> {
+  const raw = String(token ?? '').trim()
+  if (!raw)
+    return null
+  try {
+    const access = await findToken(raw)
+    if (!access)
+      return null
+    const user = await Auth.getUserFromToken(raw)
+    if (!user)
+      return null
+    const id = Number((user as any).id)
+    if (!Number.isFinite(id) || id <= 0)
+      return null
+    return {
+      id,
+      name: String((user as any).name || (user as any).email || 'User'),
+      email: String((user as any).email || ''),
+      avatar: (user as any).avatar ? String((user as any).avatar) : null,
+    }
+  }
+  catch {
+    return null
+  }
+}
+
+/** Extract bearer or HttpOnly auth-token cookie from a Request or Stacks EnhancedRequest. */
+export async function currentUser(request: any): Promise<SessionUser | null> {
+  const headers = request?.headers
+  const authHeader = typeof headers?.get === 'function'
+    ? headers.get('authorization')
+    : (headers?.authorization || headers?.Authorization || '')
+  if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+    const user = await sessionUser(authHeader.slice(7).trim())
+    if (user)
+      return user
+  }
+
+  let cookieToken = ''
+  try {
+    cookieToken = authCookieToken(request) || ''
+  }
+  catch {
+    cookieToken = ''
+  }
+
+  if (!cookieToken) {
+    const cookieHeader = typeof headers?.get === 'function'
+      ? headers.get('cookie')
+      : (headers?.cookie || '')
+    if (typeof cookieHeader === 'string') {
+      const match = cookieHeader.match(/(?:^|;\s*)auth-token=([^;]+)/)
+      if (match?.[1])
+        cookieToken = decodeURIComponent(match[1])
+    }
+  }
+
+  return sessionUser(cookieToken)
+}
+
+/** Create default 5 Kanban columns for a board (compatible with Trello/Jira workflows and GitHub sync). */
+export async function createDefaultColumns(boardId: number): Promise<ColumnRow[]> {
+  const defs = [
+    { name: 'Backlog', slug: 'backlog', color: '#64748b', position: 0, wip_limit: null, github_state_mapping: 'open', github_label_mapping: 'backlog' },
+    { name: 'To Do', slug: 'to-do', color: '#3b82f6', position: 1, wip_limit: null, github_state_mapping: 'open', github_label_mapping: null },
+    { name: 'In Progress', slug: 'in-progress', color: '#f59e0b', position: 2, wip_limit: 5, github_state_mapping: 'open', github_label_mapping: 'in-progress' },
+    { name: 'In Review', slug: 'in-review', color: '#8b5cf6', position: 3, wip_limit: 4, github_state_mapping: 'open', github_label_mapping: 'in-review' },
+    { name: 'Done', slug: 'done', color: '#10b981', position: 4, wip_limit: null, github_state_mapping: 'closed', github_label_mapping: null },
+  ]
+
+  const now = new Date().toISOString()
+  for (const col of defs) {
+    await db.unsafe(
+      `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, github_state_mapping, github_label_mapping, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [boardId, col.name, col.slug, col.color, col.position, col.wip_limit, col.github_state_mapping, col.github_label_mapping, now, now],
+    )
+  }
+
+  return ((await db.unsafe(
+    'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
+    [boardId],
+  )) as unknown as ColumnRow[]) ?? []
+}
+
+/** Ensure the signed-in user has a workspace, starter board, columns, and sample sprint/cards. */
+export async function ensureUserWorkspace(user: SessionUser): Promise<WorkspaceRow> {
+  const existing = (await db.unsafe(
+    'SELECT * FROM workspaces WHERE owner_id = ? ORDER BY id ASC LIMIT 1',
+    [user.id],
+  )) as unknown as WorkspaceRow[]
+
+  if (existing?.[0])
+    return existing[0]
+
+  const now = new Date().toISOString()
+  const baseSlug = `${slugify(user.name.split(' ')[0] || 'hq')}-workspace-${user.id}`
+  await db.unsafe(
+    `INSERT INTO workspaces (name, slug, description, accent_color, owner_id, default_github_orgs_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ['HQ Engineering', baseSlug, 'Primary workspace for boards, sprints, and synced GitHub repositories.', '#2563eb', user.id, '[]', now, now],
+  )
+
+  const created = ((await db.unsafe(
+    'SELECT * FROM workspaces WHERE slug = ? LIMIT 1',
+    [baseSlug],
+  )) as unknown as WorkspaceRow[])[0]
+  if (!created)
+    throw new Error('Failed to create default workspace')
+
+  // Seed starter board + columns + active sprint + starter cards
+  await db.unsafe(
+    `INSERT INTO boards (workspace_id, name, slug, key_prefix, description, icon, color, default_view, github_repo_full_name, next_card_number, is_archived, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [created.id, 'Product Roadmap', 'product-roadmap', 'PHQ', 'Track features, bugs, sprints, and synced GitHub issues in one place.', 'i-hugeicons-kanban', '#2563eb', 'board', null, 5, 0, 0, now, now],
+  )
+
+  const board = ((await db.unsafe(
+    'SELECT * FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1',
+    [created.id, 'product-roadmap'],
+  )) as unknown as BoardRow[])[0]
+  if (!board)
+    throw new Error('Failed to create starter board')
+
+  const cols = await createDefaultColumns(board.id)
+  const fallbackColId = cols[0]?.id
+  if (!fallbackColId)
+    throw new Error('Failed to create starter columns')
+  const colBySlug = new Map(cols.map(c => [c.slug, c.id]))
+
+  const startDate = now.slice(0, 10)
+  const endDate = new Date(Date.now() + 14 * 86400_000).toISOString().slice(0, 10)
+  await db.unsafe(
+    `INSERT INTO sprints (board_id, name, goal, status, start_date, end_date, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [board.id, 'Cycle 01', 'Connect GitHub repositories, ship core boards, and establish triage velocity.', 'active', startDate, endDate, now, now],
+  )
+  const sprint = ((await db.unsafe(
+    'SELECT id FROM sprints WHERE board_id = ? ORDER BY id DESC LIMIT 1',
+    [board.id],
+  )) as unknown as Array<{ id: number }>)[0]
+
+  const starterCards = [
+    {
+      col: 'to-do',
+      key: 'PHQ-1',
+      title: 'Connect GitHub account and auto-sync all repositories',
+      description: 'Open the GitHub Sync section in the sidebar to connect your token, discover personal and org repos, and sync open issues automatically.',
+      priority: 'high',
+      type: 'feature',
+      points: 3,
+      due: new Date(Date.now() + 2 * 86400_000).toISOString().slice(0, 10),
+      labels: JSON.stringify([{ name: 'github', color: '#2563eb' }, { name: 'onboarding', color: '#0d9488' }]),
+    },
+    {
+      col: 'in-progress',
+      key: 'PHQ-2',
+      title: 'Organize active sprint priorities across columns',
+      description: 'Drag cards between columns to update status, set WIP limits, and track sprint velocity in real time.',
+      priority: 'medium',
+      type: 'task',
+      points: 2,
+      due: new Date(Date.now() + 5 * 86400_000).toISOString().slice(0, 10),
+      labels: JSON.stringify([{ name: 'workflow', color: '#7c3aed' }]),
+    },
+    {
+      col: 'in-review',
+      key: 'PHQ-3',
+      title: 'Verify two-way issue posting and comment sync',
+      description: 'Create a card with "Post to GitHub" enabled or move a synced card into Done to close the GitHub issue automatically.',
+      priority: 'urgent',
+      type: 'bug',
+      points: 5,
+      due: new Date(Date.now() + 1 * 86400_000).toISOString().slice(0, 10),
+      labels: JSON.stringify([{ name: 'sync', color: '#e11d48' }, { name: 'qa', color: '#f59e0b' }]),
+    },
+    {
+      col: 'done',
+      key: 'PHQ-4',
+      title: 'Provision local SQLite database with Stacks models',
+      description: 'All workspace boards, sprints, cards, checklists, comments, and GitHub connections persist locally via Stacks ORM.',
+      priority: 'low',
+      type: 'epic',
+      points: 3,
+      due: startDate,
+      labels: JSON.stringify([{ name: 'stacks', color: '#10b981' }]),
+    },
+  ]
+
+  for (const [i, c] of starterCards.entries()) {
+    const colId = colBySlug.get(c.col) ?? fallbackColId
+    await db.unsafe(
+      `INSERT INTO cards (board_id, column_id, sprint_id, card_key, title, description, priority, card_type, position, story_points, due_date, assignee_name, labels_json, is_archived, github_is_pr, github_sync_status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'local', ?, ?)`,
+      [board.id, colId, sprint?.id ?? null, c.key, c.title, c.description, c.priority, c.type, i, c.points, c.due, user.name, c.labels, now, now],
+    )
+  }
+
+  await recordActivity({
+    workspaceId: created.id,
+    boardId: board.id,
+    actorName: user.name,
+    action: 'workspace.created',
+    summary: 'Created workspace HQ Engineering with Product Roadmap board.',
+  })
+
+  return created
+}
+
+export async function recordActivity(input: {
+  workspaceId: number
+  boardId?: number | null
+  cardId?: number | null
+  actorName: string
+  action: string
+  summary: string
+  metadata?: Record<string, unknown>
+}): Promise<void> {
+  const now = new Date().toISOString()
+  await db.unsafe(
+    `INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, metadata_json, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.workspaceId,
+      input.boardId ?? null,
+      input.cardId ?? null,
+      input.actorName,
+      input.action,
+      input.summary.slice(0, 500),
+      JSON.stringify(input.metadata ?? {}),
+      now,
+      now,
+    ],
+  )
+}
+
+export async function findOwnedBoard(userId: number, boardId: number): Promise<(BoardRow & { workspace_owner_id: number }) | null> {
+  const rows = (await db.unsafe(
+    `SELECT b.*, w.owner_id AS workspace_owner_id
+       FROM boards b
+       JOIN workspaces w ON w.id = b.workspace_id
+      WHERE b.id = ? AND w.owner_id = ?
+      LIMIT 1`,
+    [boardId, userId],
+  )) as unknown as Array<BoardRow & { workspace_owner_id: number }>
+  return rows?.[0] ?? null
+}
+
+export async function findOwnedCard(userId: number, cardId: number): Promise<any | null> {
+  const rows = (await db.unsafe(
+    `SELECT c.*, b.workspace_id, b.github_repo_full_name AS board_github_repo
+       FROM cards c
+       JOIN boards b ON b.id = c.board_id
+       JOIN workspaces w ON w.id = b.workspace_id
+      WHERE c.id = ? AND w.owner_id = ?
+      LIMIT 1`,
+    [cardId, userId],
+  )) as unknown as any[]
+  return rows?.[0] ?? null
+}
+
+export function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+export async function readJsonBody(request: any): Promise<Record<string, any>> {
+  if (request?.jsonBody && typeof request.jsonBody === 'object')
+    return request.jsonBody as Record<string, any>
+  if (typeof request?.json === 'function') {
+    try {
+      const parsed = await request.json()
+      return parsed && typeof parsed === 'object' ? parsed : {}
+    }
+    catch {
+      return {}
+    }
+  }
+  return {}
+}
