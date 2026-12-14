@@ -1,0 +1,2084 @@
+<script client>
+import type {
+  BoardSnapshot,
+  CardDetailPayload,
+  CardPriority,
+  CardSortMode,
+  CardType,
+  ProjectsBoard,
+  ProjectsCard,
+  ProjectsChecklistItem,
+  ProjectsColumn,
+  ProjectsComment,
+  ProjectsGitHubRepo,
+  ProjectsProfile,
+  ProjectsSprint,
+  WorkspaceBootstrap,
+} from '../projectshq-client'
+import {
+  activeProfile,
+  addCardComment,
+  addChecklistItem,
+  buildBoardDigestMarkdown,
+  buildCardAiPrompt,
+  bulkUpdateCards,
+  cardTypeLabel,
+  completeSprint,
+  computeBoardHealthScore,
+  computeSprintProgress,
+  connectGitHub,
+  connectWithBearerToken,
+  createBoard,
+  createCard,
+  createSprint,
+  DEFAULT_PROJECTSHQ_URL,
+  deleteCard,
+  deleteChecklistItem,
+  disconnectGitHub,
+  discoverGitHubRepos,
+  fetchBoard,
+  fetchCardDetail,
+  fetchWorkspace,
+  filterCards,
+  formatCount,
+  formatRelativeTime,
+  loadCachedBoard,
+  loadCachedWorkspace,
+  loadProfiles,
+  moveCard,
+  openExternalUrl,
+  openProjectsSettings,
+  priorityTone,
+  pushCardToGitHub,
+  readEventText,
+  registerAccount,
+  selectProfile,
+  signInWithCredentials,
+  sortCards,
+  startSprint,
+  syncGitHub,
+  toggleChecklistItem,
+  updateCard,
+  updateGitHubRepo,
+  updateGitHubSettings,
+  updateProfileBoardId,
+} from '../projectshq-client'
+import {
+  copyToClipboard,
+  getDefaultCardPriority,
+  getDefaultPostToGitHub,
+  getRefreshIntervalSec,
+  onDesktopCommand,
+  onDesktopMessage,
+  setNativeAppMenus,
+} from '../desktop-sync'
+
+type Section = 'overview' | 'board' | 'list' | 'sprints' | 'github'
+
+interface SectionTheme {
+  canvasFrom: string
+  canvasVia: string
+  canvasTo: string
+  accent: string
+  badgeText: string
+}
+
+const SECTION_THEMES: Record<Section, SectionTheme> = {
+  overview: {
+    canvasFrom: '#1d4ed8',
+    canvasVia: '#1e3a8a',
+    canvasTo: '#0f172a',
+    accent: '#2563eb',
+    badgeText: '#1e3a8a',
+  },
+  board: {
+    canvasFrom: '#0369a1',
+    canvasVia: '#0c4a6e',
+    canvasTo: '#082f49',
+    accent: '#0284c7',
+    badgeText: '#0c4a6e',
+  },
+  list: {
+    canvasFrom: '#6d28d9',
+    canvasVia: '#4c1d95',
+    canvasTo: '#220d4a',
+    accent: '#7c3aed',
+    badgeText: '#4c1d95',
+  },
+  sprints: {
+    canvasFrom: '#0f766e',
+    canvasVia: '#115e59',
+    canvasTo: '#042f2e',
+    accent: '#0d9488',
+    badgeText: '#115e59',
+  },
+  github: {
+    canvasFrom: '#334155',
+    canvasVia: '#1e293b',
+    canvasTo: '#0f172a',
+    accent: '#475569',
+    badgeText: '#1e293b',
+  },
+}
+
+const activeSection = state<Section>('overview')
+const activeTheme = derived(() => SECTION_THEMES[activeSection()])
+const rootCanvasStyle = derived(() => {
+  const t = activeTheme()
+  return `gradient-direction: to-br; gradient-from: ${t.canvasFrom}; gradient-via: ${t.canvasVia}; gradient-to: ${t.canvasTo}`
+})
+
+const profile = state<ProjectsProfile | null>(activeProfile())
+const profiles = state<ProjectsProfile[]>(loadProfiles().profiles)
+const workspace = state<WorkspaceBootstrap | null>(null)
+const boardData = state<BoardSnapshot | null>(null)
+const activeBoardId = state<number | null>(profile()?.activeBoardId ?? null)
+
+const loading = state(false)
+const syncingGithub = state(false)
+const errorText = state('')
+const noticeText = state('')
+
+// Switcher & board creation
+const switcherOpen = state(false)
+const switcherSearch = state('')
+const newBoardOpen = state(false)
+const newBoardName = state('')
+const newBoardPrefix = state('')
+
+// Onboarding auth form
+const authMode = state<'login' | 'register' | 'token'>('login')
+const authUrl = state(DEFAULT_PROJECTSHQ_URL)
+const authName = state('')
+const authEmail = state('')
+const authPassword = state('')
+const authToken = state('')
+const authBusy = state(false)
+
+// Filters & sort
+const searchQuery = state('')
+const priorityFilter = state<'all' | CardPriority>('all')
+const typeFilter = state<'all' | CardType>('all')
+const githubOnly = state(false)
+const sortBy = state<CardSortMode>('position')
+
+// Quick card composer
+const composerOpen = state(false)
+const composerTitle = state('')
+const composerDesc = state('')
+const composerPriority = state<CardPriority>(getDefaultCardPriority())
+const composerType = state<CardType>('task')
+const composerPoints = state('')
+const composerColumnId = state<number | null>(null)
+const composerPostGitHub = state(getDefaultPostToGitHub())
+const composerBusy = state(false)
+
+// Overview quick capture
+const quickCaptureTitle = state('')
+
+// Card inspector & bulk selection
+const selectedCardId = state<number | null>(null)
+const detailChecklists = state<ProjectsChecklistItem[]>([])
+const detailComments = state<ProjectsComment[]>([])
+const detailLoading = state(false)
+const detailBusy = state(false)
+const editTitle = state('')
+const editDescription = state('')
+const editPoints = state('')
+const newChecklistTitle = state('')
+const newCommentBody = state('')
+const commentPostGitHub = state(true)
+const selectedBulkIds = state<number[]>([])
+
+// Sprint creator
+const newSprintOpen = state(false)
+const newSprintName = state('')
+const newSprintGoal = state('')
+
+// GitHub connect & repo search
+const ghPatInput = state('')
+const ghOrgsInput = state('')
+const ghRepoSearch = state('')
+const ghBusyRepoId = state<number | null>(null)
+
+const resetNotice = useTimeout(() => noticeText.set(''), 3200)
+resetNotice.stop()
+
+function flashNotice(msg: string): void {
+  noticeText.set(msg)
+  resetNotice.start()
+}
+
+const boards = derived<ProjectsBoard[]>(() => workspace()?.boards ?? [])
+const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
+const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
+const sprints = derived<ProjectsSprint[]>(() => boardData()?.sprints ?? [])
+const githubInfo = derived(() => workspace()?.github ?? { connected: false, repos: [] })
+const stats = derived(() => workspace()?.stats ?? {
+  totalCards: 0,
+  doneCards: 0,
+  openCards: 0,
+  inProgressCards: 0,
+  urgentOpen: 0,
+  githubSyncedCards: 0,
+  syncedReposCount: 0,
+  totalReposCount: 0,
+})
+
+const activeBoard = derived<ProjectsBoard | null>(() => {
+  const id = activeBoardId()
+  const list = boards()
+  if (id != null) {
+    const found = list.find(b => Number(b.id) === Number(id))
+    if (found)
+      return found
+  }
+  return boardData()?.board ?? list[0] ?? null
+})
+
+const filteredCards = derived<ProjectsCard[]>(() => {
+  const list = filterCards(cards(), {
+    query: searchQuery(),
+    priority: priorityFilter(),
+    cardType: typeFilter(),
+    githubOnly: githubOnly(),
+  })
+  return sortCards(list, sortBy())
+})
+
+const selectedCard = derived<ProjectsCard | null>(() => {
+  const id = selectedCardId()
+  if (id == null)
+    return null
+  return cards().find(c => Number(c.id) === Number(id)) ?? null
+})
+
+const activeSprint = derived<ProjectsSprint | null>(() => {
+  const list = sprints()
+  return list.find(s => s.status === 'active') ?? list.find(s => s.status === 'planned') ?? null
+})
+
+const activeSprintStats = derived(() => computeSprintProgress(activeSprint(), cards(), columns()))
+
+const activeSprintCards = derived<ProjectsCard[]>(() => {
+  const sp = activeSprint()
+  if (!sp)
+    return []
+  return sortCards(cards().filter(c => !c.is_archived && Number(c.sprint_id) === Number(sp.id)), 'priority')
+})
+
+const backlogCards = derived<ProjectsCard[]>(() => {
+  return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id), 'priority')
+})
+
+const wipOverages = derived(() => {
+  let count = 0
+  for (const col of columns()) {
+    const limit = Number(col.wip_limit || 0)
+    if (limit > 0) {
+      const n = cards().filter(c => Number(c.column_id) === Number(col.id)).length
+      if (n > limit)
+        count += 1
+    }
+  }
+  return count
+})
+
+const health = derived(() => computeBoardHealthScore({
+  totalCards: stats().totalCards,
+  doneCards: stats().doneCards,
+  urgentOpen: stats().urgentOpen,
+  wipOverages: wipOverages(),
+}))
+
+const completionPct = derived(() => {
+  const total = stats().totalCards
+  return total > 0 ? Math.round((stats().doneCards / total) * 100) : 0
+})
+
+const filteredSwitcherBoards = derived(() => {
+  const q = switcherSearch().trim().toLowerCase()
+  const list = boards()
+  if (!q)
+    return list
+  return list.filter(b => b.name.toLowerCase().includes(q) || b.key_prefix.toLowerCase().includes(q) || (b.github_repo_full_name || '').toLowerCase().includes(q))
+})
+
+const filteredGitHubRepos = derived<ProjectsGitHubRepo[]>(() => {
+  const repos = githubInfo().repos ?? []
+  const q = ghRepoSearch().trim().toLowerCase()
+  if (!q)
+    return repos
+  return repos.filter(r => r.full_name.toLowerCase().includes(q) || (r.description || '').toLowerCase().includes(q))
+})
+
+const profileHost = derived(() => {
+  const p = profile()
+  return p ? p.url.replace(/^https?:\/\//, '') : 'projectshq.org'
+})
+
+const profileDashboardUrl = derived(() => {
+  const p = profile()
+  return `${(p?.url || DEFAULT_PROJECTSHQ_URL).replace(/\/+$/, '')}/dashboard`
+})
+
+function cardsInColumn(columnId: number): ProjectsCard[] {
+  return filteredCards().filter(c => Number(c.column_id) === Number(columnId))
+}
+
+function columnNameById(columnId: number): string {
+  return columns().find(c => Number(c.id) === Number(columnId))?.name || 'Column'
+}
+
+function columnIndexById(columnId: number): number {
+  return columns().findIndex(c => Number(c.id) === Number(columnId))
+}
+
+function isColumnOverWip(col: ProjectsColumn): boolean {
+  const limit = Number(col.wip_limit || 0)
+  if (limit <= 0)
+    return false
+  return cards().filter(c => Number(c.column_id) === Number(col.id)).length > limit
+}
+
+function isBulkSelected(cardId: number): boolean {
+  return selectedBulkIds().includes(cardId)
+}
+
+function toggleBulkSelect(cardId: number): void {
+  const cur = selectedBulkIds()
+  if (cur.includes(cardId))
+    selectedBulkIds.set(cur.filter(id => id !== cardId))
+  else
+    selectedBulkIds.set([...cur, cardId])
+}
+
+function hydrateFromCache(p: ProjectsProfile): void {
+  const cachedWs = loadCachedWorkspace(p.id)
+  if (cachedWs) {
+    workspace.set(cachedWs)
+    const targetBoard = p.activeBoardId && cachedWs.boards.some(b => Number(b.id) === Number(p.activeBoardId))
+      ? p.activeBoardId
+      : (cachedWs.boards[0]?.id ?? null)
+    if (targetBoard != null) {
+      activeBoardId.set(targetBoard)
+      const cachedBoard = loadCachedBoard(p.id, targetBoard)
+      if (cachedBoard)
+        boardData.set(cachedBoard)
+    }
+  }
+}
+
+async function loadBoardById(boardId: number): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  activeBoardId.set(boardId)
+  updateProfileBoardId(p.id, boardId)
+  const cached = loadCachedBoard(p.id, boardId)
+  if (cached)
+    boardData.set(cached)
+  try {
+    const snap = await fetchBoard(p, boardId)
+    boardData.set(snap)
+    if (composerColumnId() == null && snap.columns[0])
+      composerColumnId.set(snap.columns[0].id)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Unable to load board.')
+  }
+}
+
+async function refresh(silent = false): Promise<void> {
+  const p = activeProfile()
+  profile.set(p)
+  profiles.set(loadProfiles().profiles)
+  if (!p) {
+    workspace.set(null)
+    boardData.set(null)
+    return
+  }
+  if (!silent)
+    loading.set(true)
+  errorText.set('')
+  try {
+    const ws = await fetchWorkspace(p)
+    workspace.set(ws)
+    const desiredId = activeBoardId() ?? p.activeBoardId ?? ws.boards[0]?.id ?? null
+    const validId = desiredId != null && ws.boards.some(b => Number(b.id) === Number(desiredId))
+      ? desiredId
+      : (ws.boards[0]?.id ?? null)
+    if (validId != null) {
+      activeBoardId.set(validId)
+      const snap = await fetchBoard(p, validId)
+      boardData.set(snap)
+      if (composerColumnId() == null && snap.columns[0])
+        composerColumnId.set(snap.columns[0].id)
+    }
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not refresh ProjectsHQ workspace.')
+  }
+  finally {
+    if (!silent)
+      loading.set(false)
+  }
+}
+
+async function handleAuthSubmit(): Promise<void> {
+  if (authBusy())
+    return
+  errorText.set('')
+  authBusy.set(true)
+  try {
+    let result: { profile: ProjectsProfile, workspace: WorkspaceBootstrap }
+    if (authMode() === 'token') {
+      result = await connectWithBearerToken({ url: authUrl(), token: authToken(), name: authName() })
+    }
+    else if (authMode() === 'register') {
+      result = await registerAccount({ url: authUrl(), name: authName(), email: authEmail(), password: authPassword() })
+    }
+    else {
+      result = await signInWithCredentials({ url: authUrl(), email: authEmail(), password: authPassword() })
+    }
+    profile.set(result.profile)
+    profiles.set(loadProfiles().profiles)
+    workspace.set(result.workspace)
+    authPassword.set('')
+    authToken.set('')
+    const firstBoard = result.workspace.boards[0]?.id
+    if (firstBoard != null)
+      await loadBoardById(firstBoard)
+    flashNotice(`Connected to ${result.workspace.workspace.name}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Sign-in failed.')
+  }
+  finally {
+    authBusy.set(false)
+  }
+}
+
+async function openCardInspector(card: ProjectsCard): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  selectedCardId.set(card.id)
+  editTitle.set(card.title)
+  editDescription.set(card.description || '')
+  editPoints.set(card.story_points != null ? String(card.story_points) : '')
+  detailChecklists.set([])
+  detailComments.set([])
+  detailLoading.set(true)
+  try {
+    const payload: CardDetailPayload = await fetchCardDetail(p, card.id)
+    detailChecklists.set(payload.checklists ?? [])
+    detailComments.set(payload.comments ?? [])
+    editTitle.set(payload.card.title)
+    editDescription.set(payload.card.description || '')
+    editPoints.set(payload.card.story_points != null ? String(payload.card.story_points) : '')
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Could not load card details.')
+  }
+  finally {
+    detailLoading.set(false)
+  }
+}
+
+function closeCardInspector(): void {
+  selectedCardId.set(null)
+  detailChecklists.set([])
+  detailComments.set([])
+}
+
+async function handleCreateBoard(): Promise<void> {
+  const p = profile()
+  const name = newBoardName().trim()
+  if (!p || !name)
+    return
+  try {
+    const res = await createBoard(p, { name, key_prefix: newBoardPrefix().trim() || undefined })
+    newBoardName.set('')
+    newBoardPrefix.set('')
+    newBoardOpen.set(false)
+    switcherOpen.set(false)
+    await refresh(true)
+    await loadBoardById(res.board.id)
+    activeSection.set('board')
+    flashNotice(`Created board ${res.board.name}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not create board.')
+  }
+}
+
+async function handleQuickCapture(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const title = quickCaptureTitle().trim()
+  if (!p || !b || !title || composerBusy())
+    return
+  composerBusy.set(true)
+  try {
+    const res = await createCard(p, b.id, {
+      title,
+      priority: getDefaultCardPriority(),
+      card_type: 'task',
+      post_to_github: getDefaultPostToGitHub() && githubInfo().connected,
+    })
+    quickCaptureTitle.set('')
+    await refresh(true)
+    flashNotice(res.githubError ? `Card ${res.card.card_key} saved (GitHub: ${res.githubError})` : `Created ${res.card.card_key}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not create card.')
+  }
+  finally {
+    composerBusy.set(false)
+  }
+}
+
+async function handleComposerSubmit(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const title = composerTitle().trim()
+  if (!p || !b || !title || composerBusy())
+    return
+  composerBusy.set(true)
+  try {
+    const pts = composerPoints().trim() ? Number(composerPoints().trim()) : null
+    const res = await createCard(p, b.id, {
+      title,
+      description: composerDesc().trim(),
+      column_id: composerColumnId() ?? columns()[0]?.id,
+      priority: composerPriority(),
+      card_type: composerType(),
+      story_points: pts && Number.isFinite(pts) ? pts : null,
+      post_to_github: composerPostGitHub() && githubInfo().connected,
+    })
+    composerTitle.set('')
+    composerDesc.set('')
+    composerPoints.set('')
+    composerOpen.set(false)
+    await refresh(true)
+    flashNotice(res.githubError ? `Saved ${res.card.card_key} (GitHub: ${res.githubError})` : `Created ${res.card.card_key}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not create card.')
+  }
+  finally {
+    composerBusy.set(false)
+  }
+}
+
+async function moveCardToColumn(card: ProjectsCard, targetColId: number): Promise<void> {
+  const p = profile()
+  if (!p || Number(card.column_id) === Number(targetColId))
+    return
+  // Optimistic update
+  const snap = boardData()
+  if (snap) {
+    boardData.set({
+      ...snap,
+      cards: snap.cards.map(c => Number(c.id) === Number(card.id) ? { ...c, column_id: targetColId } : c),
+    })
+  }
+  try {
+    const res = await moveCard(p, card.id, targetColId)
+    const updatedSnap = boardData()
+    if (updatedSnap) {
+      boardData.set({
+        ...updatedSnap,
+        cards: updatedSnap.cards.map(c => Number(c.id) === Number(card.id) ? { ...c, ...res.card } : c),
+      })
+    }
+    const targetName = columnNameById(targetColId)
+    flashNotice(res.githubError ? `Moved to ${targetName} (GitHub: ${res.githubError})` : `Moved ${card.card_key} to ${targetName}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Move failed.')
+    await refresh(true)
+  }
+}
+
+async function stepCardColumn(card: ProjectsCard, delta: -1 | 1): Promise<void> {
+  const cols = columns()
+  const idx = columnIndexById(card.column_id)
+  if (idx < 0)
+    return
+  const nextCol = cols[idx + delta]
+  if (!nextCol)
+    return
+  await moveCardToColumn(card, nextCol.id)
+}
+
+async function saveInspectorCard(): Promise<void> {
+  const p = profile()
+  const card = selectedCard()
+  if (!p || !card || detailBusy())
+    return
+  detailBusy.set(true)
+  try {
+    const pts = editPoints().trim() ? Number(editPoints().trim()) : null
+    const res = await updateCard(p, card.id, {
+      title: editTitle().trim() || card.title,
+      description: editDescription(),
+      story_points: pts && Number.isFinite(pts) ? pts : null,
+      sync_github: Boolean(card.github_issue_number),
+    })
+    const snap = boardData()
+    if (snap) {
+      boardData.set({
+        ...snap,
+        cards: snap.cards.map(c => Number(c.id) === Number(card.id) ? { ...c, ...res.card } : c),
+      })
+    }
+    flashNotice(`Saved ${card.card_key}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Could not update card.')
+  }
+  finally {
+    detailBusy.set(false)
+  }
+}
+
+async function setCardField(card: ProjectsCard, patch: Partial<{ priority: string, card_type: string, sprint_id: number | null }>): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await updateCard(p, card.id, patch)
+    const snap = boardData()
+    if (snap) {
+      boardData.set({
+        ...snap,
+        cards: snap.cards.map(c => Number(c.id) === Number(card.id) ? { ...c, ...res.card } : c),
+      })
+    }
+    flashNotice(`Updated ${card.card_key}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Update failed.')
+  }
+}
+
+async function handlePushCardToGitHub(card: ProjectsCard): Promise<void> {
+  const p = profile()
+  if (!p || detailBusy())
+    return
+  detailBusy.set(true)
+  try {
+    const res = await pushCardToGitHub(p, card.id)
+    const snap = boardData()
+    if (snap) {
+      boardData.set({
+        ...snap,
+        cards: snap.cards.map(c => Number(c.id) === Number(card.id) ? { ...c, ...res.card } : c),
+      })
+    }
+    flashNotice(`Synced ${card.card_key} to GitHub (#${res.card.github_issue_number || ''}).`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'GitHub push failed.')
+  }
+  finally {
+    detailBusy.set(false)
+  }
+}
+
+async function handleDeleteCard(card: ProjectsCard): Promise<void> {
+  const p = profile()
+  if (!p || detailBusy())
+    return
+  detailBusy.set(true)
+  try {
+    await deleteCard(p, card.id)
+    closeCardInspector()
+    await refresh(true)
+    flashNotice(`Deleted ${card.card_key}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Could not delete card.')
+  }
+  finally {
+    detailBusy.set(false)
+  }
+}
+
+async function handleAddChecklist(): Promise<void> {
+  const p = profile()
+  const card = selectedCard()
+  const title = newChecklistTitle().trim()
+  if (!p || !card || !title)
+    return
+  try {
+    const res = await addChecklistItem(p, card.id, title)
+    detailChecklists.set([...detailChecklists(), res.item])
+    newChecklistTitle.set('')
+    await refresh(true)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Could not add checklist item.')
+  }
+}
+
+async function handleToggleChecklist(item: ProjectsChecklistItem): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  const next = !Boolean(item.is_completed)
+  detailChecklists.set(detailChecklists().map(i => i.id === item.id ? { ...i, is_completed: next } : i))
+  try {
+    await toggleChecklistItem(p, item.id, next)
+    await refresh(true)
+  }
+  catch {
+    detailChecklists.set(detailChecklists().map(i => i.id === item.id ? { ...i, is_completed: !next } : i))
+  }
+}
+
+async function handleRemoveChecklist(item: ProjectsChecklistItem): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  detailChecklists.set(detailChecklists().filter(i => i.id !== item.id))
+  try {
+    await deleteChecklistItem(p, item.id)
+    await refresh(true)
+  }
+  catch {}
+}
+
+async function handleAddComment(): Promise<void> {
+  const p = profile()
+  const card = selectedCard()
+  const body = newCommentBody().trim()
+  if (!p || !card || !body)
+    return
+  try {
+    const postGh = commentPostGitHub() && Boolean(card.github_issue_number)
+    const res = await addCardComment(p, card.id, body, postGh)
+    detailComments.set([...detailComments(), res.comment])
+    newCommentBody.set('')
+    flashNotice(res.githubError ? `Comment saved (GitHub: ${res.githubError})` : (postGh ? 'Posted comment to ProjectsHQ and GitHub.' : 'Added comment.'))
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Could not post comment.')
+  }
+}
+
+async function handleBulkMove(columnId: number): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  if (!p || ids.length === 0)
+    return
+  try {
+    const res = await bulkUpdateCards(p, { card_ids: ids, column_id: columnId })
+    selectedBulkIds.set([])
+    await refresh(true)
+    flashNotice(`Moved ${res.updated} card${res.updated === 1 ? '' : 's'} to ${columnNameById(columnId)}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk move failed.')
+  }
+}
+
+async function handleBulkArchive(): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  if (!p || ids.length === 0)
+    return
+  try {
+    const res = await bulkUpdateCards(p, { card_ids: ids, archive: true })
+    selectedBulkIds.set([])
+    await refresh(true)
+    flashNotice(`Archived ${res.updated} card${res.updated === 1 ? '' : 's'}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk archive failed.')
+  }
+}
+
+async function handleCreateSprint(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const name = newSprintName().trim()
+  if (!p || !b || !name)
+    return
+  try {
+    await createSprint(p, b.id, { name, goal: newSprintGoal().trim() || undefined })
+    newSprintName.set('')
+    newSprintGoal.set('')
+    newSprintOpen.set(false)
+    await refresh(true)
+    flashNotice(`Created sprint ${name}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not create sprint.')
+  }
+}
+
+async function handleStartSprint(sprint: ProjectsSprint): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await startSprint(p, sprint.id)
+    await refresh(true)
+    flashNotice(`Started ${sprint.name}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not start sprint.')
+  }
+}
+
+async function handleCompleteSprint(sprint: ProjectsSprint): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await completeSprint(p, sprint.id)
+    await refresh(true)
+    flashNotice(`Completed ${sprint.name}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not complete sprint.')
+  }
+}
+
+async function handleConnectGitHub(): Promise<void> {
+  const p = profile()
+  const pat = ghPatInput().trim()
+  if (!p || !pat || syncingGithub())
+    return
+  syncingGithub.set(true)
+  errorText.set('')
+  try {
+    const orgs = ghOrgsInput().split(',').map(s => s.trim()).filter(Boolean)
+    const res = await connectGitHub(p, {
+      access_token: pat,
+      watched_orgs: orgs,
+      auto_sync_enabled: true,
+      auto_push_enabled: true,
+    })
+    ghPatInput.set('')
+    await refresh(true)
+    flashNotice(`Connected GitHub @${res.account_login} (${res.repos.length} repos discovered).`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'GitHub connection failed.')
+  }
+  finally {
+    syncingGithub.set(false)
+  }
+}
+
+async function handleDiscoverRepos(): Promise<void> {
+  const p = profile()
+  if (!p || syncingGithub())
+    return
+  syncingGithub.set(true)
+  try {
+    const res = await discoverGitHubRepos(p)
+    await refresh(true)
+    flashNotice(`Discovered ${res.repos.length} GitHub repositories.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Discovery failed.')
+  }
+  finally {
+    syncingGithub.set(false)
+  }
+}
+
+async function handleSyncAllGitHub(enableAll = false): Promise<void> {
+  const p = profile()
+  if (!p || syncingGithub())
+    return
+  syncingGithub.set(true)
+  errorText.set('')
+  try {
+    const res = await syncGitHub(p, { enable_all: enableAll })
+    await refresh(true)
+    flashNotice(`Synced ${res.reposSynced ?? 0} repo(s), ${res.issuesSynced ?? 0} issue(s).`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'GitHub sync failed.')
+  }
+  finally {
+    syncingGithub.set(false)
+  }
+}
+
+async function handleToggleRepoSync(repo: ProjectsGitHubRepo): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  ghBusyRepoId.set(repo.id)
+  try {
+    await updateGitHubRepo(p, repo.id, { sync_enabled: !Boolean(repo.sync_enabled) })
+    await refresh(true)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not update repository.')
+  }
+  finally {
+    ghBusyRepoId.set(null)
+  }
+}
+
+async function handleToggleRepoBoardMode(repo: ProjectsGitHubRepo): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  ghBusyRepoId.set(repo.id)
+  try {
+    await updateGitHubRepo(p, repo.id, { auto_create_board: !Boolean(repo.auto_create_board) })
+    await refresh(true)
+  }
+  catch {}
+  finally {
+    ghBusyRepoId.set(null)
+  }
+}
+
+async function handleSyncSingleRepo(repo: ProjectsGitHubRepo): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  ghBusyRepoId.set(repo.id)
+  try {
+    await syncGitHub(p, { repo_id: repo.id })
+    await refresh(true)
+    flashNotice(`Synced ${repo.full_name}.`)
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : `Sync failed for ${repo.full_name}.`)
+  }
+  finally {
+    ghBusyRepoId.set(null)
+  }
+}
+
+async function handleToggleGitHubSetting(key: 'auto_sync_enabled' | 'auto_push_enabled' | 'sync_prs'): Promise<void> {
+  const p = profile()
+  const gh = githubInfo()
+  if (!p || !gh.connected)
+    return
+  try {
+    await updateGitHubSettings(p, { [key]: !Boolean(gh[key]) })
+    await refresh(true)
+  }
+  catch {}
+}
+
+async function handleDisconnectGitHub(): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await disconnectGitHub(p)
+    await refresh(true)
+    flashNotice('Disconnected GitHub account.')
+  }
+  catch {}
+}
+
+async function copySelectedAiPrompt(): Promise<void> {
+  const card = selectedCard() ?? filteredCards()[0] ?? null
+  if (!card)
+    return
+  const prompt = buildCardAiPrompt({
+    card,
+    boardName: activeBoard()?.name,
+    columnName: columnNameById(card.column_id),
+    sprintName: sprints().find(s => Number(s.id) === Number(card.sprint_id))?.name,
+    checklists: Number(card.id) === Number(selectedCardId()) ? detailChecklists() : [],
+    comments: Number(card.id) === Number(selectedCardId()) ? detailComments() : [],
+  })
+  if (await copyToClipboard(prompt))
+    flashNotice(`Copied AI implementation prompt for ${card.card_key}.`)
+}
+
+async function copyBoardDigest(): Promise<void> {
+  const md = buildBoardDigestMarkdown({
+    boardName: activeBoard()?.name || 'ProjectsHQ',
+    columns: columns(),
+    cards: filteredCards(),
+    baseUrl: profile()?.url || DEFAULT_PROJECTSHQ_URL,
+  })
+  if (await copyToClipboard(md))
+    flashNotice('Copied Markdown board digest to clipboard.')
+}
+
+async function copySelectedLink(): Promise<void> {
+  const card = selectedCard()
+  const url = card?.github_issue_url || profileDashboardUrl()
+  if (await copyToClipboard(url))
+    flashNotice('Copied link to clipboard.')
+}
+
+function cycleSortMode(): void {
+  const order: CardSortMode[] = ['position', 'priority', 'updated', 'points', 'due']
+  const idx = order.indexOf(sortBy())
+  sortBy.set(order[(idx + 1) % order.length] ?? 'position')
+}
+
+function sortLabel(): string {
+  const s = sortBy()
+  if (s === 'priority')
+    return 'Sort: Priority'
+  if (s === 'updated')
+    return 'Sort: Updated'
+  if (s === 'points')
+    return 'Sort: Points'
+  if (s === 'due')
+    return 'Sort: Due Date'
+  return 'Sort: Board Order'
+}
+
+function stepSelectedCard(delta: -1 | 1): void {
+  const list = filteredCards()
+  if (list.length === 0)
+    return
+  const curId = selectedCardId()
+  const idx = curId != null ? list.findIndex(c => Number(c.id) === Number(curId)) : -1
+  const nextIdx = idx === -1
+    ? (delta > 0 ? 0 : list.length - 1)
+    : Math.max(0, Math.min(list.length - 1, idx + delta))
+  const next = list[nextIdx]
+  if (next)
+    void openCardInspector(next)
+}
+
+function switchAccount(id: string): void {
+  const picked = selectProfile(id)
+  if (!picked)
+    return
+  profile.set(picked)
+  profiles.set(loadProfiles().profiles)
+  selectedCardId.set(null)
+  activeBoardId.set(picked.activeBoardId ?? null)
+  switcherOpen.set(false)
+  hydrateFromCache(picked)
+  void refresh()
+}
+
+const autoRefreshTicker = useInterval(() => {
+  if (profile() && getRefreshIntervalSec() > 0)
+    void refresh(true)
+}, Math.max(15000, getRefreshIntervalSec() * 1000))
+
+onMount(() => {
+  setNativeAppMenus([
+    {
+      title: 'Go',
+      items: [
+        { id: 'nav-overview', label: 'Overview', shortcut: 'cmd+1', icon: 'sparkles' },
+        { id: 'nav-board', label: 'Kanban Board', shortcut: 'cmd+2', icon: 'rectangle.3.group.fill' },
+        { id: 'nav-list', label: 'List & Triage', shortcut: 'cmd+3', icon: 'list.bullet.rectangle.portrait.fill' },
+        { id: 'nav-sprints', label: 'Sprints & Backlog', shortcut: 'cmd+4', icon: 'flag.checkered' },
+        { id: 'nav-github', label: 'GitHub Sync', shortcut: 'cmd+5', icon: 'arrow.triangle.2.circlepath.circle.fill' },
+        { separator: true },
+        { id: 'switcher', label: 'Switch Board / Workspace...', shortcut: 'cmd+k', icon: 'folder.fill' },
+        { id: 'new-card', label: 'New Card', shortcut: 'cmd+n', icon: 'plus.circle.fill' },
+        { id: 'prev-card', label: 'Previous Card', shortcut: 'cmd+up', icon: 'chevron.up' },
+        { id: 'next-card', label: 'Next Card', shortcut: 'cmd+down', icon: 'chevron.down' },
+        { separator: true },
+        { id: 'sync-github', label: 'Sync All GitHub Repos', shortcut: 'cmd+shift+g', icon: 'arrow.triangle.2.circlepath' },
+        { id: 'copy-ai-prompt', label: 'Copy AI Implementation Prompt', shortcut: 'cmd+shift+c', icon: 'sparkles' },
+        { id: 'copy-digest', label: 'Copy Markdown Board Digest', shortcut: 'cmd+shift+d', icon: 'doc.on.clipboard' },
+        { id: 'copy-link', label: 'Copy Link', shortcut: 'cmd+shift+l', icon: 'link' },
+        { separator: true },
+        { id: 'refresh', label: 'Refresh Workspace', shortcut: 'cmd+r', icon: 'arrow.clockwise' },
+        { id: 'open-web', label: 'Open in Web', shortcut: 'cmd+shift+o', icon: 'safari' },
+      ],
+    },
+  ])
+
+  const initial = activeProfile()
+  if (initial) {
+    hydrateFromCache(initial)
+    void refresh()
+  }
+
+  const stopCommands = onDesktopCommand((id) => {
+    if (id === 'settings')
+      openProjectsSettings('workspaces')
+    else if (id === 'refresh')
+      void refresh()
+    else if (id === 'switcher')
+      switcherOpen.set(!switcherOpen())
+    else if (id === 'new-card') {
+      activeSection.set('board')
+      composerOpen.set(true)
+    }
+    else if (id === 'sync-github')
+      void handleSyncAllGitHub(false)
+    else if (id === 'copy-ai-prompt')
+      void copySelectedAiPrompt()
+    else if (id === 'copy-digest')
+      void copyBoardDigest()
+    else if (id === 'copy-link')
+      void copySelectedLink()
+    else if (id === 'prev-card') {
+      activeSection.set('list')
+      stepSelectedCard(-1)
+    }
+    else if (id === 'next-card') {
+      activeSection.set('list')
+      stepSelectedCard(1)
+    }
+    else if (id === 'open-web')
+      openExternalUrl(selectedCard()?.github_issue_url || profileDashboardUrl())
+    else if (id === 'nav-overview') {
+      switcherOpen.set(false)
+      activeSection.set('overview')
+    }
+    else if (id === 'nav-board') {
+      switcherOpen.set(false)
+      activeSection.set('board')
+    }
+    else if (id === 'nav-list') {
+      switcherOpen.set(false)
+      activeSection.set('list')
+    }
+    else if (id === 'nav-sprints') {
+      switcherOpen.set(false)
+      activeSection.set('sprints')
+    }
+    else if (id === 'nav-github') {
+      switcherOpen.set(false)
+      activeSection.set('github')
+    }
+  })
+
+  const stopMessages = onDesktopMessage((msg) => {
+    if (msg.type === 'projectshq:sync') {
+      composerPriority.set(getDefaultCardPriority())
+      composerPostGitHub.set(getDefaultPostToGitHub())
+      const store = loadProfiles()
+      profiles.set(store.profiles)
+      const next = activeProfile()
+      profile.set(next)
+      if (next)
+        void refresh(true)
+      else {
+        workspace.set(null)
+        boardData.set(null)
+      }
+    }
+  })
+
+  return () => {
+    autoRefreshTicker.pause()
+    stopCommands()
+    stopMessages()
+  }
+})
+</script>
+
+<View class="flex-1 flex-row" :style="rootCanvasStyle()" testID="projectshq-main">
+  <!-- Persistent Glassmorphic Colored Sidebar -->
+  <View class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[228px]">
+    <View class="flex-col">
+      <!-- Top-Left Board & Workspace Switcher -->
+      <View class="flex-col mb-[10px]">
+        <Pressable
+          testID="board-switcher"
+          class="flex-row gap-[8px] items-center px-[10px] h-[36px] active:bg-[#ffffff36] hover:bg-[#ffffff2b] border rounded-[10px]"
+          style="background-color: #ffffff1c; border-color: #ffffff2e"
+          @click="switcherOpen.set(!switcherOpen())"
+        >
+          <View class="items-center justify-center h-[20px] w-[20px] rounded-[6px]" style="background-color: #ffffff26">
+            <Icon symbol="rectangle.3.group.fill" class="h-[11px] w-[11px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="activeBoard()?.name || profile()?.name || 'ProjectsHQ'" />
+          <Text class="font-medium text-[10px]" style="color: #ffffff78" :text="'⌘K'" />
+          <Icon :if="switcherOpen()" symbol="chevron.up" class="h-[10px] w-[10px]" style="color: #ffffffbf" />
+          <Icon :if="!switcherOpen()" symbol="chevron.up.chevron.down" class="h-[10px] w-[10px]" style="color: #ffffffbf" />
+        </Pressable>
+
+        <!-- Searchable Board & Account Switcher Popover -->
+        <View :if="switcherOpen()" class="flex-col mt-[6px] p-[8px] border rounded-[12px]" style="background-color: #00000059; border-color: #ffffff30">
+          <View class="flex-row gap-[6px] items-center px-[8px] h-[28px] border rounded-[8px]" style="background-color: #ffffff1a; border-color: #ffffff2e">
+            <Icon symbol="magnifyingglass" class="h-[11px] w-[11px]" style="color: #ffffffb8" />
+            <TextInput
+              class="flex-1 h-[18px] text-[12px]"
+              style="color: #ffffff"
+              :bordered="false"
+              :autoFocus="true"
+              placeholder="Switch board..."
+              :value="switcherSearch()"
+              @input="switcherSearch.set(readEventText($event))"
+            />
+          </View>
+
+          <ScrollView :if="filteredSwitcherBoards().length > 0" class="mt-[6px]" :style="'height: ' + Math.min(180, Math.max(34, filteredSwitcherBoards().length * 30)) + 'px'">
+            <View class="flex-col gap-[2px]">
+              <Pressable
+                :for="b in filteredSwitcherBoards()"
+                :key="'sw-b-' + b.id"
+                class="flex-row gap-[8px] items-center px-[8px] h-[28px] hover:bg-[#ffffff20] rounded-[7px]"
+                :style="Number(activeBoard()?.id) === Number(b.id) ? 'background-color: #ffffff28' : 'background-color: transparent'"
+                @click="switcherOpen.set(false); switcherSearch.set(''); void loadBoardById(b.id)"
+              >
+                <Icon :if="Number(activeBoard()?.id) === Number(b.id)" symbol="checkmark" class="h-[10px] w-[10px]" style="color: #ffffff" />
+                <View :if="Number(activeBoard()?.id) !== Number(b.id)" class="h-[5px] w-[5px] rounded-full" style="background-color: #ffffff66" />
+                <Text class="flex-1 font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="b.name" />
+                <Text class="font-semibold text-[10px]" style="color: #ffffff88" :text="String(b.open_count ?? 0)" />
+              </Pressable>
+            </View>
+          </ScrollView>
+
+          <View :if="profiles().length > 1" class="flex-col mt-[6px] pt-[6px] border-t" style="border-color: #ffffff22">
+            <Text class="pb-[3px] px-[8px] font-semibold text-[9px] uppercase" style="color: #ffffff80" :text="'Accounts'" />
+            <Pressable
+              :for="acc in profiles()"
+              :key="'sw-acc-' + acc.id"
+              class="flex-row gap-[6px] items-center px-[8px] h-[26px] hover:bg-[#ffffff20] rounded-[6px]"
+              @click="switchAccount(acc.id)"
+            >
+              <Icon symbol="person.crop.circle" class="h-[11px] w-[11px]" style="color: #ffffffb8" />
+              <Text class="flex-1 text-[11px]" style="color: #ffffffe0" :numberOfLines="1" :text="acc.name" />
+            </Pressable>
+          </View>
+
+          <View class="my-[6px] h-[1px]" style="background-color: #ffffff22" />
+          <Pressable
+            :if="profile()"
+            class="flex-row gap-[6px] items-center px-[8px] h-[26px] hover:bg-[#ffffff1c] rounded-[7px]"
+            @click="newBoardOpen.set(!newBoardOpen())"
+          >
+            <Icon symbol="plus.circle" class="h-[11px] w-[11px]" style="color: #ffffffd6" />
+            <Text class="font-medium text-[11px]" style="color: #ffffffd6" :text="'New Board...'" />
+          </Pressable>
+
+          <View :if="newBoardOpen()" class="flex-col gap-[6px] mt-[6px] p-[6px] rounded-[8px]" style="background-color: #ffffff14">
+            <TextInput class="px-[6px] h-[24px] text-[11px] rounded-[6px]" style="background-color: windowBackground" placeholder="Board name" :value="newBoardName()" @input="newBoardName.set(readEventText($event))" />
+            <TextInput class="px-[6px] h-[24px] text-[11px] rounded-[6px]" style="background-color: windowBackground" placeholder="Key prefix (e.g. APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(readEventText($event))" />
+            <Pressable class="items-center justify-center h-[24px] rounded-[6px]" style="background-color: #ffffff" @click="handleCreateBoard()">
+              <Text class="font-bold text-[11px]" style="color: #1e3a8a" :text="'Create Board'" />
+            </Pressable>
+          </View>
+
+          <Pressable
+            class="flex-row gap-[6px] items-center mt-[2px] px-[8px] h-[26px] hover:bg-[#ffffff1c] rounded-[7px]"
+            @click="switcherOpen.set(false); openProjectsSettings('workspaces')"
+          >
+            <Icon symbol="gearshape" class="h-[11px] w-[11px]" style="color: #ffffffb8" />
+            <Text class="font-medium text-[11px]" style="color: #ffffffd6" :text="'Manage Workspaces...'" />
+          </Pressable>
+        </View>
+      </View>
+
+      <!-- Overview Nav -->
+      <Pressable
+        testID="nav-overview"
+        class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
+        :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
+        @click="switcherOpen.set(false); activeSection.set('overview')"
+      >
+        <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#60a5fa] to-[#2563eb] rounded-[8px] shadow-sm">
+          <Icon symbol="sparkles" class="h-[14px] w-[14px]" style="color: #ffffff" />
+        </View>
+        <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :text="'Overview'" />
+        <Text class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘1'" />
+      </Pressable>
+
+      <View class="mx-[4px] my-[10px] h-[1px]" style="background-color: #ffffff22" />
+
+      <!-- Primary Sections -->
+      <View class="flex-col gap-[3px]">
+        <Pressable
+          testID="nav-board"
+          class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
+          :style="activeSection() === 'board' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
+          @click="switcherOpen.set(false); activeSection.set('board')"
+        >
+          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#38bdf8] to-[#0284c7] rounded-[8px] shadow-sm">
+            <Icon symbol="rectangle.3.group.fill" class="h-[14px] w-[14px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Board'" />
+          <View :if="stats().openCards > 0" class="items-center justify-center px-[6px] h-[20px] min-w-[20px] rounded-full" style="background-color: #ffffff">
+            <Text class="font-bold text-[11px] text-center" :style="'color: ' + activeTheme().badgeText" :text="formatCount(stats().openCards)" />
+          </View>
+          <Text :if="stats().openCards === 0" class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘2'" />
+        </Pressable>
+
+        <Pressable
+          testID="nav-list"
+          class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
+          :style="activeSection() === 'list' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
+          @click="switcherOpen.set(false); activeSection.set('list')"
+        >
+          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#a78bfa] to-[#7c3aed] rounded-[8px] shadow-sm">
+            <Icon symbol="list.bullet.rectangle.portrait.fill" class="h-[14px] w-[14px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'List & Triage'" />
+          <Text class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘3'" />
+        </Pressable>
+
+        <Pressable
+          testID="nav-sprints"
+          class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
+          :style="activeSection() === 'sprints' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
+          @click="switcherOpen.set(false); activeSection.set('sprints')"
+        >
+          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#2dd4bf] to-[#0d9488] rounded-[8px] shadow-sm">
+            <Icon symbol="flag.checkered" class="h-[14px] w-[14px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'Sprints'" />
+          <Text class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘4'" />
+        </Pressable>
+
+        <Pressable
+          testID="nav-github"
+          class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]"
+          :style="activeSection() === 'github' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
+          @click="switcherOpen.set(false); activeSection.set('github')"
+        >
+          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#94a3b8] to-[#334155] rounded-[8px] shadow-sm">
+            <Icon symbol="arrow.triangle.2.circlepath.circle.fill" class="h-[14px] w-[14px]" style="color: #ffffff" />
+          </View>
+          <Text class="flex-1 font-medium text-[13px]" style="color: #ffffff" :text="'GitHub Sync'" />
+          <View :if="stats().syncedReposCount > 0" class="items-center justify-center px-[6px] h-[20px] min-w-[20px] rounded-full" style="background-color: #ffffff28">
+            <Text class="font-bold text-[10px] text-center" style="color: #ffffff" :text="String(stats().syncedReposCount)" />
+          </View>
+          <Text :if="stats().syncedReposCount === 0" class="font-medium text-[10px]" style="color: #ffffff66" :text="'⌘5'" />
+        </Pressable>
+      </View>
+    </View>
+
+    <!-- Bottom Sidebar Footer -->
+    <View class="flex-col gap-[8px]">
+      <Pressable
+        testID="nav-settings"
+        class="flex-row gap-[10px] items-center px-[10px] h-[34px] hover:bg-[#ffffff1c] rounded-[9px]"
+        @click="openProjectsSettings('workspaces')"
+      >
+        <View class="items-center justify-center w-[28px]">
+          <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" style="color: #ffffffc8" />
+        </View>
+        <Text class="flex-1 font-medium text-[13px]" style="color: #ffffffe0" :text="'Settings'" />
+        <Text class="font-medium text-[10px]" style="color: #ffffff78" :text="'⌘,'" />
+      </Pressable>
+
+      <View class="mx-[4px] h-[1px]" style="background-color: #ffffff20" />
+
+      <Pressable
+        class="flex-col gap-[6px] p-[10px] rounded-[12px]"
+        style="background-color: #ffffff18"
+        @click="activeSection.set('overview')"
+      >
+        <View class="flex-row gap-[6px] items-center justify-between">
+          <Text class="flex-1 font-semibold text-[11px]" style="color: #ffffff" :numberOfLines="1" :text="workspace()?.workspace?.name || 'Not signed in'" />
+          <Text class="text-[10px]" style="color: #ffffffb8" :text="profile() ? (completionPct() + '% done') : 'Offline'" />
+        </View>
+        <View class="overflow-hidden h-[4px] rounded-full" style="background-color: #ffffff26">
+          <View class="h-[4px] rounded-full" :style="'background-color: #ffffff; width: ' + (profile() ? Math.max(6, completionPct()) : 0) + '%'" />
+        </View>
+      </Pressable>
+
+      <View class="flex-row gap-[6px] items-center pt-[2px] px-[8px]">
+        <Icon symbol="lock.fill" class="h-[10px] w-[10px]" style="color: #ffffff99" />
+        <Text class="flex-1 text-[11px]" style="color: #ffffff99" :numberOfLines="1" :text="profileHost()" />
+      </View>
+    </View>
+  </View>
+
+  <!-- Main Content Stage -->
+  <View class="flex-1 flex-col min-w-0">
+    <!-- Top Transparent Toolbar -->
+    <View class="flex-row items-center justify-between px-[24px] h-[48px]">
+      <View class="flex-row gap-[8px] items-center">
+        <Text class="font-medium text-[12px]" style="color: #ffffffb8" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()!.fetchedAt) : 'ProjectsHQ'" />
+        <View :if="noticeText()" class="px-[10px] py-[3px] rounded-full" style="background-color: #ffffff24">
+          <Text class="font-medium text-[11px]" style="color: #ffffff" :text="noticeText()" />
+        </View>
+      </View>
+      <Text class="font-semibold text-[13px]" style="color: #ffffffeb" :text="activeSection() === 'overview' ? 'Overview' : (activeSection() === 'board' ? (activeBoard()?.name || 'Kanban Board') : (activeSection() === 'list' ? 'List & Triage' : (activeSection() === 'sprints' ? 'Sprints & Backlog' : 'GitHub Two-Way Sync')))" />
+      <View class="flex-row gap-[8px] items-center">
+        <Pressable :if="profile() && githubInfo().connected" class="flex-row gap-[6px] items-center justify-center px-[12px] h-[28px] hover:bg-[#ffffff2c] rounded-full" style="background-color: #ffffff1c" @click="handleSyncAllGitHub(false)">
+          <Icon symbol="arrow.triangle.2.circlepath" class="h-[12px] w-[12px]" style="color: #ffffff" />
+          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="syncingGithub() ? 'Syncing...' : 'Sync GitHub'" />
+        </Pressable>
+        <Pressable :if="profile()" class="flex-row gap-[6px] items-center justify-center px-[12px] h-[28px] hover:bg-[#ffffff2c] rounded-full" style="background-color: #ffffff1c" @click="refresh()">
+          <Icon symbol="arrow.clockwise" class="h-[12px] w-[12px]" style="color: #ffffff" />
+          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="loading() ? 'Loading' : 'Refresh'" />
+        </Pressable>
+        <Pressable class="flex-row gap-[6px] items-center justify-center px-[12px] h-[28px] hover:bg-[#ffffff2c] rounded-full" style="background-color: #ffffff1c" @click="openExternalUrl(profileDashboardUrl())">
+          <Icon symbol="safari" class="h-[12px] w-[12px]" style="color: #ffffff" />
+          <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Web'" />
+        </Pressable>
+      </View>
+    </View>
+
+    <!-- Error Banner -->
+    <View :if="errorText()" class="flex-row items-center justify-between mb-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #00000040; border-color: #ffffff38">
+      <Text class="flex-1 text-[12px]" style="color: #ffffff" :text="errorText()" />
+      <Pressable class="px-[10px] py-[4px] rounded-full" style="background-color: #ffffff24" @click="errorText.set('')">
+        <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Dismiss'" />
+      </Pressable>
+    </View>
+
+    <!-- UNCONNECTED AUTH STAGE -->
+    <ScrollView :if="!profile()" class="flex-1">
+      <View class="flex-col gap-[24px] items-center pb-[36px] pt-[24px] px-[32px]">
+        <View class="items-center justify-center h-[96px] w-[96px] bg-gradient-to-br from-[#60a5fa] to-[#1d4ed8] border-[2px] rounded-[24px] shadow-lg" style="border-color: #ffffff44">
+          <Icon symbol="rectangle.3.group.fill" class="h-[44px] w-[44px]" style="color: #ffffff" />
+        </View>
+        <View class="flex-col gap-[8px] items-center max-w-[540px]">
+          <Text class="font-bold text-[30px] text-center" style="color: #ffffff" :text="'Welcome to ProjectsHQ'" />
+          <Text class="text-[14px] text-center" style="color: #ffffffcc" :text="'Kanban boards, sprints, and automatic two-way GitHub Issues sync, native on macOS.'" />
+        </View>
+
+        <!-- Auth Mode Selector -->
+        <View class="flex-col gap-[12px] p-[22px] w-[520px] border rounded-[18px]" style="background-color: #ffffff16; border-color: #ffffff2e">
+          <View class="flex-row gap-[6px]">
+            <Pressable class="flex-1 items-center justify-center h-[32px] rounded-[9px]" :style="authMode() === 'login' ? 'background-color: #ffffff' : 'background-color: #ffffff18'" @click="authMode.set('login')">
+              <Text class="font-semibold text-[12px]" :style="authMode() === 'login' ? 'color: #1e3a8a' : 'color: #ffffff'" :text="'Sign In'" />
+            </Pressable>
+            <Pressable class="flex-1 items-center justify-center h-[32px] rounded-[9px]" :style="authMode() === 'register' ? 'background-color: #ffffff' : 'background-color: #ffffff18'" @click="authMode.set('register')">
+              <Text class="font-semibold text-[12px]" :style="authMode() === 'register' ? 'color: #1e3a8a' : 'color: #ffffff'" :text="'Create Account'" />
+            </Pressable>
+            <Pressable class="flex-1 items-center justify-center h-[32px] rounded-[9px]" :style="authMode() === 'token' ? 'background-color: #ffffff' : 'background-color: #ffffff18'" @click="authMode.set('token')">
+              <Text class="font-semibold text-[12px]" :style="authMode() === 'token' ? 'color: #1e3a8a' : 'color: #ffffff'" :text="'Bearer Token'" />
+            </Pressable>
+          </View>
+
+          <View class="flex-col gap-[4px]">
+            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Server URL'" />
+            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" />
+          </View>
+
+          <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[4px]">
+            <Text class="text-[11px]" style="color: #ffffffb8" :text="authMode() === 'register' ? 'Full Name' : 'Workspace Label (optional)'" />
+            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="Chris Breuer" :value="authName()" @input="authName.set(readEventText($event))" />
+          </View>
+
+          <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
+            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Email'" />
+            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="you@company.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" />
+          </View>
+
+          <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
+            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Password'" />
+            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(readEventText($event))" />
+          </View>
+
+          <View :if="authMode() === 'token'" class="flex-col gap-[4px]">
+            <Text class="text-[11px]" style="color: #ffffffb8" :text="'Access Token'" />
+            <TextInput class="px-[10px] h-[34px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="Paste bearer token..." :value="authToken()" @input="authToken.set(readEventText($event))" />
+          </View>
+
+          <Pressable class="items-center justify-center mt-[4px] h-[38px] rounded-[10px]" style="background-color: #ffffff" @click="handleAuthSubmit()">
+            <Text class="font-bold text-[13px]" style="color: #1e3a8a" :text="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account & Launch' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In to ProjectsHQ'))" />
+          </Pressable>
+        </View>
+      </View>
+    </ScrollView>
+
+    <!-- SECTION 1: OVERVIEW HUB -->
+    <ScrollView :if="profile() && activeSection() === 'overview'" class="flex-1">
+      <View class="flex-col gap-[22px] pb-[32px] pt-[12px] px-[28px]">
+        <!-- Hero Health Stage -->
+        <View class="flex-row gap-[26px] items-center">
+          <View class="gap-[2px] items-center justify-center h-[126px] w-[126px] border-[10px] rounded-full" :style="'background-color: #00000028; border-color: ' + health().color">
+            <Text class="font-bold text-[34px] text-center" style="color: #ffffff" :text="String(health().score)" />
+            <Text class="font-bold text-[9px] text-center" style="color: #ffffffcc" :text="health().label" />
+          </View>
+          <View class="flex-1 flex-col gap-[10px]">
+            <Text class="font-bold text-[26px]" style="color: #ffffff" :text="stats().openCards === 0 ? 'All boards are clear' : (formatCount(stats().openCards) + ' open cards across ' + boards().length + ' board' + (boards().length === 1 ? '' : 's'))" />
+            <Text class="text-[13px]" style="color: #ffffffcc" :text="'Workspace ' + (workspace()?.workspace?.name || '') + ' synced with ' + profileHost() + '.'" />
+            <View class="flex-row flex-wrap gap-[8px] items-center">
+              <Pressable class="flex-row gap-[6px] items-center px-[14px] h-[34px] rounded-full" style="background-color: #ffffff" @click="activeSection.set('board')">
+                <Icon symbol="rectangle.3.group.fill" class="h-[13px] w-[13px]" style="color: #1e3a8a" />
+                <Text class="font-bold text-[12px]" style="color: #1e3a8a" :text="'Open Kanban Board'" />
+              </Pressable>
+              <Pressable class="flex-row gap-[6px] items-center px-[14px] h-[34px] border rounded-full" style="background-color: #ffffff14; border-color: #ffffff30" @click="activeSection.set('github')">
+                <Icon symbol="arrow.triangle.2.circlepath" class="h-[13px] w-[13px]" style="color: #ffffff" />
+                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="githubInfo().connected ? ('GitHub @' + (githubInfo().account_login || '')) : 'Connect GitHub Repos'" />
+              </Pressable>
+            </View>
+          </View>
+        </View>
+
+        <!-- Quick Capture Bar -->
+        <View class="flex-row gap-[10px] items-center p-[12px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff28">
+          <Icon symbol="plus.circle.fill" class="h-[18px] w-[18px]" style="color: #ffffff" />
+          <TextInput
+            class="flex-1 px-[10px] h-[32px] text-[13px] rounded-[8px]"
+            style="background-color: windowBackground"
+            :placeholder="'Quick capture card onto ' + (activeBoard()?.name || 'board') + '...'"
+            :value="quickCaptureTitle()"
+            @input="quickCaptureTitle.set(readEventText($event))"
+          />
+          <Pressable class="items-center justify-center px-[16px] h-[32px] rounded-[8px]" style="background-color: #ffffff" @click="handleQuickCapture()">
+            <Text class="font-bold text-[12px]" style="color: #1e3a8a" :text="composerBusy() ? 'Adding...' : 'Add Card'" />
+          </Pressable>
+        </View>
+
+        <!-- 2x2 Glass KPI Cards -->
+        <View class="flex-col gap-[12px]">
+          <View class="flex-row gap-[12px]">
+            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="priorityFilter.set('all'); activeSection.set('board')">
+              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'Open Cards'" />
+              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().openCards)" />
+              <Text class="text-[11px]" style="color: #ffffffa8" :text="formatCount(stats().doneCards) + ' completed total'" />
+            </Pressable>
+
+            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('board')">
+              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'In Progress'" />
+              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().inProgressCards)" />
+              <Text class="text-[11px]" style="color: #ffffffa8" :text="wipOverages() > 0 ? (wipOverages() + ' column over WIP limit') : 'Within WIP limits'" />
+            </Pressable>
+          </View>
+
+          <View class="flex-row gap-[12px]">
+            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="priorityFilter.set('urgent'); activeSection.set('list')">
+              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'Urgent Open'" />
+              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().urgentOpen)" />
+              <Text class="text-[11px]" style="color: #ffffffa8" :text="'Click to triage urgent work'" />
+            </Pressable>
+
+            <Pressable class="flex-1 flex-col gap-[8px] p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff24" @click="activeSection.set('github')">
+              <Text class="font-semibold text-[12px]" style="color: #ffffffb8" :text="'GitHub Issues Synced'" />
+              <Text class="font-bold text-[30px]" style="color: #ffffff" :text="formatCount(stats().githubSyncedCards)" />
+              <Text class="text-[11px]" style="color: #ffffffa8" :text="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'" />
+            </Pressable>
+          </View>
+        </View>
+
+        <!-- Boards Grid & Recent Activity -->
+        <View class="flex-row gap-[14px]">
+          <View class="flex-1 flex-col gap-[10px] p-[18px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+            <View class="flex-row items-center justify-between">
+              <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Boards'" />
+              <Text class="text-[11px]" style="color: #ffffff99" :text="boards().length + ' total'" />
+            </View>
+            <Pressable
+              :for="b in boards()"
+              :key="'ov-b-' + b.id"
+              class="flex-row items-center justify-between p-[10px] hover:bg-[#ffffff20] rounded-[10px]"
+              style="background-color: #ffffff10"
+              @click="void loadBoardById(b.id); activeSection.set('board')"
+            >
+              <View class="flex-col gap-[2px]">
+                <Text class="font-semibold text-[13px]" style="color: #ffffff" :text="b.name" />
+                <Text class="text-[11px]" style="color: #ffffffa0" :text="b.github_repo_full_name ? ('GitHub: ' + b.github_repo_full_name) : ('Prefix ' + b.key_prefix)" />
+              </View>
+              <View class="px-[8px] py-[3px] rounded-full" style="background-color: #ffffff22">
+                <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="(b.open_count ?? 0) + ' open'" />
+              </View>
+            </Pressable>
+          </View>
+
+          <View class="flex-1 flex-col gap-[10px] p-[18px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+            <Text class="font-semibold text-[14px]" style="color: #ffffff" :text="'Recent Activity'" />
+            <View :if="(workspace()?.activities ?? []).length === 0" class="py-[12px]">
+              <Text class="text-[12px]" style="color: #ffffff99" :text="'Activity appears here as cards move and GitHub syncs.'" />
+            </View>
+            <View
+              :for="act in (workspace()?.activities ?? []).slice(0, 6)"
+              :key="'act-' + act.id"
+              class="flex-col gap-[2px] p-[8px] rounded-[9px]"
+              style="background-color: #ffffff10"
+            >
+              <Text class="font-medium text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="act.actor_name + ' ' + act.action + ' ' + act.subject" />
+              <Text class="text-[10px]" style="color: #ffffff99" :text="formatRelativeTime(act.created_at)" />
+            </View>
+          </View>
+        </View>
+      </View>
+    </ScrollView>
+
+    <!-- SECTION 2: KANBAN BOARD -->
+    <View :if="profile() && activeSection() === 'board'" class="flex-1 flex-col pb-[16px] px-[20px] min-w-0">
+      <!-- Board Filter & Action Bar -->
+      <View class="flex-row flex-wrap gap-[8px] items-center justify-between mb-[12px] p-[10px] border rounded-[14px]" style="background-color: #ffffff14; border-color: #ffffff24">
+        <View class="flex-1 flex-row gap-[8px] items-center">
+          <View class="flex-row gap-[6px] items-center px-[10px] h-[30px] w-[220px] rounded-[8px]" style="background-color: #ffffff1e">
+            <Icon symbol="magnifyingglass" class="h-[11px] w-[11px]" style="color: #ffffffcc" />
+            <TextInput
+              class="flex-1 h-[18px] text-[12px]"
+              style="color: #ffffff"
+              :bordered="false"
+              placeholder="Search or is:github..."
+              :value="searchQuery()"
+              @input="searchQuery.set(readEventText($event))"
+            />
+          </View>
+          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="priorityFilter() === 'all' ? 'background-color: #ffffff' : 'background-color: #ffffff1c'" @click="priorityFilter.set('all')">
+            <Text class="font-semibold text-[11px]" :style="priorityFilter() === 'all' ? 'color: #0c4a6e' : 'color: #ffffff'" :text="'All'" />
+          </Pressable>
+          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="priorityFilter() === 'urgent' ? 'background-color: #ef4444' : 'background-color: #ffffff1c'" @click="priorityFilter.set('urgent')">
+            <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Urgent'" />
+          </Pressable>
+          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="priorityFilter() === 'high' ? 'background-color: #f97316' : 'background-color: #ffffff1c'" @click="priorityFilter.set('high')">
+            <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'High'" />
+          </Pressable>
+          <Pressable class="items-center justify-center px-[9px] h-[28px] rounded-[8px]" :style="githubOnly() ? 'background-color: #ffffff' : 'background-color: #ffffff1c'" @click="githubOnly.set(!githubOnly())">
+            <Text class="font-semibold text-[11px]" :style="githubOnly() ? 'color: #0c4a6e' : 'color: #ffffff'" :text="'GitHub Only'" />
+          </Pressable>
+        </View>
+        <View class="flex-row gap-[6px] items-center">
+          <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff1c" @click="cycleSortMode()">
+            <Text class="font-medium text-[11px]" style="color: #ffffff" :text="sortLabel()" />
+          </Pressable>
+          <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff1c" @click="copyBoardDigest()">
+            <Text class="font-medium text-[11px]" style="color: #ffffff" :text="'Copy Digest'" />
+          </Pressable>
+          <Pressable class="flex-row gap-[5px] items-center justify-center px-[12px] h-[28px] rounded-[8px]" style="background-color: #ffffff" @click="composerOpen.set(!composerOpen())">
+            <Icon symbol="plus" class="h-[11px] w-[11px]" style="color: #0c4a6e" />
+            <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="'New Card'" />
+          </Pressable>
+        </View>
+      </View>
+
+      <!-- Collapsible New Card Composer -->
+      <View :if="composerOpen()" class="flex-col gap-[10px] mb-[12px] p-[14px] border rounded-[14px]" style="background-color: #00000040; border-color: #ffffff30">
+        <View class="flex-row gap-[10px]">
+          <TextInput class="flex-1 px-[10px] h-[32px] text-[13px] rounded-[8px]" style="background-color: windowBackground" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" />
+          <TextInput class="px-[10px] h-[32px] w-[90px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" />
+        </View>
+        <TextInput class="px-[10px] h-[32px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" />
+        <View class="flex-row flex-wrap gap-[8px] items-center justify-between">
+          <View class="flex-row gap-[6px] items-center">
+            <Pressable :for="prio in ['urgent', 'high', 'medium', 'low']" :key="'cp-' + prio" class="items-center justify-center px-[9px] h-[26px] rounded-[7px]" :style="composerPriority() === prio ? 'background-color: #ffffff' : 'background-color: #ffffff1e'" @click="composerPriority.set(prio)">
+              <Text class="font-semibold text-[11px]" :style="composerPriority() === prio ? 'color: #0c4a6e' : 'color: #ffffff'" :text="prio" />
+            </Pressable>
+            <Pressable :if="githubInfo().connected" class="flex-row gap-[5px] items-center px-[10px] h-[26px] rounded-[7px]" :style="composerPostGitHub() ? 'background-color: #10b981' : 'background-color: #ffffff1e'" @click="composerPostGitHub.set(!composerPostGitHub())">
+              <Icon :symbol="composerPostGitHub() ? 'checkmark.circle.fill' : 'circle'" class="h-[11px] w-[11px]" style="color: #ffffff" />
+              <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Post to GitHub'" />
+            </Pressable>
+          </View>
+          <View class="flex-row gap-[8px]">
+            <Pressable class="items-center justify-center px-[12px] h-[28px] rounded-[8px]" style="background-color: #ffffff1c" @click="composerOpen.set(false)">
+              <Text class="font-medium text-[11px]" style="color: #ffffff" :text="'Cancel'" />
+            </Pressable>
+            <Pressable class="items-center justify-center px-[14px] h-[28px] rounded-[8px]" style="background-color: #ffffff" @click="handleComposerSubmit()">
+              <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="composerBusy() ? 'Creating...' : 'Create Card'" />
+            </Pressable>
+          </View>
+        </View>
+      </View>
+
+      <!-- Kanban Columns + Optional Side Inspector -->
+      <View class="flex-1 flex-row gap-[12px] min-h-0">
+        <ScrollView class="flex-1" :horizontal="true">
+          <View class="flex-row gap-[12px] pb-[8px]">
+            <View
+              :for="col in columns()"
+              :key="'col-' + col.id"
+              class="flex-col gap-[8px] p-[12px] w-[276px] border rounded-[16px]"
+              style="background-color: #00000033; border-color: #ffffff22"
+            >
+              <View class="flex-row items-center justify-between pb-[4px]">
+                <View class="flex-row gap-[7px] items-center">
+                  <View class="h-[9px] w-[9px] rounded-full" :style="'background-color: ' + (col.color || '#38bdf8')" />
+                  <Text class="font-bold text-[13px]" style="color: #ffffff" :text="col.name" />
+                </View>
+                <View class="flex-row gap-[5px] items-center">
+                  <View :if="isColumnOverWip(col)" class="px-[6px] py-[2px] rounded-full" style="background-color: #ef4444">
+                    <Text class="font-bold text-[9px]" style="color: #ffffff" :text="'WIP!'" />
+                  </View>
+                  <View class="px-[7px] py-[2px] rounded-full" style="background-color: #ffffff20">
+                    <Text class="font-bold text-[11px]" style="color: #ffffff" :text="String(cardsInColumn(col.id).length)" />
+                  </View>
+                </View>
+              </View>
+
+              <ScrollView class="flex-1">
+                <View class="flex-col gap-[8px]">
+                  <View
+                    :for="card in cardsInColumn(col.id)"
+                    :key="'card-' + card.id"
+                    class="flex-col gap-[8px] p-[12px] border rounded-[12px]"
+                    :style="Number(selectedCardId()) === Number(card.id) ? 'background-color: #ffffff2a; border-color: #ffffff88' : 'background-color: #ffffff14; border-color: #ffffff22'"
+                  >
+                    <Pressable class="flex-col gap-[6px]" @click="openCardInspector(card)">
+                      <View class="flex-row items-center justify-between">
+                        <Text class="font-mono font-semibold text-[10px]" style="color: #ffffffa8" :text="card.card_key" />
+                        <View class="flex-row gap-[4px] items-center">
+                          <View class="px-[6px] py-[2px] rounded-full" :style="'background-color: ' + priorityTone(card.priority).bg">
+                            <Text class="font-bold text-[9px]" :style="'color: ' + priorityTone(card.priority).fg" :text="priorityTone(card.priority).label" />
+                          </View>
+                          <View :if="card.github_issue_number" class="px-[6px] py-[2px] rounded-full" style="background-color: #ffffff24">
+                            <Text class="font-semibold text-[9px]" style="color: #ffffff" :text="'GH #' + card.github_issue_number" />
+                          </View>
+                        </View>
+                      </View>
+                      <Text class="font-semibold text-[13px]" style="color: #ffffff" :numberOfLines="3" :text="card.title" />
+                      <View class="flex-row gap-[8px] items-center">
+                        <Text class="text-[10px]" style="color: #ffffff99" :text="cardTypeLabel(card.card_type)" />
+                        <Text :if="card.story_points" class="text-[10px]" style="color: #ffffffb8" :text="card.story_points + ' pts'" />
+                        <Text :if="(card.checklist_total ?? 0) > 0" class="text-[10px]" style="color: #ffffffb8" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total + ' checks'" />
+                        <Text :if="(card.comment_count ?? 0) > 0" class="text-[10px]" style="color: #ffffffb8" :text="card.comment_count + ' notes'" />
+                      </View>
+                    </Pressable>
+
+                    <!-- 1-Click Left / Right Column Move Controls -->
+                    <View class="flex-row items-center justify-between pt-[4px] border-t" style="border-color: #ffffff1a">
+                      <Pressable :if="columnIndexById(card.column_id) > 0" class="px-[8px] py-[3px] rounded-[6px]" style="background-color: #ffffff1a" @click="stepCardColumn(card, -1)">
+                        <Text class="font-semibold text-[10px]" style="color: #ffffff" :text="'< Move Left'" />
+                      </Pressable>
+                      <View :if="columnIndexById(card.column_id) <= 0" class="w-[10px]" />
+                      <Pressable :if="columnIndexById(card.column_id) < columns().length - 1" class="px-[8px] py-[3px] rounded-[6px]" style="background-color: #ffffff24" @click="stepCardColumn(card, 1)">
+                        <Text class="font-semibold text-[10px]" style="color: #ffffff" :text="'Move Right >'" />
+                      </Pressable>
+                    </View>
+                  </View>
+
+                  <View :if="cardsInColumn(col.id).length === 0" class="items-center justify-center py-[20px] rounded-[10px]" style="background-color: #ffffff0a">
+                    <Text class="text-[11px]" style="color: #ffffff80" :text="'No cards in ' + col.name" />
+                  </View>
+                </View>
+              </ScrollView>
+            </View>
+          </View>
+        </ScrollView>
+
+        <!-- Card Detail Inspector Side Panel (when a card is selected) -->
+        <View :if="selectedCard()" class="flex-col shrink-0 p-[16px] w-[360px] border rounded-[16px]" style="background-color: #00000059; border-color: #ffffff30">
+          <View class="flex-row items-center justify-between pb-[10px] border-b" style="border-color: #ffffff22">
+            <View class="flex-row gap-[8px] items-center">
+              <Text class="font-bold font-mono text-[12px]" style="color: #ffffffcc" :text="selectedCard()!.card_key" />
+              <View :if="selectedCard()!.github_issue_number" class="px-[7px] py-[2px] rounded-full" style="background-color: #10b98133">
+                <Text class="font-semibold text-[10px]" style="color: #6ee7b7" :text="'GitHub #' + selectedCard()!.github_issue_number" />
+              </View>
+            </View>
+            <Pressable class="items-center justify-center h-[24px] w-[24px] rounded-full" style="background-color: #ffffff20" @click="closeCardInspector()">
+              <Icon symbol="xmark" class="h-[10px] w-[10px]" style="color: #ffffff" />
+            </Pressable>
+          </View>
+
+          <ScrollView class="flex-1 mt-[10px]">
+            <View class="flex-col gap-[12px]">
+              <View class="flex-col gap-[4px]">
+                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Title'" />
+                <TextInput class="px-[8px] h-[32px] text-[13px] rounded-[8px]" style="background-color: windowBackground" :value="editTitle()" @input="editTitle.set(readEventText($event))" />
+              </View>
+
+              <View class="flex-col gap-[4px]">
+                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Description'" />
+                <TextInput class="px-[8px] py-[6px] h-[68px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Add details..." :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+              </View>
+
+              <View class="flex-row gap-[8px] items-end">
+                <View class="flex-1 flex-col gap-[4px]">
+                  <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Story Points'" />
+                  <TextInput class="px-[8px] h-[28px] text-[12px] rounded-[7px]" style="background-color: windowBackground" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set(readEventText($event))" />
+                </View>
+                <Pressable class="items-center justify-center px-[14px] h-[28px] rounded-[7px]" style="background-color: #ffffff" @click="saveInspectorCard()">
+                  <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="detailBusy() ? 'Saving...' : 'Save Changes'" />
+                </Pressable>
+              </View>
+
+              <!-- Column Switcher -->
+              <View class="flex-col gap-[5px]">
+                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Column'" />
+                <View class="flex-row flex-wrap gap-[5px]">
+                  <Pressable
+                    :for="c in columns()"
+                    :key="'ins-col-' + c.id"
+                    class="px-[9px] py-[4px] rounded-[7px]"
+                    :style="Number(selectedCard()!.column_id) === Number(c.id) ? 'background-color: #ffffff' : 'background-color: #ffffff1c'"
+                    @click="moveCardToColumn(selectedCard()!, c.id)"
+                  >
+                    <Text class="font-semibold text-[11px]" :style="Number(selectedCard()!.column_id) === Number(c.id) ? 'color: #0c4a6e' : 'color: #ffffff'" :text="c.name" />
+                  </Pressable>
+                </View>
+              </View>
+
+              <!-- Priority Switcher -->
+              <View class="flex-col gap-[5px]">
+                <Text class="text-[10px] uppercase" style="color: #ffffff99" :text="'Priority'" />
+                <View class="flex-row gap-[5px]">
+                  <Pressable
+                    :for="pr in ['urgent', 'high', 'medium', 'low']"
+                    :key="'ins-pr-' + pr"
+                    class="flex-1 items-center justify-center h-[26px] rounded-[7px]"
+                    :style="selectedCard()!.priority === pr ? 'background-color: #ffffff' : 'background-color: #ffffff1c'"
+                    @click="setCardField(selectedCard()!, { priority: pr })"
+                  >
+                    <Text class="font-semibold text-[11px]" :style="selectedCard()!.priority === pr ? 'color: #0c4a6e' : 'color: #ffffff'" :text="pr" />
+                  </Pressable>
+                </View>
+              </View>
+
+              <!-- GitHub & AI Actions -->
+              <View class="flex-row flex-wrap gap-[6px]">
+                <Pressable :if="githubInfo().connected" class="flex-row gap-[5px] items-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #10b981" @click="handlePushCardToGitHub(selectedCard()!)">
+                  <Icon symbol="arrow.up.circle.fill" class="h-[11px] w-[11px]" style="color: #ffffff" />
+                  <Text class="font-bold text-[11px]" style="color: #ffffff" :text="selectedCard()!.github_issue_number ? 'Sync to GitHub' : 'Post as GitHub Issue'" />
+                </Pressable>
+                <Pressable :if="selectedCard()!.github_issue_url" class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff22" @click="openExternalUrl(selectedCard()!.github_issue_url!)">
+                  <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Open on GitHub'" />
+                </Pressable>
+                <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ffffff22" @click="copySelectedAiPrompt()">
+                  <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Copy AI Prompt'" />
+                </Pressable>
+                <Pressable class="items-center justify-center px-[10px] h-[28px] rounded-[8px]" style="background-color: #ef444444" @click="handleDeleteCard(selectedCard()!)">
+                  <Text class="font-semibold text-[11px]" style="color: #fecaca" :text="'Delete'" />
+                </Pressable>
+              </View>
+
+              <!-- Checklists -->
+              <View class="flex-col gap-[6px] pt-[6px] border-t" style="border-color: #ffffff20">
+                <Text class="font-semibold text-[11px]" style="color: #ffffffcc" :text="'Checklist (' + detailChecklists().filter(i => i.is_completed).length + '/' + detailChecklists().length + ')'" />
+                <View :for="item in detailChecklists()" :key="'chk-' + item.id" class="flex-row gap-[8px] items-center">
+                  <Pressable class="flex-1 flex-row gap-[7px] items-center" @click="handleToggleChecklist(item)">
+                    <Icon :symbol="item.is_completed ? 'checkmark.square.fill' : 'square'" class="h-[14px] w-[14px]" :style="item.is_completed ? 'color: #34d399' : 'color: #ffffff99'" />
+                    <Text class="flex-1 text-[12px]" :style="item.is_completed ? 'color: #ffffff80' : 'color: #ffffff'" :text="item.title" />
+                  </Pressable>
+                  <Pressable class="px-[6px] py-[2px]" @click="handleRemoveChecklist(item)">
+                    <Text class="text-[11px]" style="color: #fca5a5" :text="'x'" />
+                  </Pressable>
+                </View>
+                <View class="flex-row gap-[6px]">
+                  <TextInput class="flex-1 px-[8px] h-[26px] text-[12px] rounded-[6px]" style="background-color: windowBackground" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" />
+                  <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[6px]" style="background-color: #ffffff28" @click="handleAddChecklist()">
+                    <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Add'" />
+                  </Pressable>
+                </View>
+              </View>
+
+              <!-- Comments -->
+              <View class="flex-col gap-[6px] pt-[6px] border-t" style="border-color: #ffffff20">
+                <Text class="font-semibold text-[11px]" style="color: #ffffffcc" :text="'Comments (' + detailComments().length + ')'" />
+                <View :for="cm in detailComments()" :key="'cm-' + cm.id" class="flex-col gap-[3px] p-[8px] rounded-[8px]" style="background-color: #ffffff12">
+                  <View class="flex-row items-center justify-between">
+                    <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="cm.author_name" />
+                    <Text class="text-[10px]" style="color: #ffffff88" :text="formatRelativeTime(cm.created_at)" />
+                  </View>
+                  <Text class="text-[12px]" style="color: #ffffffe0" :text="cm.body" />
+                </View>
+                <TextInput class="px-[8px] h-[30px] text-[12px] rounded-[7px]" style="background-color: windowBackground" placeholder="Write a comment..." :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" />
+                <View class="flex-row items-center justify-between">
+                  <Pressable :if="selectedCard()!.github_issue_number" class="flex-row gap-[5px] items-center" @click="commentPostGitHub.set(!commentPostGitHub())">
+                    <Icon :symbol="commentPostGitHub() ? 'checkmark.circle.fill' : 'circle'" class="h-[12px] w-[12px]" style="color: #6ee7b7" />
+                    <Text class="text-[11px]" style="color: #ffffffcc" :text="'Also post to GitHub'" />
+                  </Pressable>
+                  <View :if="!selectedCard()!.github_issue_number" class="w-[10px]" />
+                  <Pressable class="items-center justify-center px-[12px] h-[26px] rounded-[7px]" style="background-color: #ffffff" @click="handleAddComment()">
+                    <Text class="font-bold text-[11px]" style="color: #0c4a6e" :text="'Post'" />
+                  </Pressable>
+                </View>
+              </View>
+            </View>
+          </ScrollView>
+        </View>
+      </View>
+    </View>
+
+    <!-- SECTION 3: LIST & BULK TRIAGE -->
+    <View :if="profile() && activeSection() === 'list'" class="flex-1 flex-col pb-[20px] px-[24px] min-w-0">
+      <!-- Bulk Selection Action Bar -->
+      <View :if="selectedBulkIds().length > 0" class="flex-row flex-wrap gap-[8px] items-center justify-between mb-[10px] p-[10px] border rounded-[12px]" style="background-color: #ffffff22; border-color: #ffffff40">
+        <Text class="font-bold text-[12px]" style="color: #ffffff" :text="selectedBulkIds().length + ' card(s) selected'" />
+        <View class="flex-row gap-[6px] items-center">
+          <Pressable :for="col in columns()" :key="'blk-' + col.id" class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ffffff22" @click="handleBulkMove(col.id)">
+            <Text class="font-semibold text-[11px]" style="color: #ffffff" :text="'Move to ' + col.name" />
+          </Pressable>
+          <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ef4444" @click="handleBulkArchive()">
+            <Text class="font-bold text-[11px]" style="color: #ffffff" :text="'Archive'" />
+          </Pressable>
+          <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ffffff1a" @click="selectedBulkIds.set([])">
+            <Text class="font-medium text-[11px]" style="color: #ffffff" :text="'Clear'" />
+          </Pressable>
+        </View>
+      </View>
+
+      <ScrollView class="flex-1">
+        <View class="flex-col gap-[6px]">
+          <View
+            :for="card in filteredCards()"
+            :key="'lst-' + card.id"
+            class="flex-row gap-[10px] items-center p-[12px] border rounded-[12px]"
+            :style="isBulkSelected(card.id) ? 'background-color: #ffffff28; border-color: #ffffff66' : 'background-color: #ffffff12; border-color: #ffffff20'"
+          >
+            <Pressable class="items-center justify-center h-[22px] w-[22px]" @click="toggleBulkSelect(card.id)">
+              <Icon :symbol="isBulkSelected(card.id) ? 'checkmark.square.fill' : 'square'" class="h-[15px] w-[15px]" style="color: #ffffff" />
+            </Pressable>
+            <Pressable class="flex-1 flex-row gap-[10px] items-center" @click="openCardInspector(card); activeSection.set('board')">
+              <Text class="w-[72px] font-mono font-semibold text-[11px]" style="color: #ffffffb0" :text="card.card_key" />
+              <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :numberOfLines="1" :text="card.title" />
+              <View class="px-[8px] py-[3px] rounded-full" :style="'background-color: ' + priorityTone(card.priority).bg">
+                <Text class="font-bold text-[10px]" :style="'color: ' + priorityTone(card.priority).fg" :text="priorityTone(card.priority).label" />
+              </View>
+              <View class="px-[8px] py-[3px] rounded-full" style="background-color: #ffffff1c">
+                <Text class="font-medium text-[10px]" style="color: #ffffff" :text="columnNameById(card.column_id)" />
+              </View>
+              <Text :if="card.github_issue_number" class="font-mono text-[11px]" style="color: #c4b5fd" :text="'#' + card.github_issue_number" />
+            </Pressable>
+          </View>
+          <View :if="filteredCards().length === 0" class="items-center justify-center py-[36px] rounded-[14px]" style="background-color: #ffffff10">
+            <Text class="text-[13px]" style="color: #ffffffaa" :text="'No matching cards on this board.'" />
+          </View>
+        </View>
+      </ScrollView>
+    </View>
+
+    <!-- SECTION 4: SPRINTS & BACKLOG -->
+    <ScrollView :if="profile() && activeSection() === 'sprints'" class="flex-1">
+      <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
+        <View class="flex-row items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff26">
+          <View class="flex-1 flex-col gap-[4px]">
+            <Text class="font-bold text-[20px]" style="color: #ffffff" :text="activeSprint()?.name || 'No active sprint yet'" />
+            <Text class="text-[12px]" style="color: #ffffffbb" :text="activeSprint()?.goal || 'Create a sprint to organize upcoming work and track story point velocity.'" />
+            <View :if="activeSprint()" class="flex-row gap-[12px] items-center pt-[6px]">
+              <View class="overflow-hidden h-[7px] w-[220px] rounded-full" style="background-color: #ffffff24">
+                <View class="h-[7px] rounded-full" :style="'background-color: #34d399; width: ' + activeSprintStats().pct + '%'" />
+              </View>
+              <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="activeSprintStats().doneCards + '/' + activeSprintStats().totalCards + ' cards (' + activeSprintStats().pct + '%)'" />
+            </View>
+          </View>
+          <View class="flex-row gap-[8px]">
+            <Pressable :if="activeSprint() && activeSprint()!.status === 'planned'" class="items-center justify-center px-[14px] h-[34px] rounded-full" style="background-color: #34d399" @click="handleStartSprint(activeSprint()!)">
+              <Text class="font-bold text-[12px]" style="color: #042f2e" :text="'Start Sprint'" />
+            </Pressable>
+            <Pressable :if="activeSprint() && activeSprint()!.status === 'active'" class="items-center justify-center px-[14px] h-[34px] rounded-full" style="background-color: #ffffff" @click="handleCompleteSprint(activeSprint()!)">
+              <Text class="font-bold text-[12px]" style="color: #115e59" :text="'Complete Sprint'" />
+            </Pressable>
+            <Pressable class="items-center justify-center px-[14px] h-[34px] rounded-full" style="background-color: #ffffff22" @click="newSprintOpen.set(!newSprintOpen())">
+              <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'+ New Sprint'" />
+            </Pressable>
+          </View>
+        </View>
+
+        <View :if="newSprintOpen()" class="flex-row gap-[8px] items-center p-[14px] border rounded-[14px]" style="background-color: #00000038; border-color: #ffffff2c">
+          <TextInput class="px-[10px] h-[32px] w-[200px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" />
+          <TextInput class="flex-1 px-[10px] h-[32px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" />
+          <Pressable class="items-center justify-center px-[14px] h-[32px] rounded-[8px]" style="background-color: #ffffff" @click="handleCreateSprint()">
+            <Text class="font-bold text-[12px]" style="color: #115e59" :text="'Create'" />
+          </Pressable>
+        </View>
+
+        <!-- Sprint Scope vs Backlog -->
+        <View class="flex-row gap-[14px]">
+          <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+            <Text class="font-bold text-[14px]" style="color: #ffffff" :text="'Sprint Scope (' + activeSprintCards().length + ')'" />
+            <View :for="card in activeSprintCards()" :key="'sp-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
+              <View class="flex-1 pr-[8px]">
+                <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
+                <Text class="text-[10px]" style="color: #ffffffa0" :text="columnNameById(card.column_id) + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
+              </View>
+              <Pressable class="px-[9px] py-[4px] rounded-[7px]" style="background-color: #ffffff20" @click="setCardField(card, { sprint_id: null })">
+                <Text class="font-semibold text-[10px]" style="color: #ffffff" :text="'Backlog'" />
+              </Pressable>
+            </View>
+            <Text :if="activeSprintCards().length === 0" class="py-[12px] text-[12px]" style="color: #ffffff88" :text="'Add cards from the backlog to plan this sprint.'" />
+          </View>
+
+          <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff24">
+            <Text class="font-bold text-[14px]" style="color: #ffffff" :text="'Backlog Grooming (' + backlogCards().length + ')'" />
+            <View :for="card in backlogCards()" :key="'bk-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" style="background-color: #ffffff12">
+              <View class="flex-1 pr-[8px]">
+                <Text class="font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
+                <Text class="text-[10px]" style="color: #ffffffa0" :text="priorityTone(card.priority).label + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
+              </View>
+              <Pressable :if="activeSprint()" class="px-[9px] py-[4px] rounded-[7px]" style="background-color: #34d399" @click="setCardField(card, { sprint_id: activeSprint()!.id })">
+                <Text class="font-bold text-[10px]" style="color: #042f2e" :text="'+ Add to Sprint'" />
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </View>
+    </ScrollView>
+
+    <!-- SECTION 5: GITHUB TWO-WAY SYNC -->
+    <ScrollView :if="profile() && activeSection() === 'github'" class="flex-1">
+      <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
+        <!-- Disconnected Connect Card -->
+        <View :if="!githubInfo().connected" class="flex-col gap-[12px] p-[20px] border rounded-[16px]" style="background-color: #ffffff12; border-color: #ffffff26">
+          <Text class="font-bold text-[18px]" style="color: #ffffff" :text="'Connect GitHub for Automatic Issue Sync'" />
+          <Text class="text-[12px]" style="color: #ffffffbb" :text="'Paste a GitHub Personal Access Token (repo scope) to auto-discover all your personal and org repositories, pull issues into Kanban boards, and push new cards or column moves back to GitHub.'" />
+          <View class="flex-row gap-[10px]">
+            <TextInput class="flex-1 px-[10px] h-[34px] text-[12px] rounded-[8px]" style="background-color: windowBackground" :secure="true" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(readEventText($event))" />
+            <TextInput class="px-[10px] h-[34px] w-[220px] text-[12px] rounded-[8px]" style="background-color: windowBackground" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readEventText($event))" />
+          </View>
+          <View class="flex-row justify-end">
+            <Pressable class="items-center justify-center px-[18px] h-[34px] rounded-[9px]" style="background-color: #ffffff" @click="handleConnectGitHub()">
+              <Text class="font-bold text-[12px]" style="color: #0f172a" :text="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" />
+            </Pressable>
+          </View>
+        </View>
+
+        <!-- Connected GitHub Status + Repo List -->
+        <View :if="githubInfo().connected" class="flex-col gap-[14px]">
+          <View class="flex-row flex-wrap gap-[12px] items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff14; border-color: #ffffff26">
+            <View class="flex-col gap-[4px]">
+              <Text class="font-bold text-[18px]" style="color: #ffffff" :text="'GitHub @' + (githubInfo().account_login || 'connected')" />
+              <Text class="text-[12px]" style="color: #ffffffb8" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
+            </View>
+            <View class="flex-row flex-wrap gap-[8px]">
+              <Pressable class="items-center justify-center px-[13px] h-[32px] rounded-full" style="background-color: #ffffff" @click="handleSyncAllGitHub(false)">
+                <Text class="font-bold text-[12px]" style="color: #0f172a" :text="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" />
+              </Pressable>
+              <Pressable class="items-center justify-center px-[13px] h-[32px] rounded-full" style="background-color: #10b981" @click="handleSyncAllGitHub(true)">
+                <Text class="font-bold text-[12px]" style="color: #ffffff" :text="'Enable & Sync All'" />
+              </Pressable>
+              <Pressable class="items-center justify-center px-[12px] h-[32px] rounded-full" style="background-color: #ffffff22" @click="handleDiscoverRepos()">
+                <Text class="font-semibold text-[12px]" style="color: #ffffff" :text="'Discover Repos'" />
+              </Pressable>
+              <Pressable class="items-center justify-center px-[12px] h-[32px] rounded-full" style="background-color: #ef444440" @click="handleDisconnectGitHub()">
+                <Text class="font-semibold text-[12px]" style="color: #fecaca" :text="'Disconnect'" />
+              </Pressable>
+            </View>
+          </View>
+
+          <!-- Global Sync Switches -->
+          <View class="flex-row gap-[10px]">
+            <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('auto_sync_enabled')">
+              <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Auto-sync every 5m'" />
+              <Text class="font-bold text-[11px]" :style="githubInfo().auto_sync_enabled ? 'color: #34d399' : 'color: #ffffff80'" :text="githubInfo().auto_sync_enabled ? 'ON' : 'OFF'" />
+            </Pressable>
+            <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('auto_push_enabled')">
+              <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Push card moves to GitHub'" />
+              <Text class="font-bold text-[11px]" :style="githubInfo().auto_push_enabled ? 'color: #34d399' : 'color: #ffffff80'" :text="githubInfo().auto_push_enabled ? 'ON' : 'OFF'" />
+            </Pressable>
+            <Pressable class="flex-1 flex-row items-center justify-between p-[12px] border rounded-[12px]" style="background-color: #ffffff10; border-color: #ffffff20" @click="handleToggleGitHubSetting('sync_prs')">
+              <Text class="font-medium text-[12px]" style="color: #ffffff" :text="'Include Pull Requests'" />
+              <Text class="font-bold text-[11px]" :style="githubInfo().sync_prs ? 'color: #34d399' : 'color: #ffffff80'" :text="githubInfo().sync_prs ? 'ON' : 'OFF'" />
+            </Pressable>
+          </View>
+
+          <!-- Repo Filter + List -->
+          <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] rounded-[10px]" style="background-color: #ffffff16">
+            <Icon symbol="magnifyingglass" class="h-[12px] w-[12px]" style="color: #ffffffbb" />
+            <TextInput class="flex-1 h-[20px] text-[12px]" style="color: #ffffff" :bordered="false" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="ghRepoSearch.set(readEventText($event))" />
+            <Text class="text-[11px]" style="color: #ffffff99" :text="filteredGitHubRepos().length + ' repos'" />
+          </View>
+
+          <View class="flex-col gap-[6px]">
+            <View
+              :for="repo in filteredGitHubRepos()"
+              :key="'gh-r-' + repo.id"
+              class="flex-row gap-[10px] items-center justify-between p-[12px] border rounded-[12px]"
+              style="background-color: #ffffff10; border-color: #ffffff20"
+            >
+              <View class="flex-1 flex-col gap-[2px]">
+                <Text class="font-semibold text-[13px]" style="color: #ffffff" :text="repo.full_name" />
+                <Text class="text-[11px]" style="color: #ffffff99" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · synced ' + formatRelativeTime(repo.last_synced_at)) : '')" />
+              </View>
+              <View class="flex-row gap-[6px] items-center">
+                <Pressable class="items-center justify-center px-[9px] h-[26px] rounded-[7px]" :style="repo.sync_enabled ? 'background-color: #10b981' : 'background-color: #ffffff1c'" @click="handleToggleRepoSync(repo)">
+                  <Text class="font-bold text-[11px]" style="color: #ffffff" :text="repo.sync_enabled ? 'Syncing' : 'Paused'" />
+                </Pressable>
+                <Pressable class="items-center justify-center px-[9px] h-[26px] rounded-[7px]" style="background-color: #ffffff1c" @click="handleToggleRepoBoardMode(repo)">
+                  <Text class="font-medium text-[11px]" style="color: #ffffff" :text="repo.auto_create_board ? 'Own Board' : 'Unified'" />
+                </Pressable>
+                <Pressable class="items-center justify-center px-[10px] h-[26px] rounded-[7px]" style="background-color: #ffffff" @click="handleSyncSingleRepo(repo)">
+                  <Text class="font-bold text-[11px]" style="color: #0f172a" :text="ghBusyRepoId() === repo.id ? '...' : 'Sync'" />
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </View>
+      </View>
+    </ScrollView>
+  </View>
+</View>
