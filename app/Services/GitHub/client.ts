@@ -161,6 +161,30 @@ export async function listAccessibleRepos(
   return repos
 }
 
+/** List all repositories for a specific GitHub organization (paginated up to maxPages). */
+export async function listOrgRepos(
+  token: string,
+  org: string,
+  options: { maxPages?: number, fetcher?: FetchLike } = {},
+): Promise<GitHubRepository[]> {
+  const maxPages = Math.max(1, Math.min(10, options.maxPages ?? 5))
+  const repos: GitHubRepository[] = []
+
+  for (let page = 1; page <= maxPages; page++) {
+    const res = await githubRequest<GitHubRepository[]>(
+      `/orgs/${encodeURIComponent(org)}/repos?type=all&sort=updated&direction=desc&per_page=100&page=${page}`,
+      token,
+      { fetcher: options.fetcher },
+    )
+    const batch = Array.isArray(res.data) ? res.data : []
+    repos.push(...batch)
+    if (batch.length < 100)
+      break
+  }
+
+  return repos
+}
+
 /** Fetch issues for a repository with optional ETag conditional caching and `since` cursor. */
 export async function listRepoIssues(
   token: string,

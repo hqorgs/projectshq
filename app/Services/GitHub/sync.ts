@@ -16,6 +16,7 @@ import {
   type GitHubIssue,
   listAccessibleRepos,
   listIssueComments,
+  listOrgRepos,
   listRepoIssues,
   listUserOrgs,
   updateGitHubIssue,
@@ -250,12 +251,25 @@ export async function discoverRepositories(
     }
   })()
 
-  const remoteRepos = await listAccessibleRepos(token, { fetcher: options.fetcher })
+  const repoMap = new Map<string, Awaited<ReturnType<typeof listAccessibleRepos>>[number]>()
+  if (watchedOrgs.length > 0) {
+    for (const org of watchedOrgs) {
+      const orgRepos = await listOrgRepos(token, org, { maxPages: 6, fetcher: options.fetcher }).catch(() => [])
+      for (const r of orgRepos)
+        repoMap.set(r.full_name.toLowerCase(), r)
+    }
+  }
+  if (repoMap.size === 0) {
+    const accessible = await listAccessibleRepos(token, { maxPages: 6, fetcher: options.fetcher })
+    for (const r of accessible) {
+      if (watchedOrgs.length === 0 || watchedOrgs.includes(r.owner.login.toLowerCase()))
+        repoMap.set(r.full_name.toLowerCase(), r)
+    }
+  }
+  const remoteRepos = [...repoMap.values()]
   const now = new Date().toISOString()
 
   for (const repo of remoteRepos) {
-    if (watchedOrgs.length > 0 && !watchedOrgs.includes(repo.owner.login.toLowerCase()))
-      continue
 
     const existingRows = (await db.unsafe(
       'SELECT * FROM github_repos WHERE connection_id = ? AND full_name = ? LIMIT 1',
