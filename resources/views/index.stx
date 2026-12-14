@@ -16,37 +16,37 @@ catch {
 const features = [
   {
     icon: 'i-hugeicons-kanban',
-    accent: '#ea580c',
+    accent: 'linear-gradient(135deg, #23284F, #403D6E)',
     title: 'Fast Kanban boards',
     body: 'Drag cards across custom columns with WIP limits, priority rails, checklists, and inline quick-add.',
   },
   {
     icon: 'i-hugeicons-github',
-    accent: '#0d9488',
+    accent: 'linear-gradient(135deg, #403D6E, #826897)',
     title: 'Automatic GitHub repo sync',
     body: 'Discover all personal and organization repositories and pull open and closed issues into mapped columns automatically.',
   },
   {
     icon: 'i-hugeicons-arrow-up-right-01',
-    accent: '#2563eb',
+    accent: 'linear-gradient(135deg, #826897, #DBA29E)',
     title: 'Two-way issue posting',
     body: 'Create new GitHub Issues right from a card, close or reopen issues by dragging across columns, and sync comments.',
   },
   {
     icon: 'i-hugeicons-timer-02',
-    accent: '#4f46e5',
+    accent: 'linear-gradient(135deg, #23284F, #826897)',
     title: 'Sprints and cycles',
     body: 'Plan focused two-week cycles with story points, backlog grooming, velocity tracking, and automatic rollover.',
   },
   {
     icon: 'i-hugeicons-list-view',
-    accent: '#7c3aed',
+    accent: 'linear-gradient(135deg, #403D6E, #DBA29E)',
     title: 'Dense list and roadmap views',
     body: 'Switch between Kanban, grouped table list with bulk actions, and timeline roadmap without losing context.',
   },
   {
     icon: 'i-hugeicons-database-01',
-    accent: '#059669',
+    accent: 'linear-gradient(135deg, #826897, #F4C99E)',
     title: 'Local SQLite, zero bloat',
     body: 'Powered by native Stacks models on local SQLite. Fast single-node deploys with complete data ownership.',
   },
@@ -73,7 +73,7 @@ const previewColumns = [
     color: '#8b5cf6',
     count: '1',
     cards: [
-      { key: 'STK#3571', title: 'Clean minimal SQLite migration bootstrap', priority: '#2563eb', repo: 'stacksjs/stacks#3571', pts: '5 pts' },
+      { key: 'STK#3571', title: 'Clean minimal SQLite migration bootstrap', priority: '#826897', repo: 'stacksjs/stacks#3571', pts: '5 pts' },
     ],
   },
   {
@@ -106,9 +106,7 @@ function toggleTheme(): void {
   <header class="sticky top-0 z-30 bg-canvas/90 border-b border-line backdrop-blur">
     <div class="flex items-center justify-between mx-auto px-6 h-16 max-w-6xl">
       <a href="/" class="flex gap-2.5 items-center font-bold text-lg tracking-tight">
-        <span class="flex items-center justify-center h-8 w-8 text-white bg-[#2563eb] rounded-lg">
-          <i class="h-4 w-4 i-hugeicons-kanban"></i>
-        </span>
+        <img src="/brand-mark.svg" alt="ProjectsHQ" class="h-8 w-8 rounded-lg shadow-sm" />
         <span>projectshq</span>
       </a>
 
@@ -142,7 +140,7 @@ function toggleTheme(): void {
           <span>Two-way GitHub Sync + Local SQLite</span>
         </div>
         <h1 class="font-bold leading-[1.08] text-4xl tracking-tight md:text-5xl">
-          Project management for teams who ship.
+          Project management for teams <span class="text-indigo-hour">who ship.</span>
         </h1>
         <p class="mt-5 leading-relaxed text-base text-muted">
           Trello-speed Kanban boards, Jira-grade sprints, and Asana list views in one crisp workspace. Automatically sync every GitHub repository issue and post updates straight back to GitHub.
@@ -191,25 +189,25 @@ function toggleTheme(): void {
                   <span class="truncate">HQ Engineering</span>
                 </div>
                 <div class="flex gap-2 items-center px-2 py-1.5 font-medium text-[11px] bg-white/20 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 bg-[#ea580c] rounded">
+                  <span class="flex items-center justify-center h-5 w-5 bg-[#403D6E] rounded">
                     <i class="h-3 w-3 i-hugeicons-kanban"></i>
                   </span>
                   <span>Board</span>
                 </div>
                 <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 bg-[#7c3aed] rounded">
+                  <span class="flex items-center justify-center h-5 w-5 bg-[#826897] rounded">
                     <i class="h-3 w-3 i-hugeicons-list-view"></i>
                   </span>
                   <span>List</span>
                 </div>
                 <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 bg-[#4f46e5] rounded">
+                  <span class="flex items-center justify-center h-5 w-5 text-[#23284F] bg-[#DBA29E] rounded">
                     <i class="h-3 w-3 i-hugeicons-timer-02"></i>
                   </span>
                   <span>Sprints</span>
                 </div>
                 <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 bg-[#0d9488] rounded">
+                  <span class="flex items-center justify-center h-5 w-5 text-[#23284F] bg-[#F4C99E] rounded">
                     <i class="h-3 w-3 i-hugeicons-github"></i>
                   </span>
                   <span>GitHub</span>
@@ -297,17 +295,17 @@ function toggleTheme(): void {
 
   <!-- CTA Band -->
   <section class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
-    <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-8 panel">
+    <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-8 text-white bg-indigo-hour rounded-2xl shadow-lg">
       <div>
         <h2 class="font-bold text-2xl tracking-tight">Run every board and repo from one place.</h2>
-        <p class="mt-1.5 text-muted text-sm">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
+        <p class="mt-1.5 text-sm text-white/85">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
       </div>
       <div class="flex gap-3 items-center">
         @if(signedIn)
-          <a href="/dashboard" class="px-5 py-2.5 text-sm btn-primary">Open workspace</a>
+          <a href="/dashboard" class="px-5 py-2.5 font-semibold text-[#23284F] text-sm bg-white hover:bg-[#F4C99E] rounded-[10px] transition-colors">Open workspace</a>
         @else
-          <a href="/register" class="px-5 py-2.5 text-sm btn-primary">Create workspace</a>
-          <a href="/login" class="px-5 py-2.5 text-sm btn-ghost">Log in</a>
+          <a href="/register" class="px-5 py-2.5 font-semibold text-[#23284F] text-sm bg-white hover:bg-[#F4C99E] rounded-[10px] transition-colors">Create workspace</a>
+          <a href="/login" class="px-5 py-2.5 font-medium text-sm text-white bg-white/15 hover:bg-white/25 border border-white/25 rounded-[10px] transition-colors">Log in</a>
         @endif
       </div>
     </div>

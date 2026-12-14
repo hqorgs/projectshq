@@ -183,6 +183,15 @@ export interface ProjectsWorkspaceStats {
 export interface WorkspaceBootstrap {
   user: { id: number, name: string, email: string }
   workspace: ProjectsWorkspaceSummary
+  team?: {
+    id: number
+    name: string
+    description?: string | null
+    role: string
+    memberCount: number
+    members: Array<{ id: number, user_id: number, name: string, email: string, role: string, status: string }>
+  } | null
+  teams?: Array<{ id: number, name: string, role: string, current: boolean, memberCount: number }>
   boards: ProjectsBoard[]
   activities: ProjectsActivity[]
   stats: ProjectsWorkspaceStats
@@ -305,7 +314,7 @@ export function priorityTone(priority: string | null | undefined): { bg: string,
     case 'low':
       return { bg: '#64748b24', fg: '#64748b', label: 'Low' }
     default:
-      return { bg: '#2563eb24', fg: '#3b82f6', label: 'Medium' }
+      return { bg: '#403D6E28', fg: '#826897', label: 'Medium' }
   }
 }
 

@@ -415,7 +415,7 @@ onMount(() => {
 </script>
 
 <scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
-  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#1d4ed8] to-[#0f172a] via-[#1e3a8a]">
+  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#23284F] to-[#DBA29E] via-[#826897]">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
         <a class="flex-row gap-1.5 items-center" @click="boards().length > 1 ? switcherOpen.set(!switcherOpen()) : null">
@@ -484,7 +484,7 @@ onMount(() => {
       <view class="gap-2.5 p-5 bg-white dark:bg-neutral-900 rounded-2xl">
         <text class="font-semibold text-base text-neutral-900 dark:text-white">Sign in to ProjectsHQ</text>
         <text class="text-neutral-500 text-sm dark:text-neutral-400">Open the Settings tab to sign in with your account or paste a bearer token from projectshq.org.</text>
-        <a class="items-center mt-2 py-3 bg-[#2563eb] rounded-xl" @click="openExternalUrl(DEFAULT_PROJECTSHQ_URL)">
+        <a class="items-center mt-2 py-3 bg-[#403D6E] rounded-xl" @click="openExternalUrl(DEFAULT_PROJECTSHQ_URL)">
           <text class="font-semibold text-sm text-white">Open projectshq.org</text>
         </a>
       </view>
@@ -496,7 +496,7 @@ onMount(() => {
         <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))"></text-input>
         <view class="flex-row flex-wrap gap-1.5">
           @foreach(['urgent', 'high', 'medium', 'low'] as pr)
-            <a class="px-3 py-1.5 rounded-lg" :class="composerPriority() === pr ? 'bg-[#2563eb]' : 'bg-stone-100 dark:bg-neutral-800'" @click="composerPriority.set(pr)">
+            <a class="px-3 py-1.5 rounded-lg" :class="composerPriority() === pr ? 'bg-[#403D6E]' : 'bg-stone-100 dark:bg-neutral-800'" @click="composerPriority.set(pr)">
               <text class="font-semibold text-xs" :class="composerPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
             </a>
           @endforeach
@@ -507,7 +507,7 @@ onMount(() => {
           @endif
         </view>
         <view class="flex-row gap-2">
-          <a class="flex-1 items-center py-2.5 bg-[#2563eb] rounded-xl" @click="createMobileCard">
+          <a class="flex-1 items-center py-2.5 bg-[#403D6E] rounded-xl" @click="createMobileCard">
             <text class="font-semibold text-sm text-white" :text="composerBusy() ? 'Creating...' : 'Create Card'"></text>
           </a>
           <a class="items-center px-4 py-2.5 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="composerOpen.set(false)">
@@ -522,11 +522,11 @@ onMount(() => {
       <view class="gap-2 mb-3">
         <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 rounded-xl" placeholder="Search cards, #key, or is:github..." :value="searchQuery()" @input="searchQuery.set(readEventText($event))"></text-input>
         <view class="flex-row flex-wrap gap-1.5">
-          <a class="px-3 py-1.5 rounded-full" :class="columnFilter() === null ? 'bg-[#2563eb]' : 'bg-white dark:bg-neutral-900'" @click="columnFilter.set(null)">
+          <a class="px-3 py-1.5 rounded-full" :class="columnFilter() === null ? 'bg-[#403D6E]' : 'bg-white dark:bg-neutral-900'" @click="columnFilter.set(null)">
             <text class="font-semibold text-xs" :class="columnFilter() === null ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="'All (' + cards().length + ')'"></text>
           </a>
           @foreach(columns() as col)
-            <a class="px-3 py-1.5 rounded-full" :class="Number(columnFilter()) === Number(col.id) ? 'bg-[#2563eb]' : 'bg-white dark:bg-neutral-900'" @click="columnFilter.set(col.id)">
+            <a class="px-3 py-1.5 rounded-full" :class="Number(columnFilter()) === Number(col.id) ? 'bg-[#403D6E]' : 'bg-white dark:bg-neutral-900'" @click="columnFilter.set(col.id)">
               <text class="font-semibold text-xs" :class="Number(columnFilter()) === Number(col.id) ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="col.name + ' (' + columnCount(col.id) + ')'"></text>
             </a>
           @endforeach
@@ -591,7 +591,7 @@ onMount(() => {
                   <text class="font-semibold text-[11px] text-neutral-500 uppercase dark:text-neutral-400">Move Column</text>
                   <view class="flex-row flex-wrap gap-1.5">
                     @foreach(columns() as col)
-                      <a class="px-3 py-1.5 rounded-lg" :class="Number(card.column_id) === Number(col.id) ? 'bg-[#2563eb]' : 'bg-stone-100 dark:bg-neutral-800'" @click="moveMobileCard(card, col.id)">
+                      <a class="px-3 py-1.5 rounded-lg" :class="Number(card.column_id) === Number(col.id) ? 'bg-[#403D6E]' : 'bg-stone-100 dark:bg-neutral-800'" @click="moveMobileCard(card, col.id)">
                         <text class="font-semibold text-xs" :class="Number(card.column_id) === Number(col.id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="col.name"></text>
                       </a>
                     @endforeach
@@ -602,7 +602,7 @@ onMount(() => {
                   <text class="font-semibold text-[11px] text-neutral-500 uppercase dark:text-neutral-400">Priority</text>
                   <view class="flex-row gap-1.5">
                     @foreach(['urgent', 'high', 'medium', 'low'] as pr)
-                      <a class="flex-1 items-center py-1.5 rounded-lg" :class="card.priority === pr ? 'bg-[#2563eb]' : 'bg-stone-100 dark:bg-neutral-800'" @click="setMobilePriority(card, pr)">
+                      <a class="flex-1 items-center py-1.5 rounded-lg" :class="card.priority === pr ? 'bg-[#403D6E]' : 'bg-stone-100 dark:bg-neutral-800'" @click="setMobilePriority(card, pr)">
                         <text class="font-semibold text-xs" :class="card.priority === pr ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="pr"></text>
                       </a>
                     @endforeach
@@ -636,7 +636,7 @@ onMount(() => {
                   @endforeach
                   <view class="flex-row gap-2 mt-1">
                     <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Add checklist item..." :value="newChecklistText()" @input="newChecklistText.set(readEventText($event))"></text-input>
-                    <a class="items-center justify-center px-3.5 py-2 bg-[#2563eb] rounded-xl" @click="addMobileCheck(card)">
+                    <a class="items-center justify-center px-3.5 py-2 bg-[#403D6E] rounded-xl" @click="addMobileCheck(card)">
                       <text class="font-semibold text-white text-xs">Add</text>
                     </a>
                   </view>
@@ -653,7 +653,7 @@ onMount(() => {
                   @endforeach
                   <view class="flex-row gap-2 mt-1">
                     <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Add comment..." :value="newCommentText()" @input="newCommentText.set(readEventText($event))"></text-input>
-                    <a class="items-center justify-center px-3.5 py-2 bg-[#2563eb] rounded-xl" @click="addMobileComment(card)">
+                    <a class="items-center justify-center px-3.5 py-2 bg-[#403D6E] rounded-xl" @click="addMobileComment(card)">
                       <text class="font-semibold text-white text-xs">Post</text>
                     </a>
                   </view>

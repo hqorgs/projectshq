@@ -192,7 +192,7 @@ export function priorityColor(priority: string): string {
   if (priority === 'high')
     return '#f97316'
   if (priority === 'medium')
-    return '#3b82f6'
+    return '#826897'
   return '#64748b'
 }
 

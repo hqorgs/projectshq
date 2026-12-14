@@ -190,7 +190,7 @@ function toggleDefaultPush(): void {
         </view>
         <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
           <text class="flex-1 pr-2 text-neutral-500 text-xs dark:text-neutral-400" :text="pingText() || profile()!.url"></text>
-          <a class="px-3 py-1.5 bg-[#2563eb] rounded-lg" @click="pingActive">
+          <a class="px-3 py-1.5 bg-[#403D6E] rounded-lg" @click="pingActive">
             <text class="font-semibold text-white text-xs">Test</text>
           </a>
         </view>
@@ -222,7 +222,7 @@ function toggleDefaultPush(): void {
         <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" :secure="true" placeholder="Password" :value="passwordInput()" @input="passwordInput.set(readEventText($event))"></text-input>
       </view>
       <view class="flex-row gap-2 px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-        <a class="flex-1 items-center py-2.5 bg-[#2563eb] rounded-xl" @click="signIn">
+        <a class="flex-1 items-center py-2.5 bg-[#403D6E] rounded-xl" @click="signIn">
           <text class="font-semibold text-sm text-white" :text="busy() ? 'Working...' : 'Sign In'"></text>
         </a>
         <a class="items-center px-4 py-2.5 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="createAccount">
@@ -233,7 +233,7 @@ function toggleDefaultPush(): void {
         <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Or Connect with Bearer Token</text>
         <view class="flex-row gap-2">
           <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" :secure="true" placeholder="Paste bearer token..." :value="tokenInput()" @input="tokenInput.set(readEventText($event))"></text-input>
-          <a class="px-3.5 py-2 bg-[#2563eb] rounded-xl" @click="connectToken">
+          <a class="px-3.5 py-2 bg-[#403D6E] rounded-xl" @click="connectToken">
             <text class="font-semibold text-white text-xs">Use</text>
           </a>
         </view>
@@ -273,7 +273,7 @@ function toggleDefaultPush(): void {
     <view class="flex-row items-center justify-between my-6 px-4 py-3 bg-white dark:bg-neutral-900 rounded-2xl">
       <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="'ProjectsHQ ' + appVersion"></text>
       <a @click="openExternalUrl(hostUrl())">
-        <text class="font-semibold text-[#2563eb] text-xs">Open Web</text>
+        <text class="font-semibold text-[#826897] text-xs">Open Web</text>
       </a>
     </view>
   </scroll-view>

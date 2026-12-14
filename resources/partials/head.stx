@@ -22,6 +22,8 @@ const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ headTitle }}</title>
 <meta name="description" content="{{ headDescription }}">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<meta name="theme-color" content="#23284F">
 @if(canonicalUrl)
   <link rel="canonical" href="{{ canonicalUrl }}">
 @endif

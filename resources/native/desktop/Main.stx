@@ -85,39 +85,39 @@ interface SectionTheme {
 
 const SECTION_THEMES: Record<Section, SectionTheme> = {
   overview: {
-    canvasFrom: '#1d4ed8',
-    canvasVia: '#1e3a8a',
-    canvasTo: '#0f172a',
-    accent: '#2563eb',
-    badgeText: '#1e3a8a',
+    canvasFrom: '#23284F',
+    canvasVia: '#403D6E',
+    canvasTo: '#826897',
+    accent: '#403D6E',
+    badgeText: '#23284F',
   },
   board: {
-    canvasFrom: '#0369a1',
-    canvasVia: '#0c4a6e',
-    canvasTo: '#082f49',
-    accent: '#0284c7',
-    badgeText: '#0c4a6e',
+    canvasFrom: '#2c2d58',
+    canvasVia: '#5c4b7d',
+    canvasTo: '#b7859a',
+    accent: '#826897',
+    badgeText: '#403D6E',
   },
   list: {
-    canvasFrom: '#6d28d9',
-    canvasVia: '#4c1d95',
-    canvasTo: '#220d4a',
-    accent: '#7c3aed',
-    badgeText: '#4c1d95',
+    canvasFrom: '#23284F',
+    canvasVia: '#403D6E',
+    canvasTo: '#6d5786',
+    accent: '#403D6E',
+    badgeText: '#23284F',
   },
   sprints: {
-    canvasFrom: '#0f766e',
-    canvasVia: '#115e59',
-    canvasTo: '#042f2e',
-    accent: '#0d9488',
-    badgeText: '#115e59',
+    canvasFrom: '#322f5e',
+    canvasVia: '#6d5588',
+    canvasTo: '#c9949b',
+    accent: '#826897',
+    badgeText: '#403D6E',
   },
   github: {
-    canvasFrom: '#334155',
-    canvasVia: '#1e293b',
-    canvasTo: '#0f172a',
-    accent: '#475569',
-    badgeText: '#1e293b',
+    canvasFrom: '#1b1f40',
+    canvasVia: '#373766',
+    canvasTo: '#6a5684',
+    accent: '#403D6E',
+    badgeText: '#23284F',
   },
 }
 
@@ -1281,7 +1281,7 @@ onMount(() => {
         :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'"
         @click="switcherOpen.set(false); activeSection.set('overview')"
       >
-        <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#60a5fa] to-[#2563eb] rounded-[8px] shadow-sm">
+        <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#23284F] to-[#F4C99E] via-[#826897] rounded-[8px] shadow-sm">
           <Icon symbol="sparkles" class="h-[14px] w-[14px]" style="color: #ffffff" />
         </View>
         <Text class="flex-1 font-semibold text-[13px]" style="color: #ffffff" :text="'Overview'" />
@@ -1427,7 +1427,7 @@ onMount(() => {
     <!-- UNCONNECTED AUTH STAGE -->
     <ScrollView :if="!profile()" class="flex-1">
       <View class="flex-col gap-[24px] items-center pb-[36px] pt-[24px] px-[32px]">
-        <View class="items-center justify-center h-[96px] w-[96px] bg-gradient-to-br from-[#60a5fa] to-[#1d4ed8] border-[2px] rounded-[24px] shadow-lg" style="border-color: #ffffff44">
+        <View class="items-center justify-center h-[96px] w-[96px] bg-gradient-to-br from-[#23284F] to-[#F4C99E] via-[#826897] border-[2px] rounded-[24px] shadow-lg" style="border-color: #ffffff44">
           <Icon symbol="rectangle.3.group.fill" class="h-[44px] w-[44px]" style="color: #ffffff" />
         </View>
         <View class="flex-col gap-[8px] items-center max-w-[540px]">
@@ -1477,6 +1477,10 @@ onMount(() => {
           <Pressable class="items-center justify-center mt-[4px] h-[38px] rounded-[10px]" style="background-color: #ffffff" @click="handleAuthSubmit()">
             <Text class="font-bold text-[13px]" style="color: #1e3a8a" :text="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account & Launch' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In to ProjectsHQ'))" />
           </Pressable>
+
+          <Pressable :if="authMode() === 'login'" class="items-center justify-center h-[24px]" @click="openExternalUrl(authUrl().replace(/\/+$/, '') + '/forgot-password')">
+            <Text class="font-medium text-[11px]" style="color: #ffffffcc" :text="'Forgot password? Reset on web'" />
+          </Pressable>
         </View>
       </View>
     </ScrollView>
@@ -1492,7 +1496,7 @@ onMount(() => {
           </View>
           <View class="flex-1 flex-col gap-[10px]">
             <Text class="font-bold text-[26px]" style="color: #ffffff" :text="stats().openCards === 0 ? 'All boards are clear' : (formatCount(stats().openCards) + ' open cards across ' + boards().length + ' board' + (boards().length === 1 ? '' : 's'))" />
-            <Text class="text-[13px]" style="color: #ffffffcc" :text="'Workspace ' + (workspace()?.workspace?.name || '') + ' synced with ' + profileHost() + '.'" />
+            <Text class="text-[13px]" style="color: #ffffffcc" :text="(workspace()?.team ? ('Team ' + workspace()!.team!.name + ' (' + workspace()!.team!.memberCount + ' members) · ') : '') + 'Workspace ' + (workspace()?.workspace?.name || '') + ' synced with ' + profileHost() + '.'" />
             <View class="flex-row flex-wrap gap-[8px] items-center">
               <Pressable class="flex-row gap-[6px] items-center px-[14px] h-[34px] rounded-full" style="background-color: #ffffff" @click="activeSection.set('board')">
                 <Icon symbol="rectangle.3.group.fill" class="h-[13px] w-[13px]" style="color: #1e3a8a" />

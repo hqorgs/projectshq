@@ -199,7 +199,7 @@ onMount(() => {
         <text class="text-neutral-500 text-xs dark:text-neutral-400">Paste a Personal Access Token (repo scope) to discover and sync issues automatically.</text>
         <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="ghp_... or github_pat_..." :value="patInput()" @input="patInput.set(readEventText($event))"></text-input>
         <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Orgs (optional, comma-separated)" :value="orgsInput()" @input="orgsInput.set(readEventText($event))"></text-input>
-        <a class="items-center py-2.5 bg-[#2563eb] rounded-xl" @click="handleConnect">
+        <a class="items-center py-2.5 bg-[#403D6E] rounded-xl" @click="handleConnect">
           <text class="font-semibold text-sm text-white" :text="busy() ? 'Connecting...' : 'Connect & Discover'"></text>
         </a>
       </view>
@@ -218,7 +218,7 @@ onMount(() => {
             <a class="px-2.5 py-1.5 rounded-lg" :class="repo.sync_enabled ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleRepo(repo)">
               <text class="font-semibold text-xs" :class="repo.sync_enabled ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="repo.sync_enabled ? 'On' : 'Off'"></text>
             </a>
-            <a class="px-2.5 py-1.5 bg-[#2563eb] rounded-lg" @click="syncOne(repo)">
+            <a class="px-2.5 py-1.5 bg-[#403D6E] rounded-lg" @click="syncOne(repo)">
               <text class="font-semibold text-white text-xs" :text="busyRepoId() === repo.id ? '...' : 'Sync'"></text>
             </a>
           </view>

@@ -111,14 +111,14 @@ const newBoardOpen = state(false)
 const newBoardName = state('')
 const newBoardPrefix = state('')
 const newBoardDesc = state('')
-const newBoardColor = state('#2563eb')
+const newBoardColor = state('#403D6E')
 const newBoardRepo = state('')
 const newBoardBusy = state(false)
 
 // New column inline form
 const newColOpen = state(false)
 const newColName = state('')
-const newColColor = state('#3b82f6')
+const newColColor = state('#826897')
 const newColWip = state('')
 const newColBusy = state(false)
 
@@ -639,8 +639,8 @@ async function addLabelToSelected(e: Event): Promise<void> {
   const raw = draftLabelInput().trim()
   if (!card || !raw)
     return
-  const palette = ['#2563eb', '#7c3aed', '#0d9488', '#ea580c', '#e11d48', '#10b981']
-  const color = palette[(card.labels?.length || 0) % palette.length] || '#2563eb'
+  const palette = ['#23284F', '#403D6E', '#826897', '#DBA29E', '#F4C99E', '#5c4b7d']
+  const color = palette[(card.labels?.length || 0) % palette.length] || '#403D6E'
   const nextLabels = [...(card.labels || []), { name: raw, color }]
   selectedCard.set({ ...card, labels: nextLabels })
   draftLabelInput.set('')
@@ -1032,9 +1032,7 @@ onMount(() => {
 @if(!authenticated)
   <div class="flex flex-col items-center justify-center px-6 py-20 min-h-[100dvh] text-ink bg-canvas">
     <div class="p-8 max-w-md w-full text-center panel">
-      <div class="flex items-center justify-center mb-5 mx-auto h-12 w-12 text-white bg-[#2563eb] rounded-2xl">
-        <i class="h-6 w-6 i-hugeicons-kanban"></i>
-      </div>
+      <img src="/brand-mark.svg" alt="ProjectsHQ" class="mb-5 mx-auto h-14 w-14 rounded-2xl shadow-md" />
       <h1 class="font-bold text-2xl tracking-tight">Sign in to ProjectsHQ</h1>
       <p class="mt-2 text-muted text-sm">Log in or create an account to open your boards, sprints, and synced GitHub repositories.</p>
       <div class="flex gap-3 justify-center mt-6">
@@ -1102,7 +1100,7 @@ onMount(() => {
           :style="activeSection() === 'overview' ? 'background: rgba(255,255,255,0.22)' : 'background: transparent'"
           @click="activeSection.set('overview'); sidebarOpen.set(false)"
         >
-          <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#60a5fa] to-[#2563eb] rounded-lg shadow-sm">
+          <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#826897] to-[#23284F] rounded-lg shadow-sm">
             <i class="h-3.5 w-3.5 text-white i-hugeicons-sparkles"></i>
           </span>
           <span class="flex-1 font-semibold text-sm text-white">Overview</span>
@@ -1313,7 +1311,7 @@ onMount(() => {
       <section :if="!loading() && activeSection() === 'overview'" class="flex flex-1 flex-col gap-6 mx-auto p-5 md:p-7 max-w-6xl w-full">
         <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-6 panel">
           <div class="flex gap-5 items-center">
-            <div class="flex flex-col items-center justify-center shrink-0 h-24 w-24 bg-recessed border-[#2563eb] border-[7px] rounded-full">
+            <div class="flex flex-col items-center justify-center shrink-0 h-24 w-24 bg-recessed border-[#403D6E] border-[7px] rounded-full">
               <span class="font-bold text-2xl mono" :text="completionScore() + '%'"></span>
               <span class="font-semibold text-[9px] text-subtle tracking-wider uppercase">Done</span>
             </div>
@@ -1345,7 +1343,7 @@ onMount(() => {
           </div>
           <div class="p-5 border-line">
             <div class="font-medium text-subtle text-xs tracking-wider uppercase">GitHub synced</div>
-            <div class="mt-2 font-bold text-[#2563eb] text-3xl mono" :text="String(stats().githubSyncedCards)"></div>
+            <div class="mt-2 font-bold text-[#826897] text-3xl mono" :text="String(stats().githubSyncedCards)"></div>
           </div>
         </div>
 
@@ -1355,7 +1353,7 @@ onMount(() => {
             <div class="p-5 panel">
               <div class="flex items-center justify-between mb-4">
                 <h3 class="font-semibold text-sm">Your Boards</h3>
-                <button type="button" class="font-medium text-[#2563eb] text-xs hover:underline" @click="newBoardOpen.set(true)">+ New board</button>
+                <button type="button" class="font-medium text-[#826897] text-xs hover:underline" @click="newBoardOpen.set(true)">+ New board</button>
               </div>
               <div class="grid gap-3 grid-cols-1 sm:grid-cols-2">
                 <button
@@ -1387,7 +1385,7 @@ onMount(() => {
                 <button
                   :for="row in priorityBreakdown()"
                   type="button"
-                  class="flex gap-2 items-center px-3 py-2 text-xs hover:border-[#2563eb] panel-subtle"
+                  class="flex gap-2 items-center px-3 py-2 text-xs hover:border-[#826897] panel-subtle"
                   @click="priorityFilter.set(row.priority as any); activeSection.set('list')"
                 >
                   <span class="h-2 w-2 rounded-full" :style="'background: ' + priorityColor(row.priority)"></span>
@@ -1434,7 +1432,7 @@ onMount(() => {
             <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'all' ? 'background: var(--accent); color: #fff; border-color: var(--accent)' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('all')">All</button>
             <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'urgent' ? 'background: #e11d48; color: #fff; border-color: #e11d48' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('urgent')">Urgent</button>
             <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'high' ? 'background: #f97316; color: #fff; border-color: #f97316' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('high')">High</button>
-            <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'medium' ? 'background: #3b82f6; color: #fff; border-color: #3b82f6' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('medium')">Medium</button>
+            <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'medium' ? 'background: #826897; color: #fff; border-color: #826897' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('medium')">Medium</button>
             <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'low' ? 'background: #64748b; color: #fff; border-color: #64748b' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('low')">Low</button>
             <button type="button" class="flex gap-1 items-center px-2.5 py-1 text-xs border pill" :style="githubOnlyFilter() ? 'background: #0d9488; color: #fff; border-color: #0d9488' : 'border-color: var(--border); color: var(--text-2)'" @click="githubOnlyFilter.set(!githubOnlyFilter())">
               <i class="h-3 w-3 i-hugeicons-github"></i>
@@ -1677,7 +1675,7 @@ onMount(() => {
                   </div>
                 </td>
                 <td class="px-3 py-3">
-                  <button type="button" class="font-medium text-ink text-left hover:text-[#2563eb]" @click="openCardDrawer(card)" :text="card.title"></button>
+                  <button type="button" class="font-medium text-ink text-left hover:text-[#826897]" @click="openCardDrawer(card)" :text="card.title"></button>
                 </td>
                 <td class="px-3 py-3">
                   <select class="px-2 py-1 w-full text-xs phq-input" :value="String(card.column_id)" @change="moveCardToColumn(card.id, Number(readInputVal($event)))">
@@ -1695,7 +1693,7 @@ onMount(() => {
                 <td class="px-3 py-3 text-right text-subtle text-xs mono" :text="card.story_points !== null && card.story_points !== undefined ? String(card.story_points) : '-'"></td>
                 <td class="px-3 py-3 text-xs mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')" :text="card.due_date ? card.due_date.slice(0, 10) : '-'"></td>
                 <td class="pl-3 pr-4 py-3">
-                  <a :if="card.github_url" :href="card.github_url" target="_blank" rel="noreferrer" class="inline-flex gap-1 items-center text-[#2563eb] text-xs hover:underline mono">
+                  <a :if="card.github_url" :href="card.github_url" target="_blank" rel="noreferrer" class="inline-flex gap-1 items-center text-[#826897] text-xs hover:underline mono">
                     <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
                     <span :text="'#' + card.github_issue_number"></span>
                   </a>
@@ -1740,7 +1738,7 @@ onMount(() => {
                 <h3 class="font-bold text-base" :text="sp.name"></h3>
                 <span
                   class="px-2 py-0.5 font-semibold text-[10px] uppercase rounded-full mono"
-                  :style="sp.status === 'active' ? 'background: #10b98120; color: #10b981' : (sp.status === 'completed' ? 'background: #64748b20; color: #64748b' : 'background: #3b82f620; color: #3b82f6')"
+                  :style="sp.status === 'active' ? 'background: #10b98120; color: #10b981' : (sp.status === 'completed' ? 'background: #64748b20; color: #64748b' : 'background: #82689720; color: #826897')"
                   :text="sp.status"
                 ></span>
                 <span :if="sp.start_date || sp.end_date" class="text-subtle text-xs mono" :text="(sp.start_date || '?') + ' -> ' + (sp.end_date || '?')"></span>
@@ -1755,7 +1753,7 @@ onMount(() => {
 
           <div class="flex gap-3 items-center">
             <div class="overflow-hidden flex-1 h-2 bg-recessed rounded-full">
-              <div class="h-full bg-[#2563eb] rounded-full transition-all" :style="'width: ' + sprintProgress(sp.id).pct + '%'"></div>
+              <div class="h-full bg-[#403D6E] rounded-full transition-all" :style="'width: ' + sprintProgress(sp.id).pct + '%'"></div>
             </div>
             <span class="text-muted text-xs mono" :text="sprintProgress(sp.id).done + '/' + sprintProgress(sp.id).total + ' done (' + sprintProgress(sp.id).pointsDone + '/' + sprintProgress(sp.id).pointsTotal + ' pts)'"></span>
           </div>
@@ -1847,7 +1845,7 @@ onMount(() => {
             <button
               :for="card in unscheduledCards()"
               type="button"
-              class="flex gap-2.5 items-center p-3 text-left hover:border-[#2563eb] panel-subtle"
+              class="flex gap-2.5 items-center p-3 text-left hover:border-[#826897] panel-subtle"
               @click="openCardDrawer(card)"
             >
               <span class="shrink-0 h-4 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
@@ -2027,7 +2025,7 @@ onMount(() => {
           <div class="flex gap-2.5 items-center min-w-0">
             <span class="shrink-0 h-3 w-3 rounded-full" :style="'background: ' + priorityColor(draftPriority())"></span>
             <span class="font-semibold text-subtle text-xs mono" :text="selectedCard()?.card_key || ''"></span>
-            <a :if="selectedCard()?.github_url" :href="selectedCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="inline-flex gap-1 items-center px-2 py-0.5 text-[#2563eb] text-[11px] bg-[#2563eb]/10 rounded-full mono">
+            <a :if="selectedCard()?.github_url" :href="selectedCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="inline-flex gap-1 items-center px-2 py-0.5 text-[#826897] text-[11px] bg-[#826897]/15 rounded-full mono">
               <i class="h-3 w-3 i-hugeicons-github"></i>
               <span :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
             </a>
