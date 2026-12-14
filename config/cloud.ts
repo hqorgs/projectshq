@@ -62,9 +62,24 @@ export const tsCloud: TsCloudConfig = {
   },
 
   infrastructure: {
+    // Domain is registered at Porkbun; buddy deploy creates the Cloudflare zone,
+    // copies & verifies DNS records, delegates nameservers at Porkbun, and
+    // proxies traffic through Cloudflare onto the shared HQ origin.
     dns: {
-      provider: 'porkbun',
+      provider: 'cloudflare',
       domain: APP_DOMAIN,
+      registrar: {
+        provider: 'porkbun',
+        proxied: [
+          APP_DOMAIN,
+          `www.${APP_DOMAIN}`,
+        ],
+      },
+      zone: {
+        ssl: 'strict',
+        alwaysUseHttps: true,
+        minTlsVersion: '1.2',
+      },
     },
 
     compute: {
@@ -79,6 +94,30 @@ export const tsCloud: TsCloudConfig = {
       proxy: {
         engine: 'rpx',
         onDemandTls: true,
+        cdn: {
+          provider: 'cloudflare',
+          frontedHosts: [APP_DOMAIN, `www.${APP_DOMAIN}`],
+          cloudflare: {
+            settings: {
+              ssl: 'strict',
+              alwaysUseHttps: true,
+              minTlsVersion: '1.2',
+              brotli: true,
+              http3: true,
+              emailObfuscation: false,
+            },
+            cache: {
+              assetEdgeTtl: 2592000,
+              assetBrowserTtl: 86_400,
+              documentEdgeTtl: 0,
+              bypassPaths: ['/api/'],
+            },
+            purgeOnDeploy: true,
+            // The shared HQ box accepts port 443 from Cloudflare edge IPs only,
+            // and the origin TLS certificate is already issued on the host.
+            skipOriginProbe: true,
+          },
+        },
       },
     },
   },

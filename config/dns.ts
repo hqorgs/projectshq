@@ -12,9 +12,7 @@ export default {
   mx: [],
   txt: [],
   nameservers: [
-    'curitiba.ns.porkbun.com',
-    'fortaleza.ns.porkbun.com',
-    'maceio.ns.porkbun.com',
-    'salvador.ns.porkbun.com',
+    'alex.ns.cloudflare.com',
+    'melany.ns.cloudflare.com',
   ],
 } satisfies DnsConfig
