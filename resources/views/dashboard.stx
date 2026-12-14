@@ -1100,8 +1100,8 @@ onMount(() => {
           :style="activeSection() === 'overview' ? 'background: rgba(255,255,255,0.22)' : 'background: transparent'"
           @click="activeSection.set('overview'); sidebarOpen.set(false)"
         >
-          <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#826897] to-[#23284F] rounded-lg shadow-sm">
-            <i class="h-3.5 w-3.5 text-white i-hugeicons-sparkles"></i>
+          <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#23284F] to-[#403D6E] border border-white/20 rounded-lg shadow-sm">
+            <i class="h-3.5 w-3.5 text-[#F4C99E] i-hugeicons-sparkles"></i>
           </span>
           <span class="flex-1 font-semibold text-sm text-white">Overview</span>
           <span class="text-[10px] text-white/50 mono">1</span>
@@ -1117,7 +1117,7 @@ onMount(() => {
             :style="activeSection() === 'board' ? 'background: rgba(255,255,255,0.22)' : ''"
             @click="activeSection.set('board'); sidebarOpen.set(false)"
           >
-            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#fb923c] to-[#ea580c] rounded-lg shadow-sm">
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#403D6E] to-[#826897] rounded-lg shadow-sm">
               <i class="h-3.5 w-3.5 text-white i-hugeicons-kanban"></i>
             </span>
             <span class="flex-1 font-medium text-sm text-white">Board</span>
@@ -1130,7 +1130,7 @@ onMount(() => {
             :style="activeSection() === 'list' ? 'background: rgba(255,255,255,0.22)' : ''"
             @click="activeSection.set('list'); sidebarOpen.set(false)"
           >
-            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#a78bfa] to-[#7c3aed] rounded-lg shadow-sm">
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#826897] to-[#403D6E] rounded-lg shadow-sm">
               <i class="h-3.5 w-3.5 text-white i-hugeicons-list-view"></i>
             </span>
             <span class="flex-1 font-medium text-sm text-white">List</span>
@@ -1143,7 +1143,7 @@ onMount(() => {
             :style="activeSection() === 'sprints' ? 'background: rgba(255,255,255,0.22)' : ''"
             @click="activeSection.set('sprints'); sidebarOpen.set(false)"
           >
-            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#818cf8] to-[#4f46e5] rounded-lg shadow-sm">
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#DBA29E] to-[#826897] rounded-lg shadow-sm">
               <i class="h-3.5 w-3.5 text-white i-hugeicons-timer-02"></i>
             </span>
             <span class="flex-1 font-medium text-sm text-white">Sprints</span>
@@ -1156,8 +1156,8 @@ onMount(() => {
             :style="activeSection() === 'roadmap' ? 'background: rgba(255,255,255,0.22)' : ''"
             @click="activeSection.set('roadmap'); sidebarOpen.set(false)"
           >
-            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#34d399] to-[#059669] rounded-lg shadow-sm">
-              <i class="h-3.5 w-3.5 text-white i-hugeicons-calendar-03"></i>
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#F4C99E] to-[#DBA29E] rounded-lg shadow-sm">
+              <i class="h-3.5 w-3.5 text-[#23284F] i-hugeicons-calendar-03"></i>
             </span>
             <span class="flex-1 font-medium text-sm text-white">Roadmap</span>
             <span class="text-[10px] text-white/50 mono">5</span>
@@ -1169,8 +1169,8 @@ onMount(() => {
             :style="activeSection() === 'github' ? 'background: rgba(255,255,255,0.22)' : ''"
             @click="activeSection.set('github'); sidebarOpen.set(false)"
           >
-            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#2dd4bf] to-[#0d9488] rounded-lg shadow-sm">
-              <i class="h-3.5 w-3.5 text-white i-hugeicons-github"></i>
+            <span class="flex items-center justify-center h-7 w-7 bg-gradient-to-br from-[#403D6E] to-[#23284F] border border-[#DBA29E]/30 rounded-lg shadow-sm">
+              <i class="h-3.5 w-3.5 text-[#DBA29E] i-hugeicons-github"></i>
             </span>
             <span class="flex-1 font-medium text-sm text-white">GitHub Sync</span>
             <span :if="stats().syncedReposCount > 0" class="px-2 py-0.5 font-bold text-[#0f172a] text-[10px] bg-white rounded-full mono" :text="String(stats().syncedReposCount)"></span>

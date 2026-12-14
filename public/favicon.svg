@@ -1,26 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <defs>
     <linearGradient id="indigo-hour-fav" x1="4" y1="4" x2="60" y2="60" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#23284F" />
-      <stop offset="28%" stop-color="#403D6E" />
-      <stop offset="56%" stop-color="#826897" />
-      <stop offset="82%" stop-color="#DBA29E" />
-      <stop offset="100%" stop-color="#F4C99E" />
+      <stop offset="0%" stop-color="#1C2042" />
+      <stop offset="52%" stop-color="#23284F" />
+      <stop offset="86%" stop-color="#403D6E" />
+      <stop offset="100%" stop-color="#5B4F80" />
     </linearGradient>
     <linearGradient id="check-card-fav" x1="41" y1="16" x2="53" y2="28" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#FFF2DC" />
-      <stop offset="100%" stop-color="#F4C99E" />
+      <stop offset="0%" stop-color="#F4C99E" />
+      <stop offset="100%" stop-color="#DBA29E" />
     </linearGradient>
   </defs>
   <rect width="64" height="64" rx="16" fill="url(#indigo-hour-fav)" />
-  <rect x="11" y="13" width="12" height="38" rx="3.5" fill="#FFFFFF" fill-opacity="0.18" />
+  <rect x="11" y="13" width="12" height="38" rx="3.5" fill="#FFFFFF" fill-opacity="0.12" />
   <rect x="13" y="16" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.94" />
-  <rect x="13" y="27" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.84" />
-  <rect x="13" y="38" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.74" />
-  <rect x="26" y="13" width="12" height="31" rx="3.5" fill="#FFFFFF" fill-opacity="0.18" />
+  <rect x="13" y="27" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.82" />
+  <rect x="13" y="38" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.70" />
+  <rect x="26" y="13" width="12" height="31" rx="3.5" fill="#FFFFFF" fill-opacity="0.12" />
   <rect x="28" y="16" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.94" />
-  <rect x="28" y="27" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.84" />
-  <rect x="41" y="13" width="12" height="24" rx="3.5" fill="#FFFFFF" fill-opacity="0.18" />
+  <rect x="28" y="27" width="8" height="8" rx="2" fill="#FFFFFF" fill-opacity="0.82" />
+  <rect x="41" y="13" width="12" height="24" rx="3.5" fill="#FFFFFF" fill-opacity="0.12" />
   <rect x="43" y="16" width="8" height="8" rx="2" fill="url(#check-card-fav)" />
   <path d="M45 20.1L46.5 21.6L49.2 18.6" stroke="#23284F" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
 </svg>
