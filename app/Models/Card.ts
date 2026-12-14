@@ -1,0 +1,156 @@
+import { defineModel } from '@stacksjs/orm'
+import { schema } from '@stacksjs/validation'
+
+export default defineModel({
+  name: 'Card',
+  table: 'cards',
+  primaryKey: 'id',
+  autoIncrement: true,
+
+  traits: {
+    useTimestamps: true,
+  },
+
+  belongsTo: ['Board', 'Sprint'],
+  hasMany: ['CardChecklist', 'CardComment'],
+
+  indexes: [
+    { name: 'cards_board_column_pos_idx', columns: ['board_id', 'column_id', 'position'] },
+    { name: 'cards_board_sprint_idx', columns: ['board_id', 'sprint_id'] },
+    { name: 'cards_key_idx', columns: ['card_key'] },
+    { name: 'cards_github_repo_issue_idx', columns: ['github_repo', 'github_issue_number'] },
+  ],
+
+  attributes: {
+    board_id: {
+      required: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1) },
+    },
+    column_id: {
+      required: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1) },
+    },
+    sprint_id: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1).optional() },
+    },
+    card_key: {
+      required: true,
+      fillable: true,
+      validation: { rule: schema.string().min(1).max(32) },
+    },
+    title: {
+      required: true,
+      fillable: true,
+      validation: { rule: schema.string().min(1).max(255) },
+    },
+    description: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().optional() },
+    },
+    priority: {
+      fillable: true,
+      default: 'medium',
+      validation: { rule: schema.enum(['urgent', 'high', 'medium', 'low']) },
+    },
+    card_type: {
+      fillable: true,
+      default: 'task',
+      validation: { rule: schema.enum(['task', 'bug', 'feature', 'epic', 'issue']) },
+    },
+    position: {
+      fillable: true,
+      default: 0,
+      validation: { rule: schema.number().min(0) },
+    },
+    story_points: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(0).optional() },
+    },
+    due_date: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(40).optional() },
+    },
+    assignee_name: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(120).optional() },
+    },
+    assignee_avatar: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(500).optional() },
+    },
+    labels_json: {
+      fillable: true,
+      default: '[]',
+      validation: { rule: schema.string().optional() },
+    },
+    cover_color: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(32).optional() },
+    },
+    is_archived: {
+      fillable: true,
+      default: false,
+      validation: { rule: schema.boolean().optional() },
+    },
+    github_repo: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(255).optional() },
+    },
+    github_issue_number: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1).optional() },
+    },
+    github_issue_id: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(64).optional() },
+    },
+    github_url: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(500).optional() },
+    },
+    github_state: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(24).optional() },
+    },
+    github_is_pr: {
+      fillable: true,
+      default: false,
+      validation: { rule: schema.boolean().optional() },
+    },
+    github_sync_status: {
+      fillable: true,
+      default: 'local',
+      validation: { rule: schema.enum(['local', 'synced', 'pending_push', 'error']) },
+    },
+    github_sync_error: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(500).optional() },
+    },
+    github_updated_at: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(64).optional() },
+    },
+    github_synced_at: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(64).optional() },
+    },
+  },
+} as const)
