@@ -1,0 +1,100 @@
+@extends('default')
+@section('content')
+<script server>
+const pageTitle = 'Create account'
+const pageDescription = 'Create your ProjectsHQ workspace and sync your GitHub repositories.'
+const canonicalPath = '/register'
+</script>
+
+<script client>
+const name = state('')
+const email = state('')
+const password = state('')
+const busy = state(false)
+const errorMsg = state('')
+
+function onNameInput(e: Event): void {
+  const t = e.target
+  name.set(t instanceof HTMLInputElement ? t.value : '')
+}
+
+function onEmailInput(e: Event): void {
+  const t = e.target
+  email.set(t instanceof HTMLInputElement ? t.value : '')
+}
+
+function onPasswordInput(e: Event): void {
+  const t = e.target
+  password.set(t instanceof HTMLInputElement ? t.value : '')
+}
+
+async function handleRegister(e: Event): Promise<void> {
+  e.preventDefault()
+  if (busy())
+    return
+  errorMsg.set('')
+  busy.set(true)
+  try {
+    const res = await fetch('/register', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ name: name().trim(), email: email().trim(), password: password() }),
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) {
+      errorMsg.set(String(data?.error || data?.message || 'Could not create account. Check your details and password length (12+ chars).'))
+      return
+    }
+    navigate('/dashboard', { reload: true })
+  }
+  catch {
+    errorMsg.set('Network error. Please try again.')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+</script>
+
+<div class="flex flex-col items-center justify-center px-6 py-16 min-h-[100dvh] text-ink bg-canvas">
+  <div class="max-w-sm w-full">
+    <a href="/" class="flex gap-2.5 items-center justify-center mb-8 font-bold text-xl tracking-tight">
+      <span class="flex items-center justify-center h-9 w-9 text-white bg-[#2563eb] rounded-xl">
+        <i class="h-5 w-5 i-hugeicons-kanban"></i>
+      </span>
+      <span>projectshq</span>
+    </a>
+
+    <div class="p-7 panel">
+      <h1 class="font-bold text-xl tracking-tight">Create your workspace</h1>
+      <p class="mt-1 text-muted text-sm">Local SQLite boards with two-way GitHub Issues sync.</p>
+
+      <div :if="errorMsg()" class="mt-4 px-3.5 py-2.5 text-[#e11d48] text-xs bg-[#e11d48]/10 border border-[#e11d48]/30 rounded-lg" :text="errorMsg()"></div>
+
+      <form class="flex flex-col gap-4 mt-5" @submit="handleRegister">
+        <div class="flex flex-col gap-1.5">
+          <label class="font-medium text-muted text-xs" for="reg-name">Name</label>
+          <input id="reg-name" type="text" required autocomplete="name" class="px-3.5 py-2.5 text-sm phq-input" placeholder="Chris Breuer" :value="name()" @input="onNameInput">
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="font-medium text-muted text-xs" for="reg-email">Email</label>
+          <input id="reg-email" type="email" required autocomplete="email" class="px-3.5 py-2.5 text-sm phq-input" placeholder="you@company.com" :value="email()" @input="onEmailInput">
+        </div>
+
+        <div class="flex flex-col gap-1.5">
+          <label class="font-medium text-muted text-xs" for="reg-password">Password</label>
+          <input id="reg-password" type="password" required minlength="12" autocomplete="new-password" class="px-3.5 py-2.5 text-sm phq-input" placeholder="At least 12 characters" :value="password()" @input="onPasswordInput">
+        </div>
+
+        <button type="submit" :disabled="busy()" class="mt-1 py-2.5 text-sm btn-primary" :text="busy() ? 'Creating workspace...' : 'Create account'"></button>
+      </form>
+
+      <p class="mt-5 text-center text-muted text-xs">
+        Already have an account? <a href="/login" class="font-semibold text-[#2563eb] hover:underline">Log in</a>
+      </p>
+    </div>
+  </div>
+</div>
+@endsection

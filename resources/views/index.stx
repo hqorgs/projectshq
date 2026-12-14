@@ -1,41 +1,323 @@
 @extends('default')
 @section('content')
 <script server>
-/**
- * The starter page `buddy new` gives every app, at `/`.
- *
- * The document around it is `layouts/default.stx`, its <head> is
- * `resources/partials/head.stx`, and each row of the list is the `NextStep`
- * component from `resources/components`. Replace this file with your own
- * homepage and keep the three beside it.
- */
-import { config } from '@stacksjs/config'
+const pageTitle = 'Project management for teams who ship'
+const pageDescription = 'Kanban boards, sprints, roadmaps, and automatic two-way GitHub Issues sync backed by local SQLite and Stacks.'
+const canonicalPath = '/'
 
-const appName = config.app.name || 'My App'
+let signedIn = false
+try {
+  signedIn = Boolean(typeof requestContext !== 'undefined' && requestContext.cookie && requestContext.cookie('auth-token'))
+}
+catch {
+  signedIn = false
+}
 
-const nextSteps = [
-  { icon: 'i-hugeicons-file-edit', title: 'Edit this page', path: 'resources/views/index.stx' },
-  { icon: 'i-hugeicons-layout-01', title: 'Shape the document', path: 'resources/views/layouts/default.stx' },
-  { icon: 'i-hugeicons-database-01', title: 'Define a model', path: 'app/Models' },
-  { icon: 'i-hugeicons-route-01', title: 'Add an API route', path: 'routes/api.ts' },
-  { icon: 'i-hugeicons-settings-02', title: 'Configure the app', path: 'config/app.ts' },
+const features = [
+  {
+    icon: 'i-hugeicons-kanban',
+    accent: '#ea580c',
+    title: 'Fast Kanban boards',
+    body: 'Drag cards across custom columns with WIP limits, priority rails, checklists, and inline quick-add.',
+  },
+  {
+    icon: 'i-hugeicons-github',
+    accent: '#0d9488',
+    title: 'Automatic GitHub repo sync',
+    body: 'Discover all personal and organization repositories and pull open and closed issues into mapped columns automatically.',
+  },
+  {
+    icon: 'i-hugeicons-arrow-up-right-01',
+    accent: '#2563eb',
+    title: 'Two-way issue posting',
+    body: 'Create new GitHub Issues right from a card, close or reopen issues by dragging across columns, and sync comments.',
+  },
+  {
+    icon: 'i-hugeicons-timer-02',
+    accent: '#4f46e5',
+    title: 'Sprints and cycles',
+    body: 'Plan focused two-week cycles with story points, backlog grooming, velocity tracking, and automatic rollover.',
+  },
+  {
+    icon: 'i-hugeicons-list-view',
+    accent: '#7c3aed',
+    title: 'Dense list and roadmap views',
+    body: 'Switch between Kanban, grouped table list with bulk actions, and timeline roadmap without losing context.',
+  },
+  {
+    icon: 'i-hugeicons-database-01',
+    accent: '#059669',
+    title: 'Local SQLite, zero bloat',
+    body: 'Powered by native Stacks models on local SQLite. Fast single-node deploys with complete data ownership.',
+  },
+]
+
+const workflow = [
+  { num: '01', verb: 'Connect', body: 'Link your GitHub token once to discover personal and organization repositories with zero manual config.' },
+  { num: '02', verb: 'Sync', body: 'Issues flow into Kanban columns automatically by state and label, cached with conditional ETags.' },
+  { num: '03', verb: 'Ship', body: 'Drag cards to Done to close GitHub issues, post new issues from any column, and comment in either tool.' },
+]
+
+const previewColumns = [
+  {
+    name: 'In Progress',
+    color: '#f59e0b',
+    count: '2',
+    cards: [
+      { key: 'PHQ-14', title: 'Bidirectional comment sync for org repos', priority: '#e11d48', repo: 'hqorgs/projectshq#42', pts: '3 pts' },
+      { key: 'BUG#188', title: 'Filter noisy extension frames in stack traces', priority: '#f59e0b', repo: 'hqorgs/bughq#188', pts: '2 pts' },
+    ],
+  },
+  {
+    name: 'In Review',
+    color: '#8b5cf6',
+    count: '1',
+    cards: [
+      { key: 'STK#3571', title: 'Clean minimal SQLite migration bootstrap', priority: '#2563eb', repo: 'stacksjs/stacks#3571', pts: '5 pts' },
+    ],
+  },
+  {
+    name: 'Done',
+    color: '#10b981',
+    count: '1',
+    cards: [
+      { key: 'PHQ-9', title: 'Deploy projectshq.org with Porkbun DNS + TLS', priority: '#10b981', repo: 'hqorgs/projectshq#9', pts: '2 pts' },
+    ],
+  },
 ]
 </script>
-<div class="flex flex-col justify-center mx-auto px-6 py-16 max-w-2xl min-h-screen">
-  <p class="font-medium text-neutral-500 text-sm dark:text-neutral-400">Your app is running</p>
-  <h1 class="mt-2 font-semibold text-4xl tracking-tight">{{ appName }}</h1>
-  <p class="mt-4 text-neutral-600 dark:text-neutral-300">
-    Start with <code class="px-1.5 py-0.5 text-sm bg-neutral-200 dark:bg-neutral-800 rounded">./buddy dev</code>, then make it yours.
-  </p>
 
-  <ul class="mt-10 border-neutral-200 border-t dark:border-neutral-800">
-    @foreach(nextSteps as step)
-      <NextStep :icon="step.icon" :title="step.title" :path="step.path" />
-    @endforeach
-  </ul>
+<script client>
+const colorMode = useColorMode()
+const theme = state(colorMode.mode)
+const isDark = derived(() => theme() === 'dark')
+onMount(() => {
+  const stop = colorMode.subscribe(() => theme.set(colorMode.mode))
+  return stop
+})
+function toggleTheme(): void {
+  colorMode.set(colorMode.mode === 'dark' ? 'light' : 'dark')
+  theme.set(colorMode.mode)
+}
+</script>
 
-  <p class="mt-10 text-neutral-500 text-sm dark:text-neutral-400">
-    <a class="underline underline-offset-4 hover:text-neutral-900 dark:hover:text-neutral-100" href="https://stacksjs.com/docs">Read the Stacks docs</a>
-  </p>
+<div class="min-h-[100dvh] text-ink bg-canvas">
+  <!-- Top Navigation -->
+  <header class="sticky top-0 z-30 bg-canvas/90 border-b border-line backdrop-blur">
+    <div class="flex items-center justify-between mx-auto px-6 h-16 max-w-6xl">
+      <a href="/" class="flex gap-2.5 items-center font-bold text-lg tracking-tight">
+        <span class="flex items-center justify-center h-8 w-8 text-white bg-[#2563eb] rounded-lg">
+          <i class="h-4 w-4 i-hugeicons-kanban"></i>
+        </span>
+        <span>projectshq</span>
+      </a>
+
+      <nav class="hidden md:flex gap-7 items-center text-muted text-sm">
+        <a href="#features" class="hover:text-ink transition-colors">Features</a>
+        <a href="#workflow" class="hover:text-ink transition-colors">How it works</a>
+        <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="hover:text-ink transition-colors">GitHub</a>
+      </nav>
+
+      <div class="flex gap-2.5 items-center">
+        <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-9 w-9 btn-ghost" aria-label="Toggle theme" title="Toggle theme">
+          <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
+          <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
+        </button>
+        @if(signedIn)
+          <a href="/dashboard" class="px-4 py-2 text-sm btn-primary">Open workspace</a>
+        @else
+          <a href="/login" class="px-3.5 py-2 text-sm btn-ghost">Log in</a>
+          <a href="/register" class="px-4 py-2 text-sm btn-primary">Get started</a>
+        @endif
+      </div>
+    </div>
+  </header>
+
+  <!-- Asymmetric Hero -->
+  <section class="mx-auto pb-14 pt-16 px-6 md:pt-24 max-w-6xl">
+    <div class="grid gap-10 grid-cols-1 items-center lg:grid-cols-12">
+      <div class="lg:col-span-5">
+        <div class="inline-flex gap-2 items-center mb-5 px-3 py-1 font-medium text-muted text-xs bg-surface border border-line mono pill">
+          <span class="h-2 w-2 bg-[#10b981] rounded-full"></span>
+          <span>Two-way GitHub Sync + Local SQLite</span>
+        </div>
+        <h1 class="font-bold leading-[1.08] text-4xl tracking-tight md:text-5xl">
+          Project management for teams who ship.
+        </h1>
+        <p class="mt-5 leading-relaxed text-base text-muted">
+          Trello-speed Kanban boards, Jira-grade sprints, and Asana list views in one crisp workspace. Automatically sync every GitHub repository issue and post updates straight back to GitHub.
+        </p>
+        <div class="flex flex-wrap gap-3 items-center mt-8">
+          @if(signedIn)
+            <a href="/dashboard" class="inline-flex gap-2 items-center px-5 py-2.5 text-sm btn-primary">
+              <span>Open workspace</span>
+              <i class="h-4 w-4 i-hugeicons-arrow-right-01"></i>
+            </a>
+          @else
+            <a href="/register" class="inline-flex gap-2 items-center px-5 py-2.5 text-sm btn-primary">
+              <span>Start free workspace</span>
+              <i class="h-4 w-4 i-hugeicons-arrow-right-01"></i>
+            </a>
+          @endif
+          <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="inline-flex gap-2 items-center px-5 py-2.5 text-sm btn-ghost">
+            <i class="h-4 w-4 i-hugeicons-github"></i>
+            <span>View source</span>
+          </a>
+        </div>
+      </div>
+
+      <!-- Authentic Product Board + Sidebar Preview -->
+      <div class="lg:col-span-7">
+        <div class="overflow-hidden shadow-sm panel">
+          <div class="flex items-center justify-between px-4 py-2.5 bg-recessed border-b border-line">
+            <div class="flex gap-2 items-center">
+              <span class="h-2.5 w-2.5 bg-[#ef4444]/80 rounded-full"></span>
+              <span class="h-2.5 w-2.5 bg-[#f59e0b]/80 rounded-full"></span>
+              <span class="h-2.5 w-2.5 bg-[#10b981]/80 rounded-full"></span>
+              <span class="ml-2 text-subtle text-xs mono">projectshq.org / hq-engineering</span>
+            </div>
+            <span class="inline-flex gap-1.5 items-center px-2.5 py-0.5 text-[11px] text-muted bg-surface border border-line mono pill">
+              <i class="h-3 w-3 text-[#10b981] i-hugeicons-refresh"></i>
+              <span>12 repos synced</span>
+            </span>
+          </div>
+
+          <div class="grid grid-cols-12 min-h-[340px]">
+            <!-- Mini BugHQ-style colored sidebar -->
+            <div class="hidden sm:flex col-span-3 flex-col justify-between p-3 phq-sidebar">
+              <div class="flex flex-col gap-1.5">
+                <div class="flex gap-1.5 items-center mb-2 px-2 py-1.5 font-semibold text-[11px] bg-white/15 rounded-lg">
+                  <i class="h-3.5 w-3.5 i-hugeicons-folder-02"></i>
+                  <span class="truncate">HQ Engineering</span>
+                </div>
+                <div class="flex gap-2 items-center px-2 py-1.5 font-medium text-[11px] bg-white/20 rounded-lg">
+                  <span class="flex items-center justify-center h-5 w-5 bg-[#ea580c] rounded">
+                    <i class="h-3 w-3 i-hugeicons-kanban"></i>
+                  </span>
+                  <span>Board</span>
+                </div>
+                <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
+                  <span class="flex items-center justify-center h-5 w-5 bg-[#7c3aed] rounded">
+                    <i class="h-3 w-3 i-hugeicons-list-view"></i>
+                  </span>
+                  <span>List</span>
+                </div>
+                <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
+                  <span class="flex items-center justify-center h-5 w-5 bg-[#4f46e5] rounded">
+                    <i class="h-3 w-3 i-hugeicons-timer-02"></i>
+                  </span>
+                  <span>Sprints</span>
+                </div>
+                <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
+                  <span class="flex items-center justify-center h-5 w-5 bg-[#0d9488] rounded">
+                    <i class="h-3 w-3 i-hugeicons-github"></i>
+                  </span>
+                  <span>GitHub</span>
+                </div>
+              </div>
+              <div class="p-2 text-[10px] text-white/80 bg-white/10 rounded-lg mono">
+                <div>Cycle 01</div>
+                <div class="overflow-hidden mt-1 h-1 bg-white/20 rounded-full">
+                  <div class="h-full w-3/4 bg-white rounded-full"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Live Kanban Columns Preview -->
+            <div class="grid col-span-12 gap-3 grid-cols-1 sm:col-span-9 md:grid-cols-3 p-3.5 bg-canvas">
+              @foreach(previewColumns as col)
+                <div class="flex flex-col gap-2.5 p-2.5 panel-subtle">
+                  <div class="flex items-center justify-between px-1">
+                    <div class="flex gap-1.5 items-center">
+                      <span class="h-2 w-2 rounded-full" style="background: {{ col.color }}"></span>
+                      <span class="font-semibold text-xs">{{ col.name }}</span>
+                    </div>
+                    <span class="text-[11px] text-subtle mono">{{ col.count }}</span>
+                  </div>
+                  @foreach(col.cards as card)
+                    <div class="flex gap-2 p-2.5 phq-card">
+                      <span class="shrink-0 w-1 rounded-full" style="background: {{ card.priority }}"></span>
+                      <div class="flex-1 min-w-0">
+                        <div class="flex gap-1 items-center justify-between text-[10px] text-subtle mono">
+                          <span>{{ card.key }}</span>
+                          <span>{{ card.pts }}</span>
+                        </div>
+                        <div class="mt-1 font-medium leading-snug text-xs">{{ card.title }}</div>
+                        <div class="inline-flex gap-1 items-center mt-2 px-1.5 py-0.5 text-[10px] text-muted bg-recessed rounded mono">
+                          <i class="h-3 w-3 i-hugeicons-github"></i>
+                          <span class="truncate">{{ card.repo }}</span>
+                        </div>
+                      </div>
+                    </div>
+                  @endforeach
+                </div>
+              @endforeach
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Feature Bento -->
+  <section id="features" class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
+    <div class="mb-10 max-w-xl">
+      <p class="font-semibold text-subtle text-xs tracking-wider uppercase mono">Capabilities</p>
+      <h2 class="mt-2 font-bold text-3xl tracking-tight">Everything from quick boards to multi-repo issue triage.</h2>
+    </div>
+    <div class="grid gap-4 grid-cols-1 md:grid-cols-3">
+      @foreach(features as feat)
+        <div class="p-6 panel">
+          <div class="flex items-center justify-center h-10 w-10 text-white rounded-xl" style="background: {{ feat.accent }}">
+            <i class="h-5 w-5 {{ feat.icon }}"></i>
+          </div>
+          <h3 class="mt-4 font-semibold text-base">{{ feat.title }}</h3>
+          <p class="mt-2 leading-relaxed text-muted text-sm">{{ feat.body }}</p>
+        </div>
+      @endforeach
+    </div>
+  </section>
+
+  <!-- 3-step Workflow -->
+  <section id="workflow" class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
+    <div class="mb-10 max-w-xl">
+      <p class="font-semibold text-subtle text-xs tracking-wider uppercase mono">Workflow</p>
+      <h2 class="mt-2 font-bold text-3xl tracking-tight">Synced with GitHub in three steps.</h2>
+    </div>
+    <div class="grid gap-6 grid-cols-1 md:grid-cols-3">
+      @foreach(workflow as step)
+        <div class="p-6 panel">
+          <span class="font-semibold text-subtle text-xs mono">{{ step.num }}</span>
+          <h3 class="mt-2 font-semibold text-lg">{{ step.verb }}</h3>
+          <p class="mt-2 leading-relaxed text-muted text-sm">{{ step.body }}</p>
+        </div>
+      @endforeach
+    </div>
+  </section>
+
+  <!-- CTA Band -->
+  <section class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
+    <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-8 panel">
+      <div>
+        <h2 class="font-bold text-2xl tracking-tight">Run every board and repo from one place.</h2>
+        <p class="mt-1.5 text-muted text-sm">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
+      </div>
+      <div class="flex gap-3 items-center">
+        @if(signedIn)
+          <a href="/dashboard" class="px-5 py-2.5 text-sm btn-primary">Open workspace</a>
+        @else
+          <a href="/register" class="px-5 py-2.5 text-sm btn-primary">Create workspace</a>
+          <a href="/login" class="px-5 py-2.5 text-sm btn-ghost">Log in</a>
+        @endif
+      </div>
+    </div>
+  </section>
+
+  <footer class="border-line border-t">
+    <div class="flex flex-col gap-3 items-center justify-between sm:flex-row mx-auto px-6 py-8 max-w-6xl text-subtle text-xs">
+      <span>ProjectsHQ on Stacks and SQLite.</span>
+      <span class="mono">projectshq.org</span>
+    </div>
+  </footer>
 </div>
 @endsection
