@@ -1,0 +1,229 @@
+<script client>
+import type { ProjectsGitHubRepo, ProjectsProfile, WorkspaceBootstrap } from '../projectshq-client'
+import {
+  activeProfile,
+  connectGitHub,
+  discoverGitHubRepos,
+  fetchWorkspace,
+  formatRelativeTime,
+  loadCachedWorkspace,
+  readEventText,
+  syncGitHub,
+  triggerHaptic,
+  updateGitHubRepo,
+} from '../projectshq-client'
+
+const profile = state<ProjectsProfile | null>(activeProfile())
+const workspace = state<WorkspaceBootstrap | null>(null)
+const busy = state(false)
+const busyRepoId = state<number | null>(null)
+const notice = state('')
+const patInput = state('')
+const orgsInput = state('')
+const search = state('')
+
+const github = derived(() => workspace()?.github ?? { connected: false, repos: [] })
+
+const filteredRepos = derived<ProjectsGitHubRepo[]>(() => {
+  const list = github().repos ?? []
+  const q = search().trim().toLowerCase()
+  if (!q)
+    return list
+  return list.filter(r => r.full_name.toLowerCase().includes(q))
+})
+
+async function refresh(): Promise<void> {
+  const p = activeProfile()
+  profile.set(p)
+  if (!p)
+    return
+  try {
+    workspace.set(await fetchWorkspace(p))
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Unable to refresh GitHub status.')
+  }
+}
+
+async function handleConnect(): Promise<void> {
+  const p = profile()
+  const pat = patInput().trim()
+  if (!p || !pat || busy())
+    return
+  triggerHaptic('selection')
+  busy.set(true)
+  notice.set('')
+  try {
+    const orgs = orgsInput().split(',').map(s => s.trim()).filter(Boolean)
+    const res = await connectGitHub(p, { access_token: pat, watched_orgs: orgs, auto_sync_enabled: true, auto_push_enabled: true })
+    patInput.set('')
+    await refresh()
+    notice.set(`Connected @${res.account_login} (${res.repos.length} repos).`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Connection failed.')
+    triggerHaptic('error')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function handleDiscover(): Promise<void> {
+  const p = profile()
+  if (!p || busy())
+    return
+  triggerHaptic('selection')
+  busy.set(true)
+  try {
+    const res = await discoverGitHubRepos(p)
+    await refresh()
+    notice.set(`Discovered ${res.repos.length} repositories.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Discovery failed.')
+    triggerHaptic('error')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function handleSyncAll(enableAll = false): Promise<void> {
+  const p = profile()
+  if (!p || busy())
+    return
+  triggerHaptic('selection')
+  busy.set(true)
+  try {
+    const res = await syncGitHub(p, { enable_all: enableAll })
+    await refresh()
+    notice.set(`Synced ${res.reposSynced ?? 0} repo(s), ${res.issuesSynced ?? 0} issue(s).`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'GitHub sync failed.')
+    triggerHaptic('error')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function toggleRepo(repo: ProjectsGitHubRepo): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('selection')
+  busyRepoId.set(repo.id)
+  try {
+    await updateGitHubRepo(p, repo.id, { sync_enabled: !Boolean(repo.sync_enabled) })
+    await refresh()
+    triggerHaptic('success')
+  }
+  catch {}
+  finally {
+    busyRepoId.set(null)
+  }
+}
+
+async function syncOne(repo: ProjectsGitHubRepo): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('selection')
+  busyRepoId.set(repo.id)
+  try {
+    await syncGitHub(p, { repo_id: repo.id })
+    await refresh()
+    notice.set(`Synced ${repo.full_name}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Repo sync failed.')
+    triggerHaptic('error')
+  }
+  finally {
+    busyRepoId.set(null)
+  }
+}
+
+onMount(() => {
+  const p = activeProfile()
+  if (p) {
+    const cached = loadCachedWorkspace(p.id)
+    if (cached)
+      workspace.set(cached)
+    void refresh()
+  }
+})
+</script>
+
+<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
+  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#334155] to-[#0f172a] via-[#1e293b]">
+    <text class="font-bold text-2xl text-white" :text="github().connected ? ('GitHub @' + (github().account_login || '')) : 'GitHub Sync'"></text>
+    <text class="mt-0.5 text-white/80 text-xs" :text="github().last_sync_summary || 'Two-way sync for all personal and org repositories'"></text>
+    @if(github().connected)
+      <view class="flex-row flex-wrap gap-2 mt-4">
+        <a class="px-3.5 py-2 bg-white rounded-full" @click="handleSyncAll(false)">
+          <text class="font-bold text-[#0f172a] text-xs" :text="busy() ? 'Syncing...' : 'Sync Enabled'"></text>
+        </a>
+        <a class="px-3.5 py-2 bg-emerald-500 rounded-full" @click="handleSyncAll(true)">
+          <text class="font-bold text-white text-xs">Enable & Sync All</text>
+        </a>
+        <a class="px-3.5 py-2 bg-white/20 rounded-full" @click="handleDiscover">
+          <text class="font-semibold text-white text-xs">Discover</text>
+        </a>
+      </view>
+    @endif
+  </view>
+
+  <view class="gap-3 pb-8 pt-4 px-4">
+    @if(notice())
+      <view class="p-3 bg-blue-50 dark:bg-blue-950 border border-blue-200 rounded-2xl dark:border-blue-800">
+        <text class="text-blue-900 text-xs dark:text-blue-100" :text="notice()"></text>
+      </view>
+    @endif
+
+    @if(!profile())
+      <view class="p-4 bg-white dark:bg-neutral-900 rounded-2xl">
+        <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in under Settings to connect GitHub repositories.</text>
+      </view>
+    @endif
+
+    @if(profile() && !github().connected)
+      <view class="gap-2.5 p-4 bg-white dark:bg-neutral-900 rounded-2xl">
+        <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect GitHub Account</text>
+        <text class="text-neutral-500 text-xs dark:text-neutral-400">Paste a Personal Access Token (repo scope) to discover and sync issues automatically.</text>
+        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="ghp_... or github_pat_..." :value="patInput()" @input="patInput.set(readEventText($event))"></text-input>
+        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Orgs (optional, comma-separated)" :value="orgsInput()" @input="orgsInput.set(readEventText($event))"></text-input>
+        <a class="items-center py-2.5 bg-[#2563eb] rounded-xl" @click="handleConnect">
+          <text class="font-semibold text-sm text-white" :text="busy() ? 'Connecting...' : 'Connect & Discover'"></text>
+        </a>
+      </view>
+    @endif
+
+    @if(profile() && github().connected)
+      <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 rounded-xl" placeholder="Filter repositories..." :value="search()" @input="search.set(readEventText($event))"></text-input>
+
+      @foreach(filteredRepos() as repo)
+        <view class="flex-row items-center justify-between p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
+          <view class="flex-1 pr-3">
+            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="repo.full_name"></text>
+            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · ' + formatRelativeTime(repo.last_synced_at)) : '')"></text>
+          </view>
+          <view class="flex-row gap-1.5">
+            <a class="px-2.5 py-1.5 rounded-lg" :class="repo.sync_enabled ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleRepo(repo)">
+              <text class="font-semibold text-xs" :class="repo.sync_enabled ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="repo.sync_enabled ? 'On' : 'Off'"></text>
+            </a>
+            <a class="px-2.5 py-1.5 bg-[#2563eb] rounded-lg" @click="syncOne(repo)">
+              <text class="font-semibold text-white text-xs" :text="busyRepoId() === repo.id ? '...' : 'Sync'"></text>
+            </a>
+          </view>
+        </view>
+      @endforeach
+    @endif
+  </view>
+</scroll-view>

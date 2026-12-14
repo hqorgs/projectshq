@@ -1,0 +1,246 @@
+<script client>
+import type { BoardSnapshot, ProjectsCard, ProjectsColumn, ProjectsProfile, ProjectsSprint, WorkspaceBootstrap } from '../projectshq-client'
+import {
+  activeProfile,
+  completeSprint,
+  computeSprintProgress,
+  createSprint,
+  fetchBoard,
+  fetchWorkspace,
+  loadCachedBoard,
+  loadCachedWorkspace,
+  priorityTone,
+  readEventText,
+  sortCards,
+  startSprint,
+  triggerHaptic,
+  updateCard,
+} from '../projectshq-client'
+
+const profile = state<ProjectsProfile | null>(activeProfile())
+const workspace = state<WorkspaceBootstrap | null>(null)
+const boardData = state<BoardSnapshot | null>(null)
+const loading = state(false)
+const notice = state('')
+
+const newSprintOpen = state(false)
+const newSprintName = state('')
+const newSprintGoal = state('')
+
+const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
+const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
+const sprints = derived<ProjectsSprint[]>(() => boardData()?.sprints ?? [])
+
+const activeSprint = derived<ProjectsSprint | null>(() => {
+  const list = sprints()
+  return list.find(s => s.status === 'active') ?? list.find(s => s.status === 'planned') ?? null
+})
+
+const sprintStats = derived(() => computeSprintProgress(activeSprint(), cards(), columns()))
+
+const sprintCards = derived<ProjectsCard[]>(() => {
+  const sp = activeSprint()
+  if (!sp)
+    return []
+  return sortCards(cards().filter(c => !c.is_archived && Number(c.sprint_id) === Number(sp.id)), 'priority')
+})
+
+const backlogCards = derived<ProjectsCard[]>(() => {
+  return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id), 'priority')
+})
+
+function columnName(colId: number): string {
+  return columns().find(c => Number(c.id) === Number(colId))?.name || 'Column'
+}
+
+async function refresh(): Promise<void> {
+  const p = activeProfile()
+  profile.set(p)
+  if (!p)
+    return
+  loading.set(true)
+  try {
+    const ws = await fetchWorkspace(p)
+    workspace.set(ws)
+    const boardId = p.activeBoardId ?? ws.boards[0]?.id
+    if (boardId != null)
+      boardData.set(await fetchBoard(p, boardId))
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Unable to load sprints.')
+  }
+  finally {
+    loading.set(false)
+  }
+}
+
+async function handleCreateSprint(): Promise<void> {
+  const p = profile()
+  const boardId = boardData()?.board?.id
+  const name = newSprintName().trim()
+  if (!p || !boardId || !name)
+    return
+  triggerHaptic('selection')
+  try {
+    await createSprint(p, boardId, { name, goal: newSprintGoal().trim() || undefined })
+    newSprintName.set('')
+    newSprintGoal.set('')
+    newSprintOpen.set(false)
+    await refresh()
+    notice.set(`Created ${name}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not create sprint.')
+    triggerHaptic('error')
+  }
+}
+
+async function handleStartSprint(): Promise<void> {
+  const p = profile()
+  const sp = activeSprint()
+  if (!p || !sp)
+    return
+  triggerHaptic('selection')
+  await startSprint(p, sp.id)
+  await refresh()
+  notice.set(`Started ${sp.name}.`)
+  triggerHaptic('success')
+}
+
+async function handleCompleteSprint(): Promise<void> {
+  const p = profile()
+  const sp = activeSprint()
+  if (!p || !sp)
+    return
+  triggerHaptic('selection')
+  await completeSprint(p, sp.id)
+  await refresh()
+  notice.set(`Completed ${sp.name}.`)
+  triggerHaptic('success')
+}
+
+async function assignSprint(card: ProjectsCard, sprintId: number | null): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('selection')
+  try {
+    await updateCard(p, card.id, { sprint_id: sprintId })
+    await refresh()
+    triggerHaptic('success')
+  }
+  catch {}
+}
+
+onMount(() => {
+  const p = activeProfile()
+  if (p) {
+    const cachedWs = loadCachedWorkspace(p.id)
+    if (cachedWs) {
+      workspace.set(cachedWs)
+      const bId = p.activeBoardId ?? cachedWs.boards[0]?.id
+      if (bId != null) {
+        const cachedB = loadCachedBoard(p.id, bId)
+        if (cachedB)
+          boardData.set(cachedB)
+      }
+    }
+    void refresh()
+  }
+})
+</script>
+
+<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
+  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0f766e] to-[#042f2e] via-[#115e59]">
+    <view class="flex-row items-center justify-between">
+      <view class="flex-1 pr-3">
+        <text class="font-bold text-2xl text-white" :text="activeSprint()?.name || 'Sprints'"></text>
+        <text class="text-white/80 text-xs" :text="activeSprint()?.goal || 'Plan cycles and groom your backlog'"></text>
+      </view>
+      <a class="px-3.5 py-2 bg-white/20 rounded-full" @click="newSprintOpen.set(!newSprintOpen())">
+        <text class="font-semibold text-white text-xs">+ Sprint</text>
+      </a>
+    </view>
+
+    @if(activeSprint())
+      <view class="gap-2 mt-4 p-3.5 bg-white/15 rounded-2xl">
+        <view class="flex-row items-center justify-between">
+          <text class="font-semibold text-white text-xs" :text="sprintStats().doneCards + ' of ' + sprintStats().totalCards + ' cards completed'"></text>
+          <text class="font-bold text-sm text-white" :text="sprintStats().pct + '%'"></text>
+        </view>
+        <view class="overflow-hidden h-2 bg-white/25 rounded-full">
+          <view class="h-2 bg-emerald-300 rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
+        </view>
+        <view class="flex-row gap-2 mt-1">
+          @if(activeSprint()!.status === 'planned')
+            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="handleStartSprint">
+              <text class="font-bold text-[#115e59] text-xs">Start Sprint</text>
+            </a>
+          @endif
+          @if(activeSprint()!.status === 'active')
+            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="handleCompleteSprint">
+              <text class="font-bold text-[#115e59] text-xs">Complete Sprint</text>
+            </a>
+          @endif
+        </view>
+      </view>
+    @endif
+  </view>
+
+  <view class="gap-4 pb-8 pt-4 px-4">
+    @if(notice())
+      <view class="p-3 bg-emerald-50 dark:bg-emerald-950 border border-emerald-200 rounded-2xl dark:border-emerald-800">
+        <text class="text-emerald-900 text-xs dark:text-emerald-100" :text="notice()"></text>
+      </view>
+    @endif
+
+    @if(newSprintOpen())
+      <view class="gap-2.5 p-4 bg-white dark:bg-neutral-900 rounded-2xl">
+        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Create Sprint</text>
+        <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))"></text-input>
+        <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Sprint goal (optional)" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))"></text-input>
+        <a class="items-center py-2.5 bg-[#0d9488] rounded-xl" @click="handleCreateSprint">
+          <text class="font-semibold text-sm text-white">Create Sprint</text>
+        </a>
+      </view>
+    @endif
+
+    <view class="gap-2">
+      <text class="px-1 font-semibold text-neutral-500 text-xs uppercase dark:text-neutral-400" :text="'In Sprint (' + sprintCards().length + ')'"></text>
+      @if(sprintCards().length === 0)
+        <view class="p-4 bg-white dark:bg-neutral-900 rounded-2xl">
+          <text class="text-neutral-500 text-xs dark:text-neutral-400">No cards assigned to this sprint yet.</text>
+        </view>
+      @endif
+      @foreach(sprintCards() as card)
+        <view class="flex-row items-center justify-between p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
+          <view class="flex-1 pr-3">
+            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
+            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
+          </view>
+          <a class="px-3 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="assignSprint(card, null)">
+            <text class="font-semibold text-neutral-700 text-xs dark:text-neutral-200">Backlog</text>
+          </a>
+        </view>
+      @endforeach
+    </view>
+
+    <view class="gap-2">
+      <text class="px-1 font-semibold text-neutral-500 text-xs uppercase dark:text-neutral-400" :text="'Backlog (' + backlogCards().length + ')'"></text>
+      @foreach(backlogCards() as card)
+        <view class="flex-row items-center justify-between p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
+          <view class="flex-1 pr-3">
+            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
+            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="priorityTone(card.priority).label"></text>
+          </view>
+          @if(activeSprint())
+            <a class="px-3 py-1.5 bg-[#0d9488] rounded-lg" @click="assignSprint(card, activeSprint()!.id)">
+              <text class="font-semibold text-white text-xs">+ Sprint</text>
+            </a>
+          @endif
+        </view>
+      @endforeach
+    </view>
+  </view>
+</scroll-view>
