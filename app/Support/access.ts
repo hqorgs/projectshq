@@ -16,6 +16,7 @@ export interface TeamMemberSummary {
   user_id: number
   name: string
   email: string
+  avatar?: string | null
   role: string
   status: string
 }
@@ -237,14 +238,35 @@ export async function resolveUserTeamContext(userId: number, request?: any): Pro
     if (!current)
       return { activeTeam: null, teams }
 
-    const members = ((await db.unsafe(
-      `SELECT tm.id, tm.user_id, u.name, u.email, tm.role, tm.status
-         FROM team_members tm
-         JOIN users u ON u.id = tm.user_id
-        WHERE tm.team_id = ? AND tm.status = 'active'
-        ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name ASC`,
-      [current.id],
-    )) as unknown as TeamMemberSummary[]) ?? []
+    let members: TeamMemberSummary[] = []
+    try {
+      members = ((await db.unsafe(
+        `SELECT tm.id, tm.user_id, u.name, u.email,
+                COALESCE(NULLIF(u.avatar, ''), (
+                  SELECT gc.account_avatar
+                    FROM github_connections gc
+                   WHERE gc.user_id = u.id AND gc.account_avatar IS NOT NULL AND gc.account_avatar != ''
+                   ORDER BY gc.id DESC
+                   LIMIT 1
+                )) AS avatar,
+                tm.role, tm.status
+           FROM team_members tm
+           JOIN users u ON u.id = tm.user_id
+          WHERE tm.team_id = ? AND tm.status = 'active'
+          ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name ASC`,
+        [current.id],
+      )) as unknown as TeamMemberSummary[]) ?? []
+    }
+    catch {
+      members = ((await db.unsafe(
+        `SELECT tm.id, tm.user_id, u.name, u.email, tm.role, tm.status
+           FROM team_members tm
+           JOIN users u ON u.id = tm.user_id
+          WHERE tm.team_id = ? AND tm.status = 'active'
+          ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name ASC`,
+        [current.id],
+      )) as unknown as TeamMemberSummary[]) ?? []
+    }
 
     return {
       activeTeam: { ...current, memberCount: members.length || current.memberCount, members },
@@ -469,6 +491,144 @@ export async function findOwnedCard(userId: number, cardId: number): Promise<any
     [cardId, userId, userId],
   )) as unknown as any[]
   return rows?.[0] ?? null
+}
+
+export async function findOwnedColumn(userId: number, columnId: number): Promise<any | null> {
+  const rows = (await db.unsafe(
+    `SELECT col.*
+       FROM board_columns col
+       JOIN boards b ON b.id = col.board_id
+       JOIN workspaces w ON w.id = b.workspace_id
+      WHERE col.id = ?
+        AND (
+          w.owner_id = ?
+          OR (
+            w.team_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM team_members tm
+               WHERE tm.team_id = w.team_id AND tm.user_id = ? AND tm.status = 'active'
+            )
+          )
+        )
+      LIMIT 1`,
+    [columnId, userId, userId],
+  )) as unknown as any[]
+  return rows?.[0] ?? null
+}
+
+export async function findOwnedChecklistItem(userId: number, itemId: number): Promise<any | null> {
+  const rows = (await db.unsafe(
+    `SELECT cl.*
+       FROM card_checklists cl
+       JOIN cards c ON c.id = cl.card_id
+       JOIN boards b ON b.id = c.board_id
+       JOIN workspaces w ON w.id = b.workspace_id
+      WHERE cl.id = ?
+        AND (
+          w.owner_id = ?
+          OR (
+            w.team_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM team_members tm
+               WHERE tm.team_id = w.team_id AND tm.user_id = ? AND tm.status = 'active'
+            )
+          )
+        )
+      LIMIT 1`,
+    [itemId, userId, userId],
+  )) as unknown as any[]
+  return rows?.[0] ?? null
+}
+
+export async function findOwnedSprint(userId: number, sprintId: number): Promise<any | null> {
+  const rows = (await db.unsafe(
+    `SELECT s.*
+       FROM sprints s
+       JOIN boards b ON b.id = s.board_id
+       JOIN workspaces w ON w.id = b.workspace_id
+      WHERE s.id = ?
+        AND (
+          w.owner_id = ?
+          OR (
+            w.team_id IS NOT NULL
+            AND EXISTS (
+              SELECT 1 FROM team_members tm
+               WHERE tm.team_id = w.team_id AND tm.user_id = ? AND tm.status = 'active'
+            )
+          )
+        )
+      LIMIT 1`,
+    [sprintId, userId, userId],
+  )) as unknown as any[]
+  return rows?.[0] ?? null
+}
+
+const MEMBER_BOARD_COLORS = ['#6366f1', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#14b8a6', '#f43f5e']
+
+export function memberBoardSlug(userId: number): string {
+  return `member-${Number(userId)}`
+}
+
+export async function ensureTeamMemberBoard(
+  workspaceId: number,
+  member: { user_id: number, name: string, email?: string },
+  colorIndex = 0,
+): Promise<{ board: BoardRow, columns: ColumnRow[], created: boolean }> {
+  const targetSlug = memberBoardSlug(member.user_id)
+  const displayName = String(member.name || member.email || `Member ${member.user_id}`).trim()
+  const boardName = `${displayName}'s Board`.slice(0, 120)
+
+  const existing = ((await db.unsafe(
+    `SELECT * FROM boards
+      WHERE workspace_id = ?
+        AND is_archived = 0
+        AND (slug = ? OR LOWER(name) = LOWER(?) OR LOWER(name) = LOWER(?))
+      ORDER BY id ASC
+      LIMIT 1`,
+    [workspaceId, targetSlug, boardName, displayName],
+  )) as unknown as BoardRow[])[0]
+
+  if (existing) {
+    const columns = ((await db.unsafe(
+      'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
+      [existing.id],
+    )) as unknown as ColumnRow[]) ?? []
+    return { board: existing, columns, created: false }
+  }
+
+  const now = new Date().toISOString()
+  const keyPrefix = deriveKeyPrefix(displayName).slice(0, 6) || `M${member.user_id}`
+  const color = MEMBER_BOARD_COLORS[Math.abs(colorIndex) % MEMBER_BOARD_COLORS.length] || '#6366f1'
+  const posRow = ((await db.unsafe(
+    'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM boards WHERE workspace_id = ?',
+    [workspaceId],
+  )) as unknown as Array<{ pos: number }>)[0]
+
+  await db.unsafe(
+    `INSERT INTO boards (workspace_id, name, slug, key_prefix, description, icon, color, default_view, github_repo_full_name, next_card_number, is_archived, position, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 'board', NULL, 1, 0, ?, ?, ?)`,
+    [
+      workspaceId,
+      boardName,
+      targetSlug,
+      keyPrefix,
+      `Personal team board for ${displayName}.`,
+      'i-hugeicons-user',
+      color,
+      Number(posRow?.pos ?? 0),
+      now,
+      now,
+    ],
+  )
+
+  const created = ((await db.unsafe(
+    'SELECT * FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1',
+    [workspaceId, targetSlug],
+  )) as unknown as BoardRow[])[0]
+  if (!created)
+    throw new Error(`Failed to create personal board for ${displayName}`)
+  const columns = await createDefaultColumns(created.id)
+  return { board: created, columns, created: true }
 }
 
 export function jsonResponse(data: unknown, status = 200): Response {

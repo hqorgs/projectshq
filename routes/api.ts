@@ -16,10 +16,15 @@ import {
   createDefaultColumns,
   currentUser,
   deriveKeyPrefix,
+  ensureTeamMemberBoard,
   ensureUserWorkspace,
   findOwnedBoard,
   findOwnedCard,
+  findOwnedChecklistItem,
+  findOwnedColumn,
+  findOwnedSprint,
   jsonResponse,
+  memberBoardSlug,
   readJsonBody,
   recordActivity,
   resolveUserTeamContext,
@@ -41,10 +46,32 @@ function safeJsonArray(value: unknown): any[] {
   }
 }
 
-function formatCard(row: any, checklistStats?: { total: number, done: number }, commentCount = 0) {
+function formatCard(
+  row: any,
+  checklistStats?: { total: number, done: number },
+  commentCount = 0,
+  options: { compact?: boolean } = {},
+) {
+  const labels = safeJsonArray(row.labels_json)
+  if (options.compact) {
+    const rest = { ...row }
+    delete rest.labels_json
+    return {
+      ...rest,
+      description: typeof rest.description === 'string' && rest.description.length > 240
+        ? rest.description.slice(0, 240)
+        : (rest.description ?? ''),
+      labels,
+      is_archived: Boolean(row.is_archived),
+      github_is_pr: Boolean(row.github_is_pr),
+      checklist_total: checklistStats?.total ?? 0,
+      checklist_done: checklistStats?.done ?? 0,
+      comment_count: commentCount,
+    }
+  }
   return {
     ...row,
-    labels: safeJsonArray(row.labels_json),
+    labels,
     is_archived: Boolean(row.is_archived),
     github_is_pr: Boolean(row.github_is_pr),
     checklist_total: checklistStats?.total ?? 0,
@@ -53,46 +80,62 @@ function formatCard(row: any, checklistStats?: { total: number, done: number }, 
   }
 }
 
-async function hydrateBoardData(boardId: number) {
-  const columns = ((await db.unsafe(
-    'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
-    [boardId],
-  )) as unknown as any[]) ?? []
-
-  const rawCards = ((await db.unsafe(
-    'SELECT * FROM cards WHERE board_id = ? AND is_archived = 0 ORDER BY position ASC, id DESC',
-    [boardId],
-  )) as unknown as any[]) ?? []
-
-  const sprints = ((await db.unsafe(
-    'SELECT * FROM sprints WHERE board_id = ? ORDER BY CASE status WHEN \'active\' THEN 0 WHEN \'planned\' THEN 1 ELSE 2 END, id DESC',
-    [boardId],
-  )) as unknown as any[]) ?? []
-
-  const cardIds = rawCards.map(c => Number(c.id)).filter(n => Number.isFinite(n))
-  const checklistMap = new Map<number, { total: number, done: number }>()
-  const commentMap = new Map<number, number>()
-
-  if (cardIds.length > 0) {
-    const slots = cardIds.map(() => '?').join(', ')
-    const checkRows = ((await db.unsafe(
-      `SELECT card_id, COUNT(*) AS total, SUM(CASE WHEN is_completed = 1 THEN 1 ELSE 0 END) AS done
-         FROM card_checklists WHERE card_id IN (${slots}) GROUP BY card_id`,
-      cardIds,
-    )) as unknown as Array<{ card_id: number, total: number, done: number }>) ?? []
-    for (const r of checkRows)
-      checklistMap.set(Number(r.card_id), { total: Number(r.total || 0), done: Number(r.done || 0) })
-
-    const commentRows = ((await db.unsafe(
-      `SELECT card_id, COUNT(*) AS n FROM card_comments WHERE card_id IN (${slots}) GROUP BY card_id`,
-      cardIds,
-    )) as unknown as Array<{ card_id: number, n: number }>) ?? []
-    for (const r of commentRows)
-      commentMap.set(Number(r.card_id), Number(r.n || 0))
+function requestHasCompactFlag(request: any): boolean {
+  try {
+    const rawUrl = String(request?.url || '')
+    if (!rawUrl.includes('compact='))
+      return false
+    const parsed = new URL(rawUrl, 'http://localhost')
+    const val = parsed.searchParams.get('compact')
+    return val === '1' || val === 'true'
   }
+  catch {
+    return false
+  }
+}
 
-  const cards = rawCards.map(c => formatCard(c, checklistMap.get(Number(c.id)), commentMap.get(Number(c.id)) ?? 0))
-  return { columns, cards, sprints }
+async function hydrateBoardData(boardId: number, options: { compact?: boolean } = {}) {
+  const [columns, rawCards, sprints, checkRows, commentRows] = await Promise.all([
+    db.unsafe(
+      'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
+      [boardId],
+    ) as unknown as Promise<any[]>,
+    db.unsafe(
+      'SELECT * FROM cards WHERE board_id = ? AND is_archived = 0 ORDER BY position ASC, id DESC',
+      [boardId],
+    ) as unknown as Promise<any[]>,
+    db.unsafe(
+      'SELECT * FROM sprints WHERE board_id = ? ORDER BY CASE status WHEN \'active\' THEN 0 WHEN \'planned\' THEN 1 ELSE 2 END, id DESC',
+      [boardId],
+    ) as unknown as Promise<any[]>,
+    db.unsafe(
+      `SELECT cc.card_id, COUNT(*) AS total, SUM(CASE WHEN cc.is_completed = 1 THEN 1 ELSE 0 END) AS done
+         FROM card_checklists cc
+         JOIN cards c ON c.id = cc.card_id
+        WHERE c.board_id = ? AND c.is_archived = 0
+        GROUP BY cc.card_id`,
+      [boardId],
+    ) as unknown as Promise<Array<{ card_id: number, total: number, done: number }>>,
+    db.unsafe(
+      `SELECT cm.card_id, COUNT(*) AS n
+         FROM card_comments cm
+         JOIN cards c ON c.id = cm.card_id
+        WHERE c.board_id = ? AND c.is_archived = 0
+        GROUP BY cm.card_id`,
+      [boardId],
+    ) as unknown as Promise<Array<{ card_id: number, n: number }>>,
+  ])
+
+  const checklistMap = new Map<number, { total: number, done: number }>()
+  for (const r of (checkRows ?? []))
+    checklistMap.set(Number(r.card_id), { total: Number(r.total || 0), done: Number(r.done || 0) })
+
+  const commentMap = new Map<number, number>()
+  for (const r of (commentRows ?? []))
+    commentMap.set(Number(r.card_id), Number(r.n || 0))
+
+  const cards = (rawCards ?? []).map(c => formatCard(c, checklistMap.get(Number(c.id)), commentMap.get(Number(c.id)) ?? 0, options))
+  return { columns: columns ?? [], cards, sprints: sprints ?? [] }
 }
 
 // Health check
@@ -112,26 +155,52 @@ route.get('/workspace', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  const workspace = await ensureUserWorkspace(user, request)
-  const teamContext = await resolveUserTeamContext(user.id, request)
-  const boards = ((await db.unsafe(
-    `SELECT b.*,
-            (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.is_archived = 0) AS card_count,
-            (SELECT COUNT(*) FROM cards c
-               JOIN board_columns col ON col.id = c.column_id
-              WHERE c.board_id = b.id AND c.is_archived = 0 AND col.github_state_mapping != 'closed') AS open_count
-       FROM boards b
-      WHERE b.workspace_id = ? AND b.is_archived = 0
-      ORDER BY b.position ASC, b.id ASC`,
-    [workspace.id],
-  )) as unknown as any[]) ?? []
+  const [workspace, teamContext] = await Promise.all([
+    ensureUserWorkspace(user, request),
+    resolveUserTeamContext(user.id, request),
+  ])
 
-  const activities = ((await db.unsafe(
-    'SELECT * FROM activity_logs WHERE workspace_id = ? ORDER BY id DESC LIMIT 25',
-    [workspace.id],
-  )) as unknown as any[]) ?? []
+  const [boards, activities, conn, statsRows, priorityRows] = await Promise.all([
+    db.unsafe(
+      `SELECT b.*,
+              (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.is_archived = 0) AS card_count,
+              (SELECT COUNT(*) FROM cards c
+                 JOIN board_columns col ON col.id = c.column_id
+                WHERE c.board_id = b.id AND c.is_archived = 0 AND col.github_state_mapping != 'closed') AS open_count
+         FROM boards b
+        WHERE b.workspace_id = ? AND b.is_archived = 0
+        ORDER BY b.position ASC, b.id ASC`,
+      [workspace.id],
+    ) as unknown as Promise<any[]>,
+    db.unsafe(
+      'SELECT * FROM activity_logs WHERE workspace_id = ? ORDER BY id DESC LIMIT 25',
+      [workspace.id],
+    ) as unknown as Promise<any[]>,
+    getWorkspaceConnection(workspace.id),
+    db.unsafe(
+      `SELECT
+         COUNT(*) AS total_cards,
+         SUM(CASE WHEN col.github_state_mapping = 'closed' THEN 1 ELSE 0 END) AS done_cards,
+         SUM(CASE WHEN col.slug = 'in-progress' THEN 1 ELSE 0 END) AS in_progress_cards,
+         SUM(CASE WHEN c.priority = 'urgent' AND col.github_state_mapping != 'closed' THEN 1 ELSE 0 END) AS urgent_open,
+         SUM(CASE WHEN c.github_issue_number IS NOT NULL THEN 1 ELSE 0 END) AS github_synced_cards
+       FROM cards c
+       JOIN boards b ON b.id = c.board_id
+       JOIN board_columns col ON col.id = c.column_id
+      WHERE b.workspace_id = ? AND c.is_archived = 0`,
+      [workspace.id],
+    ) as unknown as Promise<any[]>,
+    db.unsafe(
+      `SELECT c.priority, COUNT(*) AS count
+         FROM cards c
+         JOIN boards b ON b.id = c.board_id
+         JOIN board_columns col ON col.id = c.column_id
+        WHERE b.workspace_id = ? AND c.is_archived = 0 AND col.github_state_mapping != 'closed'
+        GROUP BY c.priority`,
+      [workspace.id],
+    ) as unknown as Promise<Array<{ priority: string, count: number }>>,
+  ])
 
-  const conn = await getWorkspaceConnection(workspace.id)
   const repos = conn
     ? (((await db.unsafe(
         'SELECT * FROM github_repos WHERE connection_id = ? ORDER BY sync_enabled DESC, open_issues_count DESC, full_name ASC',
@@ -139,32 +208,13 @@ route.get('/workspace', async (request: any) => {
       )) as unknown as any[]) ?? [])
     : []
 
-  const statsRow = ((await db.unsafe(
-    `SELECT
-       COUNT(*) AS total_cards,
-       SUM(CASE WHEN col.github_state_mapping = 'closed' THEN 1 ELSE 0 END) AS done_cards,
-       SUM(CASE WHEN col.slug = 'in-progress' THEN 1 ELSE 0 END) AS in_progress_cards,
-       SUM(CASE WHEN c.priority = 'urgent' AND col.github_state_mapping != 'closed' THEN 1 ELSE 0 END) AS urgent_open,
-       SUM(CASE WHEN c.github_issue_number IS NOT NULL THEN 1 ELSE 0 END) AS github_synced_cards
-     FROM cards c
-     JOIN boards b ON b.id = c.board_id
-     JOIN board_columns col ON col.id = c.column_id
-    WHERE b.workspace_id = ? AND c.is_archived = 0`,
-    [workspace.id],
-  )) as unknown as any[])[0] ?? {}
-
-  const priorityRows = ((await db.unsafe(
-    `SELECT c.priority, COUNT(*) AS count
-       FROM cards c
-       JOIN boards b ON b.id = c.board_id
-       JOIN board_columns col ON col.id = c.column_id
-      WHERE b.workspace_id = ? AND c.is_archived = 0 AND col.github_state_mapping != 'closed'
-      GROUP BY c.priority`,
-    [workspace.id],
-  )) as unknown as Array<{ priority: string, count: number }>) ?? []
+  const statsRow = (statsRows ?? [])[0] ?? {}
 
   return jsonResponse({
-    user,
+    user: {
+      ...user,
+      avatar: user.avatar || conn?.account_avatar || null,
+    },
     workspace,
     team: teamContext.activeTeam,
     teams: teamContext.teams,
@@ -228,6 +278,134 @@ route.patch('/workspace', async (request: any) => {
   return jsonResponse({ workspace: updated })
 })
 
+// Team boards — every team member gets their own board + unified assigned work overview
+route.get('/team/boards', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const [workspace, teamContext] = await Promise.all([
+    ensureUserWorkspace(user, request),
+    resolveUserTeamContext(user.id, request),
+  ])
+
+  const ensureAll = String(request?.url || '').includes('ensure=1')
+  const roster = teamContext.activeTeam?.members?.length
+    ? teamContext.activeTeam.members
+    : [{ id: user.id, user_id: user.id, name: user.name, email: user.email, role: 'owner', status: 'active' }]
+
+  if (ensureAll) {
+    for (let i = 0; i < roster.length; i++) {
+      const m = roster[i]!
+      await ensureTeamMemberBoard(workspace.id, { user_id: m.user_id, name: m.name, email: m.email }, i)
+    }
+  }
+
+  const [boards, cards] = await Promise.all([
+    db.unsafe(
+      `SELECT b.*,
+              (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.is_archived = 0) AS card_count,
+              (SELECT COUNT(*) FROM cards c
+                 JOIN board_columns col ON col.id = c.column_id
+                WHERE c.board_id = b.id AND c.is_archived = 0 AND col.slug != 'done') AS open_count
+         FROM boards b
+        WHERE b.workspace_id = ? AND b.is_archived = 0
+        ORDER BY b.position ASC, b.id ASC`,
+      [workspace.id],
+    ) as unknown as Promise<any[]>,
+    db.unsafe(
+      `SELECT c.*, col.slug AS column_slug, col.name AS column_name, b.name AS board_name
+         FROM cards c
+         JOIN boards b ON b.id = c.board_id
+         JOIN board_columns col ON col.id = c.column_id
+        WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0
+        ORDER BY c.updated_at DESC, c.id DESC
+        LIMIT 500`,
+      [workspace.id],
+    ) as unknown as Promise<any[]>,
+  ])
+
+  const members = roster.map((m) => {
+    const slug = memberBoardSlug(m.user_id)
+    const lowerName = String(m.name || '').trim().toLowerCase()
+    const lowerPossessive = `${lowerName}'s board`
+    const personalBoard = boards.find(b =>
+      String(b.slug || '') === slug
+      || String(b.name || '').trim().toLowerCase() === lowerPossessive
+      || String(b.name || '').trim().toLowerCase() === lowerName,
+    ) ?? null
+
+    const memberCards = cards.filter((c) => {
+      if (personalBoard && Number(c.board_id) === Number(personalBoard.id))
+        return true
+      const assignee = String(c.assignee_name || '').trim().toLowerCase()
+      return Boolean(assignee && (assignee === lowerName || assignee === String(m.email || '').trim().toLowerCase()))
+    })
+    const openCards = memberCards.filter(c => String(c.column_slug || '') !== 'done')
+    const inProgress = openCards.filter(c => String(c.column_slug || '') === 'in-progress')
+    const urgent = openCards.filter(c => String(c.priority || '').toLowerCase() === 'urgent')
+    const done = memberCards.length - openCards.length
+
+    return {
+      user_id: m.user_id,
+      name: m.name,
+      email: m.email,
+      avatar: m.avatar ?? null,
+      role: m.role,
+      board: personalBoard,
+      open_count: openCards.length,
+      in_progress_count: inProgress.length,
+      urgent_count: urgent.length,
+      done_count: done,
+      cards: openCards.slice(0, 40),
+    }
+  })
+
+  return jsonResponse({
+    team: teamContext.activeTeam,
+    members,
+  })
+})
+
+route.post('/team/members/:userId/board', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const targetUserId = Number(request.params?.userId)
+  if (!Number.isFinite(targetUserId) || targetUserId <= 0)
+    return jsonResponse({ error: 'Invalid team member id' }, 400)
+
+  const [workspace, teamContext] = await Promise.all([
+    ensureUserWorkspace(user, request),
+    resolveUserTeamContext(user.id, request),
+  ])
+  const roster = teamContext.activeTeam?.members?.length
+    ? teamContext.activeTeam.members
+    : [{ id: user.id, user_id: user.id, name: user.name, email: user.email, role: 'owner', status: 'active' }]
+
+  const memberIndex = roster.findIndex(m => Number(m.user_id) === targetUserId)
+  const member = memberIndex >= 0 ? roster[memberIndex]! : null
+  if (!member)
+    return jsonResponse({ error: 'Team member not found' }, 404)
+
+  const ensured = await ensureTeamMemberBoard(workspace.id, {
+    user_id: member.user_id,
+    name: member.name,
+    email: member.email,
+  }, memberIndex)
+
+  if (ensured.created) {
+    await recordActivity({
+      workspaceId: workspace.id,
+      boardId: ensured.board.id,
+      actorName: user.name,
+      action: 'board.created',
+      summary: `Created personal team board for ${member.name}.`,
+    })
+  }
+
+  return jsonResponse(ensured, ensured.created ? 201 : 200)
+})
+
 // Boards
 route.post('/boards', async (request: any) => {
   const user = await currentUser(request)
@@ -284,7 +462,7 @@ route.get('/boards/:boardId', async (request: any) => {
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
 
-  const data = await hydrateBoardData(board.id)
+  const data = await hydrateBoardData(board.id, { compact: requestHasCompactFlag(request) })
   return jsonResponse({ board, ...data })
 })
 
@@ -362,13 +540,7 @@ route.patch('/columns/:columnId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const colId = Number(request.params?.columnId)
-  const col = ((await db.unsafe(
-    `SELECT col.* FROM board_columns col
-       JOIN boards b ON b.id = col.board_id
-       JOIN workspaces w ON w.id = b.workspace_id
-      WHERE col.id = ? AND w.owner_id = ? LIMIT 1`,
-    [colId, user.id],
-  )) as unknown as any[])[0]
+  const col = await findOwnedColumn(user.id, colId)
   if (!col)
     return jsonResponse({ error: 'Column not found' }, 404)
 
@@ -394,13 +566,7 @@ route.delete('/columns/:columnId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const colId = Number(request.params?.columnId)
-  const col = ((await db.unsafe(
-    `SELECT col.* FROM board_columns col
-       JOIN boards b ON b.id = col.board_id
-       JOIN workspaces w ON w.id = b.workspace_id
-      WHERE col.id = ? AND w.owner_id = ? LIMIT 1`,
-    [colId, user.id],
-  )) as unknown as any[])[0]
+  const col = await findOwnedColumn(user.id, colId)
   if (!col)
     return jsonResponse({ error: 'Column not found' }, 404)
 
@@ -598,20 +764,15 @@ route.post('/cards/:cardId/move', async (request: any) => {
   const targetPos = Number.isFinite(Number(body.position)) ? Math.max(0, Number(body.position)) : 0
   const now = new Date().toISOString()
 
-  // Re-pack cards in the destination column cleanly around targetPos
-  const siblings = ((await db.unsafe(
-    'SELECT id FROM cards WHERE column_id = ? AND id != ? AND is_archived = 0 ORDER BY position ASC, id ASC',
-    [targetColumnId, card.id],
-  )) as unknown as Array<{ id: number }>) ?? []
-
-  const orderedIds = siblings.map(s => Number(s.id))
-  const clamped = Math.min(targetPos, orderedIds.length)
-  orderedIds.splice(clamped, 0, Number(card.id))
-
-  await db.unsafe('UPDATE cards SET column_id = ?, position = ?, updated_at = ? WHERE id = ?', [targetColumnId, clamped, now, card.id])
-  for (let idx = 0; idx < orderedIds.length; idx++) {
-    await db.unsafe('UPDATE cards SET position = ? WHERE id = ?', [idx, orderedIds[idx]])
-  }
+  // Fast O(1) SQL shift instead of N sequential per-card UPDATE queries
+  await db.unsafe(
+    'UPDATE cards SET position = position + 1 WHERE column_id = ? AND id != ? AND is_archived = 0 AND position >= ?',
+    [targetColumnId, card.id, targetPos],
+  )
+  await db.unsafe(
+    'UPDATE cards SET column_id = ?, position = ?, updated_at = ? WHERE id = ?',
+    [targetColumnId, targetPos, now, card.id],
+  )
 
   if (Number(card.column_id) !== targetColumnId) {
     await recordActivity({
@@ -669,7 +830,8 @@ route.post('/cards/bulk', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const body = await readJsonBody(request)
-  const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(n => Number.isFinite(n) && n > 0).slice(0, 100) : []
+  const rawIds = Array.isArray(body.ids) ? body.ids : (Array.isArray(body.card_ids) ? body.card_ids : [])
+  const ids = rawIds.map(Number).filter((n: number) => Number.isFinite(n) && n > 0).slice(0, 100)
   if (ids.length === 0)
     return jsonResponse({ error: 'No card IDs supplied' }, 400)
 
@@ -737,14 +899,7 @@ route.patch('/checklists/:itemId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const itemId = Number(request.params?.itemId)
-  const item = ((await db.unsafe(
-    `SELECT cl.* FROM card_checklists cl
-       JOIN cards c ON c.id = cl.card_id
-       JOIN boards b ON b.id = c.board_id
-       JOIN workspaces w ON w.id = b.workspace_id
-      WHERE cl.id = ? AND w.owner_id = ? LIMIT 1`,
-    [itemId, user.id],
-  )) as unknown as any[])[0]
+  const item = await findOwnedChecklistItem(user.id, itemId)
   if (!item)
     return jsonResponse({ error: 'Checklist item not found' }, 404)
 
@@ -761,14 +916,7 @@ route.delete('/checklists/:itemId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const itemId = Number(request.params?.itemId)
-  const item = ((await db.unsafe(
-    `SELECT cl.id FROM card_checklists cl
-       JOIN cards c ON c.id = cl.card_id
-       JOIN boards b ON b.id = c.board_id
-       JOIN workspaces w ON w.id = b.workspace_id
-      WHERE cl.id = ? AND w.owner_id = ? LIMIT 1`,
-    [itemId, user.id],
-  )) as unknown as any[])[0]
+  const item = await findOwnedChecklistItem(user.id, itemId)
   if (!item)
     return jsonResponse({ error: 'Checklist item not found' }, 404)
   await db.unsafe('DELETE FROM card_checklists WHERE id = ?', [item.id])
@@ -869,13 +1017,7 @@ route.post('/sprints/:sprintId/start', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const sprint = ((await db.unsafe(
-    `SELECT s.* FROM sprints s
-       JOIN boards b ON b.id = s.board_id
-       JOIN workspaces w ON w.id = b.workspace_id
-      WHERE s.id = ? AND w.owner_id = ? LIMIT 1`,
-    [Number(request.params?.sprintId), user.id],
-  )) as unknown as any[])[0]
+  const sprint = await findOwnedSprint(user.id, Number(request.params?.sprintId))
   if (!sprint)
     return jsonResponse({ error: 'Sprint not found' }, 404)
 
@@ -890,13 +1032,7 @@ route.post('/sprints/:sprintId/complete', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const sprint = ((await db.unsafe(
-    `SELECT s.* FROM sprints s
-       JOIN boards b ON b.id = s.board_id
-       JOIN workspaces w ON w.id = b.workspace_id
-      WHERE s.id = ? AND w.owner_id = ? LIMIT 1`,
-    [Number(request.params?.sprintId), user.id],
-  )) as unknown as any[])[0]
+  const sprint = await findOwnedSprint(user.id, Number(request.params?.sprintId))
   if (!sprint)
     return jsonResponse({ error: 'Sprint not found' }, 404)
 
@@ -918,13 +1054,7 @@ route.delete('/sprints/:sprintId', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const sprint = ((await db.unsafe(
-    `SELECT s.id FROM sprints s
-       JOIN boards b ON b.id = s.board_id
-       JOIN workspaces w ON w.id = b.workspace_id
-      WHERE s.id = ? AND w.owner_id = ? LIMIT 1`,
-    [Number(request.params?.sprintId), user.id],
-  )) as unknown as any[])[0]
+  const sprint = await findOwnedSprint(user.id, Number(request.params?.sprintId))
   if (!sprint)
     return jsonResponse({ error: 'Sprint not found' }, 404)
   await db.unsafe('UPDATE cards SET sprint_id = NULL WHERE sprint_id = ?', [sprint.id])

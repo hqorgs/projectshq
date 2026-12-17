@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test'
 import { db } from '@stacksjs/database'
 import { refreshDatabase } from '@stacksjs/testing/database'
-import { createDefaultColumns, ensureUserWorkspace, findOwnedBoard, findOwnedCard, resolveUserTeamContext } from '../../app/Support/access'
+import { createDefaultColumns, ensureTeamMemberBoard, ensureUserWorkspace, findOwnedBoard, findOwnedCard, resolveUserTeamContext } from '../../app/Support/access'
 
 describe('ProjectsHQ local SQLite workspace and boards', () => {
   const email = `workspace-${Date.now()}@projectshq.test`
@@ -102,6 +102,20 @@ describe('ProjectsHQ local SQLite workspace and boards', () => {
     const card = ((await db.unsafe('SELECT id FROM cards WHERE board_id = ? ORDER BY id ASC LIMIT 1', [board.id])) as unknown as Array<{ id: number }>)[0]!
     expect((await findOwnedBoard(teammate.id, board.id))?.id).toBe(board.id)
     expect((await findOwnedCard(teammate.id, card.id))?.id).toBe(card.id)
+
+    const ownerPersonal = await ensureTeamMemberBoard(ownerWs.id, { user_id: userId, name: 'Board Owner', email }, 0)
+    expect(ownerPersonal.created).toBe(true)
+    expect(ownerPersonal.columns.length).toBe(5)
+    expect(ownerPersonal.board.name).toBe('Board Owner\'s Board')
+
+    const ownerPersonalAgain = await ensureTeamMemberBoard(ownerWs.id, { user_id: userId, name: 'Board Owner', email }, 0)
+    expect(ownerPersonalAgain.created).toBe(false)
+    expect(ownerPersonalAgain.board.id).toBe(ownerPersonal.board.id)
+
+    const matePersonal = await ensureTeamMemberBoard(ownerWs.id, { user_id: teammate.id, name: 'Glenn', email: teammateEmail }, 1)
+    expect(matePersonal.created).toBe(true)
+    expect(matePersonal.board.id).not.toBe(ownerPersonal.board.id)
+    expect((await findOwnedBoard(userId, matePersonal.board.id))?.id).toBe(matePersonal.board.id)
 
     await db.unsafe('DELETE FROM team_members WHERE team_id = ?', [team.id])
     await db.unsafe('DELETE FROM teams WHERE id = ?', [team.id])
