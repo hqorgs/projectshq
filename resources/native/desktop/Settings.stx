@@ -2,6 +2,7 @@
 import type { CardPriority, ProjectsProfile } from '../projectshq-client'
 import {
   activeProfile,
+  clearProfileCaches,
   connectWithBearerToken,
   DEFAULT_PROJECTSHQ_URL,
   loadProfiles,
@@ -15,16 +16,20 @@ import {
   testConnection,
 } from '../projectshq-client'
 import {
+  announceForAccessibility,
+  confirmNativeAction,
   copyToClipboard,
   getAppVersionLabel,
   getDefaultCardPriority,
   getDefaultPostToGitHub,
+  getDockBadgeEnabled,
   getInitialWindowParam,
   getLaunchAtLogin,
   getRefreshIntervalSec,
   onDesktopMessage,
   setDefaultCardPriority,
   setDefaultPostToGitHub,
+  setDockBadgeEnabled,
   setLaunchAtLogin,
   setRefreshIntervalSec,
 } from '../desktop-sync'
@@ -37,6 +42,7 @@ const statusNotice = state('')
 const pingBusy = state(false)
 const pingSummary = state('')
 const copiedToken = state(false)
+const cacheBusy = state(false)
 
 const formUrl = state(profile()?.url || DEFAULT_PROJECTSHQ_URL)
 const formName = state('')
@@ -49,6 +55,7 @@ const connectNotice = state('')
 const refreshIntervalSec = state(getRefreshIntervalSec())
 const defaultPostGitHub = state(getDefaultPostToGitHub())
 const defaultPriority = state<CardPriority>(getDefaultCardPriority())
+const dockBadgeEnabled = state(getDockBadgeEnabled())
 const launchAtLogin = state(false)
 const appVersion = getAppVersionLabel()
 
@@ -56,6 +63,37 @@ const resetCopied = useTimeout(() => copiedToken.set(false), 1800)
 resetCopied.stop()
 
 const dashboardUrl = derived(() => `${(profile()?.url || DEFAULT_PROJECTSHQ_URL).replace(/\/+$/, '')}/dashboard`)
+
+function settingsChipStyle(isActive: boolean): Record<string, unknown> {
+  return {
+    backgroundColor: isActive ? '#6366f1' : '#80808022',
+    borderColor: isActive ? '#818cf8' : '#80808030',
+    borderWidth: 1,
+    transitionDuration: 110,
+    hoverStyle: isActive
+      ? { backgroundColor: '#7579f7', borderColor: '#a5b4fc' }
+      : { backgroundColor: '#80808038', borderColor: '#8080804d' },
+    pressStyle: isActive
+      ? { backgroundColor: '#4f46e5', borderColor: '#6366f1' }
+      : { backgroundColor: '#8080804d', borderColor: '#80808066' },
+  }
+}
+
+const settingsOutlineBtnStyle = {
+  backgroundColor: '#00000000',
+  borderColor: 'separator',
+  borderWidth: 1,
+  transitionDuration: 110,
+  hoverStyle: { backgroundColor: '#8080801c' },
+  pressStyle: { backgroundColor: '#80808030' },
+}
+
+const settingsDangerBtnStyle = {
+  backgroundColor: '#00000000',
+  transitionDuration: 110,
+  hoverStyle: { backgroundColor: '#dc26261a' },
+  pressStyle: { backgroundColor: '#dc26262e' },
+}
 
 function isProfileActive(item: ProjectsProfile): boolean {
   return profile()?.id === item.id
@@ -68,14 +106,27 @@ function chooseWorkspace(id: string): void {
   profile.set(picked)
   profiles.set(loadProfiles().profiles)
   pingSummary.set('')
-  statusNotice.set(`Switched to ${picked.name}.`)
+  const msg = `Switched to ${picked.name}.`
+  statusNotice.set(msg)
+  announceForAccessibility(msg)
 }
 
-function disconnectWorkspace(id: string): void {
-  removeProfile(id)
+async function disconnectWorkspace(item: ProjectsProfile): Promise<void> {
+  const ok = await confirmNativeAction({
+    title: 'Sign Out of Workspace?',
+    message: `Remove "${item.name}" (${item.email}) from this Mac? Your data remains safely stored on ${item.url.replace(/^https?:\/\//, '')}.`,
+    confirmLabel: 'Sign Out',
+    cancelLabel: 'Cancel',
+    destructive: true,
+  })
+  if (!ok)
+    return
+  removeProfile(item.id)
   profile.set(activeProfile())
   profiles.set(loadProfiles().profiles)
-  statusNotice.set('Signed out of workspace.')
+  const msg = `Signed out of ${item.name}.`
+  statusNotice.set(msg)
+  announceForAccessibility(msg)
 }
 
 async function runConnectionTest(): Promise<void> {
@@ -86,10 +137,11 @@ async function runConnectionTest(): Promise<void> {
   pingSummary.set('')
   try {
     const res = await testConnection(p)
-    if (res.ok)
-      pingSummary.set(`Connected (${res.latencyMs}ms · ${res.boardCount ?? 0} boards · ${res.cardCount ?? 0} cards)`)
-    else
-      pingSummary.set(`Failed (${res.latencyMs}ms): ${res.error || 'Error'}`)
+    const msg = res.ok
+      ? `Connected (${res.latencyMs}ms · ${res.boardCount ?? 0} boards · ${res.cardCount ?? 0} cards)`
+      : `Failed (${res.latencyMs}ms): ${res.error || 'Error'}`
+    pingSummary.set(msg)
+    announceForAccessibility(msg)
   }
   finally {
     pingBusy.set(false)
@@ -103,6 +155,22 @@ async function copyActiveToken(): Promise<void> {
   if (await copyToClipboard(tok)) {
     copiedToken.set(true)
     resetCopied.start()
+    announceForAccessibility('Session token copied to clipboard.')
+  }
+}
+
+async function handleClearLocalCache(): Promise<void> {
+  if (cacheBusy())
+    return
+  cacheBusy.set(true)
+  try {
+    const removed = await clearProfileCaches()
+    const msg = removed > 0 ? `Cleared ${removed} cached snapshot${removed === 1 ? '' : 's'}.` : 'Local cache is already clean.'
+    statusNotice.set(msg)
+    announceForAccessibility(msg)
+  }
+  finally {
+    cacheBusy.set(false)
   }
 }
 
@@ -121,11 +189,15 @@ async function signInAccount(): Promise<void> {
     profile.set(res.profile)
     profiles.set(loadProfiles().profiles)
     formPassword.set('')
-    connectNotice.set(`Connected to ${res.workspace.workspace.name}.`)
+    const msg = `Connected to ${res.workspace.workspace.name}.`
+    connectNotice.set(msg)
+    announceForAccessibility(msg)
     currentPane.set('workspaces')
   }
   catch (err) {
-    connectNotice.set(err instanceof Error ? err.message : 'Sign-in failed.')
+    const msg = err instanceof Error ? err.message : 'Sign-in failed.'
+    connectNotice.set(msg)
+    announceForAccessibility(msg)
   }
   finally {
     connectBusy.set(false)
@@ -147,11 +219,15 @@ async function createAccount(): Promise<void> {
     profile.set(res.profile)
     profiles.set(loadProfiles().profiles)
     formPassword.set('')
-    connectNotice.set(`Created account for ${res.workspace.user.email}.`)
+    const msg = `Created account for ${res.workspace.user.email}.`
+    connectNotice.set(msg)
+    announceForAccessibility(msg)
     currentPane.set('workspaces')
   }
   catch (err) {
-    connectNotice.set(err instanceof Error ? err.message : 'Registration failed.')
+    const msg = err instanceof Error ? err.message : 'Registration failed.'
+    connectNotice.set(msg)
+    announceForAccessibility(msg)
   }
   finally {
     connectBusy.set(false)
@@ -172,11 +248,15 @@ async function saveManualToken(): Promise<void> {
     profile.set(res.profile)
     profiles.set(loadProfiles().profiles)
     formToken.set('')
-    connectNotice.set(`Connected to ${res.workspace.workspace.name}.`)
+    const msg = `Connected to ${res.workspace.workspace.name}.`
+    connectNotice.set(msg)
+    announceForAccessibility(msg)
     currentPane.set('workspaces')
   }
   catch (err) {
-    connectNotice.set(err instanceof Error ? err.message : 'Invalid token or server URL.')
+    const msg = err instanceof Error ? err.message : 'Invalid token or server URL.'
+    connectNotice.set(msg)
+    announceForAccessibility(msg)
   }
   finally {
     connectBusy.set(false)
@@ -186,7 +266,9 @@ async function saveManualToken(): Promise<void> {
 function updateRefreshSec(sec: number): void {
   refreshIntervalSec.set(sec)
   setRefreshIntervalSec(sec)
-  statusNotice.set(sec === 0 ? 'Background auto-refresh disabled.' : `Auto-refresh set to every ${sec}s.`)
+  const msg = sec === 0 ? 'Background auto-refresh disabled.' : `Auto-refresh set to every ${sec}s.`
+  statusNotice.set(msg)
+  announceForAccessibility(msg)
 }
 
 function toggleDefaultPostGitHub(val: boolean): void {
@@ -197,12 +279,19 @@ function toggleDefaultPostGitHub(val: boolean): void {
 function chooseDefaultPriority(prio: CardPriority): void {
   defaultPriority.set(prio)
   setDefaultCardPriority(prio)
+  announceForAccessibility(`Default new card priority set to ${prio}.`)
+}
+
+function toggleDockBadge(val: boolean): void {
+  dockBadgeEnabled.set(val)
+  setDockBadgeEnabled(val)
 }
 
 async function toggleLaunchAtLogin(nextVal: boolean): Promise<void> {
   launchAtLogin.set(nextVal)
   const confirmed = await setLaunchAtLogin(nextVal)
   launchAtLogin.set(confirmed)
+  announceForAccessibility(confirmed ? 'Launch at login enabled.' : 'Launch at login disabled.')
 }
 
 onMount(() => {
@@ -213,6 +302,10 @@ onMount(() => {
     if (msg.type === 'projectshq:sync') {
       profiles.set(loadProfiles().profiles)
       profile.set(activeProfile())
+      refreshIntervalSec.set(getRefreshIntervalSec())
+      defaultPostGitHub.set(getDefaultPostToGitHub())
+      defaultPriority.set(getDefaultCardPriority())
+      dockBadgeEnabled.set(getDockBadgeEnabled())
     }
   })
   return () => stopMessages()
@@ -224,10 +317,10 @@ onMount(() => {
     <SettingsSidebarGroup>
       <SettingsSidebarItem id="workspaces" label="Workspaces" symbol="rectangle.3.group.fill" tone="blue" keywords="accounts workspaces switch" />
       <SettingsSidebarItem id="connect" label="Sign In" symbol="key.fill" tone="purple" keywords="login register bearer token host url" />
-      <SettingsSidebarItem id="sync" label="Sync & Defaults" symbol="arrow.triangle.2.circlepath" tone="green" keywords="refresh interval github push priority" />
+      <SettingsSidebarItem id="sync" label="Sync & Defaults" symbol="arrow.triangle.2.circlepath" tone="green" keywords="refresh interval github push priority cache" />
     </SettingsSidebarGroup>
     <SettingsSidebarGroup>
-      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="shortcuts startup version about" />
+      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="shortcuts startup dock badge version about" />
     </SettingsSidebarGroup>
   </template>
 
@@ -242,17 +335,34 @@ onMount(() => {
     <SettingsGroup header="Active Account">
       <SettingsRow
         :label="profile()?.name || 'No workspace connected'"
-        :description="profile() ? (profile()!.email + ' · ' + profile()!.url.replace(/^https?:\/\//, '')) : 'Sign in under the Sign In pane to connect your boards.'"
+        :description="profile() ? ((profile()?.email || '') + ' · ' + (profile()?.url || '').replace(/^https?:\/\//, '')) : 'Sign in under the Sign In pane to connect your boards.'"
         symbol="checkmark.circle.fill"
         tone="blue"
         setting="active-account"
       >
         <View :if="profile()" class="flex-row gap-[6px] items-center">
-          <Pressable class="items-center justify-center px-[8px] h-[26px] border rounded-[6px]" style="border-color: separator" @click="runConnectionTest()">
-            <Text class="pt-[2px] font-medium text-[12px] text-center" style="color: label" :text="pingBusy() ? 'Testing...' : 'Test'" />
+          <Pressable
+            testID="settings-test-connection"
+            accessibilityRole="button"
+            accessibilityLabel="Test workspace connection"
+            tooltip="Measure API latency and verify workspace access"
+            :disabled="pingBusy()"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsOutlineBtnStyle"
+            @click="runConnectionTest()"
+          >
+            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="pingBusy() ? 'Testing...' : 'Test'" />
           </Pressable>
-          <Pressable class="items-center justify-center px-[8px] h-[26px] border rounded-[6px]" style="border-color: separator" @click="copyActiveToken()">
-            <Text class="pt-[2px] font-medium text-[12px] text-center" :style="copiedToken() ? 'color: #059669' : 'color: label'" :text="copiedToken() ? 'Copied' : 'Copy Token'" />
+          <Pressable
+            testID="settings-copy-token"
+            accessibilityRole="button"
+            accessibilityLabel="Copy active session token"
+            tooltip="Copy active Bearer token to clipboard"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsOutlineBtnStyle"
+            @click="copyActiveToken()"
+          >
+            <Text class="pt-[1px] font-medium text-[12px] text-center" :style="copiedToken() ? 'color: #059669' : 'color: label'" :text="copiedToken() ? 'Copied' : 'Copy Token'" />
           </Pressable>
         </View>
       </SettingsRow>
@@ -261,7 +371,7 @@ onMount(() => {
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + ' saved workspace(s)')">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
-        <PhqPillButton bg="#403D6E" color="#ffffff" height="26px" rounded="6px" label="Sign In" @press="currentPane.set('connect')" />
+        <AppPillButton testId="settings-open-signin" variant="accent" size="xs" rounded="6" label="Sign In" accessibilityLabel="Open Sign In pane" @press="currentPane.set('connect')" />
       </SettingsRow>
 
       <SettingsRow
@@ -272,12 +382,25 @@ onMount(() => {
         :setting="'acc-' + item.id"
       >
         <View class="flex-row gap-[8px] items-center">
-          <Pressable :if="!isProfileActive(item)" class="items-center justify-center px-[8px] h-[26px] border rounded-[6px]" style="border-color: separator" @click="chooseWorkspace(item.id)">
-            <Text class="pt-[2px] font-medium text-[12px] text-center" style="color: label" :text="'Use'" />
+          <Pressable
+            :if="!isProfileActive(item)"
+            accessibilityRole="button"
+            :accessibilityLabel="'Switch active workspace to ' + item.name"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsOutlineBtnStyle"
+            @click="chooseWorkspace(item.id)"
+          >
+            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Use'" />
           </Pressable>
-          <PhqBadge :if="isProfileActive(item)" label="Active" bg="#403D6E20" color="#403D6E" />
-          <Pressable class="items-center justify-center px-[8px] h-[26px] rounded-[6px]" @click="disconnectWorkspace(item.id)">
-            <Text class="pt-[2px] text-[12px] text-center" style="color: #D7585E" :text="'Sign Out'" />
+          <AppBadge :if="isProfileActive(item)" label="Active" tone="accent" size="xs" />
+          <Pressable
+            accessibilityRole="button"
+            :accessibilityLabel="'Sign out of ' + item.name"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsDangerBtnStyle"
+            @click="void disconnectWorkspace(item)"
+          >
+            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: #D7585E" :text="'Sign Out'" />
           </Pressable>
         </View>
       </SettingsRow>
@@ -287,23 +410,30 @@ onMount(() => {
   <SettingsPane id="connect" title="Sign In" keywords="login register token host">
     <SettingsGroup header="Email & Password" :footer="connectNotice() || 'Sign in to projectshq.org or a self-hosted ProjectsHQ server.'">
       <SettingsRow label="Server URL" setting="connect-url">
-        <TextInput class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
+        <TextInput testID="settings-url-input" accessibilityLabel="ProjectsHQ Server URL" type="url" returnKeyType="next" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Name (for new accounts)" setting="connect-name">
-        <TextInput class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="Optional display name" :value="formName()" @input="formName.set(readEventText($event))" />
+        <TextInput testID="settings-name-input" accessibilityLabel="Display name for new accounts" returnKeyType="next" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="Optional display name" :value="formName()" @input="formName.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Email" setting="connect-email">
-        <TextInput class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="you@company.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
+        <TextInput testID="settings-email-input" accessibilityLabel="Email address" type="email" returnKeyType="next" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="you@company.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Password" setting="connect-password">
-        <TextInput class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" :secure="true" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" />
+        <TextInput testID="settings-password-input" accessibilityLabel="Account password" returnKeyType="go" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" :secure="true" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void signInAccount()" />
       </SettingsRow>
       <SettingsRow label="Authenticate" setting="connect-actions">
         <View class="flex-row gap-[6px]">
-          <Pressable class="items-center justify-center px-[10px] h-[28px] border rounded-[6px]" style="border-color: separator" @click="createAccount()">
-            <Text class="pt-[2px] font-medium text-[12px] text-center" style="color: label" :text="'Register'" />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Register new ProjectsHQ account"
+            :disabled="connectBusy()"
+            class="items-center justify-center px-[10px] h-[28px] rounded-[6px]"
+            :style="settingsOutlineBtnStyle"
+            @click="createAccount()"
+          >
+            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Register'" />
           </Pressable>
-          <PhqPillButton bg="#403D6E" color="#ffffff" height="28px" rounded="6px" :label="connectBusy() ? 'Signing in...' : 'Sign In'" @press="signInAccount()" />
+          <AppPillButton testId="settings-signin-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" :label="connectBusy() ? 'Signing in...' : 'Sign In'" accessibilityLabel="Sign in to ProjectsHQ" @press="signInAccount()" />
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -311,60 +441,125 @@ onMount(() => {
     <SettingsGroup header="Manual Bearer Token" footer="Verified directly against /api/workspace before saving.">
       <SettingsRow label="Access Token" setting="manual-token">
         <View class="flex-row gap-[6px]">
-          <TextInput class="px-[8px] h-[28px] w-[180px] text-[12px] border rounded-[6px]" style="border-color: separator" :secure="true" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" />
-          <PhqPillButton bg="#403D6E" color="#ffffff" height="28px" rounded="6px" label="Connect" @press="saveManualToken()" />
+          <TextInput testID="settings-token-input" accessibilityLabel="Personal access bearer token" returnKeyType="go" class="px-[8px] h-[28px] w-[180px] text-[12px] border rounded-[6px]" style="border-color: separator" :secure="true" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void saveManualToken()" />
+          <AppPillButton testId="settings-token-connect-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" label="Connect" accessibilityLabel="Connect with bearer token" @press="saveManualToken()" />
         </View>
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="sync" title="Sync & Defaults" keywords="refresh interval github push priority">
-    <SettingsGroup header="Background Refresh & Defaults">
-      <SettingsRow label="Auto-refresh interval" description="Keep boards, cards, and GitHub sync status fresh in the background." setting="refresh-interval">
+  <SettingsPane id="sync" title="Sync & Defaults" keywords="refresh interval github push priority cache">
+    <SettingsGroup header="Background Refresh & Defaults" :footer="statusNotice() || 'Auto-refresh pauses automatically while ProjectsHQ is in the background.'">
+      <SettingsRow label="Auto-refresh interval" description="Keep boards, cards, and GitHub sync status fresh while the app is active." setting="refresh-interval">
         <View class="flex-row gap-[4px] items-center">
-          <Pressable class="items-center justify-center px-[8px] h-[26px] rounded-[6px]" :style="refreshIntervalSec() === 0 ? 'background-color: #403D6E' : 'background-color: #80808020'" @click="updateRefreshSec(0)">
-            <Text class="pt-[3px] font-medium text-[11px] text-center" :style="refreshIntervalSec() === 0 ? 'color: #ffffff' : 'color: label'" :text="'Off'" />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Disable auto-refresh"
+            :accessibilityState="{ selected: refreshIntervalSec() === 0 }"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsChipStyle(refreshIntervalSec() === 0)"
+            @click="updateRefreshSec(0)"
+          >
+            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 0 ? 'color: #ffffff' : 'color: label'" :text="'Off'" />
           </Pressable>
-          <Pressable class="items-center justify-center px-[8px] h-[26px] rounded-[6px]" :style="refreshIntervalSec() === 30 ? 'background-color: #403D6E' : 'background-color: #80808020'" @click="updateRefreshSec(30)">
-            <Text class="pt-[3px] font-medium text-[11px] text-center" :style="refreshIntervalSec() === 30 ? 'color: #ffffff' : 'color: label'" :text="'30s'" />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Auto-refresh every 30 seconds"
+            :accessibilityState="{ selected: refreshIntervalSec() === 30 }"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsChipStyle(refreshIntervalSec() === 30)"
+            @click="updateRefreshSec(30)"
+          >
+            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 30 ? 'color: #ffffff' : 'color: label'" :text="'30s'" />
           </Pressable>
-          <Pressable class="items-center justify-center px-[8px] h-[26px] rounded-[6px]" :style="refreshIntervalSec() === 60 ? 'background-color: #403D6E' : 'background-color: #80808020'" @click="updateRefreshSec(60)">
-            <Text class="pt-[3px] font-medium text-[11px] text-center" :style="refreshIntervalSec() === 60 ? 'color: #ffffff' : 'color: label'" :text="'60s'" />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Auto-refresh every 60 seconds"
+            :accessibilityState="{ selected: refreshIntervalSec() === 60 }"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsChipStyle(refreshIntervalSec() === 60)"
+            @click="updateRefreshSec(60)"
+          >
+            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 60 ? 'color: #ffffff' : 'color: label'" :text="'60s'" />
           </Pressable>
-          <Pressable class="items-center justify-center px-[8px] h-[26px] rounded-[6px]" :style="refreshIntervalSec() === 300 ? 'background-color: #403D6E' : 'background-color: #80808020'" @click="updateRefreshSec(300)">
-            <Text class="pt-[3px] font-medium text-[11px] text-center" :style="refreshIntervalSec() === 300 ? 'color: #ffffff' : 'color: label'" :text="'5m'" />
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Auto-refresh every 5 minutes"
+            :accessibilityState="{ selected: refreshIntervalSec() === 300 }"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsChipStyle(refreshIntervalSec() === 300)"
+            @click="updateRefreshSec(300)"
+          >
+            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 300 ? 'color: #ffffff' : 'color: label'" :text="'5m'" />
           </Pressable>
         </View>
       </SettingsRow>
       <SettingsRow label="Post new cards to GitHub by default" description="Automatically check the Post to GitHub toggle when creating cards on synced boards." setting="default-gh-push">
-        <Switch variant="mac" :checked="defaultPostGitHub()" @change="toggleDefaultPostGitHub($event)" />
+        <Switch variant="mac" accessibilityLabel="Post new cards to GitHub by default" :checked="defaultPostGitHub()" @change="toggleDefaultPostGitHub($event)" />
       </SettingsRow>
       <SettingsRow label="Default new card priority" description="Initial priority pre-selected in Quick Capture and New Card." setting="default-priority">
         <View class="flex-row gap-[4px]">
-          <Pressable :for="pr in ['urgent', 'high', 'medium', 'low']" :key="'dp-' + pr" class="items-center justify-center px-[8px] h-[26px] rounded-[6px]" :style="defaultPriority() === pr ? 'background-color: #403D6E' : 'background-color: #80808020'" @click="chooseDefaultPriority(pr)">
-            <Text class="pt-[3px] font-medium text-[11px] text-center" :style="defaultPriority() === pr ? 'color: #ffffff' : 'color: label'" :text="pr" />
+          <Pressable
+            :for="pr in ['urgent', 'high', 'medium', 'low']"
+            :key="'dp-' + pr"
+            accessibilityRole="button"
+            :accessibilityLabel="'Set default priority to ' + pr"
+            :accessibilityState="{ selected: defaultPriority() === pr }"
+            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+            :style="settingsChipStyle(defaultPriority() === pr)"
+            @click="chooseDefaultPriority(pr)"
+          >
+            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="defaultPriority() === pr ? 'color: #ffffff' : 'color: label'" :text="pr" />
           </Pressable>
         </View>
       </SettingsRow>
     </SettingsGroup>
+
+    <SettingsGroup header="Local Cache & Storage" footer="Compact offline snapshots are capped to keep startup instant and disk footprint minimal.">
+      <SettingsRow label="Clear cached board snapshots" description="Removes cached workspace and board snapshots without signing you out." setting="clear-cache">
+        <Pressable
+          testID="settings-clear-cache"
+          accessibilityRole="button"
+          accessibilityLabel="Clear cached board snapshots"
+          :disabled="cacheBusy()"
+          class="items-center justify-center px-[10px] h-[26px] rounded-[6px]"
+          :style="settingsOutlineBtnStyle"
+          @click="void handleClearLocalCache()"
+        >
+          <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="cacheBusy() ? 'Clearing...' : 'Clear Cache'" />
+        </Pressable>
+      </SettingsRow>
+    </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="general" title="General" keywords="login startup shortcuts about version">
-    <SettingsGroup header="Startup">
+  <SettingsPane id="general" title="General" keywords="login startup dock badge shortcuts about version">
+    <SettingsGroup header="Startup & Dock">
       <SettingsRow label="Launch ProjectsHQ at login" description="Start ProjectsHQ automatically when you sign in to macOS." setting="launch-at-login">
-        <Switch variant="mac" :checked="launchAtLogin()" @change="toggleLaunchAtLogin($event)" />
+        <Switch variant="mac" accessibilityLabel="Launch ProjectsHQ at login" :checked="launchAtLogin()" @change="toggleLaunchAtLogin($event)" />
+      </SettingsRow>
+      <SettingsRow label="Show urgent count on Dock icon" description="Display the number of open urgent cards as a Dock badge." setting="dock-badge">
+        <Switch variant="mac" accessibilityLabel="Show urgent count on Dock icon" :checked="dockBadgeEnabled()" @change="toggleDockBadge($event)" />
       </SettingsRow>
     </SettingsGroup>
 
     <SettingsGroup header="Keyboard Shortcuts">
-      <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Sprints, and GitHub Sync." setting="sc-sections">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘1 to ⌘5'" />
+      <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Sprints, Team, and GitHub Sync (hold ⌘ to preview)." setting="sc-sections">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘1 to ⌘6'" />
       </SettingsRow>
       <SettingsRow label="Board and account switcher" description="Open the searchable top-left switcher." setting="sc-switcher">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘K'" />
       </SettingsRow>
+      <SettingsRow label="Focus search" description="Jump straight to the card or repository search field." setting="sc-search">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘F'" />
+      </SettingsRow>
       <SettingsRow label="Create new card" description="Open the Kanban new card composer." setting="sc-new-card">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘N'" />
+      </SettingsRow>
+      <SettingsRow label="Navigate cards" description="Move selection to the previous or next card." setting="sc-nav-cards">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘↑ / ⌘↓'" />
+      </SettingsRow>
+      <SettingsRow label="Move selected card column" description="Move the inspected card left or right by one Kanban column." setting="sc-move-card">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘[ / ⌘]'" />
       </SettingsRow>
       <SettingsRow label="Sync all GitHub repositories" description="Pull latest GitHub issues across all enabled repositories." setting="sc-github-sync">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘⇧G'" />
@@ -383,8 +578,14 @@ onMount(() => {
     <SettingsGroup header="About">
       <SettingsRow label="Version" :description="appVersion" setting="version" />
       <SettingsRow label="ProjectsHQ Web Dashboard" description="Open your boards in your default browser." setting="open-web">
-        <Pressable class="items-center justify-center px-[8px] h-[26px] border rounded-[6px]" style="border-color: separator" @click="openExternalUrl(dashboardUrl())">
-          <Text class="pt-[2px] font-medium text-[12px] text-center" style="color: label" :text="'Open Web'" />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Open ProjectsHQ Web Dashboard in browser"
+          class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
+          :style="settingsOutlineBtnStyle"
+          @click="openExternalUrl(dashboardUrl())"
+        >
+          <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Open Web'" />
         </Pressable>
       </SettingsRow>
     </SettingsGroup>

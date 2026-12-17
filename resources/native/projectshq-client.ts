@@ -1,10 +1,16 @@
 import {
+  listCraftStorageKeys,
   notifyOtherWindows,
   openExternalUrl,
   openNativeSettingsWindow,
+  purgeLegacyLocalStorageDuplicates,
   readCraftStorage,
+  readSecureSecret,
+  removeCraftStorage,
+  removeSecureSecret,
   triggerHaptic,
   writeCraftStorage,
+  writeSecureSecret,
 } from './desktop-sync'
 
 export { openExternalUrl, triggerHaptic }
@@ -12,6 +18,13 @@ export { openExternalUrl, triggerHaptic }
 export const DEFAULT_PROJECTSHQ_URL = 'https://projectshq.org'
 const PROFILES_KEY = 'projectshq.native.profiles.v1'
 const CACHE_PREFIX = 'projectshq.native.cache.v1.'
+const CACHE_INDEX_KEY = 'projectshq.native.cacheIndex.v1'
+const SECURE_TOKEN_PREFIX = 'projectshq.native.token.'
+const MAX_CACHED_BOARDS = 2
+const MAX_CACHED_BOARD_CARDS = 250
+const MAX_CACHED_DESC_LEN = 160
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
+const SYNC_REQUEST_TIMEOUT_MS = 45_000
 
 export type CardPriority = 'urgent' | 'high' | 'medium' | 'low'
 export type CardType = 'task' | 'bug' | 'feature' | 'chore'
@@ -92,6 +105,7 @@ export interface ProjectsCard {
   card_type: CardType | string
   story_points?: number | null
   assignee_name?: string | null
+  assignee_avatar?: string | null
   due_date?: string | null
   position: number
   labels?: string[]
@@ -129,7 +143,8 @@ export interface ProjectsActivity {
   id: number
   actor_name: string
   action: string
-  subject: string
+  summary?: string | null
+  subject?: string | null
   details?: string | null
   created_at?: string | null
 }
@@ -180,8 +195,37 @@ export interface ProjectsWorkspaceStats {
   totalReposCount: number
 }
 
+export interface TeamMemberInfo {
+  id: number
+  user_id: number
+  name: string
+  email: string
+  avatar?: string | null
+  role: string
+  status: string
+}
+
+export interface TeamMemberBoardEntry {
+  user_id: number
+  name: string
+  email: string
+  avatar?: string | null
+  role: string
+  board: ProjectsBoard | null
+  open_count: number
+  in_progress_count: number
+  urgent_count: number
+  done_count: number
+  cards: ProjectsCard[]
+}
+
+export interface TeamBoardsPayload {
+  team: WorkspaceBootstrap['team']
+  members: TeamMemberBoardEntry[]
+}
+
 export interface WorkspaceBootstrap {
-  user: { id: number, name: string, email: string }
+  user: { id: number, name: string, email: string, avatar?: string | null }
   workspace: ProjectsWorkspaceSummary
   team?: {
     id: number
@@ -189,7 +233,7 @@ export interface WorkspaceBootstrap {
     description?: string | null
     role: string
     memberCount: number
-    members: Array<{ id: number, user_id: number, name: string, email: string, role: string, status: string }>
+    members: TeamMemberInfo[]
   } | null
   teams?: Array<{ id: number, name: string, role: string, current: boolean, memberCount: number }>
   boards: ProjectsBoard[]
@@ -305,17 +349,364 @@ export function priorityRank(priority: string | null | undefined): number {
   }
 }
 
+const PRIORITY_TONES = {
+  urgent: Object.freeze({ bg: '#ef444424', fg: '#ef4444', label: 'Urgent' }),
+  high: Object.freeze({ bg: '#f9731624', fg: '#f97316', label: 'High' }),
+  medium: Object.freeze({ bg: '#403D6E28', fg: '#826897', label: 'Medium' }),
+  low: Object.freeze({ bg: '#64748b24', fg: '#64748b', label: 'Low' }),
+} as const
+
+const PRIORITY_TONES_DARK = {
+  urgent: Object.freeze({ bg: '#b91c1c', fg: '#ffffff', label: 'Urgent' }),
+  high: Object.freeze({ bg: '#c2410c', fg: '#ffffff', label: 'High' }),
+  medium: Object.freeze({ bg: '#5b4b8a', fg: '#f5f3ff', label: 'Medium' }),
+  low: Object.freeze({ bg: '#475569', fg: '#f1f5f9', label: 'Low' }),
+} as const
+
 export function priorityTone(priority: string | null | undefined): { bg: string, fg: string, label: string } {
   switch (String(priority || '').toLowerCase()) {
     case 'urgent':
-      return { bg: '#ef444424', fg: '#ef4444', label: 'Urgent' }
+      return PRIORITY_TONES.urgent
     case 'high':
-      return { bg: '#f9731624', fg: '#f97316', label: 'High' }
+      return PRIORITY_TONES.high
     case 'low':
-      return { bg: '#64748b24', fg: '#64748b', label: 'Low' }
+      return PRIORITY_TONES.low
     default:
-      return { bg: '#403D6E28', fg: '#826897', label: 'Medium' }
+      return PRIORITY_TONES.medium
   }
+}
+
+export function priorityToneOnDark(priority: string | null | undefined): { bg: string, fg: string, label: string } {
+  switch (String(priority || '').toLowerCase()) {
+    case 'urgent':
+      return PRIORITY_TONES_DARK.urgent
+    case 'high':
+      return PRIORITY_TONES_DARK.high
+    case 'low':
+      return PRIORITY_TONES_DARK.low
+    default:
+      return PRIORITY_TONES_DARK.medium
+  }
+}
+
+export interface ParsedDeepLink {
+  kind: 'board' | 'card' | 'section' | 'settings' | 'member'
+  boardId?: number
+  cardId?: number
+  memberUserId?: number
+  section?: 'overview' | 'board' | 'list' | 'sprints' | 'team' | 'github'
+  pane?: string
+}
+
+export function parseDeepLink(rawUrl: string): ParsedDeepLink | null {
+  const clean = String(rawUrl || '').trim()
+  if (!clean)
+    return null
+  try {
+    const parsed = new URL(clean)
+    const host = parsed.hostname.toLowerCase()
+    const segments = parsed.pathname.split('/').filter(Boolean)
+    const target = host || segments[0]?.toLowerCase() || ''
+    const arg = host ? (segments[0] || '') : (segments[1] || '')
+    if (target === 'board' && arg) {
+      const boardId = Number(arg)
+      if (Number.isFinite(boardId) && boardId > 0)
+        return { kind: 'board', boardId }
+    }
+    if (target === 'card' && arg) {
+      const cardId = Number(arg)
+      if (Number.isFinite(cardId) && cardId > 0)
+        return { kind: 'card', cardId }
+    }
+    if (target === 'team' && arg) {
+      const memberUserId = Number(arg)
+      if (Number.isFinite(memberUserId) && memberUserId > 0)
+        return { kind: 'member', memberUserId }
+    }
+    if (target === 'section' || target === 'overview' || target === 'list' || target === 'sprints' || target === 'team' || target === 'github') {
+      const sec = (target === 'section' ? arg : target).toLowerCase()
+      if (sec === 'overview' || sec === 'board' || sec === 'list' || sec === 'sprints' || sec === 'team' || sec === 'github')
+        return { kind: 'section', section: sec }
+    }
+    if (target === 'settings')
+      return { kind: 'settings', pane: arg || 'workspaces' }
+  }
+  catch {}
+  return null
+}
+
+const MEMBER_AVATAR_GRADIENTS: ReadonlyArray<{ from: string, to: string, accent: string }> = [
+  Object.freeze({ from: '#4f46e5', to: '#7c3aed', accent: '#818cf8' }),
+  Object.freeze({ from: '#0284c7', to: '#06b6d4', accent: '#38bdf8' }),
+  Object.freeze({ from: '#059669', to: '#14b8a6', accent: '#34d399' }),
+  Object.freeze({ from: '#d97706', to: '#f97316', accent: '#fbbf24' }),
+  Object.freeze({ from: '#db2777', to: '#f43f5e', accent: '#fb7185' }),
+  Object.freeze({ from: '#7c3aed', to: '#c026d3', accent: '#c084fc' }),
+]
+
+export function memberInitials(name: string | null | undefined): string {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean)
+  if (parts.length === 0)
+    return 'TM'
+  if (parts.length === 1)
+    return parts[0]!.slice(0, 2).toUpperCase()
+  return `${parts[0]![0] || ''}${parts[parts.length - 1]![0] || ''}`.toUpperCase()
+}
+
+export function memberAvatarGradient(index: number): { from: string, to: string, accent: string } {
+  return MEMBER_AVATAR_GRADIENTS[Math.abs(index) % MEMBER_AVATAR_GRADIENTS.length] ?? MEMBER_AVATAR_GRADIENTS[0]!
+}
+
+export function buildTeamRoster(ws: WorkspaceBootstrap | null): TeamMemberInfo[] {
+  if (!ws)
+    return []
+  if (ws.team?.members?.length)
+    return ws.team.members
+  if (ws.user) {
+    return [{
+      id: ws.user.id,
+      user_id: ws.user.id,
+      name: ws.user.name,
+      email: ws.user.email,
+      avatar: ws.user.avatar ?? ws.github?.account_avatar ?? null,
+      role: 'owner',
+      status: 'active',
+    }]
+  }
+  return []
+}
+
+export function normalizeAvatarUrl(url: string | null | undefined, size = 96): string {
+  const raw = String(url || '').trim()
+  if (!raw || !/^https?:\/\//i.test(raw))
+    return ''
+  if (/avatars\.githubusercontent\.com/i.test(raw)) {
+    if (/[?&]s=\d+/i.test(raw))
+      return raw
+    return `${raw}${raw.includes('?') ? '&' : '?'}s=${size}`
+  }
+  return raw
+}
+
+export function resolveMemberAvatar(
+  member: Pick<TeamMemberInfo, 'user_id' | 'name' | 'email' | 'avatar'>,
+  ws: WorkspaceBootstrap | null,
+  cards: readonly ProjectsCard[] = [],
+  avatarCache: Readonly<Record<string, string>> = {},
+): string {
+  const direct = normalizeAvatarUrl(member.avatar)
+  if (direct)
+    return direct
+
+  const cached = normalizeAvatarUrl(avatarCache[String(member.user_id)])
+  if (cached)
+    return cached
+
+  if (ws?.user && Number(ws.user.id) === Number(member.user_id)) {
+    const selfAvatar = normalizeAvatarUrl(ws.user.avatar || ws.github?.account_avatar)
+    if (selfAvatar)
+      return selfAvatar
+  }
+
+  const lowerName = String(member.name || '').trim().toLowerCase()
+  const emailLower = String(member.email || '').trim().toLowerCase()
+  const emailLocal = emailLower.split('@')[0] || ''
+  const firstLower = lowerName.split(/\s+/)[0] || ''
+
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i]!
+    const url = normalizeAvatarUrl(card.assignee_avatar)
+    if (!url)
+      continue
+    const assignee = String(card.assignee_name || '').trim().toLowerCase()
+    if (!assignee)
+      continue
+    if (assignee === lowerName || assignee === emailLower || (emailLocal.length >= 3 && assignee === emailLocal) || (firstLower.length >= 3 && assignee === firstLower))
+      return url
+  }
+
+  return ''
+}
+
+interface AvatarCacheRecord {
+  updatedAt: number
+  map: Record<string, string>
+}
+
+const AVATAR_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000
+
+export function loadCachedAvatarMap(profileId: string): Record<string, string> {
+  const raw = readCraftStorage(`${CACHE_PREFIX}avatars.${profileId}`)
+  if (!raw)
+    return {}
+  try {
+    const parsed = JSON.parse(raw) as AvatarCacheRecord | Record<string, string>
+    if (parsed && typeof parsed === 'object' && 'map' in parsed && parsed.map && typeof parsed.map === 'object')
+      return { ...(parsed.map as Record<string, string>) }
+    if (parsed && typeof parsed === 'object')
+      return { ...(parsed as Record<string, string>) }
+  }
+  catch {
+    return {}
+  }
+  return {}
+}
+
+export function saveCachedAvatarMap(profileId: string, map: Record<string, string>): void {
+  const payload: AvatarCacheRecord = { updatedAt: Date.now(), map }
+  writeCraftStorage(`${CACHE_PREFIX}avatars.${profileId}`, JSON.stringify(payload))
+}
+
+function isAvatarCacheFresh(profileId: string): boolean {
+  const raw = readCraftStorage(`${CACHE_PREFIX}avatars.${profileId}`)
+  if (!raw)
+    return false
+  try {
+    const parsed = JSON.parse(raw) as Partial<AvatarCacheRecord>
+    return typeof parsed?.updatedAt === 'number' && (Date.now() - parsed.updatedAt) < AVATAR_CACHE_TTL_MS
+  }
+  catch {
+    return false
+  }
+}
+
+function scoreGitHubLoginForMember(login: string, member: Pick<TeamMemberInfo, 'name' | 'email'>): number {
+  const cleanLogin = login.toLowerCase().replace(/[^a-z0-9]/g, '')
+  if (!cleanLogin)
+    return 0
+  const nameTokens = String(member.name || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean)
+  const first = nameTokens[0] || ''
+  const second = nameTokens[1] || ''
+  const last = nameTokens.length > 1 ? nameTokens[nameTokens.length - 1] || '' : ''
+  const emailLocal = String(member.email || '').toLowerCase().split('@')[0]?.replace(/[^a-z0-9]/g, '') || ''
+
+  if (first && second && cleanLogin.startsWith(first + second))
+    return 100
+  if (first && last && cleanLogin.startsWith(first + last))
+    return 95
+  if (first && last && cleanLogin.includes(first) && cleanLogin.includes(last))
+    return 90
+  if (first && second && cleanLogin.includes(first) && cleanLogin.includes(second))
+    return 85
+  if (emailLocal.length >= 4 && cleanLogin === emailLocal)
+    return 80
+  if (emailLocal.length >= 4 && cleanLogin.startsWith(emailLocal))
+    return 70
+  if (first.length >= 4 && cleanLogin.startsWith(first))
+    return 60
+  return 0
+}
+
+/**
+ * Resolves real GitHub avatars for any team members whose backend profile does
+ * not yet carry an `avatar` URL, using public member listings of the workspace's
+ * watched GitHub organizations and caching results locally for 7 days.
+ */
+export async function resolveMissingTeamAvatars(
+  profileId: string,
+  ws: WorkspaceBootstrap | null,
+  roster: readonly TeamMemberInfo[],
+  cards: readonly ProjectsCard[] = [],
+): Promise<Record<string, string>> {
+  const current = loadCachedAvatarMap(profileId)
+  if (!ws || roster.length === 0)
+    return current
+
+  const missing = roster.filter(m => !resolveMemberAvatar(m, ws, cards, current))
+  if (missing.length === 0)
+    return current
+
+  const watchedOrgs = Array.isArray(ws.github?.watched_orgs) ? ws.github!.watched_orgs : []
+  const teamSlug = String(ws.team?.name || '').toLowerCase().replace(/[^a-z0-9]/g, '')
+  const emailDomains = roster
+    .map(m => String(m.email || '').toLowerCase().split('@')[1]?.split('.')[0] || '')
+    .filter(Boolean)
+
+  const orgCandidates = Array.from(new Set([
+    ...watchedOrgs,
+    ...(ws.github?.repos ?? []).map(r => r.owner).filter(Boolean),
+  ])).sort((a, b) => {
+    const al = a.toLowerCase()
+    const bl = b.toLowerCase()
+    const aPriority = (emailDomains.some(d => al.includes(d)) ? 2 : 0) + (teamSlug && al.includes(teamSlug) ? 1 : 0)
+    const bPriority = (emailDomains.some(d => bl.includes(d)) ? 2 : 0) + (teamSlug && bl.includes(teamSlug) ? 1 : 0)
+    return bPriority - aPriority
+  }).slice(0, 3)
+
+  if (orgCandidates.length === 0)
+    return current
+
+  // Skip hitting GitHub again if cache is fresh and we already tried recently
+  if (isAvatarCacheFresh(profileId) && Object.keys(current).length >= roster.length)
+    return current
+
+  const next = { ...current }
+  let changed = false
+
+  for (const org of orgCandidates) {
+    const stillMissing = missing.filter(m => !next[String(m.user_id)])
+    if (stillMissing.length === 0)
+      break
+    try {
+      const res = await fetch(`https://api.github.com/orgs/${encodeURIComponent(org)}/public_members?per_page=50`, {
+        method: 'GET',
+        headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'ProjectsHQ-Desktop' },
+      })
+      if (!res.ok)
+        continue
+      const ghMembers = await res.json().catch(() => []) as Array<{ login?: string, avatar_url?: string }>
+      if (!Array.isArray(ghMembers) || ghMembers.length === 0)
+        continue
+
+      for (const member of stillMissing) {
+        let bestScore = 0
+        let bestAvatar = ''
+        for (const gh of ghMembers) {
+          if (!gh?.login || !gh?.avatar_url)
+            continue
+          const score = scoreGitHubLoginForMember(gh.login, member)
+          if (score > bestScore) {
+            bestScore = score
+            bestAvatar = normalizeAvatarUrl(gh.avatar_url)
+          }
+        }
+        if (bestScore >= 60 && bestAvatar) {
+          next[String(member.user_id)] = bestAvatar
+          changed = true
+        }
+      }
+    }
+    catch {
+      // Offline or rate-limited — fall back gracefully to gradient initials
+    }
+  }
+
+  if (changed)
+    saveCachedAvatarMap(profileId, next)
+  return next
+}
+
+export function matchMemberPersonalBoard(member: Pick<TeamMemberInfo, 'user_id' | 'name'>, boards: readonly ProjectsBoard[]): ProjectsBoard | null {
+  const targetSlug = `member-${Number(member.user_id)}`
+  const lowerName = String(member.name || '').trim().toLowerCase()
+  const lowerPossessive = `${lowerName}'s board`
+  return boards.find(b =>
+    String(b.slug || '').toLowerCase() === targetSlug
+    || String(b.name || '').trim().toLowerCase() === lowerPossessive
+    || String(b.name || '').trim().toLowerCase() === lowerName,
+  ) ?? null
+}
+
+export function cardBelongsToMember(card: ProjectsCard, member: Pick<TeamMemberInfo, 'user_id' | 'name' | 'email'>, personalBoardId?: number | null): boolean {
+  if (personalBoardId != null && Number(card.board_id) === Number(personalBoardId))
+    return true
+  const assignee = String(card.assignee_name || '').trim().toLowerCase()
+  if (!assignee)
+    return false
+  const nameLower = String(member.name || '').trim().toLowerCase()
+  const emailLower = String(member.email || '').trim().toLowerCase()
+  const firstLower = nameLower.split(/\s+/)[0] || ''
+  return assignee === nameLower || assignee === emailLower || (Boolean(firstLower) && assignee === firstLower)
 }
 
 export function cardTypeLabel(type: string | null | undefined): string {
@@ -337,62 +728,72 @@ export function filterCards(cards: readonly ProjectsCard[], opts: CardFilterOpti
   const priorityFilter = String(opts.priority || 'all').toLowerCase()
   const typeFilter = String(opts.cardType || 'all').toLowerCase()
 
-  return cards.filter((card) => {
+  let requireGithub = Boolean(opts.githubOnly)
+  let requireLocal = false
+  let tokenPriority = ''
+  let tokenType = ''
+  const textTokens: string[] = []
+
+  for (const tok of tokens) {
+    if (tok === 'is:github' || tok === 'has:github')
+      requireGithub = true
+    else if (tok === 'is:local')
+      requireLocal = true
+    else if (tok.startsWith('priority:'))
+      tokenPriority = tok.slice('priority:'.length)
+    else if (tok.startsWith('type:'))
+      tokenType = tok.slice('type:'.length)
+    else
+      textTokens.push(tok)
+  }
+
+  const hasTextTokens = textTokens.length > 0
+  const result: ProjectsCard[] = []
+
+  for (let i = 0; i < cards.length; i++) {
+    const card = cards[i]!
     if (card.is_archived)
-      return false
+      continue
     if (opts.columnId != null && Number(card.column_id) !== Number(opts.columnId))
-      return false
+      continue
     if (opts.sprintId === 'backlog' && card.sprint_id != null)
-      return false
+      continue
     if (typeof opts.sprintId === 'number' && Number(card.sprint_id) !== opts.sprintId)
-      return false
-    if (opts.githubOnly && !card.github_issue_number)
-      return false
+      continue
+    if (requireGithub && !card.github_issue_number)
+      continue
+    if (requireLocal && card.github_issue_number)
+      continue
     if (priorityFilter !== 'all' && String(card.priority || 'medium').toLowerCase() !== priorityFilter)
-      return false
+      continue
+    if (tokenPriority && String(card.priority || '').toLowerCase() !== tokenPriority)
+      continue
     if (typeFilter !== 'all' && String(card.card_type || 'task').toLowerCase() !== typeFilter)
-      return false
+      continue
+    if (tokenType && String(card.card_type || '').toLowerCase() !== tokenType)
+      continue
 
-    if (tokens.length > 0) {
-      const hay = [
-        card.card_key,
-        card.title,
-        card.description || '',
-        card.github_repo || '',
-        card.github_issue_number ? `#${card.github_issue_number}` : '',
-        card.assignee_name || '',
-        ...(Array.isArray(card.labels) ? card.labels : []),
-      ].join(' ').toLowerCase()
+    if (hasTextTokens) {
+      const labelsText = Array.isArray(card.labels)
+        ? card.labels.map(l => typeof l === 'string' ? l : String((l as any)?.name || '')).join(' ')
+        : ''
+      const hay = `${card.card_key} ${card.title} ${card.description || ''} ${card.github_repo || ''} ${card.github_issue_number ? `#${card.github_issue_number}` : ''} ${card.assignee_name || ''} ${labelsText}`.toLowerCase()
 
-      for (const tok of tokens) {
-        if (tok === 'is:github' || tok === 'has:github') {
-          if (!card.github_issue_number)
-            return false
-          continue
+      let matched = true
+      for (let t = 0; t < textTokens.length; t++) {
+        if (!hay.includes(textTokens[t]!)) {
+          matched = false
+          break
         }
-        if (tok === 'is:local') {
-          if (card.github_issue_number)
-            return false
-          continue
-        }
-        if (tok.startsWith('priority:')) {
-          const want = tok.slice('priority:'.length)
-          if (String(card.priority || '').toLowerCase() !== want)
-            return false
-          continue
-        }
-        if (tok.startsWith('type:')) {
-          const want = tok.slice('type:'.length)
-          if (String(card.card_type || '').toLowerCase() !== want)
-            return false
-          continue
-        }
-        if (!hay.includes(tok))
-          return false
       }
+      if (!matched)
+        continue
     }
-    return true
-  })
+
+    result.push(card)
+  }
+
+  return result
 }
 
 export function sortCards(cards: readonly ProjectsCard[], mode: CardSortMode = 'position'): ProjectsCard[] {
@@ -544,7 +945,16 @@ export function loadProfiles(): ProfileStore {
     return { activeId: '', profiles: [] }
   try {
     const parsed = JSON.parse(raw) as Partial<ProfileStore>
-    const list = Array.isArray(parsed.profiles) ? parsed.profiles.filter(p => p && p.id && p.token) : []
+    const list = Array.isArray(parsed.profiles)
+      ? parsed.profiles
+          .filter((p): p is ProjectsProfile => Boolean(p && p.id))
+          .map((p) => {
+            const keychainToken = readSecureSecret(`${SECURE_TOKEN_PREFIX}${p.id}`)
+            const token = keychainToken || String(p.token || '')
+            return { ...p, token }
+          })
+          .filter(p => Boolean(p.token))
+      : []
     const activeId = parsed.activeId && list.some(p => p.id === parsed.activeId)
       ? parsed.activeId
       : (list[0]?.id || '')
@@ -556,7 +966,15 @@ export function loadProfiles(): ProfileStore {
 }
 
 export function saveProfiles(store: ProfileStore): void {
-  writeCraftStorage(PROFILES_KEY, JSON.stringify(store))
+  const storedProfiles = store.profiles.map((p) => {
+    if (p.token) {
+      const key = `${SECURE_TOKEN_PREFIX}${p.id}`
+      if (writeSecureSecret(key, p.token) && readSecureSecret(key) === p.token)
+        return { ...p, token: '' }
+    }
+    return p
+  })
+  writeCraftStorage(PROFILES_KEY, JSON.stringify({ activeId: store.activeId, profiles: storedProfiles }))
   notifyOtherWindows({ type: 'projectshq:sync', reason: 'profiles', activeId: store.activeId })
 }
 
@@ -591,6 +1009,9 @@ export function selectProfile(id: string): ProjectsProfile | null {
 
 export function updateProfileBoardId(profileId: string, boardId: number): void {
   const store = loadProfiles()
+  const cur = store.profiles.find(p => p.id === profileId)
+  if (cur && Number(cur.activeBoardId) === Number(boardId))
+    return
   const next = store.profiles.map(p => p.id === profileId ? { ...p, activeBoardId: boardId } : p)
   saveProfiles({ activeId: store.activeId, profiles: next })
 }
@@ -600,6 +1021,8 @@ export function removeProfile(id: string): ProfileStore {
   const next = store.profiles.filter(p => p.id !== id)
   const activeId = store.activeId === id ? (next[0]?.id || '') : store.activeId
   const updated: ProfileStore = { activeId, profiles: next }
+  removeSecureSecret(`${SECURE_TOKEN_PREFIX}${id}`)
+  void clearProfileCaches(id)
   saveProfiles(updated)
   return updated
 }
@@ -608,8 +1031,82 @@ export function openProjectsSettings(pane?: string): boolean {
   return openNativeSettingsWindow('ProjectsHQ', pane)
 }
 
+function readCacheIndex(): string[] {
+  const raw = readCraftStorage(CACHE_INDEX_KEY)
+  if (!raw)
+    return []
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : []
+  }
+  catch {
+    return []
+  }
+}
+
+function writeCacheIndex(keys: string[]): void {
+  writeCraftStorage(CACHE_INDEX_KEY, JSON.stringify(keys))
+}
+
+/**
+ * Strips bulky multi-KB GitHub markdown bodies and redundant raw JSON columns
+ * before persisting snapshots into NSUserDefaults so plist size stays < 300 KB
+ * instead of ballooning to tens of megabytes.
+ */
+export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
+  const compactCards: ProjectsCard[] = data.cards.slice(0, MAX_CACHED_BOARD_CARDS).map(c => ({
+    id: c.id,
+    board_id: c.board_id,
+    column_id: c.column_id,
+    sprint_id: c.sprint_id ?? null,
+    card_key: c.card_key,
+    title: c.title,
+    description: c.description ? String(c.description).slice(0, MAX_CACHED_DESC_LEN) : null,
+    priority: c.priority,
+    card_type: c.card_type,
+    story_points: c.story_points ?? null,
+    assignee_name: c.assignee_name ?? null,
+    due_date: c.due_date ?? null,
+    position: c.position,
+    labels: Array.isArray(c.labels) ? c.labels.slice(0, 6) : undefined,
+    is_archived: Boolean(c.is_archived),
+    github_repo: c.github_repo ?? null,
+    github_issue_number: c.github_issue_number ?? null,
+    github_issue_url: c.github_issue_url ?? null,
+    github_state: c.github_state ?? null,
+    github_is_pr: Boolean(c.github_is_pr),
+    checklist_total: c.checklist_total ?? 0,
+    checklist_done: c.checklist_done ?? 0,
+    comment_count: c.comment_count ?? 0,
+    updated_at: c.updated_at ?? null,
+  }))
+  return {
+    board: data.board,
+    columns: data.columns,
+    cards: compactCards,
+    sprints: data.sprints,
+    fetchedAt: data.fetchedAt,
+  }
+}
+
+export function compactWorkspaceForCache(data: WorkspaceBootstrap): WorkspaceBootstrap {
+  return {
+    ...data,
+    activities: (data.activities ?? []).slice(0, 15),
+    github: data.github
+      ? {
+          ...data.github,
+          repos: (data.github.repos ?? []).map(r => ({
+            ...r,
+            description: r.description ? String(r.description).slice(0, 120) : null,
+          })),
+        }
+      : { connected: false, repos: [] },
+  }
+}
+
 export function saveCachedWorkspace(profileId: string, data: WorkspaceBootstrap): void {
-  writeCraftStorage(`${CACHE_PREFIX}ws.${profileId}`, JSON.stringify(data))
+  writeCraftStorage(`${CACHE_PREFIX}ws.${profileId}`, JSON.stringify(compactWorkspaceForCache(data)))
 }
 
 export function loadCachedWorkspace(profileId: string): WorkspaceBootstrap | null {
@@ -625,7 +1122,16 @@ export function loadCachedWorkspace(profileId: string): WorkspaceBootstrap | nul
 }
 
 export function saveCachedBoard(profileId: string, boardId: number, data: BoardSnapshot): void {
-  writeCraftStorage(`${CACHE_PREFIX}board.${profileId}.${boardId}`, JSON.stringify(data))
+  const key = `${CACHE_PREFIX}board.${profileId}.${boardId}`
+  writeCraftStorage(key, JSON.stringify(compactBoardForCache(data)))
+  const index = readCacheIndex().filter(k => k !== key)
+  index.unshift(key)
+  while (index.length > MAX_CACHED_BOARDS) {
+    const evicted = index.pop()
+    if (evicted)
+      removeCraftStorage(evicted)
+  }
+  writeCacheIndex(index)
 }
 
 export function loadCachedBoard(profileId: string, boardId: number): BoardSnapshot | null {
@@ -638,6 +1144,88 @@ export function loadCachedBoard(profileId: string, boardId: number): BoardSnapsh
   catch {
     return null
   }
+}
+
+export async function clearProfileCaches(profileId?: string): Promise<number> {
+  purgeLegacyLocalStorageDuplicates()
+  const keys = await listCraftStorageKeys()
+  let removed = 0
+  for (const key of keys) {
+    if (!key.startsWith(CACHE_PREFIX))
+      continue
+    if (!profileId || key.includes(`.${profileId}.`) || key.endsWith(`.${profileId}`)) {
+      removeCraftStorage(key)
+      removed += 1
+    }
+  }
+  if (!profileId) {
+    removeCraftStorage(CACHE_INDEX_KEY)
+  }
+  else {
+    const remaining = readCacheIndex().filter(k => !k.includes(`.${profileId}.`))
+    writeCacheIndex(remaining)
+  }
+  return removed
+}
+
+/**
+ * One-time startup hygiene: purges legacy duplicate localStorage mirrors and
+ * evicts stale/orphaned multi-MB board caches from NSUserDefaults.
+ */
+export async function cleanupLegacyStorageCaches(): Promise<number> {
+  purgeLegacyLocalStorageDuplicates()
+  const store = loadProfiles()
+  const validProfileIds = new Set(store.profiles.map(p => p.id))
+  const keepBoardKeys = new Set(readCacheIndex().slice(0, MAX_CACHED_BOARDS))
+  const keys = await listCraftStorageKeys()
+  let removed = 0
+
+  for (const key of keys) {
+    if (!key.startsWith(CACHE_PREFIX))
+      continue
+    if (key.startsWith(`${CACHE_PREFIX}avatars.`)) {
+      const pid = key.slice(`${CACHE_PREFIX}avatars.`.length)
+      if (!validProfileIds.has(pid)) {
+        removeCraftStorage(key)
+        removed += 1
+      }
+      continue
+    }
+    if (key.startsWith(`${CACHE_PREFIX}ws.`)) {
+      const pid = key.slice(`${CACHE_PREFIX}ws.`.length)
+      if (!validProfileIds.has(pid)) {
+        removeCraftStorage(key)
+        removed += 1
+      }
+      continue
+    }
+    if (key.startsWith(`${CACHE_PREFIX}board.`)) {
+      const rest = key.slice(`${CACHE_PREFIX}board.`.length)
+      const lastDot = rest.lastIndexOf('.')
+      const pid = lastDot > 0 ? rest.slice(0, lastDot) : ''
+      if (!validProfileIds.has(pid) || (keepBoardKeys.size > 0 && !keepBoardKeys.has(key))) {
+        removeCraftStorage(key)
+        removed += 1
+      }
+      else {
+        // Re-compact oversized legacy board caches in place
+        const raw = readCraftStorage(key)
+        if (raw && raw.length > 400_000) {
+          try {
+            const parsed = JSON.parse(raw) as BoardSnapshot
+            if (parsed && Array.isArray(parsed.cards))
+              writeCraftStorage(key, JSON.stringify(compactBoardForCache(parsed)))
+          }
+          catch {
+            removeCraftStorage(key)
+            removed += 1
+          }
+        }
+      }
+    }
+  }
+
+  return removed
 }
 
 async function refreshAccessToken(profile: ProjectsProfile): Promise<ProjectsProfile | null> {
@@ -668,12 +1256,35 @@ async function refreshAccessToken(profile: ProjectsProfile): Promise<ProjectsPro
   }
 }
 
+function createTimeoutController(timeoutMs: number, externalSignal?: AbortSignal): { controller: AbortController, cleanup: () => void } {
+  const controller = new AbortController()
+  const onExternalAbort = () => controller.abort(externalSignal?.reason)
+  if (externalSignal) {
+    if (externalSignal.aborted)
+      controller.abort(externalSignal.reason)
+    else
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+  const timer = setTimeout(() => controller.abort(new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)
+  return {
+    controller,
+    cleanup: () => {
+      clearTimeout(timer)
+      if (externalSignal)
+        externalSignal.removeEventListener('abort', onExternalAbort)
+    },
+  }
+}
+
 async function apiRequest<T = any>(
   profile: ProjectsProfile,
   path: string,
-  options: { method?: string, body?: unknown } = {},
+  options: { method?: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number } = {},
 ): Promise<T> {
   const base = normalizeBaseUrl(profile.url)
+  const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+  const { controller, cleanup } = createTimeoutController(timeoutMs, options.signal)
+
   const run = async (token: string) => fetch(`${base}${path}`, {
     method: options.method || 'GET',
     headers: {
@@ -682,19 +1293,25 @@ async function apiRequest<T = any>(
       ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+    signal: controller.signal,
   })
 
-  let res = await run(profile.token)
-  if (res.status === 401 && profile.refreshToken) {
-    const refreshed = await refreshAccessToken(profile)
-    if (refreshed)
-      res = await run(refreshed.token)
-  }
+  try {
+    let res = await run(profile.token)
+    if (res.status === 401 && profile.refreshToken) {
+      const refreshed = await refreshAccessToken(profile)
+      if (refreshed)
+        res = await run(refreshed.token)
+    }
 
-  const data = await res.json().catch(() => ({})) as Record<string, any>
-  if (!res.ok)
-    throw new Error(String(data?.error || data?.message || `Request failed (${res.status})`))
-  return data as T
+    const data = await res.json().catch(() => ({})) as Record<string, any>
+    if (!res.ok)
+      throw new Error(String(data?.error || data?.message || `Request failed (${res.status})`))
+    return data as T
+  }
+  finally {
+    cleanup()
+  }
 }
 
 export async function signInWithCredentials(input: {
@@ -836,8 +1453,8 @@ export async function testConnection(profile: ProjectsProfile): Promise<{ ok: bo
   }
 }
 
-export async function fetchWorkspace(profile: ProjectsProfile): Promise<WorkspaceBootstrap> {
-  const data = await apiRequest<Omit<WorkspaceBootstrap, 'fetchedAt'>>(profile, '/api/workspace')
+export async function fetchWorkspace(profile: ProjectsProfile, signal?: AbortSignal): Promise<WorkspaceBootstrap> {
+  const data = await apiRequest<Omit<WorkspaceBootstrap, 'fetchedAt'>>(profile, '/api/workspace', { signal })
   const snapshot: WorkspaceBootstrap = {
     ...data,
     fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -846,8 +1463,8 @@ export async function fetchWorkspace(profile: ProjectsProfile): Promise<Workspac
   return snapshot
 }
 
-export async function fetchBoard(profile: ProjectsProfile, boardId: number): Promise<BoardSnapshot> {
-  const data = await apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, `/api/boards/${boardId}`)
+export async function fetchBoard(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<BoardSnapshot> {
+  const data = await apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, `/api/boards/${boardId}?compact=1`, { signal })
   const snapshot: BoardSnapshot = {
     ...data,
     fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
@@ -868,14 +1485,51 @@ export async function createCard(profile: ProjectsProfile, boardId: number, payl
   card_type?: CardType | string
   story_points?: number | null
   sprint_id?: number | null
+  assignee_name?: string | null
   post_to_github?: boolean
   github_repo?: string
 }): Promise<{ card: ProjectsCard, githubError?: string | null }> {
   return apiRequest(profile, `/api/boards/${boardId}/cards`, { method: 'POST', body: payload })
 }
 
-export async function fetchCardDetail(profile: ProjectsProfile, cardId: number): Promise<CardDetailPayload> {
-  return apiRequest(profile, `/api/cards/${cardId}`)
+export async function fetchTeamBoards(profile: ProjectsProfile, ensureAll = false, signal?: AbortSignal): Promise<TeamBoardsPayload | null> {
+  try {
+    return await apiRequest<TeamBoardsPayload>(profile, `/api/team/boards${ensureAll ? '?ensure=1' : ''}`, { signal })
+  }
+  catch {
+    return null
+  }
+}
+
+export async function ensureMemberPersonalBoard(
+  profile: ProjectsProfile,
+  member: Pick<TeamMemberInfo, 'user_id' | 'name' | 'email'>,
+  existingBoards: readonly ProjectsBoard[] = [],
+): Promise<{ board: ProjectsBoard, columns?: ProjectsColumn[], created: boolean }> {
+  const existing = matchMemberPersonalBoard(member, existingBoards)
+  if (existing)
+    return { board: existing, created: false }
+  try {
+    return await apiRequest<{ board: ProjectsBoard, columns: ProjectsColumn[], created: boolean }>(
+      profile,
+      `/api/team/members/${member.user_id}/board`,
+      { method: 'POST', body: {} },
+    )
+  }
+  catch {
+    const cleanName = String(member.name || member.email || `Member ${member.user_id}`).trim()
+    const prefix = cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || `M${member.user_id}`
+    const res = await createBoard(profile, {
+      name: `${cleanName}'s Board`,
+      key_prefix: prefix,
+      description: `Personal team board for ${cleanName}.`,
+    })
+    return { board: res.board, columns: res.columns, created: true }
+  }
+}
+
+export async function fetchCardDetail(profile: ProjectsProfile, cardId: number, signal?: AbortSignal): Promise<CardDetailPayload> {
+  return apiRequest(profile, `/api/cards/${cardId}`, { signal })
 }
 
 export async function updateCard(profile: ProjectsProfile, cardId: number, payload: Partial<{
@@ -911,7 +1565,13 @@ export async function bulkUpdateCards(profile: ProjectsProfile, payload: {
   sprint_id?: number | null
   archive?: boolean
 }): Promise<{ ok: boolean, updated: number }> {
-  return apiRequest(profile, '/api/cards/bulk', { method: 'POST', body: payload })
+  return apiRequest(profile, '/api/cards/bulk', {
+    method: 'POST',
+    body: {
+      ...payload,
+      ids: payload.card_ids,
+    },
+  })
 }
 
 export async function deleteCard(profile: ProjectsProfile, cardId: number): Promise<{ ok: boolean }> {
@@ -957,11 +1617,11 @@ export async function connectGitHub(profile: ProjectsProfile, payload: {
   auto_push_enabled?: boolean
   sync_prs?: boolean
 }): Promise<{ ok: boolean, account_login: string, repos: ProjectsGitHubRepo[] }> {
-  return apiRequest(profile, '/api/github/connect', { method: 'POST', body: payload })
+  return apiRequest(profile, '/api/github/connect', { method: 'POST', body: payload, timeoutMs: SYNC_REQUEST_TIMEOUT_MS })
 }
 
 export async function discoverGitHubRepos(profile: ProjectsProfile): Promise<{ ok: boolean, repos: ProjectsGitHubRepo[] }> {
-  return apiRequest(profile, '/api/github/discover', { method: 'POST', body: {} })
+  return apiRequest(profile, '/api/github/discover', { method: 'POST', body: {}, timeoutMs: SYNC_REQUEST_TIMEOUT_MS })
 }
 
 export async function updateGitHubRepo(profile: ProjectsProfile, repoId: number, payload: {
@@ -977,7 +1637,7 @@ export async function syncGitHub(profile: ProjectsProfile, payload: {
   enable_all?: boolean
   force?: boolean
 } = {}): Promise<Record<string, any>> {
-  return apiRequest(profile, '/api/github/sync', { method: 'POST', body: payload })
+  return apiRequest(profile, '/api/github/sync', { method: 'POST', body: payload, timeoutMs: SYNC_REQUEST_TIMEOUT_MS })
 }
 
 export async function updateGitHubSettings(profile: ProjectsProfile, payload: {

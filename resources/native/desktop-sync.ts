@@ -1,6 +1,7 @@
 const REFRESH_KEY = 'projectshq.native.refreshIntervalSec.v1'
 const AUTO_PUSH_KEY = 'projectshq.native.defaultPostToGitHub.v1'
 const DEFAULT_PRIORITY_KEY = 'projectshq.native.defaultPriority.v1'
+const DOCK_BADGE_KEY = 'projectshq.native.dockBadgeEnabled.v1'
 
 function craftHandle(): any {
   return (globalThis as Record<string, any>).craft ?? null
@@ -8,6 +9,11 @@ function craftHandle(): any {
 
 function nativeBridge(): Record<string, any> | null {
   return (globalThis as Record<string, any>).__stxNativeBridge ?? null
+}
+
+function hasCraftStorage(): boolean {
+  const storage = craftHandle()?.storage
+  return typeof storage?.getSync === 'function' || typeof storage?.setSync === 'function' || typeof storage?.set === 'function'
 }
 
 export function readCraftStorage(key: string): string | null {
@@ -20,11 +26,6 @@ export function readCraftStorage(key: string): string | null {
       if (val && typeof val === 'object')
         return JSON.stringify(val)
     }
-    if (typeof craft?.storage?.get === 'function') {
-      const val = craft.storage.get(key)
-      if (typeof val === 'string' && val.length > 0)
-        return val
-    }
     if (typeof localStorage !== 'undefined')
       return localStorage.getItem(key)
   }
@@ -35,20 +36,113 @@ export function readCraftStorage(key: string): string | null {
 export function writeCraftStorage(key: string, value: string): void {
   try {
     const craft = craftHandle()
-    if (typeof craft?.storage?.setSync === 'function')
+    if (typeof craft?.storage?.setSync === 'function') {
       craft.storage.setSync(key, value)
-    else if (typeof craft?.storage?.set === 'function')
-      craft.storage.set(key, value)
+      return
+    }
+    if (typeof craft?.storage?.set === 'function') {
+      void craft.storage.set(key, value)
+      return
+    }
     if (typeof localStorage !== 'undefined')
       localStorage.setItem(key, value)
   }
   catch {}
 }
 
+export function removeCraftStorage(key: string): void {
+  try {
+    const craft = craftHandle()
+    if (typeof craft?.storage?.remove === 'function')
+      void craft.storage.remove(key)
+    if (typeof localStorage !== 'undefined')
+      localStorage.removeItem(key)
+  }
+  catch {}
+}
+
+/**
+ * Removes legacy duplicate `localStorage` copies of `projectshq.native.*` keys
+ * when Craft's native `craft.storage` is active (both back onto NSUserDefaults,
+ * so mirroring into `localStorage` previously doubled the preferences plist size).
+ */
+export function purgeLegacyLocalStorageDuplicates(prefix = 'projectshq.native.'): void {
+  try {
+    if (!hasCraftStorage() || typeof localStorage === 'undefined')
+      return
+    const toRemove: string[] = []
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i)
+      if (key && key.startsWith(prefix))
+        toRemove.push(key)
+    }
+    for (const key of toRemove)
+      localStorage.removeItem(key)
+  }
+  catch {}
+}
+
+export function listCraftStorageKeys(): Promise<string[]> {
+  try {
+    const craft = craftHandle()
+    if (typeof craft?.storage?.keys === 'function')
+      return Promise.resolve(craft.storage.keys()).then(keys => Array.isArray(keys) ? keys.map(String) : []).catch(() => [])
+    if (typeof localStorage !== 'undefined') {
+      const keys: string[] = []
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i)
+        if (k)
+          keys.push(k)
+      }
+      return Promise.resolve(keys)
+    }
+  }
+  catch {}
+  return Promise.resolve([])
+}
+
+export function readSecureSecret(key: string): string | null {
+  try {
+    const craft = craftHandle()
+    if (craft?.capabilities?.secureStorage && typeof craft?.secureStorage?.getSync === 'function') {
+      const val = craft.secureStorage.getSync(key)
+      if (typeof val === 'string' && val.length > 0)
+        return val
+    }
+  }
+  catch {}
+  return null
+}
+
+export function writeSecureSecret(key: string, value: string): boolean {
+  try {
+    const craft = craftHandle()
+    if (craft?.capabilities?.secureStorage && typeof craft?.secureStorage?.set === 'function') {
+      void craft.secureStorage.set(key, value)
+      return true
+    }
+  }
+  catch {}
+  return false
+}
+
+export function removeSecureSecret(key: string): void {
+  try {
+    const craft = craftHandle()
+    if (craft?.capabilities?.secureStorage) {
+      if (typeof craft?.secureStorage?.remove === 'function')
+        void craft.secureStorage.remove(key)
+      else if (typeof craft?.secureStorage?.delete === 'function')
+        void craft.secureStorage.delete(key)
+    }
+  }
+  catch {}
+}
+
 export function getAppVersionLabel(): string {
   const bridge = nativeBridge()
-  const ver = String(bridge?.appVersion ?? '').trim()
-  const build = String(bridge?.appBuild ?? '').trim()
+  const ver = String(bridge?.appVersion ?? craftHandle()?.app?.version ?? '').trim()
+  const build = String(bridge?.appBuild ?? craftHandle()?.app?.build ?? '').trim()
   if (ver && build)
     return `${ver} (${build})`
   return ver || '1.0.0 (1)'
@@ -99,6 +193,17 @@ export function setDefaultCardPriority(priority: 'urgent' | 'high' | 'medium' | 
   notifyOtherWindows({ type: 'projectshq:sync', reason: 'priority-default', priority })
 }
 
+export function getDockBadgeEnabled(): boolean {
+  return readCraftStorage(DOCK_BADGE_KEY) !== '0'
+}
+
+export function setDockBadgeEnabled(enabled: boolean): void {
+  writeCraftStorage(DOCK_BADGE_KEY, enabled ? '1' : '0')
+  if (!enabled)
+    setNativeDockBadge(0)
+  notifyOtherWindows({ type: 'projectshq:sync', reason: 'dock-badge', enabled })
+}
+
 export function notifyOtherWindows(payload: Record<string, unknown>): void {
   try {
     const post = craftHandle()?.desktop?.post
@@ -145,6 +250,26 @@ export function onDesktopCommand(handler: (id: string) => void): () => void {
   return () => {}
 }
 
+export function onDesktopModifiers(handler: (modifiers: { command: boolean, shift: boolean, option: boolean, control: boolean }) => void): () => void {
+  try {
+    const register = craftHandle()?.desktop?.onModifiers
+    if (typeof register === 'function') {
+      const stop = register((mods: Record<string, unknown>) => {
+        handler({
+          command: Boolean(mods?.command),
+          shift: Boolean(mods?.shift),
+          option: Boolean(mods?.option),
+          control: Boolean(mods?.control),
+        })
+      })
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
+
 export function onDesktopMessage(handler: (message: Record<string, any>, from: string) => void): () => void {
   try {
     const register = craftHandle()?.desktop?.onMessage
@@ -161,9 +286,48 @@ export function onDesktopMessage(handler: (message: Record<string, any>, from: s
   return () => {}
 }
 
+export function onNativeOpenUrl(handler: (urls: string[]) => void): () => void {
+  try {
+    const desktop = craftHandle()?.desktop
+    if (typeof desktop?.takeOpenedURLs === 'function') {
+      void Promise.resolve(desktop.takeOpenedURLs())
+        .then((urls: unknown) => {
+          if (Array.isArray(urls) && urls.length > 0)
+            handler(urls.filter((u): u is string => typeof u === 'string'))
+        })
+        .catch(() => {})
+    }
+    if (typeof desktop?.onOpenURL === 'function') {
+      const stop = desktop.onOpenURL(handler)
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
+
+export function onAppLifecycleChange(handler: (state: string) => void): () => void {
+  try {
+    const lifecycle = craftHandle()?.lifecycle
+    const register = lifecycle?.onStateChange ?? lifecycle?.onChange
+    if (typeof register === 'function') {
+      const stop = register(handler)
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
+
 export async function getLaunchAtLogin(): Promise<boolean> {
   try {
     const desktop = craftHandle()?.desktop
+    if (typeof desktop?.launchAtLogin?.get === 'function') {
+      const res = await desktop.launchAtLogin.get()
+      return Boolean(res === true || res?.enabled === true)
+    }
     if (typeof desktop?.getLaunchAtLogin === 'function') {
       const res = await desktop.getLaunchAtLogin()
       return Boolean(res === true || res?.enabled === true)
@@ -176,6 +340,10 @@ export async function getLaunchAtLogin(): Promise<boolean> {
 export async function setLaunchAtLogin(enabled: boolean): Promise<boolean> {
   try {
     const desktop = craftHandle()?.desktop
+    if (typeof desktop?.launchAtLogin?.set === 'function') {
+      const res = await desktop.launchAtLogin.set(enabled)
+      return Boolean(res === true || res?.enabled === true)
+    }
     if (typeof desktop?.setLaunchAtLogin === 'function') {
       const res = await desktop.setLaunchAtLogin(enabled)
       return Boolean(res === true || res?.enabled === true)
@@ -196,17 +364,93 @@ export interface NativeMenuItem {
 }
 
 export interface NativeMenuDefinition {
-  title: string
+  label: string
+  title?: string
   items: NativeMenuItem[]
 }
 
 export function setNativeAppMenus(menus: NativeMenuDefinition[]): void {
   try {
     const fn = craftHandle()?.desktop?.setMenus
-    if (typeof fn === 'function')
-      void fn(menus)
+    if (typeof fn === 'function') {
+      const normalized = menus.map(m => ({
+        label: m.label || m.title || 'Menu',
+        items: m.items,
+      }))
+      void fn(normalized)
+    }
   }
   catch {}
+}
+
+export function focusNativeControl(identifier: string): void {
+  try {
+    const fn = craftHandle()?.desktop?.focus
+    if (typeof fn === 'function' && identifier)
+      void fn(identifier)
+  }
+  catch {}
+}
+
+export function setNativeDockBadge(count: number): void {
+  try {
+    const clean = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0
+    const craft = craftHandle()
+    if (typeof craft?.desktop?.setBadge === 'function') {
+      void craft.desktop.setBadge(clean)
+      return
+    }
+    if (clean > 0 && typeof craft?.badge?.set === 'function')
+      void craft.badge.set(clean)
+    else if (clean === 0 && typeof craft?.badge?.clear === 'function')
+      void craft.badge.clear()
+  }
+  catch {}
+}
+
+export function announceForAccessibility(message: string): void {
+  const clean = String(message || '').trim()
+  if (!clean)
+    return
+  try {
+    const fn = craftHandle()?.accessibility?.announce
+    if (typeof fn === 'function')
+      void fn(clean)
+  }
+  catch {}
+}
+
+export async function confirmNativeAction(options: {
+  title: string
+  message: string
+  confirmLabel?: string
+  cancelLabel?: string
+  destructive?: boolean
+}): Promise<boolean> {
+  try {
+    const fn = craftHandle()?.dialog?.confirm
+    if (typeof fn === 'function')
+      return Boolean(await fn(options))
+  }
+  catch {}
+  return true
+}
+
+export async function openNativeContextMenu(items: Array<{
+  id?: string
+  title?: string
+  icon?: string
+  checked?: boolean
+  separator?: boolean
+  disabled?: boolean
+}>): Promise<string | null> {
+  try {
+    const fn = craftHandle()?.desktop?.contextMenu
+    if (typeof fn === 'function')
+      return await fn(items)
+  }
+  catch {}
+  return null
 }
 
 export async function copyToClipboard(text: string): Promise<boolean> {
@@ -242,12 +486,16 @@ export function openExternalUrl(url: string): void {
     return
   try {
     const craft = craftHandle()
-    if (typeof craft?.shell?.openExternal === 'function') {
-      void craft.shell.openExternal(clean)
+    if (typeof craft?.linking?.openURL === 'function') {
+      void craft.linking.openURL(clean)
       return
     }
     if (typeof craft?.openURL === 'function') {
       void craft.openURL(clean)
+      return
+    }
+    if (typeof craft?.shell?.openExternal === 'function') {
+      void craft.shell.openExternal(clean)
       return
     }
     if (typeof craft?.system?.openUrl === 'function') {
