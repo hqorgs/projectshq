@@ -15,11 +15,13 @@ export default defineModel({
   hasMany: ['BoardColumn', 'Card', 'Sprint'],
 
   indexes: [
+    { name: 'board_member_unique', columns: ['workspace_id', 'member_user_id'], unique: true },
     { name: 'boards_workspace_slug_unique', columns: ['workspace_id', 'slug'], unique: true },
     { name: 'boards_github_repo_idx', columns: ['github_repo_full_name'] },
   ],
 
   attributes: {
+    member_user_id: { nullable: true, validation: { rule: schema.number().optional() } },
     workspace_id: {
       required: true,
       fillable: true,

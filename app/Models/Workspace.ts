@@ -14,6 +14,8 @@ export default defineModel({
   hasMany: ['Board', 'GithubConnection', 'ActivityLog'],
 
   indexes: [
+    { name: 'workspace_team_unique', columns: ['team_id'], unique: true },
+    { name: 'workspace_personal_unique', columns: ['owner_id'], unique: true, where: "team_id IS NULL" },
     { name: 'workspaces_owner_idx', columns: ['owner_id'] },
     { name: 'workspaces_team_idx', columns: ['team_id'] },
   ],
