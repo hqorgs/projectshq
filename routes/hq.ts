@@ -1,16 +1,14 @@
-import { createHash, randomBytes } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { db } from '@stacksjs/database'
 import { route } from '@stacksjs/router'
 import { sameOrigin } from '@stacksjs/security'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, readJsonBody } from '../app/Support/access'
 import { first, invalid, rows } from '../app/Support/cards'
 import { decryptSecret, encryptSecret } from '../app/Support/crypto'
+import { digest, integrationJson as json, projectPattern } from '../app/Support/integration'
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 const random = () => randomBytes(32).toString('base64url')
-const json = (value: unknown, status = 200) => Response.json(value, { status, headers: { 'Cache-Control': 'no-store' } })
 const denied = () => json({ error: 'Workspace administrator access required.' }, 403)
-const projectPattern = /^[a-z0-9][a-z0-9._-]{0,119}$/
 
 function confirmCode() {
   const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ'
