@@ -6,26 +6,63 @@ Live at [projectshq.org](https://projectshq.org).
 
 ## Getting started
 
+Use Bun 1.4.4 and SQLite 3.47.2 or newer. In a fresh checkout, run
+
 ```bash
-./buddy migrate
+bun install --frozen-lockfile
+cp -n .env.example .env
+./buddy key:generate
+./buddy migrate --no-generate
 ./buddy dev
 ```
 
-`./buddy doctor` checks your setup if anything does not start.
+Generate a key only for a new installation. Preserve the existing `APP_KEY` on upgrades. Keep `APP_URL` aligned with the dashboard origin so sign-in redirects and CLI approvals work. Run `./buddy doctor` to check the setup.
 
 ## Core capabilities
 
-- **Boards, Lists, Sprints & Roadmap**: Kanban drag-and-drop with WIP limits, dense grouped list view, Jira-style sprint planning, and timeline roadmap view.
-- **Automatic Two-Way GitHub Sync**: Auto-discover personal and organization repositories, pull issues into mapped columns with ETag caching, post new cards directly as GitHub Issues, close/reopen issues on column moves, and sync comments both ways.
-- **Local SQLite Database via Stacks Models**: Every domain entity is defined as a native `@stacksjs/orm` `defineModel()` model backed by local SQLite (`database/stacks.sqlite` in dev, persisted at `/var/lib/projectshq/stacks.sqlite` in production).
+- **Boards, Lists, Sprints & Roadmap** include Kanban drag-and-drop with WIP limits, dense grouped list view, Jira-style sprint planning, and timeline roadmap view.
+- **Automatic Two-Way GitHub Sync** can discover personal and organization repositories, pull issues into mapped columns with ETag caching, post new cards directly as GitHub Issues, close/reopen issues on column moves, and sync comments both ways.
+- **Local SQLite Database via Stacks Models** stores each domain entity defined as a native `@stacksjs/orm` `defineModel()` model backed by local SQLite (`database/stacks.sqlite` in dev, persisted at `/var/lib/projectshq/stacks.sqlite` in production).
 
 ## Everyday commands
 
 | Command | What it does |
 |---|---|
 | `./buddy dev` | Start the development servers |
-| `./buddy migrate` | Apply pending database migrations |
+| `./buddy migrate --no-generate` | Apply reviewed database migrations |
 | `./buddy test` | Run the test suite |
 | `./buddy typecheck` | Type check `app/`, `config/`, `resources/`, and `routes/` |
+| `bun run typecheck:views` | Check web templates |
+| `bun run typecheck:components` | Check shared components |
+| `bun run typecheck:native` | Check desktop and mobile templates |
+| `./buddy schedule:list` | Check scheduled work |
 | `./buddy lint` | Lint, and `./buddy lint:fix` to auto-fix |
 | `./buddy deploy --prod` | Deploy to production with Porkbun DNS + TLS |
+
+## Upgrading an existing installation
+
+1. Back up the primary SQLite database and the key used to encrypt credentials. Test migrations on a copy before switching releases. Keep the API and scheduler on the same database and key. Production uses `/var/lib/projectshq/stacks.sqlite`.
+2. Run `./buddy migrate --no-generate`. The identity check stops on duplicate identities, multiple active sprints or inconsistent card destinations. Review the affected records, resolve the conflict and rerun. The backfill uses member slugs, unique local roster matches and known repository mappings. Review unmatched assignments and disconnected repositories manually.
+3. Deploy the API, dashboard and native updates together. Edits and moves require the card's current `revision`. A 409 means another edit won. Reload the detail and compare the draft before retrying. Bulk edits accept at most 100 distinct cards per request. The clients split larger selections.
+4. Check the scheduler and perform a sync against a test repository. If an older installation used the development fallback key, reconnect GitHub with a configured key. Native profiles that cannot persist secrets securely use the current session only. Sign in again to persist credentials after upgrading.
+5. If an earlier preview used `PROJECTSHQ_HQ_DB` or `storage/framework/runtime/projectshq-hq.sqlite`, retain a separate backup. The old records lack a verified workspace binding. Reconnect the CLI and replay verified deployments under the intended workspace. The new version never reads the preview file.
+
+Personal workspaces stay private when a user joins a team. A team owner or administrator can preview eligible boards in the dashboard and explicitly transfer one. Connected boards, member boards, boards with deployments and conflicting slugs need review first.
+
+## GitHub synchronization
+
+Workspace administrators manage the connection and repository mappings. To offer a server token, set both `GITHUB_TOKEN` and `PROJECTSHQ_GITHUB_WORKSPACE` to the corresponding token and workspace slug. Switching accounts disables previous bindings until repositories are enabled again.
+
+Configure a webhook secret on the connection and send JSON issue and issue-comment events to `/api/webhooks/github`. The API verifies the original bytes against each subscribed connection. A legacy `GITHUB_WEBHOOK_SECRET` applies only when a single connection matches and has no secret of its own.
+
+The main site runs the Stacks scheduler. `github-auto-sync` checks each minute for connections due at their configured interval of 1 to 1440 minutes. Monitor the scheduler service and its logs. A connection overdue by more than two intervals logs a warning on the next tick. `expire-cli-connect-sessions` runs every five minutes.
+
+With auto-push enabled, linked card edits and lane changes normally update GitHub. Set `skip_github_push: true` to suppress an edit's push. Publishing a new card requires explicit opt-in. A failed push keeps the local edit. If the outcome of a create is unknown, a retry checks GitHub for the hidden operation marker and stops if it cannot confirm the original post. Check the repository before creating a replacement.
+
+## CLI and deployment integration
+
+Start with `POST /api/cli/connect` using `app` and `projectSlug`. Open the returned `approveUrl`, verify the workspace and project, and enter the CLI's confirmation code within ten minutes. Poll `GET /api/cli/connect/{code}` for the one-time write key and read key. Keep both private. A workspace administrator can revoke a project's keys with `DELETE /api/cli/credentials/{project}`.
+
+Send a write key as a Bearer token to `POST /api/v1/integrations/deployments`. Include the approved `projectSlug`, an explicit `environment` and `status`, and a stable `Idempotency-Key` header, `deliveryId` or `commitSha`. Retries of the same delivery, environment, PR and status reuse the event. Only unique active card keys found in `branch` or `commitMessage` in the approved workspace are linked. Preview URLs must use HTTPS.
+
+Either key can read `GET /api/v1/usage`. Usage counts active workspace boards and distinct deployment events since the start of the UTC month. `PROJECTSHQ_BOARD_LIMIT` and `PROJECTSHQ_DEPLOYMENT_LIMIT` default to 50 and 50,000. These are reporting thresholds.
