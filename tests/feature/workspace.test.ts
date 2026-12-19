@@ -91,6 +91,7 @@ describe('ProjectsHQ local SQLite workspace and boards', () => {
 
     const ownerWs = await ensureUserWorkspace({ id: userId, name: 'Board Owner', email })
     const mateWs = await ensureUserWorkspace({ id: teammate.id, name: 'Glenn', email: teammateEmail })
+    expect(ownerWs.id).not.toBe(workspaceId)
     expect(ownerWs.team_id).toBe(team.id)
     expect(mateWs.id).toBe(ownerWs.id)
 
@@ -119,7 +120,8 @@ describe('ProjectsHQ local SQLite workspace and boards', () => {
 
     await db.unsafe('DELETE FROM team_members WHERE team_id = ?', [team.id])
     await db.unsafe('DELETE FROM teams WHERE id = ?', [team.id])
-    await db.unsafe('UPDATE workspaces SET team_id = NULL WHERE id = ?', [ownerWs.id])
+    expect(await findOwnedBoard(userId, board.id)).toBeNull()
+    expect(await findOwnedCard(userId, card.id)).toBeNull()
     await db.unsafe('DELETE FROM users WHERE id = ?', [teammate.id])
   })
 })
