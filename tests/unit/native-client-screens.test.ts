@@ -410,7 +410,16 @@ it('uses the packaged Mac icon on the sign-in and accounts screens', async () =>
   for (const [name, id] of [['Main', 'auth-app-icon'], ['Settings', 'accounts-app-icon']] as const) {
     const screen = mountNativeScreen(bundle.code, name, { platform: 'macos', globals: { AbortController, URL } })
     try {
-      expect(screen.byTestID(id)?.props.source).toBe('bundle://AppIcon')
+      expect(screen.byTestID(id)?.props.source).toBe('bundle://AppIcon.icns')
+      if (name === 'Settings') {
+        expect(screen.byTestID('settings-refresh')?.type).toBe('SegmentedControl')
+        expect(screen.byTestID('settings-priority')?.type).toBe('SegmentedControl')
+        screen.press(screen.byTestID('settings-refresh')!, 'onValueChange', { value: '0', index: 0 })
+        screen.press(screen.byTestID('settings-priority')!, 'onValueChange', { value: 'high', index: 1 })
+        await screen.settle()
+        expect(screen.stored['projectshq.native.refreshIntervalSec.v1']).toBe('0')
+        expect(screen.stored['projectshq.native.defaultPriority.v1']).toBe('high')
+      }
     }
     finally {
       screen.unmount()
@@ -422,14 +431,22 @@ it('keeps sign-in errors inside the form and clears them on dismissal or mode ch
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const screen = mountNativeScreen(bundle.code, 'Main', { platform: 'macos', globals: { AbortController, URL } })
   try {
-    for (const action of ['dismiss-auth-error', 'mode-register', 'mode-login']) {
-      screen.press(screen.byTestID('mode-token')!)
+    expect(screen.byTestID('auth-email-input')?.type).toBe('TextInput')
+    expect(screen.byTestID('auth-password-input')?.props.type).toBe('password')
+    expect(screen.byTestID('auth-submit-btn')?.type).toBe('Button')
+    expect(screen.byTestID('auth-mode')?.type).toBe('SegmentedControl')
+    for (const action of ['dismiss', 'register', 'login']) {
+      screen.press(screen.byTestID('auth-mode')!, 'onValueChange', { value: 'token', index: 2 })
       await screen.settle()
+      expect(screen.byTestID('auth-token-input')?.props.type).toBe('password')
       screen.press(screen.byTestID('auth-submit-btn')!)
       await screen.waitFor(() => !!screen.byTestID('auth-error'), 'inline error')
       expect(screen.byTestID('auth-error')?.props.accessibilityLabel).toBe('Access token is required')
       expect(screen.byTestID('error-banner')).toBeUndefined()
-      screen.press(screen.byTestID(action)!)
+      if (action === 'dismiss')
+        screen.press(screen.byTestID('dismiss-auth-error')!)
+      else
+        screen.press(screen.byTestID('auth-mode')!, 'onValueChange', { value: action, index: action === 'register' ? 1 : 0 })
       await screen.settle()
       expect(screen.byTestID('auth-error')).toBeUndefined()
     }

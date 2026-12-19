@@ -68,36 +68,18 @@ function displayHost(url: string): string {
 
 const dashboardUrl = derived(() => `${(profile()?.url || DEFAULT_PROJECTSHQ_URL).replace(/\/+$/, '')}/dashboard${profile()?.activeTeamId ? `?team=${profile()?.activeTeamId}` : ''}`)
 
-function settingsChipStyle(isActive: boolean): Record<string, unknown> {
-  return {
-    backgroundColor: isActive ? '#6366f1' : '#80808022',
-    borderColor: isActive ? '#818cf8' : '#80808030',
-    borderWidth: 1,
-    transitionDuration: 110,
-    hoverStyle: isActive
-      ? { backgroundColor: '#7579f7', borderColor: '#a5b4fc' }
-      : { backgroundColor: '#80808038', borderColor: '#8080804d' },
-    pressStyle: isActive
-      ? { backgroundColor: '#4f46e5', borderColor: '#6366f1' }
-      : { backgroundColor: '#8080804d', borderColor: '#80808066' },
-  }
-}
-
-const settingsOutlineBtnStyle = {
-  backgroundColor: '#00000000',
-  borderColor: 'separator',
-  borderWidth: 1,
-  transitionDuration: 110,
-  hoverStyle: { backgroundColor: '#8080801c' },
-  pressStyle: { backgroundColor: '#80808030' },
-}
-
-const settingsDangerBtnStyle = {
-  backgroundColor: '#00000000',
-  transitionDuration: 110,
-  hoverStyle: { backgroundColor: '#dc26261a' },
-  pressStyle: { backgroundColor: '#dc26262e' },
-}
+const refreshOptions = [
+  { label: 'Off', value: '0' },
+  { label: '30s', value: '30' },
+  { label: '1m', value: '60' },
+  { label: '5m', value: '300' },
+]
+const priorityOptions = [
+  { label: 'Urgent', value: 'urgent' },
+  { label: 'High', value: 'high' },
+  { label: 'Medium', value: 'medium' },
+  { label: 'Low', value: 'low' },
+]
 
 function isProfileActive(item: ProjectsProfile): boolean {
   return profile()?.id === item.id
@@ -337,7 +319,7 @@ onMount(() => {
 
   <SettingsPane id="workspaces" title="Accounts" :active="true" keywords="accounts workspaces switch">
     <View class="flex-col items-center mb-[10px] p-[22px] bg-[#000000]/4 dark:bg-[#ffffff]/5 rounded-[12px]">
-      <Image testID="accounts-app-icon" src="bundle://AppIcon" aria-hidden="true" class="overflow-hidden h-[48px] w-[48px] rounded-[12px]" />
+      <Image testID="accounts-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" class="overflow-hidden h-[48px] w-[48px] rounded-[12px]" />
       <Text accessibilityRole="header" class="mt-[10px] font-semibold text-[17px] text-center" style="color: label" text="ProjectsHQ Accounts" />
       <Text class="mt-[4px] text-[13px] text-center" style="color: secondaryLabel" text="Switch between connected ProjectsHQ accounts or self-hosted servers." />
     </View>
@@ -351,29 +333,19 @@ onMount(() => {
         setting="active-account"
       >
         <View :if="profile()" class="flex-row gap-[6px] items-center">
-          <Pressable
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :title="pingBusy() ? 'Testing...' : 'Test'"
             testID="settings-test-connection"
-            accessibilityRole="button"
             accessibilityLabel="Test workspace connection"
             tooltip="Measure API latency and verify workspace access"
             :disabled="pingBusy()"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsOutlineBtnStyle"
             @click="runConnectionTest()"
-          >
-            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="pingBusy() ? 'Testing...' : 'Test'" />
-          </Pressable>
-          <Pressable
+          />
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :title="copiedToken() ? 'Copied' : 'Copy Token'"
             testID="settings-copy-token"
-            accessibilityRole="button"
             accessibilityLabel="Copy active session token"
             tooltip="Copy active Bearer token to clipboard"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsOutlineBtnStyle"
             @click="copyActiveToken()"
-          >
-            <Text class="pt-[1px] font-medium text-[12px] text-center" :style="copiedToken() ? 'color: #059669' : 'color: label'" :text="copiedToken() ? 'Copied' : 'Copy Token'" />
-          </Pressable>
+          />
         </View>
       </SettingsRow>
       <SettingsRow :if="profile()" label="Session Token" :description="pingSummary() || maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
@@ -381,7 +353,7 @@ onMount(() => {
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
-        <PhqPillButton testId="settings-open-signin" variant="accent" size="xs" rounded="6" label="Sign In" accessibilityLabel="Open Sign In pane" @press="currentPane.set('connect')" />
+        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="settings-open-signin" title="Sign In" accessibilityLabel="Open Sign In pane" @click="currentPane.set('connect')" />
       </SettingsRow>
 
       <SettingsRow
@@ -392,26 +364,16 @@ onMount(() => {
         :setting="'acc-' + item.id"
       >
         <View class="flex-row gap-[8px] items-center">
-          <Pressable
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Use"
             :if="!isProfileActive(item)"
-            accessibilityRole="button"
             :accessibilityLabel="'Switch active account to ' + accountLabel(item)"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsOutlineBtnStyle"
             @click="chooseWorkspace(item.id)"
-          >
-            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Use'" />
-          </Pressable>
+          />
           <PhqBadge :if="isProfileActive(item)" label="Active" tone="accent" size="xs" />
-          <Pressable
-            accessibilityRole="button"
+          <Button variant="danger" class="h-[26px] text-[12px]" title="Sign Out"
             :accessibilityLabel="'Sign out of ' + accountLabel(item)"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsDangerBtnStyle"
             @click="void disconnectWorkspace(item)"
-          >
-            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: #D7585E" :text="'Sign Out'" />
-          </Pressable>
+          />
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -420,38 +382,25 @@ onMount(() => {
   <SettingsPane id="connect" title="Sign In" keywords="login register token host">
     <SettingsGroup header="Email & Password" :footer="connectNotice() || 'Sign in to projectshq.org or a self-hosted ProjectsHQ server.'">
       <SettingsRow label="Server URL" setting="connect-url">
-        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-url-input" accessibilityLabel="ProjectsHQ Server URL" type="url" returnKeyType="next" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
-        </View>
+        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-url-input" accessibilityLabel="ProjectsHQ Server URL" type="url" returnKeyType="next" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Name (for new accounts)" setting="connect-name">
-        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-name-input" accessibilityLabel="Display name for new accounts" returnKeyType="next" placeholder="Optional display name" :value="formName()" @input="formName.set(readEventText($event))" />
-        </View>
+        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-name-input" accessibilityLabel="Display name for new accounts" returnKeyType="next" placeholder="Optional display name" :value="formName()" @input="formName.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Email" setting="connect-email">
-        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-email-input" accessibilityLabel="Email address" type="email" returnKeyType="next" placeholder="you@company.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
-        </View>
+        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-email-input" accessibilityLabel="Email address" type="email" returnKeyType="next" placeholder="you@company.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow label="Password" setting="connect-password">
-        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-password-input" accessibilityLabel="Account password" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void signInAccount()" />
-        </View>
+        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-password-input" accessibilityLabel="Account password" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void signInAccount()" />
       </SettingsRow>
       <SettingsRow label="Authenticate" setting="connect-actions">
         <View class="flex-row gap-[6px]">
-          <Pressable
-            accessibilityRole="button"
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Register"
             accessibilityLabel="Register new ProjectsHQ account"
             :disabled="connectBusy()"
-            class="items-center justify-center px-[10px] h-[28px] rounded-[6px]"
-            :style="settingsOutlineBtnStyle"
             @click="createAccount()"
-          >
-            <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Register'" />
-          </Pressable>
-          <PhqPillButton testId="settings-signin-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" :label="connectBusy() ? 'Signing in...' : 'Sign In'" accessibilityLabel="Sign in to ProjectsHQ" @press="signInAccount()" />
+          />
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="settings-signin-btn" :disabled="connectBusy()" :title="connectBusy() ? 'Signing in...' : 'Sign In'" accessibilityLabel="Sign in to ProjectsHQ" @click="signInAccount()" />
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -459,10 +408,8 @@ onMount(() => {
     <SettingsGroup header="Manual Bearer Token" footer="Verified directly against /api/workspace before saving.">
       <SettingsRow label="Access Token" setting="manual-token">
         <View class="flex-row gap-[6px]">
-          <View class="flex-row items-center px-[8px] h-[30px] w-[180px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
-            <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-token-input" accessibilityLabel="Personal access bearer token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void saveManualToken()" />
-          </View>
-          <PhqPillButton testId="settings-token-connect-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" label="Connect" accessibilityLabel="Connect with bearer token" @press="saveManualToken()" />
+          <TextInput class="h-[26px] w-[180px] text-[13px]" testID="settings-token-input" accessibilityLabel="Personal access bearer token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void saveManualToken()" />
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="settings-token-connect-btn" :disabled="connectBusy()" title="Connect" accessibilityLabel="Connect with bearer token" @click="saveManualToken()" />
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -471,83 +418,24 @@ onMount(() => {
   <SettingsPane id="sync" title="Sync & Defaults" keywords="refresh interval github push priority cache">
     <SettingsGroup header="Background Refresh & Defaults" :footer="statusNotice() || 'Auto-refresh pauses automatically while ProjectsHQ is in the background.'">
       <SettingsRow label="Auto-refresh interval" description="Keep boards, cards, and GitHub sync status fresh while the app is active." setting="refresh-interval">
-        <View class="flex-row gap-[4px] items-center">
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Disable auto-refresh"
-            :accessibilityState="{ selected: refreshIntervalSec() === 0 }"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsChipStyle(refreshIntervalSec() === 0)"
-            @click="updateRefreshSec(0)"
-          >
-            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 0 ? 'color: #ffffff' : 'color: label'" :text="'Off'" />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Auto-refresh every 30 seconds"
-            :accessibilityState="{ selected: refreshIntervalSec() === 30 }"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsChipStyle(refreshIntervalSec() === 30)"
-            @click="updateRefreshSec(30)"
-          >
-            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 30 ? 'color: #ffffff' : 'color: label'" :text="'30s'" />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Auto-refresh every 60 seconds"
-            :accessibilityState="{ selected: refreshIntervalSec() === 60 }"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsChipStyle(refreshIntervalSec() === 60)"
-            @click="updateRefreshSec(60)"
-          >
-            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 60 ? 'color: #ffffff' : 'color: label'" :text="'60s'" />
-          </Pressable>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Auto-refresh every 5 minutes"
-            :accessibilityState="{ selected: refreshIntervalSec() === 300 }"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsChipStyle(refreshIntervalSec() === 300)"
-            @click="updateRefreshSec(300)"
-          >
-            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="refreshIntervalSec() === 300 ? 'color: #ffffff' : 'color: label'" :text="'5m'" />
-          </Pressable>
-        </View>
+        <NativeSegmentedControl testID="settings-refresh" accessibilityLabel="Auto-refresh interval" class="h-[26px] w-[204px] text-[12px]" :items="refreshOptions" :value="String(refreshIntervalSec())" @change="updateRefreshSec(Number($event.value))" />
       </SettingsRow>
       <SettingsRow label="Post new cards to GitHub by default" description="Automatically check the Post to GitHub toggle when creating cards on synced boards." setting="default-gh-push">
         <Switch variant="mac" accessibilityLabel="Post new cards to GitHub by default" :checked="defaultPostGitHub()" @change="toggleDefaultPostGitHub($event)" />
       </SettingsRow>
       <SettingsRow label="Default new card priority" description="Initial priority pre-selected in Quick Capture and New Card." setting="default-priority">
-        <View class="flex-row gap-[4px]">
-          <Pressable
-            :for="pr in ['urgent', 'high', 'medium', 'low']"
-            :key="'dp-' + pr"
-            accessibilityRole="button"
-            :accessibilityLabel="'Set default priority to ' + pr"
-            :accessibilityState="{ selected: defaultPriority() === pr }"
-            class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-            :style="settingsChipStyle(defaultPriority() === pr)"
-            @click="chooseDefaultPriority(pr)"
-          >
-            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="defaultPriority() === pr ? 'color: #ffffff' : 'color: label'" :text="pr" />
-          </Pressable>
-        </View>
+        <NativeSegmentedControl testID="settings-priority" accessibilityLabel="Default new card priority" class="h-[26px] w-[246px] text-[12px]" :items="priorityOptions" :value="defaultPriority()" @change="chooseDefaultPriority($event.value)" />
       </SettingsRow>
     </SettingsGroup>
 
     <SettingsGroup header="Local Cache & Storage" footer="Compact offline snapshots are capped to keep startup instant and disk footprint minimal.">
       <SettingsRow label="Clear cached board snapshots" description="Removes cached workspace and board snapshots without signing you out." setting="clear-cache">
-        <Pressable
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :title="cacheBusy() ? 'Clearing...' : 'Clear Cache'"
           testID="settings-clear-cache"
-          accessibilityRole="button"
           accessibilityLabel="Clear cached board snapshots"
           :disabled="cacheBusy()"
-          class="items-center justify-center px-[10px] h-[26px] rounded-[6px]"
-          :style="settingsOutlineBtnStyle"
           @click="void handleClearLocalCache()"
-        >
-          <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="cacheBusy() ? 'Clearing...' : 'Clear Cache'" />
-        </Pressable>
+        />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
@@ -598,15 +486,10 @@ onMount(() => {
     <SettingsGroup header="About">
       <SettingsRow label="Version" :description="appVersion" setting="version" />
       <SettingsRow label="ProjectsHQ Web Dashboard" description="Open your boards in your default browser." setting="open-web">
-        <Pressable
-          accessibilityRole="button"
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Open Web"
           accessibilityLabel="Open ProjectsHQ Web Dashboard in browser"
-          class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
-          :style="settingsOutlineBtnStyle"
           @click="openExternalUrl(dashboardUrl())"
-        >
-          <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Open Web'" />
-        </Pressable>
+        />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>

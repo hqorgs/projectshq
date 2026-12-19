@@ -256,26 +256,12 @@ const newBoardName = state('')
 const newBoardPrefix = state('')
 
 // Onboarding auth form
-const focusedField = state('')
 const editServer = state(false)
-
-function fieldStyle(name: string): string {
-  return focusedField() === name
-    ? 'background-color: #0b172ea6; border-color: #71baff'
-    : 'background-color: #0b12255c; border-color: #ffffff38'
-}
-
-// AppKit reports edits and blur even on hosts without a focus event.
-function fieldText(name: string, event: unknown): string {
-  focusedField.set(name)
-  return readEventText(event)
-}
-
-function blurField(name: string): void {
-  if (focusedField() === name)
-    focusedField.set('')
-}
-
+const authOptions = [
+  { label: 'Sign In', value: 'login' },
+  { label: 'Create Account', value: 'register' },
+  { label: 'Token', value: 'token' },
+]
 const authMode = state<'login' | 'register' | 'token'>('login')
 const authUrl = state(DEFAULT_PROJECTSHQ_URL)
 const authName = state('')
@@ -1490,7 +1476,6 @@ function changeAccount(next: ProjectsProfile | null): void {
   refreshInFlight = false
   avatarResolveInFlight = false
   resetBoard()
-  focusedField.set('')
   clearAllFilters()
   profile.set(next)
   workspace.set(null)
@@ -3499,35 +3484,27 @@ onMount(() => {
   <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
   <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px]" :style="shortWindow() ? 'padding-top: 18px' : 'padding-top: 82px'">
     <View class="flex-col gap-[12px] items-center">
-      <Image testID="auth-app-icon" src="bundle://AppIcon" aria-hidden="true" class="overflow-hidden h-[64px] w-[64px] rounded-[15px]" />
+      <Image testID="auth-app-icon" objectFit="cover" src="bundle://AppIcon.icns" aria-hidden="true" class="overflow-hidden h-[64px] w-[64px] rounded-[15px]" />
       <Text accessibilityRole="header" class="font-bold text-[26px] text-white" text="ProjectsHQ" />
     </View>
     <View class="flex-col gap-[16px] p-[22px] w-[416px] border rounded-[18px] shadow-lg" style="background-color: #ffffff0d; border-color: #ffffff26">
-      <View class="flex-row gap-[2px] p-[3px] rounded-[10px]" style="background-color: #050c205c" accessibilityRole="tablist" accessibilityLabel="Authentication mode">
-        <Pressable testID="mode-login" accessibilityRole="tab" accessibilityLabel="Sign In" :accessibilityState="{ selected: authMode() === 'login' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'login' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="selectAuthMode('login')">
-          <Text class="font-medium text-[12px]" :style="authMode() === 'login' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Sign In" />
-        </Pressable>
-        <Pressable testID="mode-register" accessibilityRole="tab" accessibilityLabel="Create Account" :accessibilityState="{ selected: authMode() === 'register' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'register' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="selectAuthMode('register')">
-          <Text class="font-medium text-[12px]" :style="authMode() === 'register' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Create Account" />
-        </Pressable>
-        <Pressable testID="mode-token" accessibilityRole="tab" accessibilityLabel="Token" :accessibilityState="{ selected: authMode() === 'token' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'token' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="selectAuthMode('token')">
-          <Text class="font-medium text-[12px]" :style="authMode() === 'token' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Token" />
-        </Pressable>
-      </View>
+      <NativeSegmentedControl
+        testID="auth-mode"
+        accessibilityLabel="Authentication mode"
+        class="h-[30px] text-[13px]"
+        :items="authOptions"
+        :value="authMode()"
+        :disabled="authBusy()"
+        @change="selectAuthMode($event.value)"
+      />
       <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[6px]">
         <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="authMode() === 'register' ? 'Full name' : 'Account label (optional)'" />
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authName')">
-          <Icon symbol="person" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authName')" @blur="blurField('authName')" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Full name' : 'Account name'" :value="authName()" @input="authName.set(fieldText('authName', $event))" />
-        </View>
+        <TextInput class="h-[26px] text-[13px]" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Full name' : 'Account name'" :value="authName()" @input="authName.set(readEventText($event))" />
       </View>
 
       <View :if="authMode() !== 'token'" class="flex-col gap-[6px]">
         <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Email'" />
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authEmail')">
-          <Icon symbol="envelope" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authEmail')" @blur="blurField('authEmail')" testID="auth-email-input" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(fieldText('authEmail', $event))" />
-        </View>
+        <TextInput class="h-[26px] text-[13px]" type="email" testID="auth-email-input" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" />
       </View>
 
       <View :if="authMode() !== 'token'" class="flex-col gap-[6px]">
@@ -3537,18 +3514,12 @@ onMount(() => {
             <Text class="pt-[2px] font-medium text-[11px] text-center" style="color: #92c7ff" :text="'Forgot password?'" />
           </Pressable>
         </View>
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authPassword')">
-          <Icon symbol="lock" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authPassword')" @blur="blurField('authPassword')" testID="auth-password-input" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(fieldText('authPassword', $event))" @submit="void handleAuthSubmit()" />
-        </View>
+        <TextInput class="h-[26px] text-[13px]" testID="auth-password-input" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
       </View>
 
       <View :if="authMode() === 'token'" class="flex-col gap-[6px]">
         <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Access token'" />
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authToken')">
-          <Icon symbol="key" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authToken')" @blur="blurField('authToken')" testID="auth-token-input" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(fieldText('authToken', $event))" @submit="void handleAuthSubmit()" />
-        </View>
+        <TextInput class="h-[26px] text-[13px]" testID="auth-token-input" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
       </View>
 
       <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[10px] border rounded-[8px]" style="background-color: #7f1d1d52; border-color: #fda4af55">
@@ -3558,10 +3529,15 @@ onMount(() => {
           <Icon aria-hidden="true" symbol="xmark" class="h-[10px] w-[10px]" style="color: #fecdd3" />
         </Pressable>
       </View>
-      <Pressable testID="auth-submit-btn" accessibilityRole="button" :disabled="authBusy()" class="flex-row gap-[8px] items-center justify-center h-[38px] border rounded-[9px]" style="background-color: #1674e8; border-color: #ffffff30" @click="handleAuthSubmit()">
-        <Text class="font-semibold text-[13px] text-white" :text="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In'))" />
-        <Icon symbol="arrow.right" aria-hidden="true" class="h-[12px] w-[12px]" style="color: #ffffff" />
-      </Pressable>
+      <Button
+        testID="auth-submit-btn"
+        variant="primary"
+        class="h-[34px] font-semibold text-[14px]"
+        style="color: #ffffff"
+        :disabled="authBusy()"
+        :title="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In'))"
+        @click="handleAuthSubmit()"
+      />
       <View class="h-[1px]" style="background-color: #ffffff1f" />
       <Pressable testID="auth-server" accessibilityRole="button" accessibilityLabel="Edit server URL" :accessibilityState="{ expanded: editServer() }" class="flex-row gap-[7px] items-center h-[18px]" @click="editServer.set(!editServer())">
         <Icon symbol="globe" class="h-[13px] w-[13px]" style="color: #becde7" />
@@ -3570,10 +3546,7 @@ onMount(() => {
         <Icon :symbol="editServer() ? 'chevron.up' : 'chevron.down'" class="h-[10px] w-[10px]" style="color: #becde7" />
       </Pressable>
       <View :if="editServer()">
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authUrl')">
-          <Icon symbol="link" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authUrl')" @blur="blurField('authUrl')" testID="auth-url-input" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(fieldText('authUrl', $event))" />
-        </View>
+        <TextInput class="h-[26px] text-[13px]" type="url" testID="auth-url-input" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" />
       </View>
     </View>
   </View>
