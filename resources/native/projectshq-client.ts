@@ -1676,10 +1676,20 @@ export async function ensureMemberPersonalBoard(
   return apiRequest(profile, `/api/team/members/${member.user_id}/board`, { method: 'POST', body: {} })
 }
 
-export async function fetchCardDetail(profile: ProjectsProfile, cardId: number, signal?: AbortSignal): Promise<CardDetailPayload> {
+// A pre-revision server can still supply full text for a read-only inspector.
+export async function inspectCard(profile: ProjectsProfile, cardId: number, signal?: AbortSignal): Promise<CardDetailPayload> {
   const detail = await apiRequest<CardDetailPayload>(profile, `/api/cards/${cardId}`, { signal })
-  if (detail.card?.id !== cardId || detail.card.revision == null || !('description' in detail.card))
+  if (detail.card?.id !== cardId || typeof detail.card.title !== 'string' || !('description' in detail.card)
+    || (detail.card.description != null && typeof detail.card.description !== 'string')
+    || (detail.card.revision != null && (!Number.isSafeInteger(detail.card.revision) || detail.card.revision < 1)))
     throw new Error('Full card details unavailable. Refresh and try again.')
+  return detail
+}
+
+export async function fetchCardDetail(profile: ProjectsProfile, cardId: number, signal?: AbortSignal): Promise<CardDetailPayload> {
+  const detail = await inspectCard(profile, cardId, signal)
+  if (detail.card.revision == null)
+    throw new Error('Update the ProjectsHQ server to enable card editing.')
   return detail
 }
 
