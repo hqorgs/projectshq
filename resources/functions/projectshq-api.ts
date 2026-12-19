@@ -1,3 +1,5 @@
+import type { BoardSummary, CardIdentity, CardType, SprintHistory } from '../shared/contracts'
+
 export type WorkspaceSection = 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'github'
 
 export interface PhqUser {
@@ -15,20 +17,7 @@ export interface PhqWorkspace {
   accent_color: string
 }
 
-export interface PhqBoard {
-  id: number
-  workspace_id: number
-  name: string
-  slug: string
-  key_prefix: string
-  description: string | null
-  icon: string
-  color: string
-  default_view: string
-  github_repo_full_name: string | null
-  card_count?: number
-  open_count?: number
-}
+export type PhqBoard = BoardSummary
 
 export interface PhqColumn {
   id: number
@@ -47,16 +36,13 @@ export interface PhqLabel {
   color: string
 }
 
-export interface PhqCard {
-  id: number
-  board_id: number
-  column_id: number
+export interface PhqCard extends CardIdentity {
+  revision: number
+  github_assignee: string | null
   sprint_id: number | null
-  card_key: string
-  title: string
   description: string | null
   priority: 'urgent' | 'high' | 'medium' | 'low'
-  card_type: 'task' | 'bug' | 'feature' | 'epic' | 'issue'
+  card_type: CardType
   position: number
   story_points: number | null
   due_date: string | null
@@ -86,6 +72,7 @@ export interface PhqChecklistItem {
 }
 
 export interface PhqComment {
+  user_id: number | null
   id: number
   card_id: number
   author_name: string
@@ -96,7 +83,7 @@ export interface PhqComment {
   created_at: string
 }
 
-export interface PhqSprint {
+export interface PhqSprint extends SprintHistory {
   id: number
   board_id: number
   name: string
@@ -130,6 +117,8 @@ export interface PhqGithubStatus {
   token_scopes?: string | null
   watched_orgs?: string[]
   auto_sync_enabled?: boolean
+  sync_interval_minutes?: number
+  webhook_configured?: boolean
   auto_push_enabled?: boolean
   sync_prs?: boolean
   last_synced_at?: string | null
@@ -148,6 +137,7 @@ export interface PhqActivity {
 }
 
 export interface PhqWorkspacePayload {
+  team: { id: number, role: string, members: Array<{ user_id: number, name: string, email: string }> } | null
   user: PhqUser
   workspace: PhqWorkspace
   boards: PhqBoard[]
@@ -172,17 +162,26 @@ export async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T
     ...(init.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     ...(init.headers as Record<string, string> | undefined),
   }
+  if (typeof document !== 'undefined' && url.startsWith('/api/') && init.method && init.method !== 'GET') {
+    const csrf = document.cookie.match(/(?:^|;\s*)X-CSRF-Token=([^;]+)/)?.[1]
+    if (csrf)
+      headers['X-CSRF-Token'] = csrf
+  }
   const res = await fetch(url, {
     credentials: 'same-origin',
     ...init,
     headers,
   })
-  const data = await res.json().catch(() => ({}))
+  if (res.status === 204 && init.method === 'DELETE')
+    return undefined as T
+  const data = await res.json().catch(() => null)
   if (!res.ok) {
     const err = new Error(String((data as any)?.error || (data as any)?.message || `Request failed (${res.status})`)) as Error & { status?: number }
     err.status = res.status
     throw err
   }
+  if (!data || typeof data !== 'object' || Array.isArray(data))
+    throw new Error(`Invalid JSON response (${res.status})`)
   return data as T
 }
 
@@ -231,11 +230,12 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   return `${Math.floor(diffSec / 86400)}d ago`
 }
 
-export function dueDateBadge(dueDate: string | null | undefined): { label: string, tone: string } | null {
+export function dueDateBadge(dueDate: string | null | undefined, now = new Date()): { label: string, tone: string } | null {
   if (!dueDate)
     return null
-  const today = new Date().toISOString().slice(0, 10)
-  const diffDays = Math.round((new Date(`${dueDate.slice(0, 10)}T00:00:00Z`).getTime() - new Date(`${today}T00:00:00Z`).getTime()) / 86400_000)
+  // Compare calendar days in the viewer's timezone, without DST-hour drift.
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  const diffDays = Math.round((new Date(`${dueDate.slice(0, 10)}T00:00:00Z`).getTime() - today) / 86400_000)
   if (diffDays < 0)
     return { label: `${Math.abs(diffDays)}d overdue`, tone: '#e11d48' }
   if (diffDays === 0)
