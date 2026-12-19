@@ -416,6 +416,22 @@ it('stores both tokens securely and cannot restore a signed-out profile through 
         remove: (key: string) => secure.delete(key),
       },
     }
+    const key = 'projectshq.native.profiles.v1'
+    storage.set(key, JSON.stringify({ activeId: first.id, profiles: [first] }))
+    expect(activeProfile()?.token).toBe(first.token)
+    expect(storage.get(key)).not.toContain('secret-')
+    updateProfileBoardId(first.id, 7)
+    await Bun.sleep(0)
+    expect(activeProfile()?.secretRef).toBeTruthy()
+    expect(activeProfile()?.activeBoardId).toBe(7)
+    expect(activeProfile()?.refreshToken).toBe(first.refreshToken)
+    removeProfile(first.id)
+    storage.set(key, JSON.stringify({ activeId: first.id, profiles: [first] }))
+    expect(activeProfile()?.token).toBe(first.token)
+    removeProfile(first.id)
+    await Bun.sleep(0)
+    expect(activeProfile()).toBeNull()
+    expect(secure.size).toBe(0)
     await saveProfiles({ activeId: 'a', profiles: [first, second] })
     expect([...storage.values()].join('')).not.toContain('secret-')
     expect(activeProfile()?.refreshToken).toBe('secret-refresh')

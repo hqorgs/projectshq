@@ -990,7 +990,7 @@ function readProfile(p: ProjectsProfile): ProjectsProfile | null {
     const credentials = sessionSecrets.get(scope)
     return credentials ? { ...p, ...credentials } : null
   }
-  // Scrub legacy plaintext profiles immediately. Reconnect for durable storage.
+  // Scrub legacy plaintext immediately and keep the session live during migration.
   const token = readSecureSecret(`${KEYCHAIN_NAMESPACE}${p.id}`) || p.token
   if (!token)
     return null
@@ -1005,8 +1005,12 @@ export function loadProfiles(): ProfileStore {
     const profiles = stored.filter(p => p?.id).map(readProfile).filter((p): p is ProjectsProfile => !!p)
     const activeId = profiles.find(p => p.id === parsed.activeId)?.id ?? profiles[0]?.id ?? ''
     const store = { activeId, profiles }
-    if (stored.some(p => p?.token || p?.refreshToken))
+    const legacy = profiles.filter(p => p.sessionOnly && stored.some(old => old?.id === p.id && !old.sessionOnly && !old.secretRef))
+    if (legacy.length || stored.some(p => p?.token || p?.refreshToken)) {
       persistMetadata(store, false)
+      for (const profile of legacy)
+        void migrateLegacySession(profile)
+    }
     return store
   }
   catch {
@@ -1032,6 +1036,24 @@ function commitProfile(profile: ProjectsProfile, previous?: ProjectsProfile): vo
     sessionSecrets.delete(scope)
   if (previous?.secretRef && previous.secretRef !== profile.secretRef)
     void removeSecureSecret(previous.secretRef)
+}
+
+async function migrateLegacySession(profile: ProjectsProfile): Promise<void> {
+  const scope = profileScope(profile)
+  const session = sessionSecrets.get(scope)
+  const secured = await secureProfile(profile)
+  if (!secured.secretRef)
+    return
+  // Sign-out, a new login or a board switch may have happened during Keychain I/O.
+  const store = loadProfiles()
+  const current = store.profiles.find(p => profileScope(p) === scope)
+  if (!current?.sessionOnly || !session || sessionSecrets.get(scope) !== session) {
+    await removeSecureSecret(secured.secretRef)
+    return
+  }
+  const migrated = { ...current, secretRef: secured.secretRef, sessionOnly: false }
+  commitProfile(migrated)
+  persistMetadata({ ...store, profiles: store.profiles.map(p => p === current ? migrated : p) })
 }
 
 export async function saveProfiles(store: ProfileStore): Promise<void> {
