@@ -48,6 +48,8 @@ import {
   assignmentFor,
   formatSyncResult,
   selectSprint,
+  signInWithCredentials,
+  registerAccount,
   resolveMemberAvatar,
   sortCards,
 } from '../../resources/native/projectshq-client'
@@ -442,6 +444,8 @@ it('stores both tokens securely and cannot restore a signed-out profile through 
     stop()
     expect(boards).toEqual([13])
     g.fetch = async (url: string) => {
+      if (url.endsWith('/api/v1/summary'))
+        return Response.json({}, { status: 404 })
       if (url.endsWith('/auth/refresh')) {
         attempts++
         await refresh
@@ -574,9 +578,15 @@ it('aborts token renewal when the calling request is cancelled', async () => {
   try {
     g.craft = { storage: { getSync: (key: string) => storage.get(key), setSync: (key: string, value: string) => storage.set(key, value), keys: () => [] } }
     await saveProfiles({ activeId: profile.id, profiles: [profile] })
+    const csrf = 'a'.repeat(64)
     g.fetch = async (url: string, options: RequestInit) => {
+      if (url.endsWith('/api/v1/summary'))
+        return Response.json({}, { headers: { 'Set-Cookie': 'X-CSRF-Token=' + csrf + '; Path=/' } })
       if (!url.endsWith('/auth/refresh'))
         return Response.json({}, { status: 401 })
+      expect(options.credentials).toBe('omit')
+      expect(new Headers(options.headers).get('cookie')).toBe('X-CSRF-Token=' + csrf)
+      expect(new Headers(options.headers).get('x-csrf-token')).toBe(csrf)
       return new Promise<Response>((resolve) => {
         options.signal?.addEventListener('abort', () => {
           cancelled = true
@@ -607,6 +617,54 @@ it('rejects malformed successful JSON and accepts an empty delete response', asy
     }
     g.fetch = async () => new Response(null, { status: 204 })
     expect(await deleteCard(testProfile, 10)).toEqual({ ok: true })
+  }
+  finally {
+    g.fetch = original
+  }
+})
+
+it('sends the server CSRF cookie and matching header on native password requests', async () => {
+  const g = globalThis as Record<string, unknown>
+  const original = g.fetch
+  const csrf = 'c'.repeat(64)
+  const input = { url: 'https://example.test', name: 'Morgan', email: 'morgan@example.test', password: 'invalid' }
+  const requests: string[] = []
+  try {
+    g.fetch = async (url: string, options: RequestInit) => {
+      requests.push(url)
+      expect(options.credentials).toBe('omit')
+      if (url.endsWith('/api/v1/summary'))
+        return Response.json({}, { headers: { 'Set-Cookie': 'X-CSRF-Token=' + csrf + ', session=unrelated; Path=/; HttpOnly' } })
+      const headers = new Headers(options.headers)
+      expect(headers.get('cookie')).toBe('X-CSRF-Token=' + csrf)
+      expect(headers.get('x-csrf-token')).toBe(csrf)
+      return Response.json({ error: 'Check your details.' }, { status: 422 })
+    }
+    await expect(signInWithCredentials(input)).rejects.toThrow('Check your details.')
+    await expect(registerAccount(input)).rejects.toThrow('Check your details.')
+    expect(requests).toEqual(['/api/v1/summary', '/login', '/api/v1/summary', '/register'].map(path => input.url + path))
+  }
+  finally {
+    g.fetch = original
+  }
+})
+
+it('stops before sending a password when the server check fails or redirects', async () => {
+  const g = globalThis as Record<string, unknown>
+  const original = g.fetch
+  const input = { url: 'https://example.test', email: 'morgan@example.test', password: 'invalid' }
+  const requests: string[] = []
+  try {
+    for (const response of [Response.json({}, { status: 503 }), Response.json({})]) {
+      if (response.ok)
+        Object.defineProperty(response, 'redirected', { value: true })
+      g.fetch = async (url: string) => {
+        requests.push(url)
+        return response
+      }
+      await expect(signInWithCredentials(input)).rejects.toThrow('server')
+    }
+    expect(requests).toEqual([input.url + '/api/v1/summary', input.url + '/api/v1/summary'])
   }
   finally {
     g.fetch = original

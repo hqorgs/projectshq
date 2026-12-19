@@ -1352,16 +1352,56 @@ function matchingProfile(profile: ProjectsProfile): ProjectsProfile | undefined 
   return loadProfiles().profiles.find(p => profileScope(p) === profileScope(profile) && p.email === profile.email)
 }
 
+interface AuthResponse {
+  access_token?: string
+  token?: string
+  refresh_token?: string
+  error?: string
+  message?: string
+}
+
+async function postAuth(
+  base: string,
+  path: '/login' | '/register' | '/auth/refresh',
+  body: Record<string, unknown>,
+  externalSignal?: AbortSignal,
+): Promise<{ ok: boolean, data: AuthResponse }> {
+  const { controller, cleanup } = createTimeoutController(DEFAULT_REQUEST_TIMEOUT_MS, externalSignal)
+  const options = { credentials: 'omit', redirect: 'error', signal: controller.signal } as const
+  try {
+    // Stacks seeds its double-submit cookie on safe requests. Older self-hosted
+    // servers may not have the summary endpoint or require a CSRF token.
+    const summary = await fetch(`${base}/api/v1/summary`, { ...options, headers: { Accept: 'application/json' } })
+    if (summary.redirected || (summary.status >= 300 && summary.status < 400))
+      throw new Error('The server redirected the connection. Check the server URL.')
+    if (!summary.ok && summary.status !== 404)
+      throw new Error(`Could not reach the sign-in server (${summary.status}). Try again later.`)
+
+    // Craft combines Set-Cookie values. Forward only the token, never a web session.
+    const headers: Record<string, string> = { 'Content-Type': 'application/json', 'Accept': 'application/json' }
+    const cookies = summary.headers.get('set-cookie') ?? ''
+    const token = /(?:^|,\s*)X-CSRF-Token=([a-f0-9]{64})(?=[;,]|$)/i.exec(cookies)?.[1]
+    if (summary.ok && token) {
+      headers.Cookie = 'X-CSRF-Token=' + token
+      headers['X-CSRF-Token'] = token
+    }
+    const res = await fetch(base + path, { ...options, method: 'POST', headers, body: JSON.stringify(body) })
+    if (res.redirected)
+      throw new Error('The server redirected the connection. Check the server URL.')
+    const data = await res.json().catch(() => null) as AuthResponse | null
+    if (controller.signal.aborted)
+      throw controller.signal.reason ?? new Error('Request cancelled')
+    return { ok: res.ok, data: data ?? {} }
+  }
+  finally {
+    cleanup()
+  }
+}
+
 async function renew(profile: ProjectsProfile, signal: AbortSignal): Promise<ProjectsProfile | null> {
-  const res = await fetch(`${normalizeBaseUrl(profile.url)}/auth/refresh`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-    body: JSON.stringify({ refresh_token: profile.refreshToken }),
-    signal,
-  })
-  if (!res.ok || signal.aborted)
+  const { ok, data } = await postAuth(normalizeBaseUrl(profile.url), '/auth/refresh', { refresh_token: profile.refreshToken }, signal)
+  if (!ok || signal.aborted)
     return null
-  const data = await res.json() as { access_token?: string, token?: string, refresh_token?: string }
   const token = String(data.access_token || data.token || '').trim()
   if (!token || signal.aborted)
     return null
@@ -1509,13 +1549,12 @@ export async function signInWithCredentials(input: {
   name?: string
 }): Promise<{ profile: ProjectsProfile, workspace: WorkspaceBootstrap }> {
   const base = normalizeBaseUrl(input.url)
-  const res = await fetch(`${base}/login`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-    body: JSON.stringify({ email: input.email.trim(), password: input.password, remember: true }),
+  const { ok, data } = await postAuth(base, '/login', {
+    email: input.email.trim(),
+    password: input.password,
+    remember: true,
   })
-  const data = await res.json().catch(() => ({})) as Record<string, any>
-  if (!res.ok)
+  if (!ok)
     throw new Error(String(data?.error || data?.message || 'Incorrect email or password'))
   const token = String(data?.access_token || data?.token || '').trim()
   if (!token)
@@ -1550,17 +1589,12 @@ export async function registerAccount(input: {
   password: string
 }): Promise<{ profile: ProjectsProfile, workspace: WorkspaceBootstrap }> {
   const base = normalizeBaseUrl(input.url)
-  const res = await fetch(`${base}/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-    body: JSON.stringify({
-      name: input.name.trim(),
-      email: input.email.trim(),
-      password: input.password,
-    }),
+  const { ok, data } = await postAuth(base, '/register', {
+    name: input.name.trim(),
+    email: input.email.trim(),
+    password: input.password,
   })
-  const data = await res.json().catch(() => ({})) as Record<string, any>
-  if (!res.ok)
+  if (!ok)
     throw new Error(String(data?.error || data?.message || 'Registration failed'))
 
   const token = String(data?.access_token || data?.token || '').trim()
