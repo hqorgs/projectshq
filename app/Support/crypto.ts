@@ -3,8 +3,21 @@ import process from 'node:process'
 
 const PREFIX = 'enc:v1:'
 
+// A throwaway key is safe only in the isolated test process. Real credentials
+// must survive restarts and use the same explicit key in the API and scheduler.
+const testKey = randomBytes(32).toString('base64')
+
+export function assertGitHubKey(): string {
+  const secret = process.env.APP_KEY
+  if (secret?.trim())
+    return secret
+  if (process.env.APP_ENV === 'test' && process.env.NODE_ENV === 'test')
+    return testKey
+  throw new Error('Set APP_KEY before connecting GitHub. Run ./buddy key:generate and configure the same key for the scheduler.')
+}
+
 function deriveKey(): Buffer {
-  const secret = String(process.env.APP_KEY || 'projectshq-local-dev-key-change-in-production')
+  const secret = assertGitHubKey()
   return createHash('sha256').update(secret).digest()
 }
 
@@ -12,10 +25,11 @@ function deriveKey(): Buffer {
 export function encryptSecret(plaintext: string): string {
   if (!plaintext)
     return ''
-  if (plaintext.startsWith(PREFIX))
+  const key = deriveKey()
+  if (plaintext.startsWith(PREFIX) && decryptSecret(plaintext))
     return plaintext
   const iv = randomBytes(12)
-  const cipher = createCipheriv('aes-256-gcm', deriveKey(), iv)
+  const cipher = createCipheriv('aes-256-gcm', key, iv)
   const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()])
   const tag = cipher.getAuthTag()
   return `${PREFIX}${iv.toString('base64')}.${tag.toString('base64')}.${encrypted.toString('base64')}`

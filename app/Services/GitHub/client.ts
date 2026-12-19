@@ -85,37 +85,104 @@ async function githubRequest<T>(
   } = {},
 ): Promise<{ status: number, data: T | null, headers: Headers }> {
   const fetcher = options.fetcher ?? fetch
-  const url = path.startsWith('http') ? path : `${GITHUB_API_BASE}${path}`
+  const method = options.method ?? 'GET'
   const headers = authHeaders(token, options.headers)
   if (options.body !== undefined)
     headers['Content-Type'] = 'application/json'
+  if (!token)
+    throw new Error('Reconnect GitHub or verify APP_KEY. The stored token could not be read.')
 
-  const res = await fetcher(url, {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  })
-
-  if (res.status === 304)
-    return { status: 304, data: null, headers: res.headers }
-
-  const text = await res.text()
-  let parsed: any = null
-  if (text) {
+  for (let attempt = 0; ; attempt++) {
+    const retry = method === 'GET' && attempt < 2
+    const delay = 150 * 2 ** attempt
+    let res: Response
+    let text: string
     try {
-      parsed = JSON.parse(text)
+      res = await fetcher(`${GITHUB_API_BASE}${path}`, {
+        method,
+        headers,
+        signal: AbortSignal.timeout(15_000),
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      })
+      text = await res.text()
     }
-    catch {
-      parsed = { message: text }
+    catch (error) {
+      if (!retry)
+        throw error
+      await Bun.sleep(delay)
+      continue
     }
+
+    if (res.status === 304)
+      return { status: 304, data: null, headers: res.headers }
+    if (res.ok)
+      return { status: res.status, data: text ? JSON.parse(text) as T : null, headers: res.headers }
+
+    const retryAfter = Number(res.headers.get('retry-after')) * 1000
+    if (retry && [408, 429, 500, 502, 503, 504].includes(res.status) && retryAfter <= 2000) {
+      await Bun.sleep(Math.max(delay, retryAfter))
+      continue
+    }
+    throw new GitHubRequestError(res.status, method, path)
+  }
+}
+
+export class GitHubRequestError extends Error {
+  constructor(readonly status: number, method: string, path: string) {
+    super(`GitHub API ${status} on ${method} ${path}`)
   }
 
-  if (!res.ok) {
-    const detail = parsed?.message ? `: ${parsed.message}` : ''
-    throw new Error(`GitHub API ${res.status} on ${options.method ?? 'GET'} ${path}${detail}`)
+  get rejected(): boolean {
+    return this.status >= 400 && this.status < 500 && this.status !== 408
   }
+}
 
-  return { status: res.status, data: parsed as T, headers: res.headers }
+interface PageOptions {
+  maxPages?: number
+  fetcher?: FetchLike
+  etag?: string | null
+}
+
+// Follow GitHub's next link by page number, never by an arbitrary URL with our
+// credentials attached. A page limit or malformed response is a partial read.
+async function pages<T extends { id: number }>(
+  token: string,
+  path: string,
+  options: PageOptions,
+  size = 100,
+): Promise<{ rows: T[], etag: string | null, notModified: boolean }> {
+  const rows = new Map<number, T>()
+  let etag: string | null = null
+  for (let page = 1; ; page++) {
+    if (options.maxPages !== undefined && page > options.maxPages)
+      throw new Error(`Incomplete GitHub import for ${path}. More pages are available.`)
+    const res = await githubRequest<T[]>(
+      `${path}${path.includes('?') ? '&' : '?'}per_page=${size}&page=${page}`,
+      token,
+      {
+        fetcher: options.fetcher,
+        headers: page === 1 && options.etag ? { 'If-None-Match': options.etag } : undefined,
+      },
+    )
+    if (page === 1 && res.status === 304 && options.etag)
+      return { rows: [], etag: options.etag, notModified: true }
+    if (!Array.isArray(res.data))
+      throw new Error(`Invalid GitHub page for ${path}`)
+    if (page === 1)
+      etag = res.headers.get('etag')
+    const count = rows.size
+    for (const row of res.data) {
+      if (!row?.id)
+        throw new Error(`Missing GitHub ID for ${path}`)
+      if (!rows.has(row.id))
+        rows.set(row.id, row)
+    }
+    const link = res.headers.get('link')
+    if (link ? !link.includes('rel="next"') : res.data.length < size)
+      return { rows: [...rows.values()], etag, notModified: false }
+    if (count === rows.size)
+      throw new Error(`GitHub returned a repeated page for ${path}`)
+  }
 }
 
 /** Verify token and return authenticated GitHub user plus granted OAuth scopes. */
@@ -124,7 +191,7 @@ export async function getAuthenticatedUser(
   fetcher?: FetchLike,
 ): Promise<{ user: GitHubUser, scopes: string }> {
   const res = await githubRequest<GitHubUser>('/user', token, { fetcher })
-  if (!res.data?.login)
+  if (!res.data?.login || !res.data.id)
     throw new Error('Could not resolve authenticated GitHub account')
   return {
     user: res.data,
@@ -132,125 +199,37 @@ export async function getAuthenticatedUser(
   }
 }
 
-/** List organizations accessible to the authenticated GitHub user. */
 export async function listUserOrgs(token: string, fetcher?: FetchLike): Promise<GitHubOrg[]> {
-  const res = await githubRequest<GitHubOrg[]>('/user/orgs?per_page=100', token, { fetcher })
-  return Array.isArray(res.data) ? res.data : []
+  return (await pages<GitHubOrg>(token, '/user/orgs', { fetcher })).rows
 }
 
-/** List accessible personal and organization repositories (paginated up to maxPages). */
-export async function listAccessibleRepos(
-  token: string,
-  options: { maxPages?: number, fetcher?: FetchLike } = {},
-): Promise<GitHubRepository[]> {
-  const maxPages = Math.max(1, Math.min(10, options.maxPages ?? 5))
-  const repos: GitHubRepository[] = []
-
-  for (let page = 1; page <= maxPages; page++) {
-    const res = await githubRequest<GitHubRepository[]>(
-      `/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&direction=desc&per_page=100&page=${page}`,
-      token,
-      { fetcher: options.fetcher },
-    )
-    const batch = Array.isArray(res.data) ? res.data : []
-    repos.push(...batch)
-    if (batch.length < 100)
-      break
-  }
-
-  return repos
+export async function listAccessibleRepos(token: string, options: PageOptions = {}): Promise<GitHubRepository[]> {
+  return (await pages<GitHubRepository>(token, '/user/repos?affiliation=owner,collaborator,organization_member&sort=updated&direction=desc', options)).rows
 }
 
-/** List all repositories for a specific GitHub organization (paginated up to maxPages). */
-export async function listOrgRepos(
-  token: string,
-  org: string,
-  options: { maxPages?: number, fetcher?: FetchLike } = {},
-): Promise<GitHubRepository[]> {
-  const maxPages = Math.max(1, Math.min(10, options.maxPages ?? 5))
-  const repos: GitHubRepository[] = []
-
-  for (let page = 1; page <= maxPages; page++) {
-    const res = await githubRequest<GitHubRepository[]>(
-      `/orgs/${encodeURIComponent(org)}/repos?type=all&sort=updated&direction=desc&per_page=100&page=${page}`,
-      token,
-      { fetcher: options.fetcher },
-    )
-    const batch = Array.isArray(res.data) ? res.data : []
-    repos.push(...batch)
-    if (batch.length < 100)
-      break
-  }
-
-  return repos
+export async function listOrgRepos(token: string, org: string, options: PageOptions = {}): Promise<GitHubRepository[]> {
+  return (await pages<GitHubRepository>(token, `/orgs/${encodeURIComponent(org)}/repos?type=all&sort=updated&direction=desc`, options)).rows
 }
 
-/** Fetch issues for a repository with optional ETag conditional caching and `since` cursor. */
 export async function listRepoIssues(
   token: string,
   fullName: string,
-  options: {
-    state?: 'open' | 'closed' | 'all'
-    since?: string | null
-    etag?: string | null
-    maxPages?: number
-    fetcher?: FetchLike
-  } = {},
+  options: PageOptions & { state?: 'open' | 'closed' | 'all', since?: string | null } = {},
 ): Promise<{ notModified: boolean, etag: string | null, issues: GitHubIssue[] }> {
-  const state = options.state ?? 'all'
-  const maxPages = Math.max(1, Math.min(5, options.maxPages ?? 3))
-  const issues: GitHubIssue[] = []
-  let latestEtag: string | null = options.etag ?? null
-
-  for (let page = 1; page <= maxPages; page++) {
-    const qs = new URLSearchParams({
-      state,
-      sort: 'updated',
-      direction: 'desc',
-      per_page: '100',
-      page: String(page),
-    })
-    if (options.since)
-      qs.set('since', options.since)
-
-    const extraHeaders: Record<string, string> = {}
-    if (page === 1 && options.etag)
-      extraHeaders['If-None-Match'] = options.etag
-
-    const res = await githubRequest<GitHubIssue[]>(
-      `/repos/${fullName}/issues?${qs.toString()}`,
-      token,
-      { headers: extraHeaders, fetcher: options.fetcher },
-    )
-
-    if (res.status === 304)
-      return { notModified: true, etag: latestEtag, issues: [] }
-
-    if (page === 1)
-      latestEtag = res.headers.get('etag') || latestEtag
-
-    const batch = Array.isArray(res.data) ? res.data : []
-    issues.push(...batch)
-    if (batch.length < 100)
-      break
-  }
-
-  return { notModified: false, etag: latestEtag, issues }
+  const qs = new URLSearchParams({ state: options.state ?? 'all', sort: 'updated', direction: 'desc' })
+  if (options.since)
+    qs.set('since', options.since)
+  const { rows, etag, notModified } = await pages<GitHubIssue>(token, `/repos/${fullName}/issues?${qs}`, options)
+  return { issues: rows, etag, notModified }
 }
 
-/** Fetch comments for a GitHub issue. */
 export async function listIssueComments(
   token: string,
   fullName: string,
   issueNumber: number,
   fetcher?: FetchLike,
 ): Promise<GitHubComment[]> {
-  const res = await githubRequest<GitHubComment[]>(
-    `/repos/${fullName}/issues/${issueNumber}/comments?per_page=50`,
-    token,
-    { fetcher },
-  )
-  return Array.isArray(res.data) ? res.data : []
+  return (await pages<GitHubComment>(token, `/repos/${fullName}/issues/${issueNumber}/comments`, { fetcher }, 50)).rows
 }
 
 /** Create a new GitHub Issue in `owner/repo`. */
@@ -269,7 +248,7 @@ export async function createGitHubIssue(
     },
     fetcher,
   })
-  if (!res.data?.number)
+  if (!res.data?.number || !res.data.id)
     throw new Error(`GitHub did not return an issue number for ${fullName}`)
   return res.data
 }
@@ -287,7 +266,7 @@ export async function updateGitHubIssue(
     body: payload,
     fetcher,
   })
-  if (!res.data?.number)
+  if (!res.data?.number || !res.data.id)
     throw new Error(`GitHub did not return updated issue #${issueNumber} for ${fullName}`)
   return res.data
 }
@@ -317,10 +296,10 @@ export async function createGitHubComment(
 /** Verify an inbound GitHub `X-Hub-Signature-256` webhook signature using timing-safe comparison. */
 export function verifyGitHubWebhookSignature(
   secret: string,
-  rawBody: string,
+  rawBody: string | Uint8Array,
   signatureHeader: string | null | undefined,
 ): boolean {
-  if (!secret || !signatureHeader)
+  if (!secret || !signatureHeader || !/^sha256=[a-f0-9]{64}$/i.test(signatureHeader))
     return false
   const expected = createHmac('sha256', secret).update(rawBody).digest('hex')
   const provided = signatureHeader.replace(/^sha256=/i, '').trim()
