@@ -1,3 +1,4 @@
+import { createSprint, transitionSprint } from '../app/Support/sprints'
 import { teamBoards, transferBoard } from '../app/Support/teams'
 import type { BulkResult, CardIdentity } from '../resources/shared/contracts'
 import { allocateCardKey, cardStats, compactLane, deployments, first, invalid, placeCard, rows, validCount, validateCardFields } from '../app/Support/cards'
@@ -27,7 +28,6 @@ import {
   findOwnedCard,
   findOwnedChecklistItem,
   findOwnedColumn,
-  findOwnedSprint,
   jsonResponse,
   readJsonBody,
   recordActivity,
@@ -953,77 +953,10 @@ route.get('/boards/:boardId/sprints', async (request: any) => {
   return jsonResponse({ sprints })
 })
 
-route.post('/boards/:boardId/sprints', async (request: any) => {
-  const user = await currentUser(request)
-  if (!user)
-    return jsonResponse({ error: 'Unauthorized' }, 401)
-  const board = await findOwnedBoard(user.id, Number(request.params?.boardId))
-  if (!board)
-    return jsonResponse({ error: 'Board not found' }, 404)
-
-  const body = await readJsonBody(request)
-  const name = String(body.name || '').trim().slice(0, 120)
-  if (!name)
-    return jsonResponse({ error: 'Sprint name is required' }, 400)
-  const status = ['planned', 'active', 'completed'].includes(String(body.status)) ? String(body.status) : 'planned'
-  const now = new Date().toISOString()
-
-  await db.unsafe(
-    'INSERT INTO sprints (board_id, name, goal, status, start_date, end_date, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-    [board.id, name, body.goal ? String(body.goal).slice(0, 500) : null, status, body.start_date || null, body.end_date || null, now, now],
-  )
-  const sprint = ((await db.unsafe('SELECT * FROM sprints WHERE board_id = ? ORDER BY id DESC LIMIT 1', [board.id])) as unknown as any[])[0]
-  return jsonResponse({ sprint }, 201)
-})
-
-route.post('/sprints/:sprintId/start', async (request: any) => {
-  const user = await currentUser(request)
-  if (!user)
-    return jsonResponse({ error: 'Unauthorized' }, 401)
-  const sprint = await findOwnedSprint(user.id, Number(request.params?.sprintId))
-  if (!sprint)
-    return jsonResponse({ error: 'Sprint not found' }, 404)
-
-  const now = new Date().toISOString()
-  await db.unsafe('UPDATE sprints SET status = \'planned\', updated_at = ? WHERE board_id = ? AND status = \'active\'', [now, sprint.board_id])
-  await db.unsafe('UPDATE sprints SET status = \'active\', start_date = COALESCE(start_date, ?), updated_at = ? WHERE id = ?', [now.slice(0, 10), now, sprint.id])
-  const updated = ((await db.unsafe('SELECT * FROM sprints WHERE id = ? LIMIT 1', [sprint.id])) as unknown as any[])[0]
-  return jsonResponse({ sprint: updated })
-})
-
-route.post('/sprints/:sprintId/complete', async (request: any) => {
-  const user = await currentUser(request)
-  if (!user)
-    return jsonResponse({ error: 'Unauthorized' }, 401)
-  const sprint = await findOwnedSprint(user.id, Number(request.params?.sprintId))
-  if (!sprint)
-    return jsonResponse({ error: 'Sprint not found' }, 404)
-
-  const now = new Date().toISOString()
-  await db.unsafe('UPDATE sprints SET status = \'completed\', end_date = COALESCE(end_date, ?), updated_at = ? WHERE id = ?', [now.slice(0, 10), now, sprint.id])
-  // Move unfinished cards back to backlog (sprint_id = NULL)
-  await db.unsafe(
-    `UPDATE cards
-        SET sprint_id = NULL, updated_at = ?
-      WHERE sprint_id = ?
-        AND column_id IN (SELECT id FROM board_columns WHERE board_id = ? AND github_state_mapping != 'closed')`,
-    [now, sprint.id, sprint.board_id],
-  )
-  const updated = ((await db.unsafe('SELECT * FROM sprints WHERE id = ? LIMIT 1', [sprint.id])) as unknown as any[])[0]
-  return jsonResponse({ sprint: updated })
-})
-
-route.delete('/sprints/:sprintId', async (request: any) => {
-  const user = await currentUser(request)
-  if (!user)
-    return jsonResponse({ error: 'Unauthorized' }, 401)
-  const sprint = await findOwnedSprint(user.id, Number(request.params?.sprintId))
-  if (!sprint)
-    return jsonResponse({ error: 'Sprint not found' }, 404)
-  await db.unsafe('UPDATE cards SET sprint_id = NULL WHERE sprint_id = ?', [sprint.id])
-  await db.unsafe('DELETE FROM sprints WHERE id = ?', [sprint.id])
-  return jsonResponse({ ok: true })
-})
+route.post('/boards/:boardId/sprints', createSprint)
+route.post('/sprints/:sprintId/start', request => transitionSprint(request, 'start'))
+route.post('/sprints/:sprintId/complete', request => transitionSprint(request, 'complete'))
+route.delete('/sprints/:sprintId', request => transitionSprint(request, 'delete'))
 
 // GitHub Integration
 route.get('/github/status', async (request: any) => {
