@@ -114,26 +114,26 @@ export function readSecureSecret(key: string): string | null {
   return null
 }
 
-export function writeSecureSecret(key: string, value: string): boolean {
+export async function writeSecureSecret(key: string, value: string): Promise<boolean> {
   try {
     const craft = craftHandle()
     if (craft?.capabilities?.secureStorage && typeof craft?.secureStorage?.set === 'function') {
-      void craft.secureStorage.set(key, value)
-      return true
+      const saved = await craft.secureStorage.set(key, value)
+      return saved !== false && readSecureSecret(key) === value
     }
   }
   catch {}
   return false
 }
 
-export function removeSecureSecret(key: string): void {
+export async function removeSecureSecret(key: string): Promise<void> {
   try {
     const craft = craftHandle()
     if (craft?.capabilities?.secureStorage) {
       if (typeof craft?.secureStorage?.remove === 'function')
-        void craft.secureStorage.remove(key)
+        await craft.secureStorage.remove(key)
       else if (typeof craft?.secureStorage?.delete === 'function')
-        void craft.secureStorage.delete(key)
+        await craft.secureStorage.delete(key)
     }
   }
   catch {}
@@ -430,10 +430,10 @@ export async function confirmNativeAction(options: {
   try {
     const fn = craftHandle()?.dialog?.confirm
     if (typeof fn === 'function')
-      return Boolean(await fn(options))
+      return (await fn(options)) === true
   }
   catch {}
-  return true
+  return false
 }
 
 export async function openNativeContextMenu(items: Array<{

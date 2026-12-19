@@ -1,6 +1,10 @@
+import { loadBoardPages, sprintPercentage } from '../shared/board'
+import type { BoardSummary, BulkResult, CardIdentity, CardType, RepoSync, SprintHistory, SyncSummary } from '../shared/contracts'
 import {
   listCraftStorageKeys,
   notifyOtherWindows,
+  onAppLifecycleChange,
+  onDesktopMessage,
   openExternalUrl,
   openNativeSettingsWindow,
   purgeLegacyLocalStorageDuplicates,
@@ -19,7 +23,7 @@ export const DEFAULT_PROJECTSHQ_URL = 'https://projectshq.org'
 const PROFILES_KEY = 'projectshq.native.profiles.v1'
 const CACHE_PREFIX = 'projectshq.native.cache.v1.'
 const CACHE_INDEX_KEY = 'projectshq.native.cacheIndex.v1'
-const SECURE_TOKEN_PREFIX = 'projectshq.native.token.'
+const KEYCHAIN_NAMESPACE = 'projectshq.native.token.'
 const MAX_CACHED_BOARDS = 2
 const MAX_CACHED_BOARD_CARDS = 250
 const MAX_CACHED_DESC_LEN = 160
@@ -27,7 +31,7 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const SYNC_REQUEST_TIMEOUT_MS = 45_000
 
 export type CardPriority = 'urgent' | 'high' | 'medium' | 'low'
-export type CardType = 'task' | 'bug' | 'feature' | 'chore'
+export type { CardType }
 export type CardSortMode = 'position' | 'priority' | 'updated' | 'points' | 'due'
 
 export interface ProjectsProfile {
@@ -39,6 +43,8 @@ export interface ProjectsProfile {
   workspaceName?: string
   token: string
   refreshToken?: string
+  sessionOnly?: boolean
+  secretRef?: string
   activeBoardId?: number
   createdAt: string
 }
@@ -56,19 +62,7 @@ export interface ProjectsWorkspaceSummary {
   accent_color?: string | null
 }
 
-export interface ProjectsBoard {
-  id: number
-  workspace_id: number
-  name: string
-  slug: string
-  key_prefix: string
-  description?: string | null
-  accent_color?: string | null
-  view_mode?: string | null
-  github_repo_full_name?: string | null
-  card_count?: number
-  open_count?: number
-}
+export type ProjectsBoard = BoardSummary
 
 export interface ProjectsColumn {
   id: number
@@ -82,7 +76,7 @@ export interface ProjectsColumn {
   github_label?: string | null
 }
 
-export interface ProjectsSprint {
+export interface ProjectsSprint extends SprintHistory {
   id: number
   board_id: number
   name: string
@@ -93,13 +87,8 @@ export interface ProjectsSprint {
   completed_at?: string | null
 }
 
-export interface ProjectsCard {
-  id: number
-  board_id: number
-  column_id: number
+export interface ProjectsCard extends CardIdentity {
   sprint_id?: number | null
-  card_key: string
-  title: string
   description?: string | null
   priority: CardPriority | string
   card_type: CardType | string
@@ -112,7 +101,6 @@ export interface ProjectsCard {
   is_archived?: boolean
   github_repo?: string | null
   github_issue_number?: number | null
-  github_issue_url?: string | null
   github_state?: string | null
   github_is_pr?: boolean
   checklist_total?: number
@@ -135,6 +123,7 @@ export interface ProjectsComment {
   card_id: number
   author_name: string
   body: string
+  posted_to_github?: boolean
   github_comment_id?: number | null
   created_at?: string | null
 }
@@ -214,6 +203,7 @@ export interface TeamMemberBoardEntry {
   board: ProjectsBoard | null
   open_count: number
   in_progress_count: number
+  nextOffset?: number | null
   urgent_count: number
   done_count: number
   cards: ProjectsCard[]
@@ -222,6 +212,9 @@ export interface TeamMemberBoardEntry {
 export interface TeamBoardsPayload {
   team: WorkspaceBootstrap['team']
   members: TeamMemberBoardEntry[]
+  created?: number[]
+  existing?: number[]
+  failed?: number[]
 }
 
 export interface WorkspaceBootstrap {
@@ -460,8 +453,8 @@ export function memberAvatarGradient(index: number): { from: string, to: string,
 export function buildTeamRoster(ws: WorkspaceBootstrap | null): TeamMemberInfo[] {
   if (!ws)
     return []
-  if (ws.team?.members?.length)
-    return ws.team.members
+  if (ws.team)
+    return ws.team.members.filter(m => m.status === 'active')
   if (ws.user) {
     return [{
       id: ws.user.id,
@@ -508,23 +501,10 @@ export function resolveMemberAvatar(
       return selfAvatar
   }
 
-  const lowerName = String(member.name || '').trim().toLowerCase()
-  const emailLower = String(member.email || '').trim().toLowerCase()
-  const emailLocal = emailLower.split('@')[0] || ''
-  const firstLower = lowerName.split(/\s+/)[0] || ''
-
-  for (let i = 0; i < cards.length; i++) {
-    const card = cards[i]!
-    const url = normalizeAvatarUrl(card.assignee_avatar)
-    if (!url)
-      continue
-    const assignee = String(card.assignee_name || '').trim().toLowerCase()
-    if (!assignee)
-      continue
-    if (assignee === lowerName || assignee === emailLower || (emailLocal.length >= 3 && assignee === emailLocal) || (firstLower.length >= 3 && assignee === firstLower))
-      return url
+  for (const card of cards) {
+    if (card.assignee_user_id === member.user_id && card.assignee_avatar)
+      return normalizeAvatarUrl(card.assignee_avatar)
   }
-
   return ''
 }
 
@@ -607,6 +587,7 @@ export async function resolveMissingTeamAvatars(
   ws: WorkspaceBootstrap | null,
   roster: readonly TeamMemberInfo[],
   cards: readonly ProjectsCard[] = [],
+  signal?: AbortSignal,
 ): Promise<Record<string, string>> {
   const current = loadCachedAvatarMap(profileId)
   if (!ws || roster.length === 0)
@@ -650,6 +631,7 @@ export async function resolveMissingTeamAvatars(
     try {
       const res = await fetch(`https://api.github.com/orgs/${encodeURIComponent(org)}/public_members?per_page=50`, {
         method: 'GET',
+        signal,
         headers: { 'Accept': 'application/vnd.github+json', 'User-Agent': 'ProjectsHQ-Desktop' },
       })
       if (!res.ok)
@@ -681,32 +663,31 @@ export async function resolveMissingTeamAvatars(
     }
   }
 
-  if (changed)
+  if (changed && !signal?.aborted)
     saveCachedAvatarMap(profileId, next)
   return next
 }
 
 export function matchMemberPersonalBoard(member: Pick<TeamMemberInfo, 'user_id' | 'name'>, boards: readonly ProjectsBoard[]): ProjectsBoard | null {
   const targetSlug = `member-${Number(member.user_id)}`
-  const lowerName = String(member.name || '').trim().toLowerCase()
-  const lowerPossessive = `${lowerName}'s board`
-  return boards.find(b =>
-    String(b.slug || '').toLowerCase() === targetSlug
-    || String(b.name || '').trim().toLowerCase() === lowerPossessive
-    || String(b.name || '').trim().toLowerCase() === lowerName,
-  ) ?? null
+  return boards.find(b => b.member_user_id === member.user_id)
+    ?? boards.find(b => b.member_user_id == null && b.slug === targetSlug)
+    ?? null
 }
 
-export function cardBelongsToMember(card: ProjectsCard, member: Pick<TeamMemberInfo, 'user_id' | 'name' | 'email'>, personalBoardId?: number | null): boolean {
-  if (personalBoardId != null && Number(card.board_id) === Number(personalBoardId))
-    return true
-  const assignee = String(card.assignee_name || '').trim().toLowerCase()
-  if (!assignee)
-    return false
-  const nameLower = String(member.name || '').trim().toLowerCase()
-  const emailLower = String(member.email || '').trim().toLowerCase()
-  const firstLower = nameLower.split(/\s+/)[0] || ''
-  return assignee === nameLower || assignee === emailLower || (Boolean(firstLower) && assignee === firstLower)
+export function cardBelongsToMember(card: ProjectsCard, member: Pick<TeamMemberInfo, 'user_id'>, personalBoardId?: number | null): boolean {
+  return card.assignee_user_id === member.user_id || card.board_id === personalBoardId
+}
+
+export function assignmentFor(member: Pick<TeamMemberInfo, 'user_id' | 'name'> | null) {
+  return { assignee_user_id: member?.user_id ?? null, assignee_name: member?.name ?? null }
+}
+
+export function readDraggedCardId(event: unknown, fallback: number | null): number | null {
+  const data = event && typeof event === 'object' ? event as { data?: unknown, dragData?: unknown } : null
+  const raw = data ? data.data ?? data.dragData : event
+  const value = typeof raw === 'number' || typeof raw === 'string' ? Number(raw) : null
+  return value != null && Number.isSafeInteger(value) && value > 0 ? value : fallback
 }
 
 export function cardTypeLabel(type: string | null | undefined): string {
@@ -715,8 +696,10 @@ export function cardTypeLabel(type: string | null | undefined): string {
       return 'Bug'
     case 'feature':
       return 'Feature'
-    case 'chore':
-      return 'Chore'
+    case 'epic':
+      return 'Epic'
+    case 'issue':
+      return 'Issue'
     default:
       return 'Task'
   }
@@ -843,6 +826,11 @@ export function computeBoardHealthScore(input: {
   return { score, label: 'AT RISK', color: '#f87171' }
 }
 
+export function selectSprint(list: readonly ProjectsSprint[], selected: number | null): ProjectsSprint | null {
+  return list.find(s => s.id === selected) ?? list.find(s => s.status === 'active')
+    ?? list.find(s => s.status === 'planned') ?? list[0] ?? null
+}
+
 export function computeSprintProgress(
   sprint: ProjectsSprint | null,
   cards: readonly ProjectsCard[],
@@ -854,15 +842,14 @@ export function computeSprintProgress(
     columns.filter(c => String(c.github_state_mapping || '').toLowerCase() === 'closed').map(c => Number(c.id)),
   )
   const sprintCards = cards.filter(c => !c.is_archived && Number(c.sprint_id) === Number(sprint.id))
-  const totalCards = sprintCards.length
-  const doneCards = sprintCards.filter(c => closedColIds.has(Number(c.column_id))).length
-  const totalPoints = sprintCards.reduce((sum, c) => sum + Number(c.story_points || 0), 0)
-  const donePoints = sprintCards
+  const historical = sprint.status === 'completed' && sprint.committed_cards != null
+  const totalCards = historical ? Number(sprint.committed_cards) : sprintCards.length
+  const doneCards = historical ? Number(sprint.delivered_cards ?? 0) : sprintCards.filter(c => closedColIds.has(Number(c.column_id))).length
+  const totalPoints = historical ? Number(sprint.committed_points ?? 0) : sprintCards.reduce((sum, c) => sum + Number(c.story_points || 0), 0)
+  const donePoints = historical ? Number(sprint.delivered_points ?? 0) : sprintCards
     .filter(c => closedColIds.has(Number(c.column_id)))
     .reduce((sum, c) => sum + Number(c.story_points || 0), 0)
-  const pct = totalPoints > 0
-    ? Math.round((donePoints / totalPoints) * 100)
-    : (totalCards > 0 ? Math.round((doneCards / totalCards) * 100) : 0)
+  const pct = sprintPercentage(totalCards, doneCards, totalPoints, donePoints)
   return { totalCards, doneCards, totalPoints, donePoints, pct }
 }
 
@@ -884,7 +871,7 @@ export function buildBoardDigestMarkdown(input: {
   for (const card of input.cards.slice(0, 60)) {
     const col = colMap.get(Number(card.column_id)) || 'Column'
     const gh = card.github_issue_number
-      ? (card.github_issue_url ? `[#${card.github_issue_number}](${card.github_issue_url})` : `#${card.github_issue_number}`)
+      ? (card.github_url ? `[#${card.github_issue_number}](${card.github_url})` : `#${card.github_issue_number}`)
       : '-'
     const safeTitle = String(card.title || '').replace(/\|/g, '\\|')
     lines.push(`| ${card.card_key} | ${safeTitle} | ${col} | ${card.priority || 'medium'} | ${card.story_points ?? '-'} | ${gh} |`)
@@ -913,7 +900,7 @@ export function buildCardAiPrompt(input: {
   if (input.sprintName)
     lines.push(`- Sprint: ${input.sprintName}`)
   if (input.card.github_repo && input.card.github_issue_number)
-    lines.push(`- GitHub Issue: ${input.card.github_repo}#${input.card.github_issue_number}${input.card.github_issue_url ? ` (${input.card.github_issue_url})` : ''}`)
+    lines.push(`- GitHub Issue: ${input.card.github_repo}#${input.card.github_issue_number}${input.card.github_url ? ` (${input.card.github_url})` : ''}`)
 
   if (input.card.description?.trim())
     lines.push('', '## Description', input.card.description.trim())
@@ -939,43 +926,119 @@ export function buildCardAiPrompt(input: {
   return lines.join('\n')
 }
 
+type Credentials = Pick<ProjectsProfile, 'token' | 'refreshToken'>
+const sessionSecrets = new Map<string, Credentials>()
+const profileListeners = new Set<() => void>()
+
+export function profileScope(profile: ProjectsProfile): string {
+  return `${encodeURIComponent(normalizeBaseUrl(profile.url))}.${profile.id}`
+}
+
+export function onProfileChange(listener: () => void): () => void {
+  const stopMessage = onDesktopMessage((message) => {
+    if (message.reason === 'profiles')
+      listener()
+  })
+  const stopLifecycle = onAppLifecycleChange((phase) => {
+    if (phase === 'active')
+      listener()
+  })
+  profileListeners.add(listener)
+  return () => {
+    profileListeners.delete(listener)
+    stopMessage()
+    stopLifecycle()
+  }
+}
+
+export function sameAccount(previous: ProjectsProfile | null, next: ProjectsProfile | null): boolean {
+  return (previous && profileScope(previous)) === (next && profileScope(next))
+}
+
+function persistMetadata(store: ProfileStore, notify = true): void {
+  const profiles = store.profiles.map((profile) => {
+    const metadata: Partial<ProjectsProfile> = { ...profile }
+    delete metadata.token
+    delete metadata.refreshToken
+    return metadata
+  })
+  writeCraftStorage(PROFILES_KEY, JSON.stringify({ activeId: store.activeId, profiles }))
+  if (notify) {
+    notifyOtherWindows({ type: 'projectshq:sync', reason: 'profiles', activeId: store.activeId })
+    for (const listener of profileListeners)
+      listener()
+  }
+}
+
+function readProfile(p: ProjectsProfile): ProjectsProfile | null {
+  const scope = profileScope(p)
+  if (p.secretRef) {
+    if (!p.secretRef.startsWith(`${KEYCHAIN_NAMESPACE}${scope}.`))
+      return null
+    const raw = readSecureSecret(p.secretRef)
+    if (!raw)
+      return null
+    try {
+      const credentials = JSON.parse(raw) as Credentials
+      return credentials.token ? { ...p, token: credentials.token, refreshToken: credentials.refreshToken } : null
+    }
+    catch {
+      return null
+    }
+  }
+  if (p.sessionOnly) {
+    const credentials = sessionSecrets.get(scope)
+    return credentials ? { ...p, ...credentials } : null
+  }
+  // Scrub legacy plaintext profiles immediately. Reconnect for durable storage.
+  const token = readSecureSecret(`${KEYCHAIN_NAMESPACE}${p.id}`) || p.token
+  if (!token)
+    return null
+  sessionSecrets.set(scope, { token, refreshToken: p.refreshToken })
+  return { ...p, token, sessionOnly: true }
+}
+
 export function loadProfiles(): ProfileStore {
-  const raw = readCraftStorage(PROFILES_KEY)
-  if (!raw)
-    return { activeId: '', profiles: [] }
   try {
-    const parsed = JSON.parse(raw) as Partial<ProfileStore>
-    const list = Array.isArray(parsed.profiles)
-      ? parsed.profiles
-          .filter((p): p is ProjectsProfile => Boolean(p && p.id))
-          .map((p) => {
-            const keychainToken = readSecureSecret(`${SECURE_TOKEN_PREFIX}${p.id}`)
-            const token = keychainToken || String(p.token || '')
-            return { ...p, token }
-          })
-          .filter(p => Boolean(p.token))
-      : []
-    const activeId = parsed.activeId && list.some(p => p.id === parsed.activeId)
-      ? parsed.activeId
-      : (list[0]?.id || '')
-    return { activeId, profiles: list }
+    const parsed = JSON.parse(readCraftStorage(PROFILES_KEY) || '{}') as Partial<ProfileStore>
+    const stored = Array.isArray(parsed.profiles) ? parsed.profiles : []
+    const profiles = stored.filter(p => p?.id).map(readProfile).filter((p): p is ProjectsProfile => !!p)
+    const activeId = profiles.find(p => p.id === parsed.activeId)?.id ?? profiles[0]?.id ?? ''
+    const store = { activeId, profiles }
+    if (stored.some(p => p?.token || p?.refreshToken))
+      persistMetadata(store, false)
+    return store
   }
   catch {
     return { activeId: '', profiles: [] }
   }
 }
 
-export function saveProfiles(store: ProfileStore): void {
-  const storedProfiles = store.profiles.map((p) => {
-    if (p.token) {
-      const key = `${SECURE_TOKEN_PREFIX}${p.id}`
-      if (writeSecureSecret(key, p.token) && readSecureSecret(key) === p.token)
-        return { ...p, token: '' }
-    }
-    return p
-  })
-  writeCraftStorage(PROFILES_KEY, JSON.stringify({ activeId: store.activeId, profiles: storedProfiles }))
-  notifyOtherWindows({ type: 'projectshq:sync', reason: 'profiles', activeId: store.activeId })
+async function secureProfile(profile: ProjectsProfile): Promise<ProjectsProfile> {
+  const scope = profileScope(profile)
+  const key = `${KEYCHAIN_NAMESPACE}${scope}.${Date.now()}.${Math.random().toString(36).slice(2)}`
+  const credentials = { token: profile.token, refreshToken: profile.refreshToken }
+  if (await writeSecureSecret(key, JSON.stringify(credentials)))
+    return { ...profile, secretRef: key, sessionOnly: false }
+  await removeSecureSecret(key)
+  return { ...profile, secretRef: undefined, sessionOnly: true }
+}
+
+function commitProfile(profile: ProjectsProfile, previous?: ProjectsProfile): void {
+  const scope = profileScope(profile)
+  if (profile.sessionOnly)
+    sessionSecrets.set(scope, { token: profile.token, refreshToken: profile.refreshToken })
+  else
+    sessionSecrets.delete(scope)
+  if (previous?.secretRef && previous.secretRef !== profile.secretRef)
+    void removeSecureSecret(previous.secretRef)
+}
+
+export async function saveProfiles(store: ProfileStore): Promise<void> {
+  const profiles = await Promise.all(store.profiles.map(secureProfile))
+  for (const profile of profiles)
+    commitProfile(profile, store.profiles.find(p => p.id === profile.id))
+  persistMetadata({ ...store, profiles })
 }
 
 export function activeProfile(): ProjectsProfile | null {
@@ -985,16 +1048,17 @@ export function activeProfile(): ProjectsProfile | null {
   return store.profiles.find(p => p.id === store.activeId) ?? store.profiles[0] ?? null
 }
 
-export function upsertProfile(profile: ProjectsProfile): ProfileStore {
+export async function upsertProfile(profile: ProjectsProfile): Promise<ProfileStore> {
+  const secured = await secureProfile(profile)
   const store = loadProfiles()
-  const idx = store.profiles.findIndex(p => p.id === profile.id || (p.url === profile.url && p.email.toLowerCase() === profile.email.toLowerCase()))
-  const next = [...store.profiles]
-  if (idx >= 0)
-    next[idx] = { ...next[idx], ...profile }
-  else
-    next.unshift(profile)
-  const updated: ProfileStore = { activeId: profile.id, profiles: next }
-  saveProfiles(updated)
+  const previous = store.profiles.find(p => p.id === profile.id || (p.url === profile.url && p.email.toLowerCase() === profile.email.toLowerCase()))
+  commitProfile(secured, previous)
+  if (previous && previous.id !== profile.id) {
+    sessionSecrets.delete(profileScope(previous))
+    void clearProfileCaches(previous.id)
+  }
+  const updated = { activeId: secured.id, profiles: [secured, ...store.profiles.filter(p => p !== previous)] }
+  persistMetadata(updated)
   return updated
 }
 
@@ -1003,17 +1067,17 @@ export function selectProfile(id: string): ProjectsProfile | null {
   const picked = store.profiles.find(p => p.id === id) ?? null
   if (!picked)
     return null
-  saveProfiles({ activeId: picked.id, profiles: store.profiles })
+  persistMetadata({ activeId: picked.id, profiles: store.profiles })
   return picked
 }
 
 export function updateProfileBoardId(profileId: string, boardId: number): void {
   const store = loadProfiles()
   const cur = store.profiles.find(p => p.id === profileId)
-  if (cur && Number(cur.activeBoardId) === Number(boardId))
+  if (!cur || Number(cur.activeBoardId) === Number(boardId))
     return
   const next = store.profiles.map(p => p.id === profileId ? { ...p, activeBoardId: boardId } : p)
-  saveProfiles({ activeId: store.activeId, profiles: next })
+  persistMetadata({ activeId: store.activeId, profiles: next }, store.activeId === profileId)
 }
 
 export function removeProfile(id: string): ProfileStore {
@@ -1021,9 +1085,15 @@ export function removeProfile(id: string): ProfileStore {
   const next = store.profiles.filter(p => p.id !== id)
   const activeId = store.activeId === id ? (next[0]?.id || '') : store.activeId
   const updated: ProfileStore = { activeId, profiles: next }
-  removeSecureSecret(`${SECURE_TOKEN_PREFIX}${id}`)
+  const previous = store.profiles.find(p => p.id === id)
+  if (previous) {
+    sessionSecrets.delete(profileScope(previous))
+    if (previous.secretRef)
+      void removeSecureSecret(previous.secretRef)
+  }
+  void removeSecureSecret(`${KEYCHAIN_NAMESPACE}${id}`)
   void clearProfileCaches(id)
-  saveProfiles(updated)
+  persistMetadata(updated)
   return updated
 }
 
@@ -1056,6 +1126,8 @@ function writeCacheIndex(keys: string[]): void {
 export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
   const compactCards: ProjectsCard[] = data.cards.slice(0, MAX_CACHED_BOARD_CARDS).map(c => ({
     id: c.id,
+    revision: c.revision,
+    assignee_user_id: c.assignee_user_id,
     board_id: c.board_id,
     column_id: c.column_id,
     sprint_id: c.sprint_id ?? null,
@@ -1072,7 +1144,7 @@ export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
     is_archived: Boolean(c.is_archived),
     github_repo: c.github_repo ?? null,
     github_issue_number: c.github_issue_number ?? null,
-    github_issue_url: c.github_issue_url ?? null,
+    github_url: c.github_url ?? null,
     github_state: c.github_state ?? null,
     github_is_pr: Boolean(c.github_is_pr),
     checklist_total: c.checklist_total ?? 0,
@@ -1175,7 +1247,7 @@ export async function clearProfileCaches(profileId?: string): Promise<number> {
 export async function cleanupLegacyStorageCaches(): Promise<number> {
   purgeLegacyLocalStorageDuplicates()
   const store = loadProfiles()
-  const validProfileIds = new Set(store.profiles.map(p => p.id))
+  const validProfileIds = new Set(store.profiles.map(profileScope))
   const keepBoardKeys = new Set(readCacheIndex().slice(0, MAX_CACHED_BOARDS))
   const keys = await listCraftStorageKeys()
   let removed = 0
@@ -1228,31 +1300,78 @@ export async function cleanupLegacyStorageCaches(): Promise<number> {
   return removed
 }
 
-async function refreshAccessToken(profile: ProjectsProfile): Promise<ProjectsProfile | null> {
-  if (!profile.refreshToken)
+interface RefreshFlight {
+  controller: AbortController
+  waiters: number
+  pending: Promise<ProjectsProfile | null>
+}
+const refreshes = new Map<string, RefreshFlight>()
+
+function matchingProfile(profile: ProjectsProfile): ProjectsProfile | undefined {
+  return loadProfiles().profiles.find(p => profileScope(p) === profileScope(profile) && p.email === profile.email)
+}
+
+async function renew(profile: ProjectsProfile, signal: AbortSignal): Promise<ProjectsProfile | null> {
+  const res = await fetch(`${normalizeBaseUrl(profile.url)}/auth/refresh`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify({ refresh_token: profile.refreshToken }),
+    signal,
+  })
+  if (!res.ok || signal.aborted)
     return null
-  try {
-    const res = await fetch(`${normalizeBaseUrl(profile.url)}/auth/refresh`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ refresh_token: profile.refreshToken }),
-    })
-    if (!res.ok)
-      return null
-    const data = await res.json().catch(() => null) as Record<string, any> | null
-    const nextToken = String(data?.access_token || data?.token || '').trim()
-    if (!nextToken)
-      return null
-    const updated: ProjectsProfile = {
-      ...profile,
-      token: nextToken,
-      refreshToken: String(data?.refresh_token || profile.refreshToken).trim() || undefined,
-    }
-    upsertProfile(updated)
-    return updated
+  const data = await res.json() as { access_token?: string, token?: string, refresh_token?: string }
+  const token = String(data.access_token || data.token || '').trim()
+  if (!token || signal.aborted)
+    return null
+  const secured = await secureProfile({ ...profile, token, refreshToken: data.refresh_token || profile.refreshToken })
+  // Signing out, switching accounts or a later login may have happened during either await.
+  const store = loadProfiles()
+  const current = store.profiles.find(p => profileScope(p) === profileScope(profile) && p.email === profile.email)
+  if (signal.aborted || !current || current.token !== profile.token || current.refreshToken !== profile.refreshToken) {
+    if (secured.secretRef)
+      void removeSecureSecret(secured.secretRef)
+    return null
   }
-  catch {
+  const updated = { ...current, token, refreshToken: secured.refreshToken, secretRef: secured.secretRef, sessionOnly: secured.sessionOnly }
+  commitProfile(updated, current)
+  persistMetadata({ activeId: store.activeId, profiles: store.profiles.map(p => p === current ? updated : p) })
+  return updated
+}
+
+async function refreshAccessToken(profile: ProjectsProfile, signal: AbortSignal): Promise<ProjectsProfile | null> {
+  const current = matchingProfile(profile)
+  if (!current || signal.aborted)
     return null
+  if (current.token !== profile.token)
+    return current
+  const key = profileScope(profile)
+  let flight = refreshes.get(key)
+  if (!flight) {
+    const controller = new AbortController()
+    const pending = renew(current, controller.signal).finally(() => {
+      if (refreshes.get(key)?.controller === controller)
+        refreshes.delete(key)
+    })
+    flight = { controller, pending, waiters: 0 }
+    refreshes.set(key, flight)
+  }
+  flight.waiters++
+  let cancel: () => void = () => {}
+  try {
+    const aborted = new Promise<null>((resolve) => {
+      cancel = () => resolve(null)
+      signal.addEventListener('abort', cancel, { once: true })
+    })
+    return await Promise.race([flight.pending, aborted])
+  }
+  finally {
+    signal.removeEventListener('abort', cancel)
+    if (--flight.waiters === 0 && signal.aborted) {
+      flight.controller.abort()
+      if (refreshes.get(key) === flight)
+        refreshes.delete(key)
+    }
   }
 }
 
@@ -1276,15 +1395,33 @@ function createTimeoutController(timeoutMs: number, externalSignal?: AbortSignal
   }
 }
 
-async function apiRequest<T = any>(
+export class RequestError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+  }
+}
+
+const pendingRequests = new Map<AbortController, string>()
+
+export function cancelProfileRequests(profile: ProjectsProfile): void {
+  for (const [controller, scope] of pendingRequests) {
+    if (scope === profileScope(profile))
+      controller.abort()
+  }
+}
+
+async function apiRequest<T>(
   profile: ProjectsProfile,
   path: string,
   options: { method?: string, body?: unknown, signal?: AbortSignal, timeoutMs?: number } = {},
 ): Promise<T> {
   const base = normalizeBaseUrl(profile.url)
+  const registered = matchingProfile(profile)
+  const source = registered ?? profile
   const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
   const { controller, cleanup } = createTimeoutController(timeoutMs, options.signal)
 
+  pendingRequests.set(controller, profileScope(profile))
   const run = async (token: string) => fetch(`${base}${path}`, {
     method: options.method || 'GET',
     headers: {
@@ -1297,19 +1434,28 @@ async function apiRequest<T = any>(
   })
 
   try {
-    let res = await run(profile.token)
-    if (res.status === 401 && profile.refreshToken) {
-      const refreshed = await refreshAccessToken(profile)
+    let res = await run(source.token)
+    if (res.status === 401 && source.refreshToken) {
+      const refreshed = await refreshAccessToken(source, controller.signal)
       if (refreshed)
         res = await run(refreshed.token)
     }
 
-    const data = await res.json().catch(() => ({})) as Record<string, any>
+    const data = res.status === 204 && options.method === 'DELETE'
+      ? { ok: true }
+      : await res.json().catch(() => null) as Record<string, any> | null
+    if (controller.signal.aborted)
+      throw controller.signal.reason ?? new Error('Request cancelled')
+    if (registered && !matchingProfile(profile))
+      throw new Error('Account removed.')
     if (!res.ok)
-      throw new Error(String(data?.error || data?.message || `Request failed (${res.status})`))
+      throw new RequestError(String(data?.error || data?.message || `Request failed (${res.status})`), res.status)
+    if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.keys(data).length)
+      throw new RequestError(`Invalid JSON response (${res.status})`, res.status)
     return data as T
   }
   finally {
+    pendingRequests.delete(controller)
     cleanup()
   }
 }
@@ -1350,9 +1496,8 @@ export async function signInWithCredentials(input: {
     workspaceName: workspace.workspace.name,
     activeBoardId: workspace.boards[0]?.id,
   }
-  upsertProfile(finalProfile)
-  saveCachedWorkspace(finalProfile.id, workspace)
-  return { profile: finalProfile, workspace }
+  const saved = await upsertProfile(finalProfile)
+  return { profile: saved.profiles[0]!, workspace }
 }
 
 export async function registerAccount(input: {
@@ -1396,9 +1541,8 @@ export async function registerAccount(input: {
     workspaceName: workspace.workspace.name,
     activeBoardId: workspace.boards[0]?.id,
   }
-  upsertProfile(finalProfile)
-  saveCachedWorkspace(finalProfile.id, workspace)
-  return { profile: finalProfile, workspace }
+  const saved = await upsertProfile(finalProfile)
+  return { profile: saved.profiles[0]!, workspace }
 }
 
 export async function connectWithBearerToken(input: {
@@ -1428,9 +1572,8 @@ export async function connectWithBearerToken(input: {
     workspaceName: workspace.workspace.name,
     activeBoardId: workspace.boards[0]?.id,
   }
-  upsertProfile(finalProfile)
-  saveCachedWorkspace(finalProfile.id, workspace)
-  return { profile: finalProfile, workspace }
+  const saved = await upsertProfile(finalProfile)
+  return { profile: saved.profiles[0]!, workspace }
 }
 
 export async function testConnection(profile: ProjectsProfile): Promise<{ ok: boolean, latencyMs: number, boardCount?: number, cardCount?: number, error?: string }> {
@@ -1455,25 +1598,27 @@ export async function testConnection(profile: ProjectsProfile): Promise<{ ok: bo
 
 export async function fetchWorkspace(profile: ProjectsProfile, signal?: AbortSignal): Promise<WorkspaceBootstrap> {
   const data = await apiRequest<Omit<WorkspaceBootstrap, 'fetchedAt'>>(profile, '/api/workspace', { signal })
+  if (!data.workspace?.id || !data.user?.id || !Array.isArray(data.boards) || !Array.isArray(data.github?.repos))
+    throw new RequestError('Invalid workspace response.', 200)
   const snapshot: WorkspaceBootstrap = {
     ...data,
     fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   }
-  saveCachedWorkspace(profile.id, snapshot)
+  saveCachedWorkspace(profileScope(profile), snapshot)
   return snapshot
 }
 
 export async function fetchBoard(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<BoardSnapshot> {
-  const data = await apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, `/api/boards/${boardId}?compact=1`, { signal })
+  const data = await loadBoardPages(boardId, url => apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, url, { signal }))
   const snapshot: BoardSnapshot = {
     ...data,
     fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
   }
-  saveCachedBoard(profile.id, boardId, snapshot)
+  saveCachedBoard(profileScope(profile), boardId, snapshot)
   return snapshot
 }
 
-export async function createBoard(profile: ProjectsProfile, payload: { name: string, key_prefix?: string, description?: string, accent_color?: string }): Promise<{ board: ProjectsBoard, columns: ProjectsColumn[] }> {
+export async function createBoard(profile: ProjectsProfile, payload: { name: string, key_prefix?: string, description?: string, color?: string, default_view?: string }): Promise<{ board: ProjectsBoard, columns: ProjectsColumn[] }> {
   return apiRequest(profile, '/api/boards', { method: 'POST', body: payload })
 }
 
@@ -1486,19 +1631,16 @@ export async function createCard(profile: ProjectsProfile, boardId: number, payl
   story_points?: number | null
   sprint_id?: number | null
   assignee_name?: string | null
+  assignee_user_id?: number | null
   post_to_github?: boolean
   github_repo?: string
 }): Promise<{ card: ProjectsCard, githubError?: string | null }> {
   return apiRequest(profile, `/api/boards/${boardId}/cards`, { method: 'POST', body: payload })
 }
 
-export async function fetchTeamBoards(profile: ProjectsProfile, ensureAll = false, signal?: AbortSignal): Promise<TeamBoardsPayload | null> {
-  try {
-    return await apiRequest<TeamBoardsPayload>(profile, `/api/team/boards${ensureAll ? '?ensure=1' : ''}`, { signal })
-  }
-  catch {
-    return null
-  }
+export async function fetchTeamBoards(profile: ProjectsProfile, ensureAll = false, signal?: AbortSignal, offset = 0): Promise<TeamBoardsPayload> {
+  const url = '/api/team/boards' + (offset > 0 ? '?offset=' + offset : '')
+  return apiRequest(profile, url, { method: ensureAll ? 'POST' : 'GET', signal })
 }
 
 export async function ensureMemberPersonalBoard(
@@ -1509,27 +1651,44 @@ export async function ensureMemberPersonalBoard(
   const existing = matchMemberPersonalBoard(member, existingBoards)
   if (existing)
     return { board: existing, created: false }
-  try {
-    return await apiRequest<{ board: ProjectsBoard, columns: ProjectsColumn[], created: boolean }>(
-      profile,
-      `/api/team/members/${member.user_id}/board`,
-      { method: 'POST', body: {} },
-    )
-  }
-  catch {
-    const cleanName = String(member.name || member.email || `Member ${member.user_id}`).trim()
-    const prefix = cleanName.replace(/[^A-Za-z0-9]/g, '').slice(0, 4).toUpperCase() || `M${member.user_id}`
-    const res = await createBoard(profile, {
-      name: `${cleanName}'s Board`,
-      key_prefix: prefix,
-      description: `Personal team board for ${cleanName}.`,
-    })
-    return { board: res.board, columns: res.columns, created: true }
-  }
+  return apiRequest(profile, `/api/team/members/${member.user_id}/board`, { method: 'POST', body: {} })
 }
 
 export async function fetchCardDetail(profile: ProjectsProfile, cardId: number, signal?: AbortSignal): Promise<CardDetailPayload> {
-  return apiRequest(profile, `/api/cards/${cardId}`, { signal })
+  const detail = await apiRequest<CardDetailPayload>(profile, `/api/cards/${cardId}`, { signal })
+  if (detail.card?.id !== cardId || detail.card.revision == null || !('description' in detail.card))
+    throw new Error('Full card details unavailable. Refresh and try again.')
+  return detail
+}
+
+export function parseStoryPoints(input: string): number | null {
+  if (!input.trim())
+    return null
+  const points = Number(input)
+  if (!Number.isFinite(points) || points < 0)
+    throw new Error('Enter a non-negative estimate or leave points blank.')
+  return points
+}
+
+export function cardEditPatch(cardId: number, detail: ProjectsCard | null, draft: { title: string, description: string, points: string }) {
+  if (!detail || detail.id !== cardId || detail.revision == null)
+    return null
+  const title = draft.title.trim()
+  if (!title)
+    throw new Error('Enter a card title.')
+  const points = parseStoryPoints(draft.points)
+  return {
+    revision: detail.revision,
+    ...(title !== detail.title.trim() ? { title } : {}),
+    ...(draft.description !== (detail.description ?? '') ? { description: draft.description } : {}),
+    ...(points !== (detail.story_points ?? null) ? { story_points: points } : {}),
+  }
+}
+
+export function cardRevision(card: ProjectsCard): number {
+  if (card.revision == null)
+    throw new Error('Refresh to load the latest revision.')
+  return card.revision
 }
 
 export async function updateCard(profile: ProjectsProfile, cardId: number, payload: Partial<{
@@ -1542,19 +1701,24 @@ export async function updateCard(profile: ProjectsProfile, cardId: number, paylo
   column_id: number
   sprint_id: number | null
   assignee_name: string | null
-  sync_github: boolean
-}>): Promise<{ card: ProjectsCard, githubError?: string | null }> {
-  return apiRequest(profile, `/api/cards/${cardId}`, { method: 'PATCH', body: payload })
+  assignee_user_id: number | null
+  // Omission follows workspace defaults. True suppresses this edit only.
+  skip_github_push: boolean
+}> & { revision: number }): Promise<{ card: ProjectsCard, githubError?: string | null }> {
+  const data = await apiRequest<{ card: ProjectsCard, githubError?: string | null }>(profile, `/api/cards/${cardId}`, { method: 'PATCH', body: payload })
+  if (data.card?.id !== cardId)
+    throw new RequestError('Invalid card response.', 200)
+  return data
 }
 
-export async function moveCard(profile: ProjectsProfile, cardId: number, columnId: number, position = 0): Promise<{ card: ProjectsCard, githubError?: string | null }> {
-  return apiRequest(profile, `/api/cards/${cardId}/move`, { method: 'POST', body: { column_id: columnId, position } })
+export async function moveCard(profile: ProjectsProfile, cardId: number, columnId: number, revision: number, position = 0): Promise<{ card: ProjectsCard, githubError?: string | null }> {
+  return apiRequest(profile, `/api/cards/${cardId}/move`, { method: 'POST', body: { column_id: columnId, position, revision } })
 }
 
-export async function pushCardToGitHub(profile: ProjectsProfile, cardId: number, repoFullName?: string): Promise<{ ok: boolean, action: string, card: ProjectsCard }> {
+export async function pushCardToGitHub(profile: ProjectsProfile, cardId: number, repoFullName?: string, revision?: number): Promise<{ ok: boolean, action: string, card: ProjectsCard }> {
   return apiRequest(profile, `/api/cards/${cardId}/push-github`, {
     method: 'POST',
-    body: repoFullName ? { github_repo: repoFullName } : {},
+    body: { github_repo: repoFullName, revision },
   })
 }
 
@@ -1564,14 +1728,26 @@ export async function bulkUpdateCards(profile: ProjectsProfile, payload: {
   priority?: string
   sprint_id?: number | null
   archive?: boolean
-}): Promise<{ ok: boolean, updated: number }> {
-  return apiRequest(profile, '/api/cards/bulk', {
-    method: 'POST',
-    body: {
-      ...payload,
-      ids: payload.card_ids,
-    },
-  })
+}): Promise<BulkResult> {
+  const { card_ids, ...patch } = payload
+  const unique = [...new Set(card_ids)]
+  const changed = new Set<number>()
+  const errors: string[] = []
+  for (let offset = 0; offset < unique.length; offset += 100) {
+    const ids = unique.slice(offset, offset + 100)
+    try {
+      const result = await apiRequest<BulkResult>(profile, '/api/cards/bulk', { method: 'POST', body: { ...patch, ids } })
+      for (const id of result.changedIds)
+        changed.add(id)
+      errors.push(...result.errors)
+    }
+    catch (err) {
+      errors.push(err instanceof Error ? err.message : 'Bulk update failed.')
+      break
+    }
+  }
+  const skippedIds = unique.filter(id => !changed.has(id))
+  return { ok: !errors.length && !skippedIds.length, updated: changed.size, changedIds: [...changed], skippedIds, errors }
 }
 
 export async function deleteCard(profile: ProjectsProfile, cardId: number): Promise<{ ok: boolean }> {
@@ -1595,6 +1771,10 @@ export async function addCardComment(profile: ProjectsProfile, cardId: number, b
     method: 'POST',
     body: { body, post_to_github: postToGitHub },
   })
+}
+
+export async function retryGitHubComment(profile: ProjectsProfile, commentId: number): Promise<{ comment: ProjectsComment }> {
+  return apiRequest(profile, `/api/comments/${commentId}/push-github`, { method: 'POST', body: {} })
 }
 
 export async function createSprint(profile: ProjectsProfile, boardId: number, payload: { name: string, goal?: string }): Promise<{ sprint: ProjectsSprint }> {
@@ -1632,11 +1812,19 @@ export async function updateGitHubRepo(profile: ProjectsProfile, repoId: number,
   return apiRequest(profile, `/api/github/repos/${repoId}`, { method: 'PATCH', body: payload })
 }
 
+type SyncResult = { ok: boolean, result: RepoSync } | ({ ok: boolean } & SyncSummary)
+
+export function formatSyncResult(response: SyncResult): string {
+  const result = 'result' in response ? response.result : response
+  const label = 'repo' in result ? result.repo : `${result.reposSynced} repositories`
+  return [`${label}. ${result.created} created, ${result.updated} updated, ${result.skipped} skipped, ${result.failed} failed.`, ...result.errors].join(' ')
+}
+
 export async function syncGitHub(profile: ProjectsProfile, payload: {
   repo_id?: number
   enable_all?: boolean
   force?: boolean
-} = {}): Promise<Record<string, any>> {
+} = {}): Promise<SyncResult> {
   return apiRequest(profile, '/api/github/sync', { method: 'POST', body: payload, timeoutMs: SYNC_REQUEST_TIMEOUT_MS })
 }
 
