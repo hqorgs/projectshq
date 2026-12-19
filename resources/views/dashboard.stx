@@ -47,6 +47,13 @@ import {
   readInputVal,
 } from '../functions/projectshq-api'
 
+import { loadBoardPages } from '../shared/board'
+import type { BulkResult, Deployment, RepoSync, SyncSummary } from '../shared/contracts'
+import {
+  bulkUpdate, captureDestination, cardChanges, dashboardFocus, dashboardLogin, focusCard,
+  groupByColumn, indexBoard, insertionIndex, latestRequest, roadmapAxis, sprintTotals,
+} from '../functions/projectshq-dashboard'
+
 const colorMode = useColorMode()
 const theme = state(colorMode.mode)
 const isDark = derived(() => theme() === 'dark')
@@ -64,10 +71,24 @@ const commandQuery = state('')
 const loading = state(true)
 const notice = state('')
 const errorBanner = state('')
+const fetchError = state('')
+const snapshot = latestRequest()
+const requestedBoardId = state<number | null>(null)
+const team = state<PhqWorkspacePayload['team']>(null)
+const teamAdmin = derived(() => ['owner', 'admin'].includes(team()?.role || ''))
+const canManageGithub = derived(() => !team() || teamAdmin())
+const bulkBusy = state(false)
+const moving = state(false)
+const collapsed = state<number[]>([])
+const insertionTarget = state<number | null>(null)
 
 // Workspace data
 const user = state<PhqUser | null>(null)
 const workspace = state<PhqWorkspace | null>(null)
+const members = derived(() => {
+  const me = user()
+  return team()?.members ?? (me ? [{ user_id: me.id, name: me.name, email: me.email }] : [])
+})
 const boards = state<PhqBoard[]>([])
 const activeBoardId = state<number | null>(null)
 const columns = state<PhqColumn[]>([])
@@ -94,6 +115,7 @@ const typeFilter = state<'all' | 'task' | 'bug' | 'feature' | 'epic' | 'issue'>(
 const sprintFilter = state<string>('all')
 const githubOnlyFilter = state(false)
 const selectedCardIds = state<number[]>([])
+const archiveSelection = state<number[] | null>(null)
 
 // Drag and drop
 const draggingCardId = state<number | null>(null)
@@ -103,7 +125,8 @@ const dragOverColumnId = state<number | null>(null)
 const quickAddColumnId = state<number | null>(null)
 const quickAddTitle = state('')
 const quickAddPriority = state<'urgent' | 'high' | 'medium' | 'low'>('medium')
-const quickAddPostGithub = state(false)
+const quickAddPostGithub = state('')
+const capturePostGithub = state('')
 const quickAddBusy = state(false)
 
 // Sidebar switcher search & overview quick capture
@@ -150,11 +173,18 @@ const draftColumnId = state<number>(0)
 const draftSprintId = state<string>('')
 const draftPoints = state<string>('')
 const draftDueDate = state<string>('')
-const draftAssignee = state<string>('')
+const draftAssignee = state('')
+const drawerRequest = latestRequest()
+const drawerDeployments = state<Deployment[]>([])
+const conflict = state<PhqCard | null>(null)
+const draftLabels = state<PhqCard['labels']>([])
+const retryingComment = state<number | null>(null)
+const pendingSettings = state<string[]>([])
+const settingsErrors = state<Record<string, string>>({})
 const draftLabelInput = state('')
 const draftChecklistTitle = state('')
 const draftCommentBody = state('')
-const draftCommentPostGh = state(true)
+const draftCommentPostGh = state(false)
 const draftPushRepo = state('')
 const pushGithubBusy = state(false)
 const deleteCardConfirm = state(false)
@@ -163,6 +193,9 @@ const deleteCardConfirm = state(false)
 const ghTokenInput = state('')
 const ghOrgsInput = state('')
 const ghWebhookSecretInput = state('')
+const ghIntervalInput = state('')
+const disconnectConfirm = state(false)
+const deletingColumn = state<number | null>(null)
 const ghConnectBusy = state(false)
 const ghSyncBusy = state(false)
 const ghSyncingRepoId = state<number | null>(null)
@@ -171,7 +204,7 @@ const ghRepoOwnerFilter = state('all')
 const ghOnlyOpenIssues = state(false)
 
 // Derived helpers
-const activeBoard = derived(() => boards().find(b => b.id === activeBoardId()) ?? boards()[0] ?? null)
+const activeBoard = derived(() => boards().find(b => b.id === activeBoardId()) ?? null)
 
 const sidebarThemeClass = derived(() => {
   const sec = activeSection()
@@ -206,6 +239,22 @@ const filteredCards = derived(() => {
   })
 })
 
+const activeFilters = derived(() => [
+  searchQuery().trim() && 'Search · ' + searchQuery().trim(),
+  priorityFilter() !== 'all' && priorityLabel(priorityFilter()),
+  typeFilter() !== 'all' && typeFilter(),
+  githubOnlyFilter() && 'GitHub only',
+  sprintFilter() !== 'all' && (sprints().find(sp => String(sp.id) === sprintFilter())?.name ?? 'Backlog'),
+].filter(Boolean))
+
+function clearFilters(): void {
+  searchQuery.set('')
+  priorityFilter.set('all')
+  typeFilter.set('all')
+  sprintFilter.set('all')
+  githubOnlyFilter.set(false)
+}
+
 const activeSprint = derived(() => sprints().find(s => s.status === 'active') ?? null)
 
 const completionScore = derived(() => {
@@ -239,10 +288,7 @@ const overviewProgress = derived(() => {
 
 const overviewPipeline = derived(() => {
   const cols = columns()
-  const allCards = cards()
-  const counts = new Map<number, number>()
-  for (const c of allCards)
-    counts.set(Number(c.column_id), (counts.get(Number(c.column_id)) ?? 0) + 1)
+  const counts = new Map(cols.map(col => [col.id, occupancy(col.id)]))
   const maxCount = Math.max(1, ...cols.map(col => counts.get(Number(col.id)) ?? 0))
   return cols.map((col) => {
     const count = counts.get(Number(col.id)) ?? 0
@@ -288,6 +334,10 @@ function activityIconClass(summary: string): string {
   return 'i-hugeicons-sparkles text-[#826897]'
 }
 
+const publishTargets = derived(() => github().repos.filter(r => r.sync_enabled && !r.is_archived))
+const publishRepo = derived(() => github().connected && publishTargets().some(r => r.full_name === activeBoard()?.github_repo_full_name)
+  ? activeBoard()?.github_repo_full_name || '' : '')
+
 const repoOwners = derived(() => {
   const owners = new Set<string>()
   for (const r of github().repos || []) {
@@ -329,6 +379,7 @@ const scheduledCards = derived(() => {
     .sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || '')))
 })
 
+const timeline = derived(() => roadmapAxis(sprints(), scheduledCards()))
 const unscheduledCards = derived(() => cards().filter(c => !c.due_date))
 
 function flashNotice(msg: string): void {
@@ -339,88 +390,126 @@ function flashNotice(msg: string): void {
   }, 3500)
 }
 
+const columnById = derived(() => new Map(columns().map(col => [col.id, col])))
+const boardIndex = derived(() => indexBoard(cards(), new Set(columns().filter(col => col.github_state_mapping === 'closed').map(col => col.id))))
+const visibleColumns = derived(() => groupByColumn(filteredCards()))
+const sprintStats = derived(() => new Map(sprints().map(sp => [sp.id, sprintTotals(sp, boardIndex().totals.get(sp.id))])))
+const visibleGroups = derived(() => columns().filter(col => cardsInColumn(col.id).length > 0))
+const assignableSprints = derived(() => sprints().filter(sp => sp.status !== 'completed' || sp.id === selectedCard()?.sprint_id))
+
+function toggleGroup(id: number): void {
+  collapsed.set(collapsed().includes(id) ? collapsed().filter(value => value !== id) : [...collapsed(), id])
+}
+
 function cardsInColumn(colId: number): PhqCard[] {
-  return filteredCards().filter(c => Number(c.column_id) === Number(colId))
+  return visibleColumns().get(colId) ?? []
+}
+
+function occupancy(colId: number): number {
+  return boardIndex().columns.get(colId)?.length ?? 0
 }
 
 function columnNameById(colId: number): string {
-  return columns().find(c => Number(c.id) === Number(colId))?.name ?? 'Unknown'
+  return columnById().get(colId)?.name ?? 'Unknown'
 }
 
 function columnColorById(colId: number): string {
-  return columns().find(c => Number(c.id) === Number(colId))?.color ?? '#64748b'
+  return columnById().get(colId)?.color ?? '#64748b'
 }
 
 function isColumnClosed(colId: number): boolean {
-  return columns().find(c => Number(c.id) === Number(colId))?.github_state_mapping === 'closed'
+  return columnById().get(colId)?.github_state_mapping === 'closed'
 }
 
 function cardsInSprint(sprintId: number | null): PhqCard[] {
-  return cards().filter(c => (sprintId === null ? c.sprint_id === null : Number(c.sprint_id) === Number(sprintId)))
+  return boardIndex().sprints.get(sprintId) ?? []
 }
 
-function sprintProgress(sprintId: number): { total: number, done: number, pct: number, pointsDone: number, pointsTotal: number } {
-  const list = cardsInSprint(sprintId)
-  let done = 0
-  let pointsDone = 0
-  let pointsTotal = 0
-  for (const c of list) {
-    const pts = Number(c.story_points || 0)
-    pointsTotal += pts
-    if (isColumnClosed(c.column_id)) {
-      done++
-      pointsDone += pts
-    }
+function sprintProgress(sprintId: number) {
+  return sprintStats().get(sprintId) ?? sprintTotals({ status: 'planned' })
+}
+
+type BoardPayload = { board: PhqBoard, columns: PhqColumn[], cards: PhqCard[], sprints: PhqSprint[] }
+
+function installBoard(data: BoardPayload | null): void {
+  const next = data?.board.id ?? null
+  if (next !== activeBoardId() || next === null) {
+    archiveSelection.set(null)
+    selectedCardIds.set([])
+    collapsed.set([])
+    quickAddColumnId.set(null)
+    quickAddPostGithub.set('')
+    capturePostGithub.set('')
+    deletingColumn.set(null)
+    draggingCardId.set(null)
+    closeCardDrawer()
+    clearFilters()
   }
-  const pct = list.length > 0 ? Math.round((done / list.length) * 100) : 0
-  return { total: list.length, done, pct, pointsDone, pointsTotal }
+  else if (!['all', 'backlog'].includes(sprintFilter()) && !data?.sprints.some(sp => String(sp.id) === sprintFilter())) {
+    sprintFilter.set('all')
+  }
+  activeBoardId.set(next)
+  columns.set(data?.columns ?? [])
+  cards.set(data?.cards ?? [])
+  sprints.set(data?.sprints ?? [])
 }
 
-async function loadBoard(boardId: number): Promise<void> {
-  activeBoardId.set(boardId)
-  selectedCardIds.set([])
+async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean): Promise<void> {
+  const signal = snapshot.start()
+  requestedBoardId.set(boardId)
+  fetchError.set('')
   try {
-    const data = await apiJson<{ board: PhqBoard, columns: PhqColumn[], cards: PhqCard[], sprints: PhqSprint[] }>(`/api/boards/${boardId}`)
-    columns.set(data.columns || [])
-    cards.set(data.cards || [])
-    sprints.set(data.sprints || [])
-  }
-  catch (err) {
-    errorBanner.set(err instanceof Error ? err.message : 'Failed to load board')
-  }
-}
-
-async function loadWorkspace(preserveBoard = true): Promise<void> {
-  loading.set(true)
-  errorBanner.set('')
-  try {
-    const data = await apiJson<PhqWorkspacePayload>('/api/workspace')
-    user.set(data.user)
-    workspace.set(data.workspace)
-    boards.set(data.boards || [])
-    activities.set(data.activities || [])
-    stats.set(data.stats)
-    priorityBreakdown.set(data.priorityBreakdown || [])
-    github.set(data.github || { connected: false, repos: [] })
-
-    const currentId = activeBoardId()
-    const targetBoard = (preserveBoard && currentId && data.boards.some(b => b.id === currentId))
-      ? currentId
-      : (data.boards[0]?.id ?? null)
-
-    if (targetBoard)
-      await loadBoard(targetBoard)
+    const data = includeWorkspace ? await apiJson<PhqWorkspacePayload>('/api/workspace', { signal }) : null
+    if (!snapshot.current(signal))
+      return
+    const list = data?.boards ?? boards()
+    const id = list.some(b => b.id === boardId) ? boardId : list[0]?.id
+    const detail = id ? await loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal })) : null
+    if (!snapshot.current(signal))
+      return
+    batch(() => {
+      if (data) {
+        user.set(data.user)
+        workspace.set(data.workspace)
+        team.set(data.team)
+        boards.set(data.boards)
+        activities.set(data.activities)
+        stats.set(data.stats)
+        priorityBreakdown.set(data.priorityBreakdown)
+        github.set(data.github)
+      }
+      installBoard(detail)
+    })
   }
   catch (err: any) {
-    if (err?.status === 401) {
-      navigate('/login', { reload: true })
+    if (!snapshot.current(signal))
       return
-    }
-    errorBanner.set(err instanceof Error ? err.message : 'Could not load workspace')
+    batch(() => installBoard(null))
+    if (err?.status === 401)
+      navigate(loginUrl, { reload: true })
+    else
+      fetchError.set(err instanceof Error ? err.message : 'Could not load workspace')
   }
   finally {
-    loading.set(false)
+    if (snapshot.current(signal)) {
+      requestedBoardId.set(null)
+      loading.set(false)
+    }
   }
+}
+
+function loadBoard(boardId: number): Promise<void> {
+  return refreshSnapshot(boardId, false)
+}
+
+function refreshBoard(boardId: number): Promise<void> {
+  if ((requestedBoardId() ?? activeBoardId()) !== boardId)
+    return Promise.resolve()
+  return loadBoard(boardId)
+}
+
+function loadWorkspace(preserveBoard = true): Promise<void> {
+  return refreshSnapshot(preserveBoard ? requestedBoardId() ?? activeBoardId() : null, true)
 }
 
 function selectBoard(boardId: number, jumpToBoard = false): void {
@@ -449,13 +538,12 @@ async function submitOverviewQuickCapture(e: Event): Promise<void> {
         title,
         priority: overviewCapturePriority(),
         sprint_id: activeSprint()?.id ?? null,
-        post_to_github: Boolean(b.github_repo_full_name && github().connected),
-        github_repo: b.github_repo_full_name || undefined,
+        ...captureDestination(publishRepo(), github().connected, capturePostGithub()),
       }),
     })
     overviewCaptureTitle.set('')
-    await loadBoard(b.id)
-    void loadWorkspace(true)
+    capturePostGithub.set('')
+    await loadWorkspace(true)
     if (res.githubError)
       errorBanner.set(`Card saved locally, but GitHub post failed: ${res.githubError}`)
     else
@@ -500,8 +588,7 @@ async function submitNewBoard(e: Event): Promise<void> {
     newBoardDesc.set('')
     newBoardRepo.set('')
     newBoardOpen.set(false)
-    await loadWorkspace(false)
-    await loadBoard(res.board.id)
+    await refreshSnapshot(res.board.id, true)
     activeSection.set('board')
     flashNotice(`Created board ${res.board.name}.`)
   }
@@ -533,7 +620,7 @@ async function submitNewColumn(e: Event): Promise<void> {
     newColName.set('')
     newColWip.set('')
     newColOpen.set(false)
-    await loadBoard(b.id)
+    await refreshBoard(b.id)
     flashNotice(`Added column "${name}".`)
   }
   catch (err) {
@@ -548,9 +635,12 @@ async function deleteColumn(colId: number): Promise<void> {
   const b = activeBoard()
   if (!b)
     return
+  if (deletingColumn() !== colId)
+    return
+  deletingColumn.set(null)
   try {
     await apiJson(`/api/columns/${colId}`, { method: 'DELETE' })
-    await loadBoard(b.id)
+    await refreshBoard(b.id)
     flashNotice('Column removed and cards moved safely.')
   }
   catch (err) {
@@ -563,7 +653,7 @@ function openQuickAdd(colId: number): void {
   quickAddColumnId.set(colId)
   quickAddTitle.set('')
   quickAddPriority.set('medium')
-  quickAddPostGithub.set(Boolean(activeBoard()?.github_repo_full_name && github().connected))
+  quickAddPostGithub.set('')
 }
 
 async function submitQuickAdd(e: Event): Promise<void> {
@@ -582,14 +672,13 @@ async function submitQuickAdd(e: Event): Promise<void> {
         title,
         priority: quickAddPriority(),
         sprint_id: activeSprint()?.id ?? null,
-        post_to_github: quickAddPostGithub(),
-        github_repo: b.github_repo_full_name || undefined,
+        ...captureDestination(publishRepo(), github().connected, quickAddPostGithub()),
       }),
     })
     quickAddTitle.set('')
     quickAddColumnId.set(null)
-    await loadBoard(b.id)
-    void loadWorkspace(true)
+    quickAddPostGithub.set('')
+    await loadWorkspace(true)
     if (res.githubError)
       errorBanner.set(`Card saved locally, but GitHub post failed: ${res.githubError}`)
     else if (res.card.github_issue_number)
@@ -615,6 +704,7 @@ function onCardDragStart(cardId: number, e: DragEvent): void {
 }
 
 function onColumnDragOver(colId: number, e: DragEvent): void {
+  insertionTarget.set(null)
   e.preventDefault()
   if (dragOverColumnId() !== colId)
     dragOverColumnId.set(colId)
@@ -625,42 +715,61 @@ function onColumnDragLeave(colId: number): void {
     dragOverColumnId.set(null)
 }
 
-async function onColumnDrop(colId: number, e: DragEvent): Promise<void> {
+function onInsertionDrag(card: PhqCard, e: DragEvent): void {
   e.preventDefault()
-  dragOverColumnId.set(null)
-  const cardId = draggingCardId()
-  draggingCardId.set(null)
-  if (!cardId)
-    return
-  await moveCardToColumn(cardId, colId)
+  e.stopPropagation()
+  dragOverColumnId.set(card.column_id)
+  insertionTarget.set(card.id)
 }
 
-async function moveCardToColumn(cardId: number, colId: number): Promise<void> {
-  const b = activeBoard()
-  const card = cards().find(c => c.id === cardId)
-  if (!b || !card || Number(card.column_id) === Number(colId))
+function stopDragging(): void {
+  draggingCardId.set(null)
+  dragOverColumnId.set(null)
+  insertionTarget.set(null)
+}
+
+async function onColumnDrop(colId: number, e: DragEvent, before?: number): Promise<void> {
+  e.preventDefault()
+  e.stopPropagation()
+  const cardId = draggingCardId()
+  stopDragging()
+  if (!cardId)
     return
-  // Optimistic update
-  cards.set(cards().map(c => c.id === cardId ? { ...c, column_id: colId } : c))
+  const lane = boardIndex().columns.get(colId) ?? []
+  await moveCardToColumn(cardId, colId, insertionIndex(lane, cardId, before))
+}
+
+function nudgePosition(card: PhqCard, delta: number): void {
+  const lane = boardIndex().columns.get(card.column_id) ?? []
+  const position = lane.findIndex(c => c.id === card.id) + delta
+  if (position >= 0 && position < lane.length)
+    void moveCardToColumn(card.id, card.column_id, position)
+}
+
+async function moveCardToColumn(cardId: number, colId: number, position = occupancy(colId)): Promise<void> {
+  const card = cards().find(c => c.id === cardId)
+  if (!card || moving())
+    return
+  moving.set(true)
   try {
-    const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/cards/${cardId}/move`, {
+    const res = await apiJson<{ card: PhqCard, githubError?: string | null, pushed: boolean }>(`/api/cards/${cardId}/move`, {
       method: 'POST',
-      body: JSON.stringify({ column_id: colId, position: 0 }),
+      body: JSON.stringify({ column_id: colId, position, revision: card.revision }),
     })
-    cards.set(cards().map(c => c.id === cardId ? res.card : c))
-    if (selectedCard()?.id === cardId) {
-      selectedCard.set(res.card)
-      draftColumnId.set(res.card.column_id)
-    }
     if (res.githubError)
       errorBanner.set(`Moved card, but GitHub sync failed: ${res.githubError}`)
-    else if (res.card.github_issue_number)
-      flashNotice(`Moved ${res.card.card_key} and synced GitHub #${res.card.github_issue_number} (${res.card.github_state}).`)
-    void loadWorkspace(true)
+    else if (res.pushed)
+      flashNotice(`Moved ${res.card.card_key} and synced GitHub.`)
+    await loadWorkspace(true)
+    if (activeBoardId() === card.board_id && !selectedCard() && !commandOpen())
+      void nextTick(() => focusCard(cardId))
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Move failed')
-    await loadBoard(b.id)
+    await refreshBoard(card.board_id)
+  }
+  finally {
+    moving.set(false)
   }
 }
 
@@ -673,7 +782,7 @@ async function nudgeCardColumn(card: PhqCard, delta: -1 | 1): Promise<void> {
 }
 
 // Card detail drawer
-async function openCardDrawer(card: PhqCard): Promise<void> {
+function writeDraft(card: PhqCard): void {
   selectedCard.set(card)
   draftTitle.set(card.title)
   draftDesc.set(card.description || '')
@@ -683,69 +792,125 @@ async function openCardDrawer(card: PhqCard): Promise<void> {
   draftSprintId.set(card.sprint_id ? String(card.sprint_id) : '')
   draftPoints.set(card.story_points !== null && card.story_points !== undefined ? String(card.story_points) : '')
   draftDueDate.set(card.due_date ? card.due_date.slice(0, 10) : '')
-  draftAssignee.set(card.assignee_name || '')
+  draftAssignee.set(card.assignee_user_id ? String(card.assignee_user_id) : '')
+  draftLabels.set(card.labels ?? [])
+}
+
+async function openCardDrawer(preview: PhqCard): Promise<void> {
+  const signal = drawerRequest.start()
+  const cardId = preview.id
+  selectedCard.set(null)
+  conflict.set(null)
+  drawerSaving.set(false)
+  drawerDeployments.set([])
   draftLabelInput.set('')
   draftChecklistTitle.set('')
   draftCommentBody.set('')
-  draftCommentPostGh.set(Boolean(card.github_issue_number))
-  draftPushRepo.set(card.github_repo || activeBoard()?.github_repo_full_name || github().repos[0]?.full_name || '')
+  draftCommentPostGh.set(false)
   deleteCardConfirm.set(false)
   drawerChecklists.set([])
   drawerComments.set([])
   drawerLoading.set(true)
   try {
-    const detail = await apiJson<{ card: PhqCard, checklists: PhqChecklistItem[], comments: PhqComment[] }>(`/api/cards/${card.id}`)
+    const detail = await apiJson<{ card: PhqCard, checklists: PhqChecklistItem[], comments: PhqComment[], deployments: Deployment[] }>(`/api/cards/${cardId}`, { signal })
+    if (!drawerRequest.current(signal))
+      return
+    if (detail.card.id !== cardId || detail.card.board_id !== activeBoardId() || !Number.isInteger(detail.card.revision))
+      throw new Error('This card has changed. Refresh the board and try again.')
+    writeDraft(detail.card)
+    draftPushRepo.set(detail.card.github_issue_number ? detail.card.github_repo || '' : publishRepo())
+    drawerChecklists.set(detail.checklists)
+    drawerComments.set(detail.comments)
+    drawerDeployments.set(detail.deployments ?? [])
     selectedCard.set(detail.card)
-    drawerChecklists.set(detail.checklists || [])
-    drawerComments.set(detail.comments || [])
   }
   catch (err) {
-    errorBanner.set(err instanceof Error ? err.message : 'Could not load card details')
+    if (drawerRequest.current(signal))
+      errorBanner.set(err instanceof Error ? err.message : 'Could not load card details')
   }
   finally {
-    drawerLoading.set(false)
+    if (drawerRequest.current(signal))
+      drawerLoading.set(false)
   }
 }
 
 function closeCardDrawer(): void {
+  drawerRequest.cancel()
+  drawerLoading.set(false)
   selectedCard.set(null)
+  conflict.set(null)
   deleteCardConfirm.set(false)
+}
+
+function draftChanges(card: PhqCard) {
+  const userId = Number(draftAssignee()) || null
+  return cardChanges(card, {
+    title: draftTitle().trim() || card.title,
+    description: draftDesc() === (card.description || '') ? card.description : draftDesc() || null,
+    priority: draftPriority(),
+    card_type: draftType(),
+    column_id: draftColumnId(),
+    sprint_id: draftSprintId() ? Number(draftSprintId()) : null,
+    story_points: draftPoints().trim() ? Number(draftPoints().trim()) : null,
+    due_date: draftDueDate().trim() || null,
+    assignee_user_id: userId,
+    labels: draftLabels(),
+  })
+}
+
+function resolveConflict(keepDraft: boolean): void {
+  const card = selectedCard()
+  const current = conflict()
+  if (!card || !current || current.id !== card.id)
+    return
+  writeDraft(keepDraft ? { ...current, ...draftChanges(card) } : current)
+  selectedCard.set(current)
+  conflict.set(null)
 }
 
 async function saveCardChanges(): Promise<void> {
   const card = selectedCard()
-  if (!card || drawerSaving())
+  if (!card || drawerLoading() || drawerSaving() || conflict() || pushGithubBusy())
+    return
+  const changes = draftChanges(card)
+  if (Object.keys(changes).length === 1)
     return
   drawerSaving.set(true)
   try {
     const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/cards/${card.id}`, {
       method: 'PATCH',
-      body: JSON.stringify({
-        title: draftTitle().trim() || card.title,
-        description: draftDesc(),
-        priority: draftPriority(),
-        card_type: draftType(),
-        column_id: draftColumnId(),
-        sprint_id: draftSprintId() ? Number(draftSprintId()) : null,
-        story_points: draftPoints().trim() ? Number(draftPoints().trim()) : null,
-        due_date: draftDueDate().trim() || null,
-        assignee_name: draftAssignee().trim() || null,
-        labels: card.labels || [],
-      }),
+      body: JSON.stringify(changes),
     })
-    selectedCard.set(res.card)
-    cards.set(cards().map(c => c.id === card.id ? res.card : c))
+    if (res.card.id !== card.id)
+      throw new Error('The server returned an unexpected card')
+    if (selectedCard() === card) {
+      selectedCard.set(res.card)
+      writeDraft(res.card)
+    }
     if (res.githubError)
       errorBanner.set(`Saved locally, but GitHub push failed: ${res.githubError}`)
     else
       flashNotice(`Saved ${res.card.card_key}.`)
     void loadWorkspace(true)
   }
-  catch (err) {
-    errorBanner.set(err instanceof Error ? err.message : 'Could not save card')
+  catch (err: any) {
+    if (err?.status === 409 && selectedCard() === card) {
+      try {
+        const latest = await apiJson<{ card: PhqCard }>(`/api/cards/${card.id}`)
+        if (selectedCard() === card && latest.card.id === card.id && latest.card.board_id === activeBoardId())
+          conflict.set(latest.card)
+      }
+      catch {
+        errorBanner.set('Could not load the latest version. Your draft is still here. Try saving again.')
+      }
+    }
+    else {
+      errorBanner.set(err instanceof Error ? err.message : 'Could not save card')
+    }
   }
   finally {
-    drawerSaving.set(false)
+    if (selectedCard()?.id === card.id)
+      drawerSaving.set(false)
   }
 }
 
@@ -756,9 +921,9 @@ async function addLabelToSelected(e: Event): Promise<void> {
   if (!card || !raw)
     return
   const palette = ['#23284F', '#403D6E', '#826897', '#DBA29E', '#F4C99E', '#5c4b7d']
-  const color = palette[(card.labels?.length || 0) % palette.length] || '#403D6E'
-  const nextLabels = [...(card.labels || []), { name: raw, color }]
-  selectedCard.set({ ...card, labels: nextLabels })
+  const color = palette[draftLabels().length % palette.length] || '#403D6E'
+  const nextLabels = [...draftLabels(), { name: raw, color }]
+  draftLabels.set(nextLabels)
   draftLabelInput.set('')
   await saveCardChanges()
 }
@@ -767,28 +932,43 @@ async function removeLabelFromSelected(labelName: string): Promise<void> {
   const card = selectedCard()
   if (!card)
     return
-  const nextLabels = (card.labels || []).filter(l => l.name !== labelName)
-  selectedCard.set({ ...card, labels: nextLabels })
+  const nextLabels = draftLabels().filter(l => l.name !== labelName)
+  draftLabels.set(nextLabels)
   await saveCardChanges()
 }
 
 async function pushSelectedToGitHub(): Promise<void> {
   const card = selectedCard()
-  if (!card || pushGithubBusy())
+  if (!card || pushGithubBusy() || drawerSaving() || conflict())
     return
   pushGithubBusy.set(true)
   try {
     const res = await apiJson<{ action: string, card: PhqCard }>(`/api/cards/${card.id}/push-github`, {
       method: 'POST',
-      body: JSON.stringify({ github_repo: draftPushRepo() || undefined }),
+      body: JSON.stringify({ revision: card.revision, github_repo: card.github_issue_number ? undefined : draftPushRepo() || undefined }),
     })
-    selectedCard.set(res.card)
-    cards.set(cards().map(c => c.id === card.id ? res.card : c))
+    if (res.card.id !== card.id)
+      throw new Error('Unexpected card returned by GitHub sync.')
+    if (selectedCard() === card) {
+      if (res.card.revision !== card.revision)
+        conflict.set(res.card)
+      else {
+        const draft = draftChanges(card)
+        writeDraft({ ...res.card, ...draft })
+        selectedCard.set(res.card)
+      }
+    }
+    cards.set(cards().map(c => c.id === card.id ? { ...c, ...res.card } : c))
     flashNotice(res.action === 'created'
       ? `Posted to GitHub as ${res.card.github_repo}#${res.card.github_issue_number}.`
       : `Synced changes to ${res.card.github_repo}#${res.card.github_issue_number}.`)
   }
-  catch (err) {
+  catch (err: any) {
+    if (err?.status === 409 && selectedCard() === card) {
+      const latest = await apiJson<{ card: PhqCard }>(`/api/cards/${card.id}`).catch(() => null)
+      if (selectedCard() === card && latest?.card.id === card.id && latest.card.board_id === activeBoardId())
+        conflict.set(latest.card)
+    }
     errorBanner.set(err instanceof Error ? err.message : 'Could not push card to GitHub')
   }
   finally {
@@ -807,6 +987,8 @@ async function addChecklistItem(e: Event): Promise<void> {
       method: 'POST',
       body: JSON.stringify({ title }),
     })
+    if (selectedCard()?.id !== card.id)
+      return
     drawerChecklists.set([...drawerChecklists(), res.item])
     draftChecklistTitle.set('')
     cards.set(cards().map(c => c.id === card.id ? { ...c, checklist_total: (c.checklist_total || 0) + 1 } : c))
@@ -826,6 +1008,8 @@ async function toggleChecklistItem(item: PhqChecklistItem): Promise<void> {
       method: 'PATCH',
       body: JSON.stringify({ is_completed: nextVal }),
     })
+    if (selectedCard()?.id !== card.id)
+      return
     const nextList = drawerChecklists().map(i => i.id === item.id ? res.item : i)
     drawerChecklists.set(nextList)
     const done = nextList.filter(i => i.is_completed).length
@@ -842,12 +1026,33 @@ async function deleteChecklistItem(itemId: number): Promise<void> {
     return
   try {
     await apiJson(`/api/checklists/${itemId}`, { method: 'DELETE' })
+    if (selectedCard()?.id !== card.id)
+      return
     const nextList = drawerChecklists().filter(i => i.id !== itemId)
     drawerChecklists.set(nextList)
     const done = nextList.filter(i => i.is_completed).length
     cards.set(cards().map(c => c.id === card.id ? { ...c, checklist_done: done, checklist_total: nextList.length } : c))
   }
-  catch {}
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete subtask')
+  }
+}
+
+async function publishComment(comment: PhqComment): Promise<void> {
+  if (retryingComment() || selectedCard()?.id !== comment.card_id)
+    return
+  retryingComment.set(comment.id)
+  try {
+    const result = await apiJson<{ comment: PhqComment }>(`/api/comments/${comment.id}/push-github`, { method: 'POST' })
+    if (selectedCard()?.id === comment.card_id)
+      drawerComments.set(drawerComments().map(item => item.id === comment.id ? result.comment : item))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not publish comment')
+  }
+  finally {
+    retryingComment.set(null)
+  }
 }
 
 async function submitComment(e: Event): Promise<void> {
@@ -861,8 +1066,11 @@ async function submitComment(e: Event): Promise<void> {
       method: 'POST',
       body: JSON.stringify({ body, post_to_github: draftCommentPostGh() && Boolean(card.github_issue_number) }),
     })
+    if (selectedCard()?.id !== card.id)
+      return
     drawerComments.set([...drawerComments(), res.comment])
     draftCommentBody.set('')
+    draftCommentPostGh.set(false)
     cards.set(cards().map(c => c.id === card.id ? { ...c, comment_count: (c.comment_count || 0) + 1 } : c))
     if (res.githubError)
       errorBanner.set(`Comment saved locally, but GitHub post failed: ${res.githubError}`)
@@ -885,7 +1093,8 @@ async function deleteSelectedCard(): Promise<void> {
   try {
     await apiJson(`/api/cards/${card.id}`, { method: 'DELETE' })
     cards.set(cards().filter(c => c.id !== card.id))
-    closeCardDrawer()
+    if (selectedCard()?.id === card.id)
+      closeCardDrawer()
     flashNotice(`Deleted ${card.card_key}.`)
     void loadWorkspace(true)
   }
@@ -896,6 +1105,9 @@ async function deleteSelectedCard(): Promise<void> {
 
 // List bulk actions
 function toggleSelectCard(cardId: number): void {
+  if (bulkBusy())
+    return
+  archiveSelection.set(null)
   const cur = selectedCardIds()
   if (cur.includes(cardId))
     selectedCardIds.set(cur.filter(id => id !== cardId))
@@ -906,32 +1118,48 @@ function toggleSelectCard(cardId: number): void {
 async function runBulkAction(payload: Record<string, unknown>): Promise<void> {
   const ids = selectedCardIds()
   const b = activeBoard()
-  if (!b || ids.length === 0)
+  if (!b || ids.length === 0 || bulkBusy())
     return
-  try {
-    await apiJson('/api/cards/bulk', {
-      method: 'POST',
-      body: JSON.stringify({ ids, ...payload }),
-    })
-    selectedCardIds.set([])
-    await loadBoard(b.id)
-    flashNotice(`Updated ${ids.length} card(s).`)
+  if (payload.archive && archiveSelection() !== ids) {
+    archiveSelection.set(ids)
+    return
   }
-  catch (err) {
-    errorBanner.set(err instanceof Error ? err.message : 'Bulk update failed')
+  archiveSelection.set(null)
+  bulkBusy.set(true)
+  try {
+    const result = await bulkUpdate(ids, chunk => apiJson<BulkResult>('/api/cards/bulk', {
+      method: 'POST',
+      body: JSON.stringify({ ids: chunk, ...payload }),
+    }))
+    if (activeBoardId() === b.id)
+      selectedCardIds.set(result.remaining)
+    await refreshBoard(b.id)
+    if (result.remaining.length || result.errors.length)
+      errorBanner.set(`Updated ${result.updated}. ${result.remaining.length} unchanged. ${result.errors.join(' ')}`)
+    else
+      flashNotice(`Updated ${result.updated} card(s).`)
+  }
+  finally {
+    bulkBusy.set(false)
   }
 }
 
-async function inlineUpdateCard(cardId: number, patch: Record<string, unknown>): Promise<void> {
+async function inlineUpdateCard(cardId: number, patch: Partial<PhqCard>): Promise<void> {
+  const card = cards().find(c => c.id === cardId)
+  if (!card)
+    return
   try {
-    const res = await apiJson<{ card: PhqCard }>(`/api/cards/${cardId}`, {
+    const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/cards/${cardId}`, {
       method: 'PATCH',
-      body: JSON.stringify(patch),
+      body: JSON.stringify({ ...patch, revision: card.revision }),
     })
-    cards.set(cards().map(c => c.id === cardId ? res.card : c))
+    cards.set(cards().map(c => c.id === cardId ? { ...c, ...res.card } : c))
+    if (res.githubError)
+      errorBanner.set(`Saved locally, but GitHub push failed: ${res.githubError}`)
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Update failed')
+    await refreshBoard(card.board_id)
   }
 }
 
@@ -958,7 +1186,7 @@ async function submitNewSprint(e: Event): Promise<void> {
     newSprintStart.set('')
     newSprintEnd.set('')
     newSprintOpen.set(false)
-    await loadBoard(b.id)
+    await refreshBoard(b.id)
     flashNotice(`Created sprint "${name}".`)
   }
   catch (err) {
@@ -973,18 +1201,28 @@ async function startSprint(sprintId: number): Promise<void> {
   const b = activeBoard()
   if (!b)
     return
-  await apiJson(`/api/sprints/${sprintId}/start`, { method: 'POST' })
-  await loadBoard(b.id)
-  flashNotice('Sprint is now active.')
+  try {
+    await apiJson(`/api/sprints/${sprintId}/start`, { method: 'POST' })
+    await refreshBoard(b.id)
+    flashNotice('Sprint is now active.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not start sprint')
+  }
 }
 
 async function completeSprint(sprintId: number): Promise<void> {
   const b = activeBoard()
   if (!b)
     return
-  await apiJson(`/api/sprints/${sprintId}/complete`, { method: 'POST' })
-  await loadBoard(b.id)
-  flashNotice('Sprint completed. Unfinished cards moved back to backlog.')
+  try {
+    await apiJson(`/api/sprints/${sprintId}/complete`, { method: 'POST' })
+    await refreshBoard(b.id)
+    flashNotice('Sprint completed. Unfinished cards moved back to backlog.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not complete sprint')
+  }
 }
 
 // GitHub Sync Hub actions
@@ -992,7 +1230,6 @@ async function connectGitHub(useEnvToken = false): Promise<void> {
   if (ghConnectBusy())
     return
   ghConnectBusy.set(true)
-  errorBanner.set('')
   try {
     const res = await apiJson<{ account_login: string, repos: PhqGithubRepo[] }>('/api/github/connect', {
       method: 'POST',
@@ -1004,6 +1241,7 @@ async function connectGitHub(useEnvToken = false): Promise<void> {
       }),
     })
     ghTokenInput.set('')
+    ghWebhookSecretInput.set('')
     await loadWorkspace(true)
     flashNotice(`Connected @${res.account_login} and discovered ${res.repos.length} repositories.`)
   }
@@ -1016,19 +1254,65 @@ async function connectGitHub(useEnvToken = false): Promise<void> {
 }
 
 async function disconnectGitHub(): Promise<void> {
-  await apiJson('/api/github/disconnect', { method: 'DELETE' })
-  await loadWorkspace(true)
-  flashNotice('Disconnected GitHub account.')
+  if (!disconnectConfirm()) {
+    disconnectConfirm.set(true)
+    return
+  }
+  disconnectConfirm.set(false)
+  await changeSetting('disconnect', async () => {
+    await apiJson('/api/github/disconnect', { method: 'DELETE' })
+    ghIntervalInput.set('')
+    ghWebhookSecretInput.set('')
+    await loadWorkspace(true)
+    flashNotice('Disconnected GitHub account.')
+  })
 }
 
-async function toggleGithubSetting(key: 'auto_sync_enabled' | 'auto_push_enabled' | 'sync_prs'): Promise<void> {
-  const cur = github()
-  const nextVal = !cur[key]
-  await apiJson('/api/github/settings', {
-    method: 'PATCH',
-    body: JSON.stringify({ [key]: nextVal }),
+function saveSyncSettings(event: Event): void {
+  event.preventDefault()
+  void changeSetting('schedule', async () => {
+    const secret = ghWebhookSecretInput().trim()
+    const minutes = Number(ghIntervalInput() || github().sync_interval_minutes || 5)
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
+      throw new Error('Choose an interval between 1 and 1440 minutes.')
+    await apiJson('/api/github/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ sync_interval_minutes: minutes, webhook_secret: secret || undefined }),
+    })
+    github.set({ ...github(), sync_interval_minutes: minutes, webhook_configured: Boolean(secret) || github().webhook_configured })
+    ghIntervalInput.set('')
+    ghWebhookSecretInput.set('')
+    flashNotice(secret ? 'Saved sync interval and webhook secret.' : 'Saved sync interval.')
   })
-  github.set({ ...cur, [key]: nextVal })
+}
+
+async function changeSetting(key: string, change: () => Promise<void>): Promise<void> {
+  if (!canManageGithub() || pendingSettings().includes(key))
+    return
+  pendingSettings.set([...pendingSettings(), key])
+  settingsErrors.set({ ...settingsErrors(), [key]: '' })
+  try {
+    await change()
+  }
+  catch (err) {
+    // Re-apply the controlled value if the browser already toggled the checkbox.
+    github.set({ ...github() })
+    settingsErrors.set({ ...settingsErrors(), [key]: err instanceof Error ? err.message : 'Update failed' })
+  }
+  finally {
+    pendingSettings.set(pendingSettings().filter(k => k !== key))
+  }
+}
+
+function toggleGithubSetting(key: 'auto_sync_enabled' | 'auto_push_enabled' | 'sync_prs'): void {
+  void changeSetting(key, async () => {
+    const nextVal = !github()[key]
+    await apiJson('/api/github/settings', {
+      method: 'PATCH',
+      body: JSON.stringify({ [key]: nextVal }),
+    })
+    github.set({ ...github(), [key]: nextVal })
+  })
 }
 
 async function rediscoverRepos(): Promise<void> {
@@ -1048,27 +1332,15 @@ async function rediscoverRepos(): Promise<void> {
   }
 }
 
-async function toggleRepoSync(repo: PhqGithubRepo): Promise<void> {
-  const next = !repo.sync_enabled
-  const res = await apiJson<{ repo: PhqGithubRepo }>(`/api/github/repos/${repo.id}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ sync_enabled: next }),
-  })
-  github.set({
-    ...github(),
-    repos: github().repos.map(r => r.id === repo.id ? res.repo : r),
-  })
-}
-
-async function toggleRepoDedicatedBoard(repo: PhqGithubRepo): Promise<void> {
-  const next = !repo.auto_create_board
-  const res = await apiJson<{ repo: PhqGithubRepo }>(`/api/github/repos/${repo.id}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ auto_create_board: next, board_id: null }),
-  })
-  github.set({
-    ...github(),
-    repos: github().repos.map(r => r.id === repo.id ? res.repo : r),
+function toggleRepoSetting(repo: PhqGithubRepo, field: 'sync_enabled' | 'auto_create_board'): void {
+  void changeSetting(String(repo.id), async () => {
+    const res = await apiJson<{ repo: PhqGithubRepo }>(`/api/github/repos/${repo.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ [field]: !repo[field] }),
+    })
+    github.set({ ...github(), repos: github().repos.map(r => r.id === repo.id ? res.repo : r) })
+    if (field === 'auto_create_board')
+      await loadWorkspace(true)
   })
 }
 
@@ -1080,11 +1352,13 @@ async function syncOneRepo(repo: PhqGithubRepo): Promise<void> {
     if (!repo.sync_enabled) {
       await apiJson(`/api/github/repos/${repo.id}`, { method: 'PATCH', body: JSON.stringify({ sync_enabled: true }) })
     }
-    const res = await apiJson<{ result: { created: number, updated: number, notModified: boolean } }>('/api/github/sync', {
+    const res = await apiJson<{ result: RepoSync }>('/api/github/sync', {
       method: 'POST',
       body: JSON.stringify({ repo_id: repo.id, force: true }),
     })
     await loadWorkspace(true)
+    if (res.result.errors?.length)
+      errorBanner.set(res.result.errors.join(' | '))
     flashNotice(res.result.notModified
       ? `${repo.full_name} is already up to date.`
       : `Synced ${repo.full_name}: ${res.result.created} created, ${res.result.updated} updated.`)
@@ -1101,14 +1375,13 @@ async function syncAllRepos(enableAll = false): Promise<void> {
   if (ghSyncBusy())
     return
   ghSyncBusy.set(true)
-  errorBanner.set('')
   try {
-    const res = await apiJson<{ reposSynced: number, created: number, updated: number, errors: string[] }>('/api/github/sync', {
+    const res = await apiJson<SyncSummary>('/api/github/sync', {
       method: 'POST',
       body: JSON.stringify({ enable_all: enableAll, force: false }),
     })
     await loadWorkspace(true)
-    flashNotice(`Synced ${res.reposSynced} repo(s): ${res.created} created, ${res.updated} updated.`)
+    flashNotice(`${res.checked} checked, ${res.changed} changed, ${res.skipped} skipped, ${res.failed} failed.`)
     if (res.errors?.length)
       errorBanner.set(res.errors.slice(0, 2).join(' | '))
   }
@@ -1120,9 +1393,124 @@ async function syncAllRepos(enableAll = false): Promise<void> {
   }
 }
 
+const connectCode = String(useRoute().query.connect || '')
+const loginUrl = dashboardLogin(connectCode)
+const cliRequest = state<{ app: string, expires_at: string, projectSlug: string, workspaceId: number, workspaceName: string } | null>(null)
+const cliConfirmation = state('')
+const cliOutcome = state('')
+const cliError = state('')
+const cliBusy = state(false)
+
+async function describeCli(): Promise<void> {
+  if (!connectCode)
+    return
+  cliBusy.set(true)
+  try {
+    if (!/^[a-zA-Z0-9_-]+$/.test(connectCode))
+      throw new Error('Invalid connection link')
+    const result = await apiJson<{ app: string, expires_at: string, projectSlug: string, workspaceId: number, workspaceName: string }>(`/api/cli/connect/${encodeURIComponent(connectCode)}/describe`)
+    if (!result.app || !Number.isSafeInteger(result.workspaceId) || !result.workspaceName || !result.projectSlug || !(Date.parse(result.expires_at) > Date.now()))
+      throw new Error('This request has expired.')
+    cliRequest.set(result)
+  }
+  catch (err) {
+    cliError.set(err instanceof Error ? err.message : 'Could not load connection request')
+  }
+  finally {
+    cliBusy.set(false)
+  }
+}
+
+async function decideCli(decision: 'approve' | 'deny'): Promise<void> {
+  const request = cliRequest()
+  if (cliBusy() || !request || (decision === 'approve' && !cliConfirmation().trim()))
+    return
+  cliBusy.set(true)
+  cliError.set('')
+  try {
+    const result = await apiJson<{ ok: boolean }>(`/api/cli/connect/${encodeURIComponent(connectCode)}/${decision}`, {
+      method: 'POST',
+      body: JSON.stringify(decision === 'approve' ? { confirm: cliConfirmation().trim(), workspaceId: request.workspaceId } : {}),
+    })
+    if (!result.ok)
+      throw new Error('The connection request was not updated.')
+    cliRequest.set(null)
+    cliConfirmation.set('')
+    cliOutcome.set(decision === 'approve' ? `Approved ${request.app}. Return to your terminal.` : `Declined ${request.app}.`)
+  }
+  catch (err) {
+    cliError.set(err instanceof Error ? err.message : 'Could not update connection request')
+  }
+  finally {
+    cliBusy.set(false)
+  }
+}
+
+type TransferPreview = {
+  boards: Array<{ id: number, name: string, card_count: number, eligible: boolean }>
+  teamId: number
+  teamName: string
+}
+const transfer = state<TransferPreview | null>(null)
+const transferId = state<number | null>(null)
+const transferring = state(false)
+
+async function previewTransfer(): Promise<void> {
+  if (!teamAdmin() || transferring())
+    return
+  transferId.set(null)
+  transferring.set(true)
+  try {
+    const preview = await apiJson<TransferPreview>('/api/workspace/transfer')
+    if (preview.teamId === team()?.id)
+      transfer.set(preview)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not preview personal boards')
+  }
+  finally {
+    transferring.set(false)
+  }
+}
+
+async function confirmTransfer(): Promise<void> {
+  const preview = transfer()
+  const board = preview?.boards.find(b => b.id === transferId() && b.eligible)
+  if (!preview || !board || preview.teamId !== team()?.id || !teamAdmin() || transferring())
+    return
+  transferring.set(true)
+  try {
+    const result = await apiJson<{ ok: boolean }>('/api/workspace/transfer', {
+      method: 'POST',
+      body: JSON.stringify({ boardId: board.id, teamId: preview.teamId, confirm: true }),
+    })
+    if (!result.ok)
+      throw new Error('Board transfer failed')
+    transfer.set(null)
+    transferId.set(null)
+    await loadWorkspace()
+    flashNotice(`Moved ${board.name} to ${preview.teamName}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Board transfer failed')
+  }
+  finally {
+    transferring.set(false)
+  }
+}
+
+const dialogs = dashboardFocus()
+const dialogId = derived(() => commandOpen() ? 'commands' : newBoardOpen() ? 'create-board' : selectedCard() || drawerLoading() ? 'card-editor' : '')
+effect(() => {
+  const id = dialogId()
+  void nextTick(() => id ? dialogs.activate(id) : dialogs.reset())
+})
+
 function onWorkspaceKeydown(e: KeyboardEvent): void {
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
     e.preventDefault()
+    if (newBoardOpen() || selectedCard() || drawerLoading())
+      return
     commandOpen.set(!commandOpen())
     commandQuery.set('')
     return
@@ -1132,14 +1520,16 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       commandOpen.set(false)
     else if (newBoardOpen())
       newBoardOpen.set(false)
-    else if (selectedCard())
+    else if (selectedCard() || drawerLoading())
       closeCardDrawer()
   }
 }
 
 onMount(() => {
-  if (authenticated)
+  if (authenticated) {
+    void describeCli()
     void loadWorkspace(false)
+  }
   else
     loading.set(false)
 })
@@ -1152,7 +1542,7 @@ onMount(() => {
       <h1 class="font-bold text-2xl tracking-tight">Sign in to ProjectsHQ</h1>
       <p class="mt-2 text-muted text-sm">Log in or create an account to open your boards, sprints, and synced GitHub repositories.</p>
       <div class="flex gap-3 justify-center mt-6">
-        <a href="/login" class="px-5 py-2.5 text-sm btn-primary">Log in</a>
+        <a :href="loginUrl" class="px-5 py-2.5 text-sm btn-primary">Log in</a>
         <a href="/register" class="px-5 py-2.5 text-sm btn-ghost">Create account</a>
       </div>
     </div>
@@ -1199,7 +1589,7 @@ onMount(() => {
               type="search"
               class="placeholder-white/40 mb-2 px-2.5 py-1.5 w-full text-white text-xs bg-white/10 border border-white/15 outline-none rounded-lg focus:border-white/35"
               placeholder="Filter boards..."
-              :value="switcherSearch()"
+              aria-label="Filter boards" :value="switcherSearch()"
               @input="switcherSearch.set(readInputVal($event))"
             >
             <div class="flex overflow-y-auto flex-col gap-0.5 max-h-52 phq-scroll">
@@ -1406,7 +1796,7 @@ onMount(() => {
           </button>
 
           <button
-            :if="github().connected"
+            :if="github().connected && canManageGithub()"
             type="button"
             class="flex gap-1.5 items-center px-3 h-9 text-xs btn-ghost"
             :disabled="ghSyncBusy()"
@@ -1433,9 +1823,35 @@ onMount(() => {
         <span :text="notice()"></span>
         <button type="button" class="opacity-70 hover:opacity-100" @click="notice.set('')">&times;</button>
       </div>
-      <div :if="errorBanner()" class="flex items-center justify-between mt-3 mx-5 px-4 py-2.5 font-medium text-[#e11d48] text-xs bg-[#e11d48]/10 border border-[#e11d48]/30 rounded-xl">
+      <section :if="connectCode" aria-label="CLI connection request" class="mx-5 my-3 p-4 text-sm panel">
+        <h2 class="font-semibold">CLI connection request</h2>
+        <p :if="cliBusy()" role="status">Checking request...</p>
+        <p :if="cliError()" class="text-[#e11d48]" role="alert" :text="cliError()"></p>
+        <p :if="cliOutcome()" role="status" :text="cliOutcome()"></p>
+        <div :if="cliRequest()" class="flex flex-col gap-2 mt-2">
+          <p>Allow <strong :text="cliRequest()?.app"></strong> to read project data and report deployments for <strong :text="cliRequest()?.projectSlug"></strong> in <strong :text="cliRequest()?.workspaceName"></strong>?</p>
+          <p>Approval issues access keys. Only approve requests you started.</p>
+          <p class="text-muted text-xs" :text="'Expires ' + new Date(cliRequest()?.expires_at || '').toLocaleString()"></p>
+          <label for="cli-confirm">Confirmation code from your terminal</label>
+          <div class="flex flex-wrap gap-2">
+            <input id="cli-confirm" autocomplete="off" class="px-3 py-2 phq-input" :value="cliConfirmation()" @input="cliConfirmation.set(readInputVal($event))">
+            <button type="button" class="px-3 py-2 btn-primary" :disabled="cliBusy() || !cliConfirmation().trim()" @click="decideCli('approve')">Approve</button>
+            <button type="button" class="px-3 py-2 btn-ghost" :disabled="cliBusy()" @click="decideCli('deny')">Decline</button>
+          </div>
+        </div>
+        <a class="text-xs underline" href="/dashboard">Return to dashboard</a>
+      </section>
+      <div :if="fetchError()" role="alert" class="flex gap-3 items-center mx-5 my-3 text-sm">
+        <span :text="fetchError()"></span>
+        <button type="button" class="btn-ghost" @click="loadWorkspace()">Retry</button>
+      </div>
+      <div :if="activeFilters().length && (activeSection() === 'board' || activeSection() === 'list')" class="flex flex-wrap gap-2 items-center mx-5 my-2 text-xs">
+        <span :for="filter in activeFilters()" class="px-2 py-1 bg-recessed rounded" :text="filter"></span>
+        <button type="button" class="px-2 py-1 btn-ghost" @click="clearFilters()">Clear all filters</button>
+      </div>
+      <div :if="errorBanner()" role="alert" class="flex items-center justify-between mt-3 mx-5 px-4 py-2.5 font-medium text-[#e11d48] text-xs bg-[#e11d48]/10 border border-[#e11d48]/30 rounded-xl">
         <span :text="errorBanner()"></span>
-        <button type="button" class="opacity-70 hover:opacity-100" @click="errorBanner.set('')">&times;</button>
+        <button type="button" class="opacity-70 hover:opacity-100" aria-label="Dismiss error" @click="errorBanner.set('')">&times;</button>
       </div>
 
       <!-- Loading State -->
@@ -1473,7 +1889,7 @@ onMount(() => {
                     @click="activeSection.set('sprints')"
                   >
                     <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
-                    <span :text="(activeSprint()?.name || 'Sprint') + ' · ' + sprintProgress(activeSprint()!.id).pct + '%'"></span>
+                    <span :text="(activeSprint()?.name || 'Sprint') + ' · ' + sprintProgress(activeSprint()!.id).pct + '% by ' + sprintProgress(activeSprint()!.id).measure"></span>
                   </button>
                 </div>
 
@@ -1514,6 +1930,23 @@ onMount(() => {
           </div>
         </div>
 
+        <section :if="teamAdmin()" class="flex flex-col gap-2 p-4 text-sm panel">
+          <div class="flex flex-wrap gap-2 items-center justify-between">
+            <span>Move a personal board into this team</span>
+            <button type="button" class="px-3 py-2 text-xs btn-ghost" :disabled="transferring()" @click="previewTransfer()">Preview personal boards</button>
+          </div>
+          <div :if="transfer() && transfer()?.teamId === team()?.id" class="flex flex-col gap-3">
+            <p>All members of <strong :text="transfer()?.teamName"></strong> will see the board, cards, comments, checklists and sprints. Credentials stay private. You cannot undo this here.</p>
+            <p class="text-muted text-xs">Boards linked to GitHub or with conflicting names cannot be transferred.</p>
+            <p :if="!transfer()?.boards.length">No personal boards available.</p>
+            <div :for="entry in (transfer()?.boards || [])" class="flex flex-wrap gap-2 items-center">
+              <span :text="entry.name + ' · ' + entry.card_count + ' cards'"></span>
+              <button :if="transferId() !== entry.id" type="button" class="px-2 py-1 text-xs btn-ghost" :disabled="!entry.eligible || transferring()" @click="transferId.set(entry.id)" :text="entry.eligible ? 'Select board' : 'Unavailable'"></button>
+              <button :if="transferId() === entry.id" type="button" class="px-2 py-1 text-xs btn-primary" :disabled="transferring()" @click="confirmTransfer()" :text="'Confirm move to ' + transfer()?.teamName"></button>
+            </div>
+            <button type="button" class="self-start px-2 py-1 text-xs btn-ghost" :disabled="transferring()" @click="transfer.set(null)">Cancel</button>
+          </div>
+        </section>
         <!-- Inline Quick Capture Bar -->
         <form :if="activeBoard() && columns().length > 0" class="flex flex-wrap gap-2.5 items-center p-3 panel" @submit="submitOverviewQuickCapture">
           <span class="inline-flex gap-1.5 items-center px-2.5 py-1.5 font-semibold text-xs bg-recessed border border-line rounded-lg mono">
@@ -1524,15 +1957,19 @@ onMount(() => {
             type="text"
             class="flex-1 px-3 py-2 min-w-[200px] text-xs phq-input"
             :placeholder="'Quick capture onto ' + (activeBoard()?.name || 'board') + '... (Press Enter)'"
-            :value="overviewCaptureTitle()"
+            aria-label="Quick capture title" :value="overviewCaptureTitle()"
             @input="overviewCaptureTitle.set(readInputVal($event))"
           >
-          <select class="px-2.5 py-2 text-xs phq-input" :value="overviewCapturePriority()" @change="overviewCapturePriority.set(readInputVal($event) as any)">
+          <select class="px-2.5 py-2 text-xs phq-input" aria-label="Quick capture priority" :value="overviewCapturePriority()" @change="overviewCapturePriority.set(readInputVal($event) as any)">
             <option value="urgent">Urgent</option>
             <option value="high">High</option>
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
+          <label :if="publishRepo()" class="flex gap-2 items-center text-xs">
+            <input type="checkbox" :checked="capturePostGithub() === activeBoard()?.github_repo_full_name" @change="capturePostGithub.set(readCheckboxVal($event) ? activeBoard()?.github_repo_full_name || '' : '')">
+            <span :text="'Post to GitHub · ' + activeBoard()?.github_repo_full_name"></span>
+          </label>
           <button type="submit" :disabled="overviewCaptureBusy() || !overviewCaptureTitle().trim()" class="inline-flex gap-1.5 items-center px-4 py-2 text-xs btn-primary">
             <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
             <span :text="overviewCaptureBusy() ? 'Adding...' : 'Add Card'"></span>
@@ -1647,7 +2084,7 @@ onMount(() => {
                 </div>
                 <div class="flex items-center justify-between text-[11px] text-subtle mono">
                   <span :text="sprintProgress(activeSprint()!.id).done + '/' + sprintProgress(activeSprint()!.id).total + ' cards'"></span>
-                  <span class="font-semibold text-[#10b981]" :text="sprintProgress(activeSprint()!.id).pct + '% · ' + sprintProgress(activeSprint()!.id).pointsDone + '/' + sprintProgress(activeSprint()!.id).pointsTotal + ' pts'"></span>
+                  <span class="font-semibold text-[#10b981]" :text="sprintProgress(activeSprint()!.id).pct + '% by ' + sprintProgress(activeSprint()!.id).measure + ' · ' + sprintProgress(activeSprint()!.id).pointsDone + '/' + sprintProgress(activeSprint()!.id).pointsTotal + ' pts'"></span>
                 </div>
               </div>
               <p :if="!activeSprint()" class="text-subtle text-xs">No active sprint on this board yet. Group upcoming cards into a timed milestone.</p>
@@ -1755,7 +2192,7 @@ onMount(() => {
               type="search"
               class="px-3 py-1.5 w-52 text-xs phq-input"
               placeholder="Filter cards, keys, repos..."
-              :value="searchQuery()"
+              aria-label="Search cards" :value="searchQuery()"
               @input="searchQuery.set(readInputVal($event))"
             >
             <button type="button" class="px-2.5 py-1 text-xs border pill" :style="priorityFilter() === 'all' ? 'background: var(--accent); color: #fff; border-color: var(--accent)' : 'border-color: var(--border); color: var(--text-2)'" @click="priorityFilter.set('all')">All</button>
@@ -1770,7 +2207,7 @@ onMount(() => {
           </div>
 
           <div class="flex gap-2 items-center">
-            <select class="px-2.5 py-1.5 text-xs phq-input" :value="sprintFilter()" @change="sprintFilter.set(readInputVal($event))">
+            <select class="px-2.5 py-1.5 text-xs phq-input" aria-label="Filter by sprint" :value="sprintFilter()" @change="sprintFilter.set(readInputVal($event))">
               <option value="all">All sprints</option>
               <option value="backlog">Backlog only</option>
               <option :for="sp in sprints()" :value="String(sp.id)" :text="sp.name + ' (' + sp.status + ')'"></option>
@@ -1781,9 +2218,9 @@ onMount(() => {
 
         <!-- Inline Add Column Bar -->
         <form :if="newColOpen()" class="flex flex-wrap gap-2 items-center px-5 py-2.5 bg-recessed border-b border-line" @submit="submitNewColumn">
-          <input type="text" required class="px-3 py-1.5 w-48 text-xs phq-input" placeholder="Column name (e.g. QA)" :value="newColName()" @input="newColName.set(readInputVal($event))">
-          <input type="number" min="0" class="px-3 py-1.5 w-28 text-xs phq-input" placeholder="WIP limit" :value="newColWip()" @input="newColWip.set(readInputVal($event))">
-          <input type="color" class="h-8 w-8 border border-line rounded cursor-pointer" :value="newColColor()" @input="newColColor.set(readInputVal($event))">
+          <input type="text" required class="px-3 py-1.5 w-48 text-xs phq-input" placeholder="Column name (e.g. QA)" aria-label="Column name" :value="newColName()" @input="newColName.set(readInputVal($event))">
+          <input type="number" min="0" class="px-3 py-1.5 w-28 text-xs phq-input" placeholder="WIP limit" aria-label="Column WIP limit" :value="newColWip()" @input="newColWip.set(readInputVal($event))">
+          <input type="color" class="h-8 w-8 border border-line rounded cursor-pointer" aria-label="Column color" :value="newColColor()" @input="newColColor.set(readInputVal($event))">
           <button type="submit" :disabled="newColBusy()" class="px-3 py-1.5 text-xs btn-primary">Add Column</button>
           <button type="button" class="px-2.5 py-1.5 text-xs btn-ghost" @click="newColOpen.set(false)">Cancel</button>
         </form>
@@ -1806,8 +2243,8 @@ onMount(() => {
                   <h2 class="font-semibold text-sm truncate" :text="col.name"></h2>
                   <span
                     class="px-2 py-0.5 text-[11px] rounded-full mono"
-                    :style="col.wip_limit && cardsInColumn(col.id).length > col.wip_limit ? 'background: #e11d48; color: #fff' : 'background: var(--panel); color: var(--text-3)'"
-                    :text="col.wip_limit ? (cardsInColumn(col.id).length + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)"
+                    :style="col.wip_limit && occupancy(col.id) > col.wip_limit ? 'background: #e11d48; color: #fff' : 'background: var(--panel); color: var(--text-3)'"
+                    :text="(col.wip_limit ? (occupancy(col.id) + '/' + col.wip_limit) : String(occupancy(col.id))) + (activeFilters().length ? ' · ' + cardsInColumn(col.id).length + ' shown' : '')"
                   ></span>
                 </div>
                 <div class="flex gap-1 items-center">
@@ -1815,12 +2252,17 @@ onMount(() => {
                   <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink rounded" title="Add card" @click="openQuickAdd(col.id)">
                     <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
                   </button>
-                  <button :if="columns().length > 1" type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-[#e11d48] rounded" title="Remove column" @click="deleteColumn(col.id)">
+                  <button :if="columns().length > 1" type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-[#e11d48] rounded" aria-label="Remove column" title="Remove column" @click="deletingColumn.set(col.id)">
                     <i class="h-3 w-3 i-hugeicons-delete-02"></i>
                   </button>
                 </div>
               </div>
 
+              <div :if="deletingColumn() === col.id" class="flex flex-wrap gap-2 p-3 text-xs panel">
+                <span :text="'Remove ' + col.name + ' and move its cards?'"></span>
+                <button type="button" class="px-2 py-1 text-[#e11d48] btn-ghost" @click="deleteColumn(col.id)">Confirm removal</button>
+                <button type="button" class="px-2 py-1 btn-ghost" @click="deletingColumn.set(null)">Cancel</button>
+              </div>
               <!-- Cards Stack -->
               <div class="flex flex-col gap-2.5 min-h-[80px]">
                 <div
@@ -1828,6 +2270,10 @@ onMount(() => {
                   draggable="true"
                   class="flex gap-2.5 p-3 cursor-grab active:cursor-grabbing group phq-card"
                   @dragstart="onCardDragStart(card.id, $event)"
+                  @dragend="stopDragging()"
+                  @dragover="onInsertionDrag(card, $event)"
+                  @drop="onColumnDrop(col.id, $event, card.id)"
+                  :class="insertionTarget() === card.id ? 'border-t-2 border-[#826897]' : ''"
                   @click="openCardDrawer(card)"
                 >
                   <!-- BugHQ-style left priority rail -->
@@ -1839,17 +2285,23 @@ onMount(() => {
                         <i class="h-3.5 w-3.5" :class="cardTypeIcon(card.card_type)"></i>
                         <span :text="card.card_key"></span>
                       </div>
-                      <div class="flex gap-1 items-center opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink bg-recessed rounded" title="Move left" @click.stop="nudgeCardColumn(card, -1)">
+                      <div class="flex gap-1 items-center opacity-70 focus-within:opacity-100 group-hover:opacity-100 transition-opacity">
+                        <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink bg-recessed rounded" aria-label="Move left" title="Move left" @click.stop="nudgeCardColumn(card, -1)">
                           <i class="h-3 w-3 i-hugeicons-arrow-left-01"></i>
                         </button>
-                        <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink bg-recessed rounded" title="Move right" @click.stop="nudgeCardColumn(card, 1)">
+                        <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink bg-recessed rounded" aria-label="Move right" title="Move right" @click.stop="nudgeCardColumn(card, 1)">
                           <i class="h-3 w-3 i-hugeicons-arrow-right-01"></i>
+                        </button>
+                        <button type="button" aria-label="Move up" title="Move up" class="p-1 bg-recessed rounded" @click.stop="nudgePosition(card, -1)">
+                          <i class="block h-3 w-3 i-hugeicons-arrow-up-01"></i>
+                        </button>
+                        <button type="button" aria-label="Move down" title="Move down" class="p-1 bg-recessed rounded" @click.stop="nudgePosition(card, 1)">
+                          <i class="block h-3 w-3 i-hugeicons-arrow-down-01"></i>
                         </button>
                       </div>
                     </div>
 
-                    <div class="mt-1.5 font-medium leading-snug text-ink text-sm" :text="card.title"></div>
+                    <button type="button" :data-card-id="card.id" class="mt-1.5 font-medium leading-snug text-ink text-left text-sm hover:underline" @click.stop="openCardDrawer(card)" :text="card.title"></button>
 
                     <!-- Labels -->
                     <div :if="card.labels && card.labels.length > 0" class="flex flex-wrap gap-1 mt-2">
@@ -1897,19 +2349,19 @@ onMount(() => {
                   required
                   class="px-2.5 py-1.5 w-full text-xs phq-input"
                   placeholder="Card title..."
-                  :value="quickAddTitle()"
+                  aria-label="Card title" :value="quickAddTitle()"
                   @input="quickAddTitle.set(readInputVal($event))"
                 >
                 <div class="flex gap-2 items-center justify-between">
-                  <select class="px-2 py-1 text-[11px] phq-input" :value="quickAddPriority()" @change="quickAddPriority.set(readInputVal($event) as any)">
+                  <select class="px-2 py-1 text-[11px] phq-input" aria-label="Card priority" :value="quickAddPriority()" @change="quickAddPriority.set(readInputVal($event) as any)">
                     <option value="urgent">Urgent</option>
                     <option value="high">High</option>
                     <option value="medium">Medium</option>
                     <option value="low">Low</option>
                   </select>
-                  <label :if="github().connected && activeBoard()?.github_repo_full_name" class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
-                    <input type="checkbox" :checked="quickAddPostGithub()" @change="quickAddPostGithub.set(readCheckboxVal($event))">
-                    <span>Post to GitHub</span>
+                  <label :if="publishRepo()" class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+                    <input type="checkbox" :checked="quickAddPostGithub() === activeBoard()?.github_repo_full_name" @change="quickAddPostGithub.set(readCheckboxVal($event) ? activeBoard()?.github_repo_full_name || '' : '')">
+                    <span class="break-all" :text="'Post to GitHub · ' + activeBoard()?.github_repo_full_name"></span>
                   </label>
                 </div>
                 <div class="flex gap-1.5 justify-end">
@@ -1938,15 +2390,15 @@ onMount(() => {
       <section :if="!loading() && activeSection() === 'list'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
         <div class="flex flex-wrap gap-2.5 items-center justify-between">
           <div class="flex flex-wrap gap-2 items-center">
-            <input type="search" class="px-3 py-1.5 w-60 text-xs phq-input" placeholder="Search title, key, label, repo..." :value="searchQuery()" @input="searchQuery.set(readInputVal($event))">
-            <select class="px-2.5 py-1.5 text-xs phq-input" :value="priorityFilter()" @change="priorityFilter.set(readInputVal($event) as any)">
+            <input type="search" class="px-3 py-1.5 w-60 text-xs phq-input" placeholder="Search title, key, label, repo..." aria-label="Search cards" :value="searchQuery()" @input="searchQuery.set(readInputVal($event))">
+            <select class="px-2.5 py-1.5 text-xs phq-input" aria-label="Filter by priority" :value="priorityFilter()" @change="priorityFilter.set(readInputVal($event) as any)">
               <option value="all">All priorities</option>
               <option value="urgent">Urgent</option>
               <option value="high">High</option>
               <option value="medium">Medium</option>
               <option value="low">Low</option>
             </select>
-            <select class="px-2.5 py-1.5 text-xs phq-input" :value="typeFilter()" @change="typeFilter.set(readInputVal($event) as any)">
+            <select class="px-2.5 py-1.5 text-xs phq-input" aria-label="Filter by type" :value="typeFilter()" @change="typeFilter.set(readInputVal($event) as any)">
               <option value="all">All types</option>
               <option value="task">Task</option>
               <option value="bug">Bug</option>
@@ -1962,19 +2414,20 @@ onMount(() => {
         <div :if="selectedCardIds().length > 0" class="flex flex-wrap gap-2 items-center justify-between px-4 py-2.5 bg-recessed panel">
           <span class="font-semibold text-xs" :text="selectedCardIds().length + ' selected'"></span>
           <div class="flex flex-wrap gap-2 items-center">
-            <select class="px-2.5 py-1 text-xs phq-input" @change="runBulkAction({ column_id: Number(readInputVal($event)) })">
+            <select class="px-2.5 py-1 text-xs phq-input" :disabled="bulkBusy()" aria-label="Move selected cards" @change="runBulkAction({ column_id: Number(readInputVal($event)) })">
               <option value="">Move to column...</option>
               <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
             </select>
-            <select class="px-2.5 py-1 text-xs phq-input" @change="runBulkAction({ priority: readInputVal($event) })">
+            <select class="px-2.5 py-1 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set selected priority" @change="runBulkAction({ priority: readInputVal($event) })">
               <option value="">Set priority...</option>
               <option value="urgent">Urgent</option>
               <option value="high">High</option>
               <option value="medium">Medium</option>
               <option value="low">Low</option>
             </select>
-            <button type="button" class="px-2.5 py-1 text-[#e11d48] text-xs btn-ghost" @click="runBulkAction({ archive: true })">Archive</button>
-            <button type="button" class="px-2.5 py-1 text-xs btn-ghost" @click="selectedCardIds.set([])">Clear</button>
+            <button type="button" class="px-2.5 py-1 text-[#e11d48] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ archive: true })" :text="archiveSelection() === selectedCardIds() ? ('Confirm archive of ' + selectedCardIds().length) : 'Archive'"></button>
+            <button :if="archiveSelection()" type="button" class="px-2.5 py-1 text-xs btn-ghost" @click="archiveSelection.set(null)">Cancel</button>
+            <button type="button" class="px-2.5 py-1 text-xs btn-ghost" :disabled="bulkBusy()" @click="archiveSelection.set(null); selectedCardIds.set([])">Clear</button>
           </div>
         </div>
 
@@ -1992,10 +2445,18 @@ onMount(() => {
                 <th class="pl-3 pr-4 py-3 w-32">GitHub</th>
               </tr>
             </thead>
-            <tbody class="text-sm divide-[var(--border-2)] divide-y">
-              <tr :for="card in filteredCards()" class="hover:bg-recessed/60 transition-colors">
+            <tbody :for="group in visibleGroups()" class="text-sm divide-[var(--border-2)] divide-y">
+              <tr>
+                <th colspan="8" scope="rowgroup" class="bg-recessed">
+                  <button type="button" class="flex gap-2 items-center px-4 py-2 w-full text-left" :aria-expanded="!collapsed().includes(group.id)" @click="toggleGroup(group.id)">
+                    <i class="block h-4 w-4" :class="collapsed().includes(group.id) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
+                    <span :text="group.name + ' · ' + cardsInColumn(group.id).length"></span>
+                  </button>
+                </th>
+              </tr>
+              <tr :for="card in (collapsed().includes(group.id) ? [] : cardsInColumn(group.id))" class="hover:bg-recessed/60 transition-colors">
                 <td class="pl-4 pr-2 py-3">
-                  <input type="checkbox" :checked="selectedCardIds().includes(card.id)" @change="toggleSelectCard(card.id)">
+                  <input type="checkbox" :disabled="bulkBusy()" :aria-label="'Select ' + card.card_key" :checked="selectedCardIds().includes(card.id)" @change="toggleSelectCard(card.id)">
                 </td>
                 <td class="px-2 py-3">
                   <div class="flex gap-2 items-center">
@@ -2004,15 +2465,15 @@ onMount(() => {
                   </div>
                 </td>
                 <td class="px-3 py-3">
-                  <button type="button" class="font-medium text-ink text-left hover:text-[#826897]" @click="openCardDrawer(card)" :text="card.title"></button>
+                  <button type="button" :data-card-id="card.id" class="font-medium text-ink text-left hover:text-[#826897]" @click="openCardDrawer(card)" :text="card.title"></button>
                 </td>
                 <td class="px-3 py-3">
-                  <select class="px-2 py-1 w-full text-xs phq-input" :value="String(card.column_id)" @change="moveCardToColumn(card.id, Number(readInputVal($event)))">
+                  <select class="px-2 py-1 w-full text-xs phq-input" :aria-label="'Move ' + card.card_key" :value="String(card.column_id)" @change="moveCardToColumn(card.id, Number(readInputVal($event)))">
                     <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
                   </select>
                 </td>
                 <td class="px-3 py-3">
-                  <select class="px-2 py-1 w-full text-xs phq-input" :value="card.priority" @change="inlineUpdateCard(card.id, { priority: readInputVal($event) })">
+                  <select class="px-2 py-1 w-full text-xs phq-input" :aria-label="'Priority for ' + card.card_key" :value="card.priority" @change="inlineUpdateCard(card.id, { priority: readInputVal($event) as PhqCard['priority'] })">
                     <option value="urgent">Urgent</option>
                     <option value="high">High</option>
                     <option value="medium">Medium</option>
@@ -2029,7 +2490,9 @@ onMount(() => {
                   <span :if="!card.github_url" class="text-subtle text-xs">Local</span>
                 </td>
               </tr>
-              <tr :if="filteredCards().length === 0">
+            </tbody>
+            <tbody :if="filteredCards().length === 0">
+              <tr>
                 <td colspan="8" class="py-12 text-center text-subtle text-xs">No cards match your current filters.</td>
               </tr>
             </tbody>
@@ -2050,11 +2513,11 @@ onMount(() => {
         </div>
 
         <form :if="newSprintOpen()" class="grid gap-3 grid-cols-1 md:grid-cols-4 p-4 panel" @submit="submitNewSprint">
-          <input type="text" required class="px-3 py-2 text-xs phq-input" placeholder="Sprint name (e.g. Cycle 02)" :value="newSprintName()" @input="newSprintName.set(readInputVal($event))">
-          <input type="text" class="px-3 py-2 text-xs phq-input" placeholder="Sprint goal" :value="newSprintGoal()" @input="newSprintGoal.set(readInputVal($event))">
-          <input type="date" class="px-3 py-2 text-xs phq-input" :value="newSprintStart()" @input="newSprintStart.set(readInputVal($event))">
+          <input type="text" required class="px-3 py-2 text-xs phq-input" placeholder="Sprint name (e.g. Cycle 02)" aria-label="Sprint name" :value="newSprintName()" @input="newSprintName.set(readInputVal($event))">
+          <input type="text" class="px-3 py-2 text-xs phq-input" placeholder="Sprint goal" aria-label="Sprint goal" :value="newSprintGoal()" @input="newSprintGoal.set(readInputVal($event))">
+          <input type="date" class="px-3 py-2 text-xs phq-input" aria-label="Sprint start date" :value="newSprintStart()" @input="newSprintStart.set(readInputVal($event))">
           <div class="flex gap-2">
-            <input type="date" class="flex-1 px-3 py-2 text-xs phq-input" :value="newSprintEnd()" @input="newSprintEnd.set(readInputVal($event))">
+            <input type="date" class="flex-1 px-3 py-2 text-xs phq-input" aria-label="Sprint end date" :value="newSprintEnd()" @input="newSprintEnd.set(readInputVal($event))">
             <button type="submit" :disabled="newSprintBusy()" class="px-3 py-2 text-xs btn-primary">Create</button>
           </div>
         </form>
@@ -2072,6 +2535,7 @@ onMount(() => {
                 ></span>
                 <span :if="sp.start_date || sp.end_date" class="text-subtle text-xs mono" :text="(sp.start_date || '?') + ' -> ' + (sp.end_date || '?')"></span>
               </div>
+              <p :if="sp.status === 'completed' && sp.committed_cards != null" class="mt-1 text-muted text-xs" :text="sp.committed_cards + ' committed · ' + sp.delivered_cards + ' delivered · ' + sp.carried_cards + ' carried over (' + (Number(sp.committed_points) - Number(sp.delivered_points)) + ' pts)'"></p>
               <p :if="sp.goal" class="mt-1 text-muted text-xs" :text="sp.goal || ''"></p>
             </div>
             <div class="flex gap-2 items-center">
@@ -2084,7 +2548,7 @@ onMount(() => {
             <div class="overflow-hidden flex-1 h-2 bg-recessed rounded-full">
               <div class="h-full bg-[#403D6E] rounded-full transition-all" :style="'width: ' + sprintProgress(sp.id).pct + '%'"></div>
             </div>
-            <span class="text-muted text-xs mono" :text="sprintProgress(sp.id).done + '/' + sprintProgress(sp.id).total + ' done (' + sprintProgress(sp.id).pointsDone + '/' + sprintProgress(sp.id).pointsTotal + ' pts)'"></span>
+            <span class="text-muted text-xs mono" :text="sprintProgress(sp.id).pct + '% by ' + sprintProgress(sp.id).measure + ' · ' + sprintProgress(sp.id).done + '/' + sprintProgress(sp.id).total + ' done (' + sprintProgress(sp.id).pointsDone + '/' + sprintProgress(sp.id).pointsTotal + ' pts)'"></span>
           </div>
 
           <div class="flex flex-col divide-[var(--border-2)] divide-y">
@@ -2135,9 +2599,28 @@ onMount(() => {
       <section :if="!loading() && activeSection() === 'roadmap'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
         <div>
           <h2 class="font-bold text-xl tracking-tight">Roadmap & Schedule</h2>
-          <p class="text-muted text-xs">Chronological delivery schedule ordered by due date.</p>
+          <p class="text-muted text-xs">Sprint ranges and card due dates share the same timeline.</p>
         </div>
 
+        <div :if="timeline().ticks.length" class="overflow-x-auto p-5 panel">
+          <div class="flex flex-col gap-3 min-w-[580px] text-xs">
+            <div class="flex justify-between ml-48 text-muted mono">
+              <time :for="tick in timeline().ticks" :text="tick"></time>
+            </div>
+            <div :for="range in timeline().ranges" class="flex items-center">
+              <span class="shrink-0 w-48 font-semibold truncate" :title="range.start_date + ' to ' + range.end_date" :text="range.name"></span>
+              <div class="relative flex-1 h-4 bg-recessed rounded">
+                <span class="absolute inset-y-0 min-w-[2px] bg-[#826897] rounded" :style="range.style"></span>
+              </div>
+            </div>
+            <button :for="milestone in timeline().milestones" type="button" class="flex items-center text-left hover:underline" @click="openCardDrawer(milestone.card)">
+              <span class="shrink-0 w-48 truncate" :text="milestone.card.card_key + ' · ' + milestone.card.title"></span>
+              <span class="relative flex-1 h-px bg-recessed">
+                <span class="absolute -ml-1 h-2 w-2 bg-[#0d9488] rounded-full -top-1" :style="milestone.style"></span>
+              </span>
+            </button>
+          </div>
+        </div>
         <div class="p-5 panel">
           <h3 class="mb-4 font-semibold text-sm">Scheduled Milestones</h3>
           <div class="flex flex-col gap-2.5">
@@ -2189,9 +2672,10 @@ onMount(() => {
       <!-- SECTION 6: GITHUB SYNC HUB (AUTO-DISCOVER & TWO-WAY SYNC)        -->
       <!-- ================================================================ -->
       <section :if="!loading() && activeSection() === 'github'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
+        <p :if="!canManageGithub()" class="text-muted text-sm">A team administrator can manage GitHub connections and repository settings.</p>
         <!-- Connection Panel -->
         <div class="p-6 panel">
-          <div :if="!github().connected" class="flex flex-col gap-4 max-w-2xl">
+          <div :if="!github().connected && canManageGithub()" class="flex flex-col gap-4 max-w-2xl">
             <div class="flex gap-3 items-center">
               <div class="flex items-center justify-center h-11 w-11 text-white bg-[#0d9488] rounded-xl">
                 <i class="h-6 w-6 i-hugeicons-github"></i>
@@ -2204,18 +2688,18 @@ onMount(() => {
 
             <div class="flex flex-col gap-3">
               <div class="flex flex-col gap-1">
-                <label class="font-medium text-muted text-xs">GitHub Personal Access Token (classic `repo` or fine-grained Issues R/W)</label>
-                <input type="password" class="px-3.5 py-2.5 text-sm mono phq-input" placeholder="ghp_... or github_pat_..." :value="ghTokenInput()" @input="ghTokenInput.set(readInputVal($event))">
+                <label for="ghTokenInput" class="font-medium text-muted text-xs">GitHub Personal Access Token (classic `repo` or fine-grained Issues R/W)</label>
+                <input id="ghTokenInput" type="password" class="px-3.5 py-2.5 text-sm mono phq-input" placeholder="ghp_... or github_pat_..." :value="ghTokenInput()" @input="ghTokenInput.set(readInputVal($event))">
               </div>
 
               <div class="grid gap-3 grid-cols-1 md:grid-cols-2">
                 <div class="flex flex-col gap-1">
-                  <label class="font-medium text-muted text-xs">Filter organizations / owners (optional, comma-separated)</label>
-                  <input type="text" class="px-3.5 py-2 text-xs phq-input" placeholder="Leave blank for ALL accessible repos (e.g. hqorgs, stacksjs)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readInputVal($event))">
+                  <label for="ghOrgsInput" class="font-medium text-muted text-xs">Filter organizations / owners (optional, comma-separated)</label>
+                  <input id="ghOrgsInput" type="text" class="px-3.5 py-2 text-xs phq-input" placeholder="Leave blank for ALL accessible repos (e.g. hqorgs, stacksjs)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readInputVal($event))">
                 </div>
                 <div class="flex flex-col gap-1">
-                  <label class="font-medium text-muted text-xs">Webhook secret (optional)</label>
-                  <input type="password" class="px-3.5 py-2 text-xs phq-input" placeholder="Used to verify X-Hub-Signature-256" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
+                  <label for="ghWebhookSecretInput" class="font-medium text-muted text-xs">Webhook secret (optional)</label>
+                  <input id="ghWebhookSecretInput" type="password" class="px-3.5 py-2 text-xs phq-input" placeholder="Used to verify X-Hub-Signature-256" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
                 </div>
               </div>
 
@@ -2245,11 +2729,13 @@ onMount(() => {
                 </div>
               </div>
 
-              <div class="flex flex-wrap gap-2 items-center">
+              <div :if="canManageGithub()" class="flex flex-wrap gap-2 items-center">
                 <button type="button" :disabled="ghSyncBusy()" class="px-3.5 py-2 text-xs btn-primary" @click="syncAllRepos(true)" :text="ghSyncBusy() ? 'Syncing...' : 'Enable & Sync All Repos'"></button>
                 <button type="button" :disabled="ghSyncBusy()" class="px-3 py-2 text-xs btn-ghost" @click="syncAllRepos(false)">Sync Enabled</button>
                 <button type="button" :disabled="ghSyncBusy()" class="px-3 py-2 text-xs btn-ghost" @click="rediscoverRepos()">Re-discover</button>
-                <button type="button" class="px-3 py-2 text-[#e11d48] text-xs btn-ghost" @click="disconnectGitHub()">Disconnect</button>
+                <button type="button" class="px-3 py-2 text-[#e11d48] text-xs btn-ghost" :disabled="pendingSettings().length > 0" @click="disconnectGitHub()" :text="disconnectConfirm() ? 'Confirm disconnect' : 'Disconnect'"></button>
+                <button :if="disconnectConfirm()" type="button" class="px-3 py-2 text-xs btn-ghost" @click="disconnectConfirm.set(false)">Cancel</button>
+                <span role="alert" class="text-[#e11d48] text-xs" :text="settingsErrors().disconnect || ''"></span>
               </div>
             </div>
 
@@ -2257,18 +2743,33 @@ onMount(() => {
 
             <div class="flex flex-wrap gap-5 pt-2 text-xs border-line border-t">
               <label class="flex gap-2 items-center cursor-pointer">
-                <input type="checkbox" :checked="Boolean(github().auto_sync_enabled)" @change="toggleGithubSetting('auto_sync_enabled')">
-                <span>Auto-sync every 5 minutes</span>
+                <input type="checkbox" :disabled="!canManageGithub() || pendingSettings().includes('auto_sync_enabled')" :checked="pendingSettings().includes('auto_sync_enabled') !== Boolean(github().auto_sync_enabled)" @change="toggleGithubSetting('auto_sync_enabled')">
+                <span role="alert" class="text-[#e11d48]" :text="settingsErrors().auto_sync_enabled || ''"></span>
+                <span :text="'Auto-sync interval in minutes · ' + (github().sync_interval_minutes || 5)"></span>
               </label>
               <label class="flex gap-2 items-center cursor-pointer">
-                <input type="checkbox" :checked="Boolean(github().auto_push_enabled)" @change="toggleGithubSetting('auto_push_enabled')">
-                <span>Auto-push card edits and Done moves to GitHub</span>
+                <input type="checkbox" :disabled="!canManageGithub() || pendingSettings().includes('auto_push_enabled')" :checked="pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled)" @change="toggleGithubSetting('auto_push_enabled')">
+                <span role="alert" class="text-[#e11d48]" :text="settingsErrors().auto_push_enabled || ''"></span>
+                <span>Push edits and changes to the linked issue status</span>
               </label>
               <label class="flex gap-2 items-center cursor-pointer">
-                <input type="checkbox" :checked="Boolean(github().sync_prs)" @change="toggleGithubSetting('sync_prs')">
+                <input type="checkbox" :disabled="!canManageGithub() || pendingSettings().includes('sync_prs')" :checked="pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs)" @change="toggleGithubSetting('sync_prs')">
+                <span role="alert" class="text-[#e11d48]" :text="settingsErrors().sync_prs || ''"></span>
                 <span>Include Pull Requests alongside Issues</span>
               </label>
             </div>
+            <form :if="canManageGithub()" class="flex flex-wrap gap-3 items-end text-xs" @submit="saveSyncSettings">
+              <label class="flex flex-col gap-1">
+                Sync interval in minutes
+                <input type="number" min="1" max="1440" required class="px-3 py-2 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghIntervalInput() || String(github().sync_interval_minutes || 5)" @input="ghIntervalInput.set(readInputVal($event))">
+              </label>
+              <label class="flex flex-1 flex-col gap-1">
+                <span :text="github().webhook_configured ? 'Replace webhook secret' : 'Set webhook secret'"></span>
+                <input type="password" autocomplete="new-password" placeholder="Leave blank to keep the current secret" class="px-3 py-2 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
+              </label>
+              <button type="submit" class="px-3 py-2 btn-ghost" :disabled="pendingSettings().includes('schedule')">Save settings</button>
+              <span role="alert" class="text-[#e11d48]" :text="settingsErrors().schedule || ''"></span>
+            </form>
           </div>
         </div>
 
@@ -2276,8 +2777,8 @@ onMount(() => {
         <div :if="github().connected" class="flex flex-col gap-4 p-5 panel">
           <div class="flex flex-wrap gap-3 items-center justify-between">
             <div class="flex flex-wrap gap-2 items-center">
-              <input type="search" class="px-3 py-1.5 w-60 text-xs phq-input" placeholder="Search repositories..." :value="ghRepoSearch()" @input="ghRepoSearch.set(readInputVal($event))">
-              <select class="px-2.5 py-1.5 text-xs phq-input" :value="ghRepoOwnerFilter()" @change="ghRepoOwnerFilter.set(readInputVal($event))">
+              <input type="search" class="px-3 py-1.5 w-60 text-xs phq-input" placeholder="Search repositories..." aria-label="Search repositories" :value="ghRepoSearch()" @input="ghRepoSearch.set(readInputVal($event))">
+              <select class="px-2.5 py-1.5 text-xs phq-input" aria-label="Filter by owner" :value="ghRepoOwnerFilter()" @change="ghRepoOwnerFilter.set(readInputVal($event))">
                 <option :for="own in repoOwners()" :value="own" :text="own === 'all' ? 'All owners / orgs' : own"></option>
               </select>
               <label class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
@@ -2310,16 +2811,17 @@ onMount(() => {
                   </td>
                   <td class="px-3 py-3 font-semibold text-right mono" :text="String(repo.open_issues_count || 0)"></td>
                   <td class="px-3 py-3">
-                    <button type="button" class="px-2 py-1 text-[11px] btn-ghost" @click="toggleRepoDedicatedBoard(repo)" :text="repo.auto_create_board ? 'Dedicated board' : 'Unified GH board'"></button>
+                    <button type="button" class="px-2 py-1 text-[11px] btn-ghost" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" @click="toggleRepoSetting(repo, 'auto_create_board')" :text="repo.auto_create_board ? 'Dedicated board' : 'Unified GH board'"></button>
                   </td>
                   <td class="px-3 py-3 text-center">
-                    <input type="checkbox" :checked="Boolean(repo.sync_enabled)" @change="toggleRepoSync(repo)">
+                    <input type="checkbox" :aria-label="'Sync ' + repo.full_name" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" :checked="Boolean(repo.sync_enabled)" @change="toggleRepoSetting(repo, 'sync_enabled')">
+                    <span role="alert" class="text-[#e11d48]" :text="settingsErrors()[String(repo.id)] || ''"></span>
                   </td>
                   <td class="pl-3 py-3 text-right">
                     <button
                       type="button"
                       class="px-2.5 py-1 text-[11px] btn-ghost"
-                      :disabled="ghSyncingRepoId() === repo.id"
+                      :disabled="!canManageGithub() || ghSyncingRepoId() !== null || pendingSettings().includes(String(repo.id))"
                       @click="syncOneRepo(repo)"
                       :text="ghSyncingRepoId() === repo.id ? 'Syncing...' : 'Sync now'"
                     ></button>
@@ -2336,7 +2838,7 @@ onMount(() => {
         <!-- Inbound Webhook Info -->
         <div class="p-5 panel">
           <h3 class="font-semibold text-sm">Real-time GitHub Webhook (Optional)</h3>
-          <p class="mt-1 text-muted text-xs">Point any repository or organization webhook to this endpoint for instant issue and comment sync between scheduled polls.</p>
+          <p class="mt-1 text-muted text-xs">Enable the repository and set the same webhook secret here and in GitHub. Subscribe to issues and issue comments.</p>
           <div class="mt-3 px-3.5 py-2.5 text-xs bg-recessed border border-line rounded-lg mono">
             POST https://projectshq.org/api/webhooks/github (Events: issues, issue_comment)
           </div>
@@ -2347,7 +2849,7 @@ onMount(() => {
     <!-- ================================================================ -->
     <!-- SLIDE-OVER CARD DETAIL DRAWER                                    -->
     <!-- ================================================================ -->
-    <div :if="selectedCard()" class="flex fixed inset-0 z-50 justify-end bg-black/45 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
+    <div :if="selectedCard() || drawerLoading()" role="dialog" aria-modal="true" aria-label="Card details" id="card-editor" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 justify-end bg-black/45 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
       <div class="flex overflow-hidden flex-col h-[100dvh] max-w-2xl w-full bg-surface border-l border-line shadow-2xl">
         <!-- Drawer Header -->
         <div class="flex gap-3 items-center justify-between px-6 py-4 border-b border-line">
@@ -2360,31 +2862,42 @@ onMount(() => {
             </a>
           </div>
           <div class="flex gap-2 items-center">
-            <button type="button" :disabled="drawerSaving()" class="px-3.5 py-1.5 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
-            <button type="button" class="flex items-center justify-center h-8 w-8 btn-ghost" @click="closeCardDrawer()" aria-label="Close">
+            <button type="button" :disabled="drawerSaving() || drawerLoading() || pushGithubBusy() || Boolean(conflict())" class="px-3.5 py-1.5 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
+            <button type="button" class="flex items-center justify-center h-8 w-8 btn-ghost" data-initial-focus="true" @click="closeCardDrawer()" aria-label="Close">
               <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
             </button>
           </div>
         </div>
 
+        <p :if="drawerLoading()" role="status" class="p-6">Loading card...</p>
+        <div :if="errorBanner()" role="alert" class="flex gap-2 items-center justify-between px-6 py-3 text-[#e11d48] text-sm">
+          <span :text="errorBanner()"></span>
+          <button type="button" aria-label="Dismiss error" @click="errorBanner.set('')">&times;</button>
+        </div>
+        <div :if="conflict()" role="alert" class="flex flex-wrap gap-2 p-4 text-sm bg-recessed">
+          <span>Someone else edited this card. Your draft is still here.</span>
+          <p class="w-full" :text="'Latest title · ' + conflict()?.title"></p>
+          <button type="button" class="px-3 py-2 btn-primary" @click="resolveConflict(true)">Review my changes on latest version</button>
+          <button type="button" class="px-3 py-2 btn-ghost" @click="resolveConflict(false)">Discard draft and reload</button>
+        </div>
         <!-- Drawer Body -->
-        <div class="flex overflow-y-auto flex-1 flex-col gap-6 p-6 phq-scroll">
+        <fieldset :if="selectedCard()" :disabled="drawerSaving()" class="flex overflow-y-auto flex-1 flex-col gap-6 p-6 min-w-0 phq-scroll">
           <div class="flex flex-col gap-3">
-            <input type="text" class="px-3.5 py-2.5 w-full font-bold text-lg phq-input" :value="draftTitle()" @input="draftTitle.set(readInputVal($event))">
-            <textarea rows="5" class="px-3.5 py-2.5 w-full leading-relaxed text-sm phq-input" placeholder="Write description, acceptance criteria, or notes (Markdown supported)..." :value="draftDesc()" @input="draftDesc.set(readInputVal($event))"></textarea>
+            <input type="text" class="px-3.5 py-2.5 w-full font-bold text-lg phq-input" aria-label="Card title" :value="draftTitle()" @input="draftTitle.set(readInputVal($event))">
+            <textarea rows="5" class="px-3.5 py-2.5 w-full leading-relaxed text-sm phq-input" placeholder="Write description, acceptance criteria, or notes (Markdown supported)..." aria-label="Description" :value="draftDesc()" @input="draftDesc.set(readInputVal($event))"></textarea>
           </div>
 
           <!-- Properties Grid -->
           <div class="grid gap-3 grid-cols-2 sm:grid-cols-3 p-4 panel-subtle">
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-subtle">Column</label>
-              <select class="px-2.5 py-1.5 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event)))">
+              <label for="draftColumnId" class="text-[11px] text-subtle">Column</label>
+              <select id="draftColumnId" class="px-2.5 py-1.5 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event)))">
                 <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
               </select>
             </div>
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-subtle">Priority</label>
-              <select class="px-2.5 py-1.5 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any)">
+              <label for="draftPriority" class="text-[11px] text-subtle">Priority</label>
+              <select id="draftPriority" class="px-2.5 py-1.5 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any)">
                 <option value="urgent">Urgent</option>
                 <option value="high">High</option>
                 <option value="medium">Medium</option>
@@ -2392,8 +2905,8 @@ onMount(() => {
               </select>
             </div>
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-subtle">Type</label>
-              <select class="px-2.5 py-1.5 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any)">
+              <label for="draftType" class="text-[11px] text-subtle">Type</label>
+              <select id="draftType" class="px-2.5 py-1.5 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any)">
                 <option value="task">Task</option>
                 <option value="bug">Bug</option>
                 <option value="feature">Feature</option>
@@ -2402,36 +2915,44 @@ onMount(() => {
               </select>
             </div>
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-subtle">Sprint</label>
-              <select class="px-2.5 py-1.5 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event))">
+              <label for="draftSprintId" class="text-[11px] text-subtle">Sprint</label>
+              <select id="draftSprintId" class="px-2.5 py-1.5 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event))">
                 <option value="">Backlog</option>
-                <option :for="sp in sprints()" :value="String(sp.id)" :text="sp.name"></option>
+                <option :for="sp in assignableSprints()" :disabled="sp.status === 'completed'" :value="String(sp.id)" :text="sp.name"></option>
               </select>
             </div>
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-subtle">Story Points</label>
-              <input type="number" min="0" class="px-2.5 py-1.5 text-xs phq-input" placeholder="e.g. 3" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))">
+              <label for="draftPoints" class="text-[11px] text-subtle">Story Points</label>
+              <input id="draftPoints" type="number" min="0" class="px-2.5 py-1.5 text-xs phq-input" placeholder="e.g. 3" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))">
             </div>
             <div class="flex flex-col gap-1">
-              <label class="text-[11px] text-subtle">Due Date</label>
-              <input type="date" class="px-2.5 py-1.5 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))">
+              <label for="draftDueDate" class="text-[11px] text-subtle">Due Date</label>
+              <input id="draftDueDate" type="date" class="px-2.5 py-1.5 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))">
             </div>
           </div>
 
+          <div class="flex flex-col gap-1 text-xs">
+            <label for="card-assignee">Workspace assignee</label>
+            <select id="card-assignee" class="px-3 py-2 phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event))">
+              <option value="">Unassigned</option>
+              <option :for="member in members()" :value="String(member.user_id)" :text="member.name + ' (' + member.email + ')'"></option>
+            </select>
+            <span :if="selectedCard()?.github_assignee" :text="'GitHub assignee · @' + selectedCard()?.github_assignee"></span>
+          </div>
           <!-- Labels -->
           <div class="flex flex-col gap-2">
             <div class="font-semibold text-muted text-xs">Labels</div>
             <div class="flex flex-wrap gap-1.5 items-center">
               <span
-                :for="lbl in (selectedCard()?.labels || [])"
+                :for="lbl in draftLabels()"
                 class="inline-flex gap-1.5 items-center px-2 py-0.5 font-medium text-xs rounded-full"
                 :style="'background: ' + lbl.color + '20; color: ' + lbl.color"
               >
                 <span :text="lbl.name"></span>
-                <button type="button" class="opacity-70 hover:opacity-100" @click="removeLabelFromSelected(lbl.name)">&times;</button>
+                <button type="button" class="opacity-70 hover:opacity-100" :aria-label="'Remove label ' + lbl.name" @click="removeLabelFromSelected(lbl.name)">&times;</button>
               </span>
               <form class="flex gap-1.5 items-center" @submit="addLabelToSelected">
-                <input type="text" class="px-2.5 py-1 w-32 text-xs phq-input" placeholder="+ Add label" :value="draftLabelInput()" @input="draftLabelInput.set(readInputVal($event))">
+                <input type="text" class="px-2.5 py-1 w-32 text-xs phq-input" placeholder="+ Add label" aria-label="Add label" :value="draftLabelInput()" @input="draftLabelInput.set(readInputVal($event))">
               </form>
             </div>
           </div>
@@ -2451,19 +2972,29 @@ onMount(() => {
                 Linked to <span class="font-semibold mono" :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
                 (<span :text="selectedCard()?.github_state || 'open'"></span>)
               </div>
-              <button type="button" :disabled="pushGithubBusy()" class="px-3 py-1.5 text-xs btn-ghost" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Pushing...' : 'Push Updates to GitHub'"></button>
+              <button type="button" :disabled="pushGithubBusy() || Boolean(conflict())" class="px-3 py-1.5 text-xs btn-ghost" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Pushing...' : 'Push Updates to GitHub'"></button>
             </div>
 
             <div :if="!selectedCard()?.github_issue_number" class="flex flex-wrap gap-2 items-center">
-              <select :if="github().repos.length > 0" class="flex-1 px-2.5 py-1.5 text-xs phq-input" :value="draftPushRepo()" @change="draftPushRepo.set(readInputVal($event))">
+              <select class="flex-1 px-2.5 py-1.5 text-xs phq-input" aria-label="Target repository" :value="draftPushRepo()" @change="draftPushRepo.set(readInputVal($event))">
                 <option value="">Select repository...</option>
-                <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
+                <option :for="r in publishTargets()" :value="r.full_name" :text="r.full_name"></option>
               </select>
-              <input :if="github().repos.length === 0" type="text" class="flex-1 px-2.5 py-1.5 text-xs phq-input" placeholder="owner/repo" :value="draftPushRepo()" @input="draftPushRepo.set(readInputVal($event))">
-              <button type="button" :disabled="pushGithubBusy() || !github().connected" class="px-3.5 py-1.5 text-xs btn-primary" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Posting...' : 'Post as GitHub Issue'"></button>
+              <span :if="!publishTargets().length" class="text-xs">Enable a repository in GitHub settings to publish.</span>
+              <button type="button" :disabled="pushGithubBusy() || Boolean(conflict()) || !github().connected || !draftPushRepo()" class="px-3.5 py-1.5 text-xs btn-primary" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Posting...' : 'Post as GitHub Issue'"></button>
             </div>
           </div>
 
+          <section :if="drawerDeployments().length" class="flex flex-col gap-2">
+            <h3 class="font-semibold text-sm">Deployments</h3>
+            <div :for="deployment in drawerDeployments()" class="flex flex-wrap gap-2 items-center p-3 text-xs panel-subtle">
+              <strong :text="deployment.environment"></strong>
+              <span :text="deployment.status"></span>
+              <code :text="deployment.commit_sha.slice(0, 8)"></code>
+              <time :text="formatRelativeDate(deployment.synced_at)"></time>
+              <a :if="deployment.preview_url?.startsWith('https://')" :href="deployment.preview_url || '#'" target="_blank" rel="noopener noreferrer" class="underline">Open preview</a>
+            </div>
+          </section>
           <!-- Checklists / Subtasks -->
           <div class="flex flex-col gap-2.5">
             <div class="flex items-center justify-between">
@@ -2476,11 +3007,11 @@ onMount(() => {
                   <input type="checkbox" :checked="item.is_completed" @change="toggleChecklistItem(item)">
                   <span :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" :text="item.title"></span>
                 </label>
-                <button type="button" class="text-subtle hover:text-[#e11d48]" @click="deleteChecklistItem(item.id)">&times;</button>
+                <button type="button" class="text-subtle hover:text-[#e11d48]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
               </div>
             </div>
             <form class="flex gap-2" @submit="addChecklistItem">
-              <input type="text" class="flex-1 px-3 py-1.5 text-xs phq-input" placeholder="Add subtask..." :value="draftChecklistTitle()" @input="draftChecklistTitle.set(readInputVal($event))">
+              <input type="text" class="flex-1 px-3 py-1.5 text-xs phq-input" placeholder="Add subtask..." aria-label="Subtask title" :value="draftChecklistTitle()" @input="draftChecklistTitle.set(readInputVal($event))">
               <button type="submit" class="px-3 py-1.5 text-xs btn-ghost">Add</button>
             </form>
           </div>
@@ -2493,6 +3024,7 @@ onMount(() => {
                 <div class="flex gap-2 items-center justify-between text-[11px] text-subtle">
                   <span class="font-semibold text-ink" :text="cm.author_name"></span>
                   <div class="flex gap-2 items-center">
+                    <button type="button" :if="!cm.posted_to_github && selectedCard()?.github_issue_number && cm.user_id === user()?.id" :disabled="Boolean(retryingComment())" class="px-2 py-1 btn-ghost" @click="publishComment(cm)">Post to GitHub</button>
                     <span :if="cm.posted_to_github" class="px-1.5 py-0.5 text-[#0d9488] text-[10px] bg-[#0d9488]/15 rounded mono">GitHub</span>
                     <span class="mono" :text="formatRelativeDate(cm.created_at)"></span>
                   </div>
@@ -2503,7 +3035,7 @@ onMount(() => {
             </div>
 
             <form class="flex flex-col gap-2" @submit="submitComment">
-              <textarea rows="2" class="px-3 py-2 w-full text-xs phq-input" placeholder="Write a comment..." :value="draftCommentBody()" @input="draftCommentBody.set(readInputVal($event))"></textarea>
+              <textarea rows="2" class="px-3 py-2 w-full text-xs phq-input" placeholder="Write a comment..." aria-label="Comment" :value="draftCommentBody()" @input="draftCommentBody.set(readInputVal($event))"></textarea>
               <div class="flex gap-2 items-center justify-between">
                 <label :if="selectedCard()?.github_issue_number" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
                   <input type="checkbox" :checked="draftCommentPostGh()" @change="draftCommentPostGh.set(readCheckboxVal($event))">
@@ -2526,48 +3058,48 @@ onMount(() => {
               :text="deleteCardConfirm() ? 'Click again to delete' : 'Delete Card'"
             ></button>
           </div>
-        </div>
+        </fieldset>
       </div>
     </div>
 
     <!-- ================================================================ -->
     <!-- NEW BOARD MODAL                                                  -->
     <!-- ================================================================ -->
-    <div :if="newBoardOpen()" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
+    <div :if="newBoardOpen()" role="dialog" aria-modal="true" aria-label="Create board" id="create-board" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
       <form class="flex flex-col gap-4 p-6 max-w-md w-full shadow-2xl panel" @submit="submitNewBoard">
         <div class="flex items-center justify-between">
           <h2 class="font-bold text-lg">Create Board</h2>
-          <button type="button" class="text-subtle hover:text-ink" @click="newBoardOpen.set(false)">&times;</button>
+          <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newBoardOpen.set(false)">&times;</button>
         </div>
 
         <div class="flex flex-col gap-1">
-          <label class="font-medium text-muted text-xs">Board Name</label>
-          <input type="text" required class="px-3 py-2 text-sm phq-input" placeholder="e.g. Stacks Core, Mobile App" :value="newBoardName()" @input="newBoardName.set(readInputVal($event))">
+          <label for="newBoardName" class="font-medium text-muted text-xs">Board Name</label>
+          <input id="newBoardName" type="text" required class="px-3 py-2 text-sm phq-input" placeholder="e.g. Stacks Core, Mobile App" data-initial-focus="true" :value="newBoardName()" @input="newBoardName.set(readInputVal($event))">
         </div>
 
         <div class="grid gap-3 grid-cols-2">
           <div class="flex flex-col gap-1">
-            <label class="font-medium text-muted text-xs">Key Prefix</label>
-            <input type="text" maxlength="8" class="px-3 py-2 text-sm uppercase mono phq-input" placeholder="PHQ" :value="newBoardPrefix()" @input="newBoardPrefix.set(readInputVal($event))">
+            <label for="newBoardPrefix" class="font-medium text-muted text-xs">Key Prefix</label>
+            <input id="newBoardPrefix" type="text" maxlength="8" class="px-3 py-2 text-sm uppercase mono phq-input" placeholder="PHQ" :value="newBoardPrefix()" @input="newBoardPrefix.set(readInputVal($event))">
           </div>
           <div class="flex flex-col gap-1">
-            <label class="font-medium text-muted text-xs">Accent Color</label>
-            <input type="color" class="h-10 w-full border border-line rounded-lg cursor-pointer" :value="newBoardColor()" @input="newBoardColor.set(readInputVal($event))">
+            <label for="newBoardColor" class="font-medium text-muted text-xs">Accent Color</label>
+            <input id="newBoardColor" type="color" class="h-10 w-full border border-line rounded-lg cursor-pointer" :value="newBoardColor()" @input="newBoardColor.set(readInputVal($event))">
           </div>
         </div>
 
         <div class="flex flex-col gap-1">
-          <label class="font-medium text-muted text-xs">Description</label>
-          <input type="text" class="px-3 py-2 text-xs phq-input" placeholder="Short goal or scope" :value="newBoardDesc()" @input="newBoardDesc.set(readInputVal($event))">
+          <label for="newBoardDesc" class="font-medium text-muted text-xs">Description</label>
+          <input id="newBoardDesc" type="text" class="px-3 py-2 text-xs phq-input" placeholder="Short goal or scope" :value="newBoardDesc()" @input="newBoardDesc.set(readInputVal($event))">
         </div>
 
         <div class="flex flex-col gap-1">
-          <label class="font-medium text-muted text-xs">Link GitHub Repository (optional)</label>
-          <select :if="github().repos.length > 0" class="px-3 py-2 text-xs phq-input" :value="newBoardRepo()" @change="newBoardRepo.set(readInputVal($event))">
+          <label for="newBoardRepo" class="font-medium text-muted text-xs">Link GitHub Repository (optional)</label>
+          <select id="newBoardRepo" :if="github().repos.length > 0" class="px-3 py-2 text-xs phq-input" :value="newBoardRepo()" @change="newBoardRepo.set(readInputVal($event))">
             <option value="">None (local board)</option>
             <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
           </select>
-          <input :if="github().repos.length === 0" type="text" class="px-3 py-2 text-xs phq-input" placeholder="owner/repo" :value="newBoardRepo()" @input="newBoardRepo.set(readInputVal($event))">
+          <input id="newBoardRepo" :if="github().repos.length === 0" type="text" class="px-3 py-2 text-xs phq-input" placeholder="owner/repo" :value="newBoardRepo()" @input="newBoardRepo.set(readInputVal($event))">
         </div>
 
         <div class="flex gap-2 justify-end pt-2">
@@ -2580,7 +3112,7 @@ onMount(() => {
     <!-- ================================================================ -->
     <!-- COMMAND PALETTE (CMD+K)                                          -->
     <!-- ================================================================ -->
-    <div :if="commandOpen()" class="flex fixed inset-0 z-50 items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="commandOpen.set(false)">
+    <div :if="commandOpen()" role="dialog" aria-modal="true" aria-label="Search commands" id="commands" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="commandOpen.set(false)">
       <div class="overflow-hidden max-w-lg w-full shadow-2xl panel">
         <div class="flex gap-2.5 items-center px-4 py-3 border-b border-line">
           <i class="h-4 w-4 text-subtle i-hugeicons-search-01"></i>
@@ -2588,7 +3120,7 @@ onMount(() => {
             type="search"
             class="flex-1 text-ink text-sm bg-transparent outline-none"
             placeholder="Jump to board, card, or action..."
-            :value="commandQuery()"
+            aria-label="Search boards, cards and commands" data-initial-focus="true" :value="commandQuery()"
             @input="commandQuery.set(readInputVal($event))"
           >
           <span class="text-[10px] text-subtle mono">ESC</span>

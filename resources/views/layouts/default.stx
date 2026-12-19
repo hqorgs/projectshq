@@ -1,6 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
   <head>
+    <meta name="referrer" content="same-origin">
     @include('head')
   </head>
   <body class="min-h-[100dvh] antialiased text-ink bg-canvas">
