@@ -45,6 +45,7 @@ export interface ProjectsProfile {
   refreshToken?: string
   sessionOnly?: boolean
   secretRef?: string
+  activeTeamId?: number
   activeBoardId?: number
   createdAt: string
 }
@@ -930,7 +931,14 @@ type Credentials = Pick<ProjectsProfile, 'token' | 'refreshToken'>
 const sessionSecrets = new Map<string, Credentials>()
 const profileListeners = new Set<() => void>()
 
+// Credentials belong to the account. Snapshots and outstanding work also
+// belong to a team and must never be reused during a team change.
 export function profileScope(profile: ProjectsProfile): string {
+  const account = credentialScope(profile)
+  return profile.activeTeamId ? `${account}.team-${profile.activeTeamId}` : account
+}
+
+function credentialScope(profile: ProjectsProfile): string {
   return `${encodeURIComponent(normalizeBaseUrl(profile.url))}.${profile.id}`
 }
 
@@ -971,7 +979,7 @@ function persistMetadata(store: ProfileStore, notify = true): void {
 }
 
 function readProfile(p: ProjectsProfile): ProjectsProfile | null {
-  const scope = profileScope(p)
+  const scope = credentialScope(p)
   if (p.secretRef) {
     if (!p.secretRef.startsWith(`${KEYCHAIN_NAMESPACE}${scope}.`))
       return null
@@ -1019,7 +1027,7 @@ export function loadProfiles(): ProfileStore {
 }
 
 async function secureProfile(profile: ProjectsProfile): Promise<ProjectsProfile> {
-  const scope = profileScope(profile)
+  const scope = credentialScope(profile)
   const key = `${KEYCHAIN_NAMESPACE}${scope}.${Date.now()}.${Math.random().toString(36).slice(2)}`
   const credentials = { token: profile.token, refreshToken: profile.refreshToken }
   if (await writeSecureSecret(key, JSON.stringify(credentials)))
@@ -1029,7 +1037,7 @@ async function secureProfile(profile: ProjectsProfile): Promise<ProjectsProfile>
 }
 
 function commitProfile(profile: ProjectsProfile, previous?: ProjectsProfile): void {
-  const scope = profileScope(profile)
+  const scope = credentialScope(profile)
   if (profile.sessionOnly)
     sessionSecrets.set(scope, { token: profile.token, refreshToken: profile.refreshToken })
   else
@@ -1039,14 +1047,14 @@ function commitProfile(profile: ProjectsProfile, previous?: ProjectsProfile): vo
 }
 
 async function migrateLegacySession(profile: ProjectsProfile): Promise<void> {
-  const scope = profileScope(profile)
+  const scope = credentialScope(profile)
   const session = sessionSecrets.get(scope)
   const secured = await secureProfile(profile)
   if (!secured.secretRef)
     return
   // Sign-out, a new login or a board switch may have happened during Keychain I/O.
   const store = loadProfiles()
-  const current = store.profiles.find(p => profileScope(p) === scope)
+  const current = store.profiles.find(p => credentialScope(p) === scope)
   if (!current?.sessionOnly || !session || sessionSecrets.get(scope) !== session) {
     await removeSecureSecret(secured.secretRef)
     return
@@ -1076,7 +1084,7 @@ export async function upsertProfile(profile: ProjectsProfile): Promise<ProfileSt
   const previous = store.profiles.find(p => p.id === profile.id || (p.url === profile.url && p.email.toLowerCase() === profile.email.toLowerCase()))
   commitProfile(secured, previous)
   if (previous && previous.id !== profile.id) {
-    sessionSecrets.delete(profileScope(previous))
+    sessionSecrets.delete(credentialScope(previous))
     void clearProfileCaches(previous.id)
   }
   const updated = { activeId: secured.id, profiles: [secured, ...store.profiles.filter(p => p !== previous)] }
@@ -1091,6 +1099,17 @@ export function selectProfile(id: string): ProjectsProfile | null {
     return null
   persistMetadata({ activeId: picked.id, profiles: store.profiles })
   return picked
+}
+
+export function selectTeam(profile: ProjectsProfile, teamId?: number): ProjectsProfile | null {
+  const store = loadProfiles()
+  const current = store.profiles.find(p => p.id === store.activeId)
+  if (!current || !sameAccount(current, profile))
+    return null
+  const updated = { ...current, activeTeamId: teamId, activeBoardId: undefined }
+  cancelProfileRequests(current)
+  persistMetadata({ ...store, profiles: store.profiles.map(p => p === current ? updated : p) })
+  return updated
 }
 
 export function updateProfileBoardId(profileId: string, boardId: number): void {
@@ -1109,7 +1128,7 @@ export function removeProfile(id: string): ProfileStore {
   const updated: ProfileStore = { activeId, profiles: next }
   const previous = store.profiles.find(p => p.id === id)
   if (previous) {
-    sessionSecrets.delete(profileScope(previous))
+    sessionSecrets.delete(credentialScope(previous))
     if (previous.secretRef)
       void removeSecureSecret(previous.secretRef)
   }
@@ -1449,6 +1468,7 @@ async function apiRequest<T>(
     headers: {
       'Accept': 'application/json',
       'Authorization': `Bearer ${token}`,
+      ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
       ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
@@ -1516,7 +1536,8 @@ export async function signInWithCredentials(input: {
     name: tempProfile.name || workspace.workspace.name || workspace.user.name || 'ProjectsHQ',
     userName: workspace.user.name,
     workspaceName: workspace.workspace.name,
-    activeBoardId: workspace.boards[0]?.id,
+    activeTeamId: workspace.team?.id,
+    activeBoardId: workspace.boards.find(board => !board.member_user_id)?.id,
   }
   const saved = await upsertProfile(finalProfile)
   return { profile: saved.profiles[0]!, workspace }
@@ -1561,7 +1582,8 @@ export async function registerAccount(input: {
     name: workspace.workspace.name || tempProfile.name,
     userName: workspace.user.name,
     workspaceName: workspace.workspace.name,
-    activeBoardId: workspace.boards[0]?.id,
+    activeTeamId: workspace.team?.id,
+    activeBoardId: workspace.boards.find(board => !board.member_user_id)?.id,
   }
   const saved = await upsertProfile(finalProfile)
   return { profile: saved.profiles[0]!, workspace }
@@ -1592,7 +1614,8 @@ export async function connectWithBearerToken(input: {
     email: workspace.user.email,
     userName: workspace.user.name,
     workspaceName: workspace.workspace.name,
-    activeBoardId: workspace.boards[0]?.id,
+    activeTeamId: workspace.team?.id,
+    activeBoardId: workspace.boards.find(board => !board.member_user_id)?.id,
   }
   const saved = await upsertProfile(finalProfile)
   return { profile: saved.profiles[0]!, workspace }
@@ -1622,6 +1645,8 @@ export async function fetchWorkspace(profile: ProjectsProfile, signal?: AbortSig
   const data = await apiRequest<Omit<WorkspaceBootstrap, 'fetchedAt'>>(profile, '/api/workspace', { signal })
   if (!data.workspace?.id || !data.user?.id || !Array.isArray(data.boards) || !Array.isArray(data.github?.repos))
     throw new RequestError('Invalid workspace response.', 200)
+  if (profile.activeTeamId && data.team?.id !== profile.activeTeamId)
+    throw new RequestError('Server returned a different team. Refresh your team list.', 403)
   const snapshot: WorkspaceBootstrap = {
     ...data,
     fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),

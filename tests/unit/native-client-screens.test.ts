@@ -181,3 +181,39 @@ it('keeps the second mobile card and its comment draft open when an earlier prio
     screen.unmount()
   }
 }, 30000)
+
+it('navigates projects inside a team and switches teams without sharing board data', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const teams = [{ id: 1, name: 'Design' }, { id: 2, name: 'Engineering' }]
+  const boards = [board, { ...board, id: 2, name: 'Website' }, { ...board, workspace_id: 2, id: 3, name: 'Mobile' }]
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path, init) {
+      const id = Number(new Headers(init.headers).get('X-ProjectsHQ-Team')) || 1
+      const team = teams[id - 1]!
+      if (path.includes('/api/workspace'))
+        return { ...workspace, workspace: { ...workspace.workspace, id }, team: { ...team, members: [] }, teams, boards: boards.filter(b => b.workspace_id === id) }
+      const project = boards.find(b => path.includes('/boards/' + b.id) && b.workspace_id === id)
+      return project ? { board: project, columns: [], cards: [], sprints: [] } : status(404, { error: 'Wrong team' })
+    },
+  })
+  try {
+    await screen.waitFor(() => !!screen.byTestID('project-2'), 'second project in the team')
+    expect(screen.byTestID('board-switcher')).toBeUndefined()
+    screen.press(screen.byTestID('project-2')!)
+    await screen.waitFor(() => screen.requests.some(p => p.includes('/boards/2')), 'website')
+    screen.press(screen.byTestID('team-switcher')!)
+    await screen.waitFor(() => !!screen.byTestID('select-team-2'), 'team menu')
+    screen.press(screen.byTestID('select-team-2')!)
+    await screen.waitFor(() => !!screen.byTestID('project-3'), 'engineering projects')
+    await screen.waitFor(() => screen.requests.some(p => p.includes('/boards/3')), 'mobile')
+    expect(screen.byTestID('project-2')).toBeUndefined()
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    screen.unmount()
+  }
+}, 30000)

@@ -550,7 +550,7 @@ onMount(() => {
       <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Sprints, Team, and GitHub Sync (hold ⌘ to preview)." setting="sc-sections">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘1 to ⌘6'" />
       </SettingsRow>
-      <SettingsRow label="Board and account switcher" description="Open the searchable top-left switcher." setting="sc-switcher">
+      <SettingsRow label="Team switcher" description="Search your teams. Open projects from the sidebar." setting="sc-switcher">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘K'" />
       </SettingsRow>
       <SettingsRow label="Focus search" description="Jump straight to the card or repository search field." setting="sc-search">
