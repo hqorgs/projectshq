@@ -13,6 +13,12 @@ import type {
 } from '../projectshq-client'
 import {
   activeProfile,
+  profileScope,
+  sameAccount,
+  onProfileChange,
+  cancelProfileRequests,
+  retryGitHubComment,
+  cardRevision,
   addCardComment,
   addChecklistItem,
   buildBoardDigestMarkdown,
@@ -52,6 +58,7 @@ const noticeText = state('')
 const switcherOpen = state(false)
 
 const columnFilter = state<number | null>(null)
+const priorityOptions = derived<CardPriority[]>(() => ['urgent', 'high', 'medium', 'low'])
 const priorityFilter = state<'all' | CardPriority>('all')
 const githubOnly = state(false)
 const sortBy = state<CardSortMode>('position')
@@ -69,7 +76,96 @@ const detailComments = state<ProjectsComment[]>([])
 const detailLoading = state(false)
 const newChecklistText = state('')
 const newCommentText = state('')
-const commentPostGitHub = state(true)
+const commentPostGitHub = state(false)
+const detailError = state('')
+const failedCheck = state<ProjectsChecklistItem | null>(null)
+const checklistBusy = state(false)
+const addingChecklist = state(false)
+const addingComment = state(false)
+const pendingPush = state<Array<{ card: ProjectsCard, message: string, scope: string, commentId?: number }>>([])
+const pushing = state(false)
+let boardController: AbortController | null = null
+let detailController: AbortController | null = null
+
+function reportSave(owner: ProjectsProfile, card: ProjectsCard, message: string, githubError?: string | null, commentId?: number): void {
+  if (!sameAccount(owner, profile()) || !sameAccount(owner, activeProfile()))
+    return
+  if (!githubError) {
+    showToast(message)
+    return
+  }
+  const pending = pendingPush().filter(i => i.card.id !== card.id || i.commentId !== commentId)
+  pendingPush.set([...pending, { card, scope: profileScope(owner), message: `${card.card_key} saved locally. ${githubError}`, commentId }])
+}
+
+async function retryPush(): Promise<void> {
+  const p = profile()
+  const item = pendingPush()[0]
+  if (!p || !item || item.scope !== profileScope(p) || !sameAccount(p, activeProfile()) || pushing())
+    return
+  pushing.set(true)
+  try {
+    if (item.commentId) {
+      const result = await retryGitHubComment(p, item.commentId)
+      if (!result.comment.posted_to_github)
+        throw new Error('Comment is still local.')
+      if (expandedCardId() === item.card.id)
+        detailComments.set(detailComments().map(c => c.id === item.commentId ? result.comment : c))
+    }
+    else {
+      const res = await pushCardToGitHub(p, item.card.id, item.card.github_repo || undefined, cardRevision(item.card))
+      mergeCard(res.card)
+    }
+    pendingPush.set(pendingPush().filter(entry => entry !== item))
+    showToast('Synced to GitHub.')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'GitHub retry failed.')
+  }
+  finally {
+    pushing.set(false)
+  }
+}
+
+function mergeCard(card: Partial<ProjectsCard> & { id: number }): void {
+  const snap = boardData()
+  if (snap)
+    boardData.set({ ...snap, cards: snap.cards.map(c => c.id === card.id ? { ...c, ...card } : c) })
+}
+
+function clearDetail(): void {
+  detailController?.abort()
+  detailController = null
+  expandedCardId.set(null)
+  detailChecklists.set([])
+  detailComments.set([])
+  newCommentText.set('')
+  newChecklistText.set('')
+  commentPostGitHub.set(false)
+  detailLoading.set(false)
+  detailError.set('')
+  checklistBusy.set(false)
+  failedCheck.set(null)
+  addingChecklist.set(false)
+  addingComment.set(false)
+}
+
+function clearBoard(): void {
+  clearDetail()
+  activeBoardId.set(null)
+  boardData.set(null)
+  columnFilter.set(null)
+  composerTitle.set('')
+  composerOpen.set(false)
+  composerPostGitHub.set(getDefaultPostToGitHub())
+}
+
+function beginLoad(): AbortSignal {
+  boardController?.abort()
+  boardController = new AbortController()
+  loading.set(true)
+  return boardController.signal
+}
 const digestCopied = state(false)
 
 const resetToast = useTimeout(() => {
@@ -86,7 +182,11 @@ function showToast(msg: string): void {
 const boards = derived<ProjectsBoard[]>(() => workspace()?.boards ?? [])
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
-const githubConnected = derived(() => Boolean(workspace()?.github?.connected))
+function publishDestination(card?: ProjectsCard): string {
+  const gh = workspace()?.github
+  const name = card?.github_repo || activeBoard()?.github_repo_full_name
+  return name && gh?.connected && gh.repos.some(r => r.full_name === name && r.sync_enabled) ? name : ''
+}
 const stats = derived(() => workspace()?.stats ?? {
   totalCards: 0,
   doneCards: 0,
@@ -106,7 +206,7 @@ const activeBoard = derived<ProjectsBoard | null>(() => {
     if (found)
       return found
   }
-  return boardData()?.board ?? list[0] ?? null
+  return boardData()?.board ?? null
 })
 
 const visibleCards = derived<ProjectsCard[]>(() => {
@@ -151,76 +251,121 @@ async function selectBoard(boardId: number): Promise<void> {
     return
   triggerHaptic('selection')
   switcherOpen.set(false)
-  expandedCardId.set(null)
-  columnFilter.set(null)
-  activeBoardId.set(boardId)
-  updateProfileBoardId(p.id, boardId)
-  const cached = loadCachedBoard(p.id, boardId)
-  if (cached)
+  clearBoard()
+  const signal = beginLoad()
+  const cached = loadCachedBoard(profileScope(p), boardId)
+  if (cached) {
     boardData.set(cached)
+    activeBoardId.set(boardId)
+  }
   try {
-    const snap = await fetchBoard(p, boardId)
-    boardData.set(snap)
+    const snap = await fetchBoard(p, boardId, signal)
+    if (!signal.aborted) {
+      boardData.set(snap)
+      activeBoardId.set(snap.board.id)
+      updateProfileBoardId(p.id, boardId)
+    }
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Unable to load board.')
+    if (!signal.aborted) {
+      clearBoard()
+      errorText.set(err instanceof Error ? err.message : 'Unable to load board.')
+    }
+  }
+  finally {
+    if (!signal.aborted)
+      loading.set(false)
   }
 }
 
 async function refresh(): Promise<void> {
-  triggerHaptic('selection')
   const current = activeProfile()
+  const previous = profile()
+  if (!sameAccount(previous, current)) {
+    if (previous)
+      cancelProfileRequests(previous)
+    boardController?.abort()
+    clearBoard()
+    workspace.set(null)
+    pendingPush.set([])
+    searchQuery.set('')
+    githubOnly.set(false)
+    priorityFilter.set('all')
+    switcherOpen.set(false)
+    noticeText.set('')
+    errorText.set('')
+    loading.set(false)
+  }
   profile.set(current)
   if (!current)
     return
-  loading.set(true)
+  const signal = beginLoad()
   errorText.set('')
   try {
-    const ws = await fetchWorkspace(current)
+    const ws = await fetchWorkspace(current, signal)
+    if (signal.aborted)
+      return
     workspace.set(ws)
-    const desired = activeBoardId() ?? current.activeBoardId ?? ws.boards[0]?.id ?? null
-    const valid = desired != null && ws.boards.some(b => Number(b.id) === Number(desired))
-      ? desired
-      : (ws.boards[0]?.id ?? null)
-    if (valid != null) {
-      activeBoardId.set(valid)
-      const snap = await fetchBoard(current, valid)
+    const desired = activeBoardId() ?? current.activeBoardId
+    const valid = ws.boards.find(b => b.id === desired)?.id ?? ws.boards[0]?.id
+    if (!valid || activeBoardId() !== valid)
+      clearBoard()
+    if (valid) {
+      const snap = await fetchBoard(current, valid, signal)
+      if (signal.aborted)
+        return
       boardData.set(snap)
+      activeBoardId.set(snap.board.id)
     }
     triggerHaptic('success')
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Unable to load workspace.')
-    triggerHaptic('error')
+    if (!signal.aborted) {
+      clearBoard()
+      errorText.set(err instanceof Error ? err.message : 'Unable to load workspace.')
+      triggerHaptic('error')
+    }
   }
   finally {
-    loading.set(false)
+    if (!signal.aborted)
+      loading.set(false)
   }
 }
 
-async function toggleCardDetail(card: ProjectsCard): Promise<void> {
+async function toggleCardDetail(card: ProjectsCard, retry = false): Promise<void> {
   triggerHaptic('selection')
-  if (Number(expandedCardId()) === Number(card.id)) {
-    expandedCardId.set(null)
-    detailChecklists.set([])
-    detailComments.set([])
+  const expanded = expandedCardId() === card.id
+  if (retry && !expanded)
     return
+  if (!retry) {
+    clearDetail()
+    if (expanded)
+      return
   }
-  expandedCardId.set(card.id)
-  detailChecklists.set([])
-  detailComments.set([])
   const p = profile()
   if (!p)
     return
+  detailController?.abort()
+  detailController = new AbortController()
+  const signal = detailController.signal
+  expandedCardId.set(card.id)
   detailLoading.set(true)
+  detailError.set('')
   try {
-    const detail = await fetchCardDetail(p, card.id)
+    const detail = await fetchCardDetail(p, card.id, signal)
+    if (signal.aborted)
+      return
+    mergeCard(detail.card)
     detailChecklists.set(detail.checklists ?? [])
     detailComments.set(detail.comments ?? [])
   }
-  catch {}
+  catch (err) {
+    if (!signal.aborted)
+      detailError.set(err instanceof Error ? err.message : 'Unable to load card.')
+  }
   finally {
-    detailLoading.set(false)
+    if (!signal.aborted)
+      detailLoading.set(false)
   }
 }
 
@@ -238,12 +383,13 @@ async function createMobileCard(): Promise<void> {
       column_id: columnFilter() ?? columns()[0]?.id,
       priority: composerPriority(),
       card_type: 'task',
-      post_to_github: composerPostGitHub() && githubConnected(),
+      post_to_github: composerPostGitHub() && !!publishDestination(),
+      github_repo: composerPostGitHub() ? publishDestination() || undefined : undefined,
     })
     composerTitle.set('')
     composerOpen.set(false)
     await refresh()
-    showToast(`Created ${res.card.card_key}`)
+    reportSave(p, res.card, `Created ${res.card.card_key}`, res.githubError)
     triggerHaptic('success')
   }
   catch (err) {
@@ -268,8 +414,9 @@ async function moveMobileCard(card: ProjectsCard, colId: number): Promise<void> 
     })
   }
   try {
-    await moveCard(p, card.id, colId)
-    showToast(`Moved to ${columnName(colId)}`)
+    const res = await moveCard(p, card.id, colId, cardRevision(card))
+    mergeCard(res.card)
+    reportSave(p, res.card, `Moved to ${columnName(colId)}`, res.githubError)
     triggerHaptic('success')
   }
   catch (err) {
@@ -281,67 +428,108 @@ async function moveMobileCard(card: ProjectsCard, colId: number): Promise<void> 
 
 async function setMobilePriority(card: ProjectsCard, prio: CardPriority): Promise<void> {
   const p = profile()
-  if (!p)
+  const signal = detailController?.signal
+  if (!p || !signal || expandedCardId() !== card.id)
     return
   triggerHaptic('selection')
   try {
-    const res = await updateCard(p, card.id, { priority: prio })
-    const snap = boardData()
-    if (snap) {
-      boardData.set({
-        ...snap,
-        cards: snap.cards.map(c => Number(c.id) === Number(card.id) ? { ...c, ...res.card } : c),
-      })
-    }
+    const res = await updateCard(p, card.id, { priority: prio, revision: cardRevision(card) })
+    mergeCard(res.card)
+    reportSave(p, res.card, 'Priority updated.', res.githubError)
     triggerHaptic('success')
   }
-  catch {}
+  catch (err) {
+    if (signal.aborted || !sameAccount(p, profile()) || expandedCardId() !== card.id)
+      return
+    errorText.set(err instanceof Error ? err.message : 'Priority update failed.')
+    void toggleCardDetail(card, true)
+  }
 }
 
-async function toggleMobileCheck(item: ProjectsChecklistItem): Promise<void> {
+function setChecklist(items: ProjectsChecklistItem[], cardId: number): void {
+  detailChecklists.set(items)
+  mergeCard({ id: cardId, checklist_total: items.length, checklist_done: items.filter(i => !!i.is_completed).length })
+}
+
+async function toggleMobileCheck(item: ProjectsChecklistItem | null): Promise<void> {
   const p = profile()
-  if (!p)
+  const signal = detailController?.signal
+  if (!item || !p || !signal || item.card_id !== expandedCardId() || checklistBusy())
     return
-  triggerHaptic('selection')
-  const next = !Boolean(item.is_completed)
-  detailChecklists.set(detailChecklists().map(i => i.id === item.id ? { ...i, is_completed: next } : i))
+  checklistBusy.set(true)
+  failedCheck.set(null)
+  const next = !item.is_completed
+  const replace = (replacement: ProjectsChecklistItem) => setChecklist(detailChecklists().map(i => i.id === item.id ? replacement : i), item.card_id)
+  replace({ ...item, is_completed: next })
   try {
     await toggleChecklistItem(p, item.id, next)
     triggerHaptic('success')
   }
-  catch {}
+  catch {
+    if (!signal.aborted) {
+      replace(item)
+      failedCheck.set(item)
+      triggerHaptic('error')
+    }
+  }
+  finally {
+    if (!signal.aborted)
+      checklistBusy.set(false)
+  }
 }
 
 async function addMobileCheck(card: ProjectsCard): Promise<void> {
   const p = profile()
   const text = newChecklistText().trim()
-  if (!p || !text)
+  if (!p || !text || addingChecklist())
     return
   triggerHaptic('selection')
+  const signal = detailController?.signal
+  addingChecklist.set(true)
   try {
     const res = await addChecklistItem(p, card.id, text)
-    detailChecklists.set([...detailChecklists(), res.item])
+    if (signal?.aborted || expandedCardId() !== card.id)
+      return
+    setChecklist([...detailChecklists(), res.item], card.id)
     newChecklistText.set('')
     triggerHaptic('success')
   }
-  catch {}
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Unable to save. Try again.')
+  }
+  finally {
+    if (!signal?.aborted)
+      addingChecklist.set(false)
+  }
 }
 
 async function addMobileComment(card: ProjectsCard): Promise<void> {
   const p = profile()
   const body = newCommentText().trim()
-  if (!p || !body)
+  if (!p || !body || addingComment())
     return
   triggerHaptic('selection')
+  const signal = detailController?.signal
+  addingComment.set(true)
   try {
     const postGh = commentPostGitHub() && Boolean(card.github_issue_number)
     const res = await addCardComment(p, card.id, body, postGh)
+    const githubError = res.githubError || (postGh && !res.comment.posted_to_github ? 'Comment was not posted to GitHub.' : null)
+    reportSave(p, card, res.comment.posted_to_github ? 'Comment posted to GitHub' : 'Comment added', githubError, res.comment.id)
+    if (signal?.aborted || expandedCardId() !== card.id)
+      return
     detailComments.set([...detailComments(), res.comment])
     newCommentText.set('')
-    showToast(postGh ? 'Comment posted to GitHub' : 'Comment added')
+    mergeCard({ id: card.id, comment_count: detailComments().length })
     triggerHaptic('success')
   }
-  catch {}
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Unable to save. Try again.')
+  }
+  finally {
+    if (!signal?.aborted)
+      addingComment.set(false)
+  }
 }
 
 async function pushMobileGitHub(card: ProjectsCard): Promise<void> {
@@ -350,7 +538,7 @@ async function pushMobileGitHub(card: ProjectsCard): Promise<void> {
     return
   triggerHaptic('selection')
   try {
-    const res = await pushCardToGitHub(p, card.id)
+    const res = await pushCardToGitHub(p, card.id, publishDestination(card), cardRevision(card))
     const snap = boardData()
     if (snap) {
       boardData.set({
@@ -398,18 +586,27 @@ async function copyMobileDigest(): Promise<void> {
 onMount(() => {
   const p = activeProfile()
   if (p) {
-    const cachedWs = loadCachedWorkspace(p.id)
+    const cachedWs = loadCachedWorkspace(profileScope(p))
     if (cachedWs) {
       workspace.set(cachedWs)
       const bId = p.activeBoardId ?? cachedWs.boards[0]?.id ?? null
       if (bId != null) {
         activeBoardId.set(bId)
-        const cachedBoard = loadCachedBoard(p.id, bId)
+        const cachedBoard = loadCachedBoard(profileScope(p), bId)
         if (cachedBoard)
           boardData.set(cachedBoard)
       }
     }
     void refresh()
+  }
+  const stop = onProfileChange(() => {
+    if (!sameAccount(profile(), activeProfile()))
+      void refresh()
+  })
+  return () => {
+    boardController?.abort()
+    detailController?.abort()
+    stop()
   }
 })
 </script>
@@ -424,7 +621,7 @@ onMount(() => {
             <text class="text-white/75 text-xs" :text="switcherOpen() ? '▲' : '▼'"></text>
           @endif
         </a>
-        <text class="text-white/80 text-xs" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()!.fetchedAt) : 'Kanban boards & GitHub Issues sync'"></text>
+        <text class="text-white/80 text-xs" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()?.fetchedAt) : 'Kanban boards & GitHub Issues sync'"></text>
       </view>
       <view class="flex-row gap-2">
         @if(profile())
@@ -468,6 +665,13 @@ onMount(() => {
   </view>
 
   <view class="pb-8 pt-4 px-4">
+    @if(pendingPush().length)
+      <view class="gap-2 p-3 bg-amber-50 dark:bg-amber-950 rounded-xl">
+        <text class="text-amber-950 text-sm dark:text-amber-100" :text="pendingPush()[0]?.message"></text>
+        <a class="py-2" @click="if (!pushing()) pendingPush.set(pendingPush().slice(1))"><text class="font-semibold text-amber-950 dark:text-amber-100">Dismiss</text></a>
+        <a class="py-2" @click="retryPush"><text class="font-semibold text-amber-950 dark:text-amber-100" :text="pushing() ? 'Retrying...' : 'Retry GitHub'"></text></a>
+      </view>
+    @endif
     @if(errorText())
       <view class="mb-3 p-3 bg-red-50 dark:bg-red-950 border border-red-200 rounded-2xl dark:border-red-800">
         <text class="text-red-700 text-xs dark:text-red-200" :text="errorText()"></text>
@@ -495,14 +699,14 @@ onMount(() => {
         <text class="font-semibold text-neutral-900 text-sm dark:text-white">New Card</text>
         <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))"></text-input>
         <view class="flex-row flex-wrap gap-1.5">
-          @foreach(['urgent', 'high', 'medium', 'low'] as pr)
+          @foreach(priorityOptions() as pr)
             <a class="px-3 py-1.5 rounded-lg" :class="composerPriority() === pr ? 'bg-[#403D6E]' : 'bg-stone-100 dark:bg-neutral-800'" @click="composerPriority.set(pr)">
               <text class="font-semibold text-xs" :class="composerPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
             </a>
           @endforeach
-          @if(githubConnected())
+          @if(publishDestination())
             <a class="px-3 py-1.5 rounded-lg" :class="composerPostGitHub() ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="composerPostGitHub.set(!composerPostGitHub())">
-              <text class="font-semibold text-xs" :class="composerPostGitHub() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="composerPostGitHub() ? 'GitHub: ON' : 'GitHub: OFF'"></text>
+              <text class="font-semibold text-xs" :class="composerPostGitHub() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="composerPostGitHub() ? ('Post to ' + publishDestination()) : 'GitHub: OFF'"></text>
             </a>
           @endif
         </view>
@@ -555,7 +759,7 @@ onMount(() => {
       <view class="gap-2.5">
         @foreach(visibleCards() as card)
           <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
-            <a class="gap-1.5 p-4" @click="toggleCardDetail(card)">
+            <a :testID="'card-' + card.id" class="gap-1.5 p-4" @click="toggleCardDetail(card)">
               <view class="flex-row items-center justify-between">
                 <text class="font-mono font-semibold text-neutral-500 text-xs dark:text-neutral-400" :text="card.card_key + ' · ' + columnName(card.column_id)"></text>
                 <view class="flex-row gap-1.5 items-center">
@@ -583,6 +787,14 @@ onMount(() => {
 
             @if(Number(expandedCardId()) === Number(card.id))
               <view class="gap-3 p-4 border-neutral-100 border-t dark:border-neutral-800">
+                @if(detailLoading())
+                  <text class="text-neutral-800 text-sm dark:text-neutral-100">Loading card...</text>
+                @endif
+                @if(detailError())
+                  <text class="text-red-800 text-sm dark:text-red-200" :text="detailError()"></text>
+                  <a class="py-2" @click="toggleCardDetail(card, true)"><text class="font-semibold text-neutral-900 dark:text-white">Retry loading card</text></a>
+                @endif
+                @if(!detailLoading() && !detailError())
                 @if(card.description)
                   <text class="text-neutral-600 text-xs dark:text-neutral-300" :text="card.description"></text>
                 @endif
@@ -601,7 +813,7 @@ onMount(() => {
                 <view class="gap-1.5">
                   <text class="font-semibold text-[11px] text-neutral-500 uppercase dark:text-neutral-400">Priority</text>
                   <view class="flex-row gap-1.5">
-                    @foreach(['urgent', 'high', 'medium', 'low'] as pr)
+                    @foreach(priorityOptions() as pr)
                       <a class="flex-1 items-center py-1.5 rounded-lg" :class="card.priority === pr ? 'bg-[#403D6E]' : 'bg-stone-100 dark:bg-neutral-800'" @click="setMobilePriority(card, pr)">
                         <text class="font-semibold text-xs" :class="card.priority === pr ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="pr"></text>
                       </a>
@@ -610,13 +822,16 @@ onMount(() => {
                 </view>
 
                 <view class="flex-row flex-wrap gap-2">
-                  @if(githubConnected())
+                  @if(card.github_repo)
+                    <text class="text-neutral-700 text-xs dark:text-neutral-300" :text="card.github_repo"></text>
+                  @endif
+                  @if(publishDestination(card))
                     <a class="px-3 py-2 bg-emerald-600 rounded-xl" @click="pushMobileGitHub(card)">
                       <text class="font-semibold text-white text-xs" :text="card.github_issue_number ? 'Sync to GitHub' : 'Post to GitHub'"></text>
                     </a>
                   @endif
-                  @if(card.github_issue_url)
-                    <a class="px-3 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl(card.github_issue_url!)">
+                  @if(card.github_url)
+                    <a class="px-3 py-2 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="openExternalUrl(card.github_url || '')">
                       <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Open on GitHub</text>
                     </a>
                   @endif
@@ -628,8 +843,13 @@ onMount(() => {
                 <!-- Checklists -->
                 <view class="gap-1.5 pt-2 border-neutral-100 border-t dark:border-neutral-800">
                   <text class="font-semibold text-[11px] text-neutral-500 uppercase dark:text-neutral-400" :text="'Checklist (' + detailChecklists().length + ')'"></text>
+                  @if(failedCheck())
+                    <a class="py-2" @click="toggleMobileCheck(failedCheck())">
+                      <text class="text-red-800 text-sm dark:text-red-200">Checklist change failed. Tap to retry.</text>
+                    </a>
+                  @endif
                   @foreach(detailChecklists() as chk)
-                    <a class="flex-row gap-2 items-center py-1" @click="toggleMobileCheck(chk)">
+                    <a :testID="'check-' + chk.id" class="flex-row gap-2 items-center py-1" @click="toggleMobileCheck(chk)">
                       <text class="font-bold text-sm" :class="chk.is_completed ? 'text-emerald-600' : 'text-neutral-400'" :text="chk.is_completed ? '[x]' : '[ ]'"></text>
                       <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="chk.title"></text>
                     </a>
@@ -645,6 +865,11 @@ onMount(() => {
                 <!-- Comments -->
                 <view class="gap-1.5 pt-2 border-neutral-100 border-t dark:border-neutral-800">
                   <text class="font-semibold text-[11px] text-neutral-500 uppercase dark:text-neutral-400" :text="'Comments (' + detailComments().length + ')'"></text>
+                  @if(card.github_issue_number)
+                    <a class="py-2" @click="commentPostGitHub.set(!commentPostGitHub())">
+                      <text class="text-neutral-900 text-xs dark:text-white" :text="commentPostGitHub() ? 'Also post to GitHub' : 'Comment locally only'"></text>
+                    </a>
+                  @endif
                   @foreach(detailComments() as cm)
                     <view class="gap-0.5 p-2.5 bg-stone-100 dark:bg-neutral-800 rounded-xl">
                       <text class="font-semibold text-[11px] text-neutral-900 dark:text-white" :text="cm.author_name + ' · ' + formatRelativeTime(cm.created_at)"></text>
@@ -658,6 +883,7 @@ onMount(() => {
                     </a>
                   </view>
                 </view>
+                @endif
               </view>
             @endif
           </view>
