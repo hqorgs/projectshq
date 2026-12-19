@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  confirmNativeAction,
   getLaunchAtLogin,
   purgeLegacyLocalStorageDuplicates,
   setLaunchAtLogin,
@@ -7,10 +8,29 @@ import {
   writeCraftStorage,
 } from '../../resources/native/desktop-sync'
 import {
+  activeProfile,
+  bulkUpdateCards,
+  cancelProfileRequests,
+  ensureMemberPersonalBoard,
+  fetchBoard,
+  fetchTeamBoards,
+  loadCachedBoard,
+  profileScope,
+  syncGitHub,
+  updateCard,
+  fetchWorkspace,
+  loadProfiles,
+  onProfileChange,
+  updateProfileBoardId,
+  removeProfile,
+  saveProfiles,
+  selectProfile,
   buildBoardDigestMarkdown,
   buildCardAiPrompt,
   buildTeamRoster,
   cardBelongsToMember,
+  cardEditPatch,
+  parseStoryPoints,
   compactBoardForCache,
   computeBoardHealthScore,
   computeSprintProgress,
@@ -24,6 +44,10 @@ import {
   parseDeepLink,
   priorityToneOnDark,
   readEventText,
+  readDraggedCardId,
+  assignmentFor,
+  formatSyncResult,
+  selectSprint,
   resolveMemberAvatar,
   sortCards,
 } from '../../resources/native/projectshq-client'
@@ -49,7 +73,7 @@ const sampleCards: ProjectsCard[] = [
     position: 2,
     github_repo: 'hqorgs/projectshq',
     github_issue_number: 42,
-    github_issue_url: 'https://github.com/hqorgs/projectshq/issues/42',
+    github_url: 'https://github.com/hqorgs/projectshq/issues/42',
     updated_at: '2026-12-13T10:00:00.000Z',
   },
   {
@@ -283,7 +307,9 @@ describe('ProjectsHQ native client helpers', () => {
     ])
     expect(matched?.id).toBe(11)
 
-    expect(cardBelongsToMember({ ...sampleCards[0]!, assignee_name: 'Chris Breuer' }, roster[0]!, null)).toBe(true)
+    expect(cardBelongsToMember({ ...sampleCards[0]!, assignee_name: 'Chris Breuer' }, roster[0]!, null)).toBe(false)
+    expect(cardBelongsToMember({ ...sampleCards[0]!, assignee_user_id: 1, assignee_name: 'Former name' }, roster[0]!, null)).toBe(true)
+    expect(matchMemberPersonalBoard({ ...roster[0]!, user_id: 2 }, [matched!])).toBeNull()
     expect(cardBelongsToMember({ ...sampleCards[0]!, board_id: 11, assignee_name: null }, roster[0]!, 11)).toBe(true)
     expect(cardBelongsToMember({ ...sampleCards[0]!, assignee_name: 'Avery Chen' }, roster[0]!, null)).toBe(false)
   })
@@ -311,6 +337,262 @@ describe('ProjectsHQ native client helpers', () => {
     // Cached avatar map resolves cleanly
     expect(resolveMemberAvatar({ user_id: 2, name: 'Glenn Michael Torregosa', email: 'glenn@stacksjs.com' }, ws, [], { '2': 'https://avatars.githubusercontent.com/u/29087513?v=4&s=96' })).toBe('https://avatars.githubusercontent.com/u/29087513?v=4&s=96')
     // Card assignee_avatar fallback resolves cleanly
-    expect(resolveMemberAvatar({ user_id: 2, name: 'Glenn Michael Torregosa', email: 'glenn@stacksjs.com' }, ws, [{ ...sampleCards[0]!, assignee_name: 'Glenn Michael Torregosa', assignee_avatar: 'https://avatars.githubusercontent.com/u/29087513?v=4' }])).toBe('https://avatars.githubusercontent.com/u/29087513?v=4&s=96')
+    expect(resolveMemberAvatar({ user_id: 2, name: 'Glenn Michael Torregosa', email: 'glenn@stacksjs.com' }, ws, [{ ...sampleCards[0]!, assignee_user_id: 2, assignee_name: 'Glenn Michael Torregosa', assignee_avatar: 'https://avatars.githubusercontent.com/u/29087513?v=4' }])).toBe('https://avatars.githubusercontent.com/u/29087513?v=4&s=96')
   })
+})
+
+it('requires a literal acceptance before a destructive action', async () => {
+  const g = globalThis as Record<string, unknown>
+  const previous = g.craft
+  const ask = () => confirmNativeAction({ title: 'Delete?', message: 'Permanent', destructive: true })
+  try {
+    g.craft = {}
+    expect(await ask()).toBe(false)
+    g.craft = { dialog: { confirm: async () => { throw new Error('Unavailable') } } }
+    expect(await ask()).toBe(false)
+    g.craft = { dialog: { confirm: () => ({ confirmed: false }) } }
+    expect(await ask()).toBe(false)
+    g.craft = { dialog: { confirm: () => true } }
+    expect(await ask()).toBe(true)
+  }
+  finally {
+    g.craft = previous
+  }
+})
+
+it('cannot patch from a preview or wrong card, and preserves unedited long descriptions', () => {
+  const draft = { title: 'Updated', description: 'a'.repeat(1000), points: '0' }
+  const detail = { ...sampleCards[0]!, revision: 3, description: draft.description }
+  expect(cardEditPatch(10, null, draft)).toBeNull()
+  expect(cardEditPatch(11, detail, draft)).toBeNull()
+  expect(cardEditPatch(10, detail, draft)).toEqual({ revision: 3, title: 'Updated', story_points: 0 })
+  expect(parseStoryPoints('0')).toBe(0)
+  expect(parseStoryPoints('')).toBeNull()
+  expect(() => parseStoryPoints('bad')).toThrow()
+})
+
+it('parses column and member drops including assignment and unassignment', () => {
+  expect(readDraggedCardId({ data: '12' }, 11)).toBe(12)
+  expect(readDraggedCardId({ dragData: '10' }, null)).toBe(10)
+  expect(readDraggedCardId({}, 11)).toBe(11)
+  expect(readDraggedCardId('1.2', null)).toBeNull()
+  expect(assignmentFor({ user_id: 3, name: 'Alex' })).toEqual({ assignee_user_id: 3, assignee_name: 'Alex' })
+  expect(assignmentFor(null)).toEqual({ assignee_user_id: null, assignee_name: null })
+})
+
+it('selects any sprint and uses points, card fallback and frozen completion history', () => {
+  const planned = { ...sampleSprint, id: 9, status: 'planned' }
+  expect(selectSprint([sampleSprint, planned], 9)).toBe(planned)
+  expect(selectSprint([sampleSprint], 9)).toBe(sampleSprint)
+  const cards = sampleCards.map(c => ({ ...c, story_points: null }))
+  expect(computeSprintProgress(sampleSprint, cards, sampleColumns).pct).toBe(50)
+  expect(computeSprintProgress(sampleSprint, [], sampleColumns).pct).toBe(0)
+  expect(computeSprintProgress(sampleSprint, [cards[1]!], sampleColumns).pct).toBe(100)
+  const completed = { ...sampleSprint, status: 'completed', committed_points: 10, delivered_points: 1, committed_cards: 2, delivered_cards: 1 }
+  expect(computeSprintProgress(completed, [], sampleColumns).pct).toBe(10)
+})
+
+it('stores both tokens securely and cannot restore a signed-out profile through refresh', async () => {
+  const g = globalThis as Record<string, unknown>
+  const previous = { craft: g.craft, fetch: g.fetch }
+  const secure = new Map<string, string>()
+  const storage = new Map<string, string>()
+  const first = { id: 'a', name: 'A', url: 'https://a.test', email: 'a@example.test', createdAt: '', token: 'secret-access', refreshToken: 'secret-refresh' }
+  const second = { ...first, id: 'b', email: 'b@example.test' }
+  let allowRefresh: () => void = () => {}
+  const refresh = new Promise<void>((resolve) => { allowRefresh = resolve })
+  let attempts = 0
+  try {
+    g.craft = {
+      capabilities: { secureStorage: true },
+      storage: { getSync: (key: string) => storage.get(key), setSync: (key: string, value: string) => storage.set(key, value), keys: () => [...storage.keys()] },
+      secureStorage: {
+        getSync: (key: string) => secure.get(key),
+        async set(key: string, value: string) {
+          await Promise.resolve()
+          secure.set(key, value)
+          return true
+        },
+        remove: (key: string) => secure.delete(key),
+      },
+    }
+    await saveProfiles({ activeId: 'a', profiles: [first, second] })
+    expect([...storage.values()].join('')).not.toContain('secret-')
+    expect(activeProfile()?.refreshToken).toBe('secret-refresh')
+    const boards: number[] = []
+    const stop = onProfileChange(() => boards.push(activeProfile()!.activeBoardId!))
+    updateProfileBoardId('a', 13)
+    updateProfileBoardId('a', 13)
+    stop()
+    expect(boards).toEqual([13])
+    g.fetch = async (url: string) => {
+      if (url.endsWith('/auth/refresh')) {
+        attempts++
+        await refresh
+        return Response.json({ access_token: 'new-secret' })
+      }
+      return Response.json({}, { status: 401 })
+    }
+    const pending = Promise.allSettled([fetchWorkspace(first), fetchWorkspace(first)])
+    await Bun.sleep(5)
+    selectProfile('b')
+    removeProfile('a')
+    allowRefresh()
+    await pending
+    expect(attempts).toBe(1)
+    expect(activeProfile()?.id).toBe('b')
+    expect(loadProfiles().profiles.map(p => p.id)).toEqual(['b'])
+    g.craft = { ...(g.craft as object), capabilities: {} }
+    await saveProfiles({ activeId: 'b', profiles: [second] })
+    expect(activeProfile()?.sessionOnly).toBe(true)
+    expect([...storage.values()].join('')).not.toContain('secret-')
+    removeProfile('b')
+  }
+  finally {
+    Object.assign(g, previous)
+  }
+})
+
+const testProfile = { id: 'native-test', name: 'Native', url: 'https://native.test', email: 'native@example.test', createdAt: '', token: 'access' }
+
+it('deduplicates and chunks bulk writes, keeping failed cards selected for retry', async () => {
+  const g = globalThis as Record<string, unknown>
+  const original = g.fetch
+  const batches: number[][] = []
+  try {
+    g.fetch = async (url: string, options: RequestInit) => {
+      expect(url).toBe('https://native.test/api/cards/bulk')
+      const { ids } = JSON.parse(String(options.body)) as { ids: number[] }
+      batches.push(ids)
+      return Response.json({ updated: ids.length, changedIds: ids.length > 1 ? ids : [], skippedIds: ids.length > 1 ? [] : ids, errors: ids.length > 1 ? [] : ['GitHub offline'] })
+    }
+    const ids = Array.from({ length: 101 }, (_, i) => i + 1)
+    const result = await bulkUpdateCards(testProfile, { card_ids: [...ids, 2], column_id: 4 })
+    expect(batches.map(batch => batch.length)).toEqual([100, 1])
+    expect(result).toMatchObject({ ok: false, updated: 100, skippedIds: [101], errors: ['GitHub offline'] })
+  }
+  finally {
+    g.fetch = original
+  }
+})
+
+it('provisions only through POST and never creates a generic board after a failed response', async () => {
+  const g = globalThis as Record<string, unknown>
+  const original = g.fetch
+  const calls: string[] = []
+  try {
+    g.fetch = async (url: string, options: RequestInit) => {
+      calls.push(`${options.method} ${new URL(url).pathname}`)
+      return url.endsWith('/team/boards') ? Response.json({ members: [] }) : Response.json({ error: 'Timed out' }, { status: 504 })
+    }
+    await fetchTeamBoards(testProfile)
+    await fetchTeamBoards(testProfile, true)
+    await expect(ensureMemberPersonalBoard(testProfile, { user_id: 4, name: 'Alex', email: 'alex@example.test' })).rejects.toThrow('Timed out')
+    expect(calls).toEqual(['GET /api/team/boards', 'POST /api/team/boards', 'POST /api/team/members/4/board'])
+  }
+  finally {
+    g.fetch = original
+  }
+})
+
+it('round trips native GitHub edit overrides and reports per-repo and aggregate sync data', async () => {
+  const g = globalThis as Record<string, unknown>
+  const original = g.fetch
+  const edits: unknown[] = []
+  try {
+    g.fetch = async (url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body))
+      if (url.endsWith('/sync')) {
+        const counts = { checked: 5, created: 1, updated: 2, skipped: 1, failed: 1, changed: 3, errors: ['org/repo timed out'], commentsSynced: 0 }
+        return Response.json(body.repo_id ? { ok: true, result: { ...counts, repo: 'org/repo', boardId: 1, notModified: false } } : { ok: true, ...counts, reposSynced: 1, results: [] })
+      }
+      edits.push(body)
+      return Response.json({ card: sampleCards[0] })
+    }
+    await updateCard(testProfile, 10, { revision: 2, skip_github_push: false })
+    await updateCard(testProfile, 10, { revision: 3, skip_github_push: true })
+    await updateCard(testProfile, 10, { revision: 4 })
+    expect(edits).toEqual([{ revision: 2, skip_github_push: false }, { revision: 3, skip_github_push: true }, { revision: 4 }])
+    expect(formatSyncResult(await syncGitHub(testProfile, { repo_id: 1 }))).toContain('org/repo. 1 created, 2 updated')
+    expect(formatSyncResult(await syncGitHub(testProfile))).toContain('org/repo timed out')
+  }
+  finally {
+    g.fetch = original
+  }
+})
+
+it('scopes caches to server, profile and board and ignores late responses after cancellation', async () => {
+  const g = globalThis as Record<string, unknown>
+  const previous = { craft: g.craft, fetch: g.fetch }
+  const storage = new Map<string, string>()
+  const other = { ...testProfile, url: 'https://another.test' }
+  try {
+    g.craft = { storage: { getSync: (key: string) => storage.get(key), setSync: (key: string, value: string) => storage.set(key, value) } }
+    g.fetch = async () => Response.json({
+      board: { id: 1, workspace_id: 2, slug: 'board', name: 'Board', key_prefix: 'PHQ', color: '#321abc', default_view: 'list' },
+      cards: [{ ...sampleCards[0], revision: 5, assignee_user_id: 77, checklist_total: 2, comment_count: 2 }],
+      columns: sampleColumns,
+      sprints: [],
+    })
+    await fetchBoard(testProfile, 1)
+    const cached = loadCachedBoard(profileScope(testProfile), 1)
+    expect(cached?.board).toMatchObject({ color: '#321abc', default_view: 'list' })
+    expect(cached?.cards[0]).toMatchObject({ revision: 5, assignee_user_id: 77, checklist_total: 2, comment_count: 2, github_url: 'https://github.com/hqorgs/projectshq/issues/42' })
+    const pending = fetchBoard(other, 1)
+    cancelProfileRequests(other)
+    await expect(pending).rejects.toThrow()
+    expect(loadCachedBoard(profileScope(other), 1)).toBeNull()
+  }
+  finally {
+    Object.assign(g, previous)
+  }
+})
+
+it('aborts token renewal when the calling request is cancelled', async () => {
+  const g = globalThis as Record<string, unknown>
+  const previous = { craft: g.craft, fetch: g.fetch }
+  const storage = new Map<string, string>()
+  const abort = new AbortController()
+  const profile = { ...testProfile, refreshToken: 'refresh' }
+  let cancelled = false
+  try {
+    g.craft = { storage: { getSync: (key: string) => storage.get(key), setSync: (key: string, value: string) => storage.set(key, value), keys: () => [] } }
+    await saveProfiles({ activeId: profile.id, profiles: [profile] })
+    g.fetch = async (url: string, options: RequestInit) => {
+      if (!url.endsWith('/auth/refresh'))
+        return Response.json({}, { status: 401 })
+      return new Promise<Response>((resolve) => {
+        options.signal?.addEventListener('abort', () => {
+          cancelled = true
+          resolve(Response.json({ access_token: 'expired' }))
+        })
+        queueMicrotask(() => abort.abort())
+      })
+    }
+    await expect(fetchWorkspace(profile, abort.signal)).rejects.toThrow()
+    expect(cancelled).toBe(true)
+    expect(activeProfile()?.token).toBe('access')
+    removeProfile(profile.id)
+  }
+  finally {
+    Object.assign(g, previous)
+  }
+})
+
+it('rejects malformed successful JSON and accepts an empty delete response', async () => {
+  const { deleteCard } = await import('../../resources/native/projectshq-client')
+  const g = globalThis as Record<string, unknown>
+  const original = g.fetch
+  try {
+    for (const body of ['not-json', '[]', 'null', '"text"', '{}']) {
+      g.fetch = async () => new Response(body)
+      await expect(fetchWorkspace(testProfile)).rejects.toThrow('Invalid')
+      await expect(updateCard(testProfile, 10, { revision: 2 })).rejects.toThrow('Invalid')
+    }
+    g.fetch = async () => new Response(null, { status: 204 })
+    expect(await deleteCard(testProfile, 10)).toEqual({ ok: true })
+  }
+  finally {
+    g.fetch = original
+  }
 })
