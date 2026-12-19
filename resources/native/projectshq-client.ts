@@ -1533,7 +1533,7 @@ export async function signInWithCredentials(input: {
   const workspace = await fetchWorkspace(tempProfile)
   const finalProfile: ProjectsProfile = {
     ...tempProfile,
-    name: tempProfile.name || workspace.workspace.name || workspace.user.name || 'ProjectsHQ',
+    name: tempProfile.name || workspace.user.name || workspace.user.email,
     userName: workspace.user.name,
     workspaceName: workspace.workspace.name,
     activeTeamId: workspace.team?.id,
@@ -1579,7 +1579,7 @@ export async function registerAccount(input: {
   const workspace = await fetchWorkspace(tempProfile)
   const finalProfile: ProjectsProfile = {
     ...tempProfile,
-    name: workspace.workspace.name || tempProfile.name,
+    name: workspace.user.name || tempProfile.name,
     userName: workspace.user.name,
     workspaceName: workspace.workspace.name,
     activeTeamId: workspace.team?.id,
@@ -1610,7 +1610,7 @@ export async function connectWithBearerToken(input: {
   const workspace = await fetchWorkspace(tempProfile)
   const finalProfile: ProjectsProfile = {
     ...tempProfile,
-    name: tempProfile.name || workspace.workspace.name || workspace.user.name || 'ProjectsHQ',
+    name: tempProfile.name || workspace.user.name || workspace.user.email,
     email: workspace.user.email,
     userName: workspace.user.name,
     workspaceName: workspace.workspace.name,

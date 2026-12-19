@@ -103,6 +103,11 @@ function isProfileActive(item: ProjectsProfile): boolean {
   return profile()?.id === item.id
 }
 
+function accountLabel(item: ProjectsProfile): string {
+  // Older account records used the first workspace name as a default.
+  return item.name === item.workspaceName ? item.userName || item.email : item.name
+}
+
 function chooseWorkspace(id: string): void {
   const picked = selectProfile(id)
   if (!picked)
@@ -110,15 +115,15 @@ function chooseWorkspace(id: string): void {
   profile.set(picked)
   profiles.set(loadProfiles().profiles)
   pingSummary.set('')
-  const msg = `Switched to ${picked.name}.`
+  const msg = `Switched to ${accountLabel(picked)}.`
   statusNotice.set(msg)
   announceForAccessibility(msg)
 }
 
 async function disconnectWorkspace(item: ProjectsProfile): Promise<void> {
   const ok = await confirmNativeAction({
-    title: 'Sign Out of Workspace?',
-    message: `Remove "${item.name}" (${item.email}) from this Mac? Your data remains safely stored on ${displayHost(item.url)}.`,
+    title: 'Sign Out of Account?',
+    message: `Remove "${accountLabel(item)}" (${item.email}) from this Mac? Your data remains safely stored on ${displayHost(item.url)}.`,
     confirmLabel: 'Sign Out',
     cancelLabel: 'Cancel',
     destructive: true,
@@ -128,7 +133,7 @@ async function disconnectWorkspace(item: ProjectsProfile): Promise<void> {
   removeProfile(item.id)
   profile.set(activeProfile())
   profiles.set(loadProfiles().profiles)
-  const msg = `Signed out of ${item.name}.`
+  const msg = `Signed out of ${accountLabel(item)}.`
   statusNotice.set(msg)
   announceForAccessibility(msg)
 }
@@ -319,7 +324,7 @@ onMount(() => {
 <SettingsWindow title="ProjectsHQ Settings" :pane="currentPane()" initialPane="workspaces" storageKey="projectshq-settings">
   <template #sidebar>
     <SettingsSidebarGroup>
-      <SettingsSidebarItem id="workspaces" label="Workspaces" symbol="rectangle.3.group.fill" tone="blue" keywords="accounts workspaces switch" />
+      <SettingsSidebarItem id="workspaces" label="Accounts" symbol="rectangle.3.group.fill" tone="blue" keywords="accounts workspaces switch" />
       <SettingsSidebarItem id="connect" label="Sign In" symbol="key.fill" tone="purple" keywords="login register bearer token host url" />
       <SettingsSidebarItem id="sync" label="Sync & Defaults" symbol="arrow.triangle.2.circlepath" tone="green" keywords="refresh interval github push priority cache" />
     </SettingsSidebarGroup>
@@ -328,17 +333,17 @@ onMount(() => {
     </SettingsSidebarGroup>
   </template>
 
-  <SettingsPane id="workspaces" title="Workspaces" :active="true" keywords="accounts workspaces switch">
+  <SettingsPane id="workspaces" title="Accounts" :active="true" keywords="accounts workspaces switch">
     <SettingsPaneHeader
       symbol="rectangle.3.group.fill"
       tone="blue"
-      title="ProjectsHQ Workspaces"
+      title="ProjectsHQ Accounts"
       description="Switch between connected ProjectsHQ accounts or self-hosted servers."
     />
 
     <SettingsGroup header="Active Account">
       <SettingsRow
-        :label="profile()?.name || 'No workspace connected'"
+        :label="profile() ? accountLabel(profile()!) : 'No account connected'"
         :description="profile() ? ((profile()?.email || '') + ' · ' + displayHost(profile()?.url || '')) : 'Sign in under the Sign In pane to connect your boards.'"
         symbol="checkmark.circle.fill"
         tone="blue"
@@ -373,7 +378,7 @@ onMount(() => {
       <SettingsRow :if="profile()" label="Session Token" :description="pingSummary() || maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
     </SettingsGroup>
 
-    <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved workspace' : ' saved workspaces'))">
+    <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
         <PhqPillButton testId="settings-open-signin" variant="accent" size="xs" rounded="6" label="Sign In" accessibilityLabel="Open Sign In pane" @press="currentPane.set('connect')" />
       </SettingsRow>
@@ -381,7 +386,7 @@ onMount(() => {
       <SettingsRow
         :for="item in profiles()"
         :key="item.id"
-        :label="item.name"
+        :label="accountLabel(item)"
         :description="item.email + ' · ' + displayHost(item.url)"
         :setting="'acc-' + item.id"
       >
@@ -389,7 +394,7 @@ onMount(() => {
           <Pressable
             :if="!isProfileActive(item)"
             accessibilityRole="button"
-            :accessibilityLabel="'Switch active workspace to ' + item.name"
+            :accessibilityLabel="'Switch active account to ' + accountLabel(item)"
             class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
             :style="settingsOutlineBtnStyle"
             @click="chooseWorkspace(item.id)"
@@ -399,7 +404,7 @@ onMount(() => {
           <PhqBadge :if="isProfileActive(item)" label="Active" tone="accent" size="xs" />
           <Pressable
             accessibilityRole="button"
-            :accessibilityLabel="'Sign out of ' + item.name"
+            :accessibilityLabel="'Sign out of ' + accountLabel(item)"
             class="items-center justify-center px-[8px] h-[26px] rounded-[6px]"
             :style="settingsDangerBtnStyle"
             @click="void disconnectWorkspace(item)"
