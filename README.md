@@ -67,6 +67,32 @@ Send a write key as a Bearer token to `POST /api/v1/integrations/deployments`. I
 
 Either key can read `GET /api/v1/usage`. Usage counts active workspace boards and distinct deployment events since the start of the UTC month. `PROJECTSHQ_BOARD_LIMIT` and `PROJECTSHQ_DEPLOYMENT_LIMIT` default to 50 and 50,000. These are reporting thresholds.
 
+### InfraHQ provisioning
+
+`POST /api/v1/projects/provision` issues deployment credentials for an
+integration project in an existing workspace. It does not create a board.
+Leave provisioning disabled unless this installation serves an InfraHQ team.
+
+Set these server variables alongside the existing `APP_KEY` and restart the API.
+
+| Variable | Value |
+| --- | --- |
+| `PROJECTSHQ_PROVISION_WORKSPACE` | Local workspace slug from `GET /api/workspace`. Its owner must still have administrator access. |
+| `PROJECTSHQ_PROVISION_TEAM` | External InfraHQ team ID, sent as the JSON string `teamId`. |
+| `PROJECTSHQ_PROVISION_TOKEN` | A dedicated random secret supplied to InfraHQ as `orgToken`. InfraHQ sends it as a bearer token. |
+
+InfraHQ supplies `projectSlug` and `teamId` in the JSON body. The first request
+returns 201 with `key` and `readKey`. Retries return 200 with the same pair.
+Only token hashes are stored. Keep the binding, token and application key stable.
+Revoke both keys through the CLI credentials endpoint before changing the
+binding or rotating secrets. Retrying the same revoked binding returns 409.
+
+The standard InfraHQ client uses bearer authentication. For callers that
+also sign requests, setting `PROJECTSHQ_PROVISION_SIGNING_SECRET` requires
+`X-HQ-Timestamp` in Unix seconds and `X-HQ-Signature-256` containing
+`sha256=<hex>`. Sign the timestamp, a period and the exact request bytes with
+HMAC-SHA256. The API accepts timestamps within five minutes of server time.
+
 ### Teams and projects
 
 A Stacks team owns one workspace. Each shared board is a project with its own
