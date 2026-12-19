@@ -6,6 +6,7 @@ import { canManageWorkspace, currentUser, ensureUserWorkspace, readJsonBody } fr
 import { first, invalid, rows } from '../app/Support/cards'
 import { decryptSecret, encryptSecret } from '../app/Support/crypto'
 import { digest, integrationJson as json, projectPattern } from '../app/Support/integration'
+import './hq-provision'
 
 const random = () => randomBytes(32).toString('base64url')
 const denied = () => json({ error: 'Workspace administrator access required.' }, 403)

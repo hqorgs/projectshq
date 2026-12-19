@@ -662,6 +662,11 @@ const envSchema = defineEnv({
     default: '',
   },
 
+  PROJECTSHQ_PROVISION_TOKEN: { validation: schema.string(), default: '' },
+  PROJECTSHQ_PROVISION_WORKSPACE: { validation: schema.string(), default: '' },
+  PROJECTSHQ_PROVISION_TEAM: { validation: schema.string(), default: '' },
+  PROJECTSHQ_PROVISION_SIGNING_SECRET: { validation: schema.string(), default: '' },
+
   FRONTEND_APP_ENV: {
     validation: schema.enum(['development', 'staging', 'production']),
     default: 'development',
