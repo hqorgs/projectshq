@@ -15,10 +15,12 @@ export default defineModel({
   hasMany: ['GithubRepo'],
 
   indexes: [
+    { name: 'github_workspace_unique', columns: ['workspace_id'], unique: true },
     { name: 'github_connections_workspace_idx', columns: ['workspace_id'] },
   ],
 
   attributes: {
+    github_user_id: { nullable: true, validation: { rule: schema.string().optional() } },
     user_id: {
       required: true,
       fillable: true,

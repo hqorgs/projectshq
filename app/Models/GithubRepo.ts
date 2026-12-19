@@ -14,11 +14,15 @@ export default defineModel({
   belongsTo: ['Board'],
 
   indexes: [
+    { name: 'repo_external_unique', columns: ['connection_id', 'github_repo_id'], unique: true },
     { name: 'github_repos_conn_fullname_unique', columns: ['connection_id', 'full_name'], unique: true },
     { name: 'github_repos_sync_idx', columns: ['sync_enabled'] },
   ],
 
   attributes: {
+    comments_pending: { default: 0, validation: { rule: schema.number() } },
+    sync_lock: { nullable: true, validation: { rule: schema.string().optional() } },
+    sync_lock_at: { nullable: true, validation: { rule: schema.string().optional() } },
     connection_id: {
       required: true,
       fillable: true,
