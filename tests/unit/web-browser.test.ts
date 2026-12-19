@@ -18,8 +18,10 @@ test.skipIf(!findChrome())('dashboard targets only the current card and publishe
     labels: [], priority: 'high', card_type: 'task', description: 'text', sprint_id: null,
     story_points: null, due_date: null,
   }))
+  const teams = [{ id: 6, name: 'Design', role: 'owner' }, { id: 7, name: 'Platform', role: 'member' }]
+  const requestedTeams: Array<string | null> = []
   const workspace = {
-    boards: [board], team: null, workspace: { id: 5, name: 'Team' },
+    boards: [board], teams, team: teams[0], workspace: { id: 5, name: 'Team' },
     user: { id: 3, email: 'test@localhost', name: 'Test' },
     activities: [], stats: { totalCards: 2, openCards: 2, doneCards: 0 }, priorityBreakdown: [],
     github: { connected: true, repos: [{ id: 1, full_name: 'org/web', sync_enabled: 1, name: 'web', owner: 'org' }] },
@@ -37,8 +39,11 @@ test.skipIf(!findChrome())('dashboard targets only the current card and publishe
         return new Response(html, { headers: { 'Content-Type': 'text/html' } })
       if (url === '/api/cli/connect/request-code/describe')
         return Response.json({ app: 'Builder', projectSlug: 'web', workspaceId: 5, workspaceName: 'Team', expires_at: new Date(Date.now() + 60000).toISOString() })
+      const scope = req.headers.get('X-ProjectsHQ-Team')
+      if (url === '/api/workspace' || url === '/api/boards/1')
+        requestedTeams.push(scope)
       if (url === '/api/workspace')
-        return Response.json(workspace)
+        return Response.json({ ...workspace, team: scope === '7' ? teams[1] : teams[0] })
       if (url === '/api/boards/1') {
         boardReads++
         return Response.json({ board, columns, cards, sprints: [] })
@@ -148,6 +153,12 @@ test.skipIf(!findChrome())('dashboard targets only the current card and publishe
     await read(`document.querySelector('[aria-label="Select ENG-2"]').click()`)
     await ready('!document.body.innerText.includes("Confirm archive")')
     expect(writes.some(w => w.url === '/api/cards/bulk')).toBe(false)
+    await read(`document.querySelector('[aria-label="Switch team"]').click()`)
+    await ready(`!!document.querySelector('a[href="/dashboard?team=7"]')`)
+    requestedTeams.length = 0
+    await read(`document.querySelector('a[href="/dashboard?team=7"]').click()`)
+    await ready(`document.querySelector('[aria-label="Switch team"]')?.innerText.includes("Platform")`)
+    expect(requestedTeams.slice(0, 2)).toEqual(['7', '7'])
     expect(cdp.errors).toEqual([])
   }
   finally {
