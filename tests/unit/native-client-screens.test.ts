@@ -1,0 +1,172 @@
+import { compileNativeBundle } from '@stacksjs/stx/native'
+import { mountNativeScreen, status } from '@stacksjs/stx/native/testing'
+import { expect, it } from 'bun:test'
+
+const profile = { id: 'test', name: 'Test', token: 'sample', url: 'https://example.test', email: 'test@example.test', activeBoardId: 1 }
+const board = { id: 1, name: 'My board', color: '#3366ff', workspace_id: 1, slug: 'test', key_prefix: 'APP' }
+const columns = [{ id: 1, name: 'Todo', board_id: 1, slug: 'todo', position: 1 }]
+const cards = [10, 11].map(id => ({
+  id,
+  title: `Example card ${id}`,
+  card_type: 'task',
+  priority: 'low',
+  position: id,
+  column_id: 1,
+  board_id: 1,
+  card_key: `APP-${id}`,
+  revision: 2,
+  description: 'x'.repeat(240),
+}))
+const workspace = {
+  workspace: { id: 1, name: 'Workspace', slug: 'ws' },
+  boards: [board],
+  user: { id: 1, name: 'Example', email: 'test@example.test' },
+  stats: { totalCards: 2, openCards: 2, doneCards: 0, urgentOpen: 0, inProgressCards: 0, githubSyncedCards: 0, syncedReposCount: 0, totalReposCount: 0 },
+  github: { connected: false, repos: [] },
+  activities: [],
+  priorityBreakdown: [],
+}
+
+it('renders the desktop board and binds saves to the current full card only', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const patches: Array<{ path: string, body: unknown }> = []
+  const late = Promise.withResolvers<void>()
+  // The host reports unsupported hover effects once per node. Keep one warning per style.
+  const warnings = new Set<string>()
+  const screenConsole = {
+    ...console,
+    warn(message: string, ...args: unknown[]) {
+      const key = String(message).replace(/n[0-9]+:/, 'node:')
+      if (!warnings.has(key))
+        console.warn(message, ...args)
+      warnings.add(key)
+    },
+  }
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL, console: screenConsole },
+    async api(path, init) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (path.includes('/api/boards/'))
+        return { board, columns, cards, sprints: [] }
+      if (path.endsWith('/10'))
+        await late.promise
+      if (init.method === 'PATCH')
+        patches.push({ path, body: typeof init.body === 'string' ? JSON.parse(init.body) : init.body })
+      return { card: { ...cards[path.endsWith('/10') ? 0 : 1], description: 'x'.repeat(1000) }, comments: [], checklists: [] }
+    },
+  })
+  try {
+    await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
+    screen.press(screen.byTestID('nav-board')!)
+    const card = (id: number) => screen.find(n => String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
+    await screen.waitFor(() => !!card(10), 'first card')
+    screen.press(card(10)!)
+    await screen.waitFor(() => screen.requests.includes('GET /api/cards/10'), 'slow card')
+    expect(screen.find(n => n.props.accessibilityLabel === 'Save Changes')).toBeUndefined()
+    screen.press(card(11)!)
+    await screen.waitFor(() => !!screen.byTestID('inspector-title-input'), 'second card')
+    late.resolve()
+    await screen.settle()
+    const title = screen.byTestID('inspector-title-input')!
+    expect(title.props.value).toBe('Example card 11')
+    expect(screen.byTestID('inspector-desc-input')?.props.value).toHaveLength(1000)
+    screen.type(title, 'New title')
+    await screen.settle()
+    const save = screen.find(n => n.props.accessibilityLabel === 'Save Changes')!
+    screen.press(save)
+    screen.press(save)
+    await screen.settle()
+    expect(patches).toEqual([{ path: '/api/cards/11', body: { revision: 2, title: 'New title', skip_github_push: false } }])
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    late.resolve()
+    screen.unmount()
+  }
+}, 30000)
+
+it('restores a failed mobile checklist toggle and offers a retry', async () => {
+  const bundle = await compileNativeBundle({ screens: { Boards: 'resources/native/mobile/Boards.stx' }, root: process.cwd() })
+  let attempts = 0
+  const screen = mountNativeScreen(bundle.code, 'Boards', {
+    platform: 'ios',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (path.includes('/api/boards/'))
+        return { board, columns, cards, sprints: [] }
+      if (path.includes('/api/checklists/'))
+        return ++attempts === 1 ? status(503, { error: 'Offline' }) : { ok: true }
+      return { card: cards[0], checklists: [{ id: 35, card_id: 10, title: 'Check it', is_completed: false }], comments: [] }
+    },
+  })
+  try {
+    await screen.waitFor(() => !!screen.byTestID('card-10'), 'mobile card')
+    screen.press(screen.byTestID('card-10')!)
+    await screen.waitFor(() => !!screen.byTestID('check-35'), 'checklist item')
+    screen.press(screen.byTestID('check-35')!)
+    await screen.waitFor(() => screen.texts().includes('Checklist change failed. Tap to retry.'), 'rollback')
+    expect(screen.texts()).toContain('[ ]')
+    screen.press(screen.byTestID('check-35')!)
+    await screen.settle()
+    expect(screen.texts()).toContain('[x]')
+    expect(attempts).toBe(2)
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    screen.unmount()
+  }
+}, 30000)
+
+it('keeps the second mobile card and its comment draft open when an earlier priority request fails', async () => {
+  const bundle = await compileNativeBundle({ screens: { Boards: 'resources/native/mobile/Boards.stx' }, root: process.cwd() })
+  const delayed = Promise.withResolvers<void>()
+  const reads: string[] = []
+  let updating = false
+  const screen = mountNativeScreen(bundle.code, 'Boards', {
+    platform: 'ios',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    async api(path, init) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (path.includes('/api/boards/'))
+        return { board, columns, cards, sprints: [] }
+      if (init.method === 'PATCH') {
+        updating = true
+        await delayed.promise
+        return status(409, { error: 'Conflict' })
+      }
+      reads.push(path)
+      return { card: cards[path.endsWith('/10') ? 0 : 1], checklists: [], comments: [] }
+    },
+  })
+  try {
+    const comment = () => screen.find(n => n.props.placeholder === 'Add comment...')
+    await screen.waitFor(() => !!screen.byTestID('card-10'), 'mobile board')
+    screen.press(screen.byTestID('card-10')!)
+    await screen.waitFor(() => !!comment(), 'first card')
+    screen.press(screen.find(n => n.children.some(c => typeof c !== 'string' && c.children.includes('urgent')))!)
+    await screen.waitFor(() => updating, 'delayed priority change')
+    screen.press(screen.byTestID('card-11')!)
+    await screen.waitFor(() => reads.length === 2 && !!comment(), 'second card')
+    screen.type(comment()!, 'Only for card 11')
+    delayed.resolve()
+    await screen.settle()
+    expect(reads).toEqual(['/api/cards/10', '/api/cards/11'])
+    expect(comment()?.props.value).toBe('Only for card 11')
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    delayed.resolve()
+    screen.unmount()
+  }
+}, 30000)
