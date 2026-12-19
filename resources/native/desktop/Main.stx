@@ -184,6 +184,7 @@ const SECTION_LABELS: Record<Section, string> = {
 const EMPTY_CARDS: ProjectsCard[] = []
 
 const activeSection = state<Section>('overview')
+const shortWindow = useMediaQuery('(max-height: 690px)')
 const narrowWindow = useMediaQuery('(max-width: 1219px)')
 const activeTheme = derived(() => SECTION_THEMES[activeSection()])
 
@@ -327,7 +328,7 @@ function resetMainScroll(): void {
 }
 
 function selectSection(next: Section): void {
-  switcherOpen.set(false)
+  closeSwitcher()
   if (activeSection() !== next) {
     activeSection.set(next)
     resetMainScroll()
@@ -471,6 +472,7 @@ function setError(msg: string): void {
 }
 
 const boards = derived<ProjectsBoard[]>(() => workspace()?.boards ?? [])
+const projects = derived(() => boards().filter(board => board.member_user_id == null))
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const visibleColumns = derived<ProjectsColumn[]>(() => {
   const cols = columns()
@@ -582,10 +584,8 @@ const syncStatusLabel = derived(() => {
 })
 
 const overviewSubtitle = derived(() => {
-  const ws = workspace()
-  const team = ws?.team
-  const teamPrefix = team ? `Team ${team.name} (${team.memberCount} members) · ` : ''
-  return `${teamPrefix}Workspace ${ws?.workspace?.name || ''} synced with ${profileHost()}.`
+  const count = projects().length
+  return `${teamName()} · ${count} ${count === 1 ? 'project' : 'projects'} · ${profileHost()}`
 })
 
 function formatActivityLine(act: ProjectsActivity): string {
@@ -686,7 +686,6 @@ const completionPct = derived(() => {
   return total > 0 ? Math.round((stats().doneCards / total) * 100) : 0
 })
 
-const projects = derived(() => boards().filter(board => board.member_user_id == null))
 const filteredTeams = derived(() => {
   const q = switcherSearch().trim().toLowerCase()
   return (workspace()?.teams ?? []).filter(team => team.name.toLowerCase().includes(q))
@@ -1086,31 +1085,6 @@ function activityVisual(act: ProjectsActivity): { symbol: string, color: string,
   return { symbol: 'sparkles', color: '#fde68a', bg: '#ffffff18' }
 }
 
-const switcherBackdropStyle = {
-  position: 'absolute',
-  top: 0,
-  left: 0,
-  right: 0,
-  bottom: 0,
-  zIndex: 40,
-  backgroundColor: '#04071440',
-}
-
-const switcherPopoverStyle = {
-  position: 'absolute',
-  top: 88,
-  left: 12,
-  width: 288,
-  zIndex: 50,
-  backgroundColor: '#0b0f22f5',
-  borderColor: '#ffffff32',
-  borderWidth: 1,
-  shadowColor: '#000000',
-  shadowOpacity: 0.54,
-  shadowRadius: 28,
-  shadowOffset: { width: 0, height: 14 },
-}
-
 const overviewHeroStyle = {
   gradientDirection: 'to-br',
   gradientFrom: '#ffffff14',
@@ -1473,9 +1447,7 @@ function patchCardLocally(cardId: number, patch: Partial<ProjectsCard>): void {
 }
 
 function pickBestBoardId(list: readonly ProjectsBoard[], preferredId: number | null | undefined, allowEmptyPreferred: boolean): number | null {
-  const shared = list.filter(board => board.member_user_id == null)
-  if (shared.length)
-    list = shared
+  list = list.filter(board => board.member_user_id == null)
   if (list.length === 0)
     return null
   const preferred = preferredId != null ? list.find(b => Number(b.id) === Number(preferredId)) : undefined
@@ -1522,7 +1494,7 @@ function hydrateFromCache(p: ProjectsProfile): void {
   if (cachedWs) {
     workspace.set(cachedWs)
     syncDockBadge()
-    const targetBoard = pickBestBoardId(cachedWs.boards, p.activeBoardId, false)
+    const targetBoard = pickBestBoardId(cachedWs.boards, p.activeBoardId, true)
     if (targetBoard != null) {
       activeBoardId.set(targetBoard)
       const cachedBoard = loadCachedBoard(profileScope(p), targetBoard)
@@ -1571,6 +1543,7 @@ function changeAccount(next: ProjectsProfile | null): void {
   refreshInFlight = false
   avatarResolveInFlight = false
   resetBoard()
+  focusedField.set('')
   clearAllFilters()
   profile.set(next)
   workspace.set(null)
@@ -1675,7 +1648,7 @@ async function refresh(silent = false): Promise<void> {
     const ws = await fetchWorkspace(p, signal)
     if (signal.aborted)
       return
-    const validId = pickBestBoardId(ws.boards, activeBoardId() ?? p.activeBoardId, activeBoardId() != null)
+    const validId = pickBestBoardId(ws.boards, activeBoardId() ?? p.activeBoardId, true)
     if (workspace()?.workspace.id !== ws.workspace.id)
       changeWorkspaceData()
     if (validId !== activeBoardId() || validId == null)
@@ -1845,6 +1818,7 @@ function closeCardInspector(): void {
 function openSwitcher(withNewBoard = false): void {
   if (!profile())
     return
+  switcherSearch.set('')
   switcherOpen.set(true)
   newBoardOpen.set(withNewBoard)
   setTimeout(() => focusNativeControl(withNewBoard ? 'switcher-new-board-name' : 'switcher-search-input'), 30)
@@ -3244,17 +3218,50 @@ onMount(() => {
 <View testID="projectshq-main" class="flex-1 flex-row" :style="rootCanvasStyle()" @escape="handleEscapeDismiss()">
   <!-- Same window inset, row rhythm, icon tiles and footer as BugHQ. -->
   <View :if="profile()" class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[220px]">
-    <Pressable testID="team-switcher" accessibilityRole="button" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" class="flex-row gap-[8px] items-center shrink-0 mb-[10px] px-[10px] h-[36px] hover:bg-[#ffffff2b] border rounded-[10px]" style="background-color: #ffffff1c; border-color: #ffffff2e" @click="toggleSwitcher()">
+    <Pressable testID="team-switcher" accessibilityRole="button" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" class="flex-row gap-[8px] items-center shrink-0 mb-[10px] px-[10px] h-[36px] border rounded-[10px]" style="background-color: #ffffff1c; border-color: #ffffff2e" @click="toggleSwitcher()">
       <View class="items-center justify-center h-[20px] w-[20px] rounded-[6px]" style="background-color: #ffffff26">
         <Icon symbol="person.2.fill" class="h-[12px] w-[12px] text-white" />
       </View>
       <Text class="flex-1 font-semibold text-[12px] text-white" :numberOfLines="1" :text="teamName()" />
       <Text class="font-medium text-[10px]" style="color: #ffffffaa" text="⌘K" />
-      <Icon symbol="chevron.up.chevron.down" class="h-[10px] w-[10px]" style="color: #ffffffbf" />
+      <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.up.chevron.down'" class="h-[10px] w-[10px]" style="color: #ffffffbf" />
     </Pressable>
+    <View :if="switcherOpen()" testID="team-switcher-panel" class="flex-col gap-[8px] shrink-0 mb-[10px] p-[8px] border rounded-[12px]" style="background-color: #0000004d; border-color: #ffffff26">
+      <View class="flex-row items-center justify-between px-[4px]">
+        <Text class="font-semibold text-[12px] text-white" :text="newBoardOpen() ? 'New project' : 'Switch team'" />
+        <PhqPillButton label="Close" @press="closeSwitcher()" />
+      </View>
+      <View :if="!newBoardOpen()" class="flex-col gap-[6px]">
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[32px] border rounded-[8px]" :style="fieldStyle('switcherSearch')">
+          <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('switcherSearch')" @blur="blurField('switcherSearch')" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(fieldText('switcherSearch', $event))" @submit="handleSwitcherSubmit()" />
+        </View>
+        <ScrollView :if="filteredTeams().length" :style="'height: ' + Math.min(160, filteredTeams().length * 34) + 'px'">
+          <View class="flex-col gap-[2px]">
+            <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" :accessibilityLabel="'Select team ' + t.name" class="flex-row gap-[8px] items-center px-[8px] h-[32px] rounded-[8px]" :style="switcherItemStyle(workspace()?.team?.id === t.id)" @click="switchTeam(t.id)">
+              <Icon :symbol="workspace()?.team?.id === t.id ? 'checkmark' : 'person.2.fill'" class="h-[13px] w-[13px] text-white" />
+              <Text class="flex-1 font-semibold text-[12px] text-white" :numberOfLines="1" :text="t.name" />
+              <Text class="text-[11px] text-slate-300" :text="t.role" />
+            </Pressable>
+          </View>
+        </ScrollView>
+        <Text :if="!filteredTeams().length" class="p-[8px] text-[12px] text-slate-200" :text="switcherSearch() ? 'No matching teams' : (workspace() ? 'Personal workspace' : 'Team unavailable')" />
+        <PhqPillButton :if="!workspace()" label="Reload available teams" @press="switchTeam()" />
+        <PhqPillButton label="Manage accounts" @press="closeSwitcher(); openProjectsSettings('workspaces')" />
+      </View>
+      <View :if="newBoardOpen()" class="flex-col gap-[6px]">
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardName')">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardName')" @blur="blurField('newBoardName')" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(fieldText('newBoardName', $event))" @submit="void handleCreateBoard()" />
+        </View>
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardPrefix')">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardPrefix')" @blur="blurField('newBoardPrefix')" accessibilityLabel="Project key prefix" placeholder="Key prefix (APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(fieldText('newBoardPrefix', $event))" @submit="void handleCreateBoard()" />
+        </View>
+        <PhqPillButton variant="accent" size="xs" :fullWidth="true" :disabled="projectBusy() || !newBoardName().trim()" label="Create Project" @press="handleCreateBoard()" />
+      </View>
+    </View>
     <ScrollView class="flex-1 min-h-0">
       <View class="flex-col gap-[3px] pb-[12px]">
-        <Pressable testID="nav-overview" accessibilityRole="button" accessibilityLabel="Overview" :accessibilityState="{ selected: activeSection() === 'overview' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]" :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('overview')">
+        <Pressable testID="nav-overview" accessibilityRole="button" accessibilityLabel="Overview" :accessibilityState="{ selected: activeSection() === 'overview' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('overview')">
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#23284F] to-[#403D6E] rounded-[8px] shadow-sm">
             <Icon symbol="sparkles" class="h-[14px] w-[14px] text-white" />
           </View>
@@ -3262,7 +3269,7 @@ onMount(() => {
           <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘1" />
         </Pressable>
         <View class="mx-[4px] my-[8px] h-[1px]" style="background-color: #ffffff22" />
-        <Pressable testID="nav-board" accessibilityRole="button" accessibilityLabel="Board" :accessibilityState="{ selected: activeSection() === 'board' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]" :style="activeSection() === 'board' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('board')">
+        <Pressable testID="nav-board" accessibilityRole="button" accessibilityLabel="Board" :accessibilityState="{ selected: activeSection() === 'board' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'board' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('board')">
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#237ae7] to-[#2856b3] rounded-[8px] shadow-sm">
             <Icon symbol="rectangle.3.group.fill" class="h-[14px] w-[14px] text-white" />
           </View>
@@ -3272,21 +3279,21 @@ onMount(() => {
           </View>
           <Text :if="!cards().length" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘2" />
         </Pressable>
-        <Pressable testID="nav-list" accessibilityRole="button" accessibilityLabel="List & Triage" :accessibilityState="{ selected: activeSection() === 'list' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]" :style="activeSection() === 'list' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('list')">
+        <Pressable testID="nav-list" accessibilityRole="button" accessibilityLabel="List & Triage" :accessibilityState="{ selected: activeSection() === 'list' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'list' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('list')">
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#a577f4] to-[#794ac5] rounded-[8px] shadow-sm">
             <Icon symbol="list.bullet" class="h-[14px] w-[14px] text-white" />
           </View>
           <Text class="flex-1 font-medium text-[13px] text-white" text="List & Triage" />
           <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘3" />
         </Pressable>
-        <Pressable testID="nav-sprints" accessibilityRole="button" accessibilityLabel="Sprints" :accessibilityState="{ selected: activeSection() === 'sprints' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]" :style="activeSection() === 'sprints' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('sprints')">
+        <Pressable testID="nav-sprints" accessibilityRole="button" accessibilityLabel="Sprints" :accessibilityState="{ selected: activeSection() === 'sprints' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'sprints' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('sprints')">
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#25bda0] to-[#107768] rounded-[8px] shadow-sm">
             <Icon symbol="flag.checkered" class="h-[14px] w-[14px] text-white" />
           </View>
           <Text class="flex-1 font-medium text-[13px] text-white" text="Sprints" />
           <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘4" />
         </Pressable>
-        <Pressable testID="nav-team" accessibilityRole="button" accessibilityLabel="Team" :accessibilityState="{ selected: activeSection() === 'team' || activeSection() === 'member' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]" :style="activeSection() === 'team' || activeSection() === 'member' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('team')">
+        <Pressable testID="nav-team" accessibilityRole="button" accessibilityLabel="Team" :accessibilityState="{ selected: activeSection() === 'team' || activeSection() === 'member' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'team' || activeSection() === 'member' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('team')">
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#e87496] to-[#b53a72] rounded-[8px] shadow-sm">
             <Icon symbol="person.2.fill" class="h-[14px] w-[14px] text-white" />
           </View>
@@ -3296,7 +3303,7 @@ onMount(() => {
           </View>
           <Text :if="!teamRoster().length" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘5" />
         </Pressable>
-        <Pressable testID="nav-github" accessibilityRole="button" accessibilityLabel="GitHub Sync" :accessibilityState="{ selected: activeSection() === 'github' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] hover:bg-[#ffffff1c] rounded-[10px]" :style="activeSection() === 'github' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('github')">
+        <Pressable testID="nav-github" accessibilityRole="button" accessibilityLabel="GitHub Sync" :accessibilityState="{ selected: activeSection() === 'github' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'github' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('github')">
           <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#73849b] to-[#425067] rounded-[8px] shadow-sm">
             <Icon symbol="arrow.triangle.2.circlepath" class="h-[14px] w-[14px] text-white" />
           </View>
@@ -3309,11 +3316,11 @@ onMount(() => {
         <View class="mx-[4px] my-[8px] h-[1px]" style="background-color: #ffffff22" />
         <View class="flex-row items-center justify-between px-[10px] h-[26px]">
           <Text class="font-semibold text-[11px]" style="color: #ffffffaa" text="Projects" />
-          <Pressable testID="add-project" accessibilityLabel="New project" class="items-center justify-center h-[24px] w-[24px] hover:bg-[#ffffff22] rounded-[6px]" @click="openSwitcher(true)">
+          <Pressable testID="add-project" accessibilityLabel="New project" class="items-center justify-center h-[24px] w-[24px] rounded-[6px]" @click="openSwitcher(true)">
             <Icon symbol="plus" class="h-[12px] w-[12px] text-white" />
           </Pressable>
         </View>
-        <Pressable :for="project in projects()" :key="'project-' + project.id" :testID="'project-' + project.id" accessibilityRole="button" :accessibilityLabel="'Open project ' + project.name" :accessibilityState="{ selected: activeBoardId() === project.id }" :tooltip="project.name" class="flex-row gap-[10px] items-center px-[12px] h-[32px] hover:bg-[#ffffff1c] rounded-[9px]" :style="activeBoardId() === project.id ? 'background-color: #ffffff20' : 'background-color: transparent'" @click="openProject(project.id)">
+        <Pressable :for="project in projects()" :key="'project-' + project.id" :testID="'project-' + project.id" accessibilityRole="button" :accessibilityLabel="'Open project ' + project.name" :accessibilityState="{ selected: activeBoardId() === project.id }" :tooltip="project.name" class="flex-row gap-[10px] items-center px-[12px] h-[32px] rounded-[9px]" :style="activeBoardId() === project.id ? 'background-color: #ffffff20' : 'background-color: transparent'" @click="openProject(project.id)">
           <View class="h-[8px] w-[8px] rounded-full" :style="'background-color: ' + (project.color || '#93c5fd')" />
           <Text class="flex-1 font-medium text-[12px] text-white" :numberOfLines="1" :text="project.name" />
           <Icon :if="activeBoardId() === project.id" symbol="checkmark" class="h-[10px] w-[10px] text-white" />
@@ -3322,7 +3329,7 @@ onMount(() => {
       </View>
     </ScrollView>
     <View class="flex-col gap-[8px]">
-      <Pressable testID="nav-settings" class="flex-row gap-[10px] items-center px-[10px] h-[34px] hover:bg-[#ffffff1c] rounded-[9px]" @click="openProjectsSettings('workspaces')">
+      <Pressable testID="nav-settings" class="flex-row gap-[10px] items-center px-[10px] h-[34px] rounded-[9px]" @click="openProjectsSettings('workspaces')">
         <View class="items-center justify-center w-[28px]">
           <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" style="color: #ffffffc8" />
         </View>
@@ -3330,7 +3337,7 @@ onMount(() => {
         <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘," />
       </Pressable>
       <View class="mx-[4px] h-[1px]" style="background-color: #ffffff20" />
-      <Pressable testID="sidebar-workspace-progress" class="flex-col gap-[6px] p-[10px] rounded-[12px]" style="background-color: #ffffff18" @click="selectSection('overview')">
+      <Pressable :if="!shortWindow() && !switcherOpen()" testID="sidebar-workspace-progress" class="flex-col gap-[6px] p-[10px] rounded-[12px]" style="background-color: #ffffff18" @click="selectSection('overview')">
         <View class="flex-row gap-[6px] items-center justify-between">
           <Text class="flex-1 font-semibold text-[11px] text-white" :numberOfLines="1" :text="teamName()" />
           <Text class="text-[10px]" style="color: #ffffffcc" :text="completionPct() + '% done'" />
@@ -3535,7 +3542,7 @@ onMount(() => {
     </View>
   <ScrollView class="flex-1" :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
   <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
-  <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px] pt-[82px]">
+  <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px]" :style="shortWindow() ? 'padding-top: 18px' : 'padding-top: 82px'">
     <View class="flex-col gap-[12px] items-center">
       <View class="items-center justify-center h-[62px] w-[62px] border rounded-[16px] shadow-lg" style="gradient-direction: to-br; gradient-from: #388bff; gradient-to: #6054ee; border-color: #ffffff4d">
         <Icon symbol="rectangle.3.group.fill" aria-hidden="true" class="h-[31px] w-[31px]" style="color: #ffffff" />
@@ -3658,12 +3665,12 @@ onMount(() => {
           </Pressable>
           <View :if="workspace()?.team" class="flex-row gap-[4px] items-center px-[8px] h-[22px] rounded-full" style="background-color: #ffffff10; border-color: #ffffff1e; border-width: 1px">
             <Icon symbol="person.2.fill" aria-hidden="true" class="h-[10px] w-[10px]" style="color: #f472b6" />
-            <Text class="font-medium text-[10px]" style="color: #e2e8f0" :text="(workspace()?.team?.memberCount || 0) + ' members'" />
+            <Text class="font-medium text-[10px]" style="color: #e2e8f0" :text="workspace()?.team?.memberCount === 1 ? '1 member' : (workspace()?.team?.memberCount || 0) + ' members'" />
           </View>
         </View>
 
         <View class="flex-col gap-[3px]">
-          <Text accessibilityRole="header" class="font-bold text-[24px]" style="color: #ffffff" :text="stats().openCards === 0 ? 'All boards are clear' : (formatCount(stats().openCards) + ' open cards across ' + boards().length + ' board' + (boards().length === 1 ? '' : 's'))" />
+          <Text accessibilityRole="header" class="font-bold text-[24px]" style="color: #ffffff" :text="stats().openCards === 0 ? 'No open cards' : (formatCount(stats().openCards) + (stats().openCards === 1 ? ' open card' : ' open cards'))" />
           <Text class="text-[12px]" style="color: #cbd5e1" :numberOfLines="1" :text="overviewSubtitle()" />
         </View>
 
@@ -5188,58 +5195,5 @@ onMount(() => {
       </View>
     </ScrollView>
   </View>
-</View>
-
-<!-- Team selection and project creation -->
-<Pressable
-  :if="switcherOpen()"
-  testID="team-switcher-backdrop"
-  accessibilityRole="button"
-  accessibilityLabel="Dismiss team menu"
-  class="absolute inset-0 z-[40]"
-  :style="switcherBackdropStyle"
-  @click="closeSwitcher()"
-/>
-
-<View
-  :if="switcherOpen()"
-  testID="team-switcher-popover"
-  animationType="fade-scale"
-  material="popover"
-  class="absolute left-[12px] top-[88px] z-[50] flex-col gap-[8px] p-[10px] w-[288px] rounded-[14px] shadow-2xl"
-  :style="switcherPopoverStyle"
->
-  <View class="flex-row items-center justify-between px-[4px]">
-    <Text class="font-semibold text-[12px] text-white" :text="newBoardOpen() ? 'New project' : 'Switch team'" />
-    <PhqPillButton label="Close" @press="closeSwitcher()" />
-  </View>
-  <View :if="!newBoardOpen()" class="flex-col gap-[6px]">
-    <View class="flex-row gap-[8px] items-center px-[10px] h-[32px] border rounded-[8px]" :style="fieldStyle('switcherSearch')">
-      <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-      <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('switcherSearch')" @blur="blurField('switcherSearch')" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(fieldText('switcherSearch', $event))" @submit="handleSwitcherSubmit()" />
-    </View>
-    <ScrollView :if="filteredTeams().length" :style="'height: ' + Math.min(220, filteredTeams().length * 40) + 'px'">
-      <View class="flex-col gap-[2px]">
-        <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" :accessibilityLabel="'Select team ' + t.name" class="flex-row gap-[8px] items-center px-[8px] h-[38px] rounded-[8px]" :style="switcherItemStyle(workspace()?.team?.id === t.id)" @click="switchTeam(t.id)">
-          <Icon :symbol="workspace()?.team?.id === t.id ? 'checkmark' : 'person.2.fill'" class="h-[13px] w-[13px] text-white" />
-          <Text class="flex-1 font-semibold text-[12px] text-white" :numberOfLines="1" :text="t.name" />
-          <Text class="text-[11px] text-slate-300" :text="t.role" />
-        </Pressable>
-      </View>
-    </ScrollView>
-    <Text :if="!filteredTeams().length" class="p-[8px] text-[12px] text-slate-200" :text="switcherSearch() ? 'No matching teams' : (workspace() ? 'Personal workspace' : 'Team unavailable')" />
-    <PhqPillButton :if="!workspace()" label="Reload available teams" @press="switchTeam()" />
-    <PhqPillButton label="Manage accounts" @press="closeSwitcher(); openProjectsSettings('workspaces')" />
-  </View>
-    <View :if="newBoardOpen()" class="flex-col gap-[6px] p-[8px] rounded-[9px]" style="background-color: #ffffff0e; border-color: #ffffff1a; border-width: 1px">
-      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardName')">
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardName')" @blur="blurField('newBoardName')" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(fieldText('newBoardName', $event))" @submit="void handleCreateBoard()" />
-      </View>
-      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardPrefix')">
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardPrefix')" @blur="blurField('newBoardPrefix')" accessibilityLabel="Project key prefix" placeholder="Key prefix (e.g. APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(fieldText('newBoardPrefix', $event))" @submit="void handleCreateBoard()" />
-      </View>
-      <PhqPillButton variant="accent" size="xs" :fullWidth="true" :disabled="projectBusy() || !newBoardName().trim()" label="Create Project" @press="handleCreateBoard()" />
-    </View>
-
 </View>
 </View>

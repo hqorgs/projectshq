@@ -185,7 +185,12 @@ it('keeps the second mobile card and its comment draft open when an earlier prio
 it('navigates projects inside a team and switches teams without sharing board data', async () => {
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const teams = [{ id: 1, name: 'Design' }, { id: 2, name: 'Engineering' }]
-  const boards = [board, { ...board, id: 2, name: 'Website' }, { ...board, workspace_id: 2, id: 3, name: 'Mobile' }]
+  const boards = [
+    { ...board, id: 4, member_user_id: 7, name: 'Personal', open_count: 20 },
+    board,
+    { ...board, id: 2, name: 'Website' },
+    { ...board, workspace_id: 2, id: 3, name: 'Mobile' },
+  ]
   const screen = mountNativeScreen(bundle.code, 'Main', {
     platform: 'macos',
     apiBase: profile.url,
@@ -203,6 +208,8 @@ it('navigates projects inside a team and switches teams without sharing board da
   try {
     await screen.waitFor(() => !!screen.byTestID('project-2'), 'second project in the team')
     expect(screen.byTestID('board-switcher')).toBeUndefined()
+    expect(screen.byTestID('project-4')).toBeUndefined()
+    expect(screen.requests.some(p => p.includes('/boards/4'))).toBe(false)
     screen.press(screen.byTestID('project-2')!)
     await screen.waitFor(() => screen.requests.some(p => p.includes('/boards/2')), 'website')
     screen.press(screen.byTestID('team-switcher')!)
