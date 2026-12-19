@@ -1302,61 +1302,6 @@ function sprintCardRowStyle(cardId: number): Record<string, unknown> {
   }
 }
 
-function githubSwitchStyle(enabled: boolean): Record<string, unknown> {
-  return {
-    backgroundColor: enabled ? '#0596691c' : '#ffffff0b',
-    borderColor: enabled ? '#34d39959' : '#ffffff1a',
-    borderWidth: 1,
-    transitionDuration: 120,
-    hoverStyle: enabled
-      ? { backgroundColor: '#05966929', borderColor: '#34d39988' }
-      : { backgroundColor: '#ffffff15', borderColor: '#ffffff30' },
-    pressStyle: enabled
-      ? { backgroundColor: '#05966936', borderColor: '#6ee7b7' }
-      : { backgroundColor: '#ffffff20', borderColor: '#ffffff44' },
-  }
-}
-
-function ghRepoSyncBtnStyle(enabled: boolean, busy: boolean): Record<string, unknown> {
-  return {
-    backgroundColor: enabled ? '#059669' : '#ffffff14',
-    borderColor: enabled ? '#34d39959' : '#ffffff24',
-    borderWidth: 1,
-    opacity: busy ? 0.5 : 1,
-    transitionDuration: 120,
-    hoverStyle: enabled
-      ? { backgroundColor: '#10b981', borderColor: '#6ee7b780' }
-      : { backgroundColor: '#ffffff24', borderColor: '#ffffff3d' },
-    pressStyle: enabled
-      ? { backgroundColor: '#047857', transform: [{ scale: 0.96 }] }
-      : { backgroundColor: '#ffffff30', transform: [{ scale: 0.96 }] },
-  }
-}
-
-function ghRepoModeBtnStyle(busy: boolean): Record<string, unknown> {
-  return {
-    backgroundColor: '#ffffff14',
-    borderColor: '#ffffff24',
-    borderWidth: 1,
-    opacity: busy ? 0.5 : 1,
-    transitionDuration: 120,
-    hoverStyle: { backgroundColor: '#ffffff24', borderColor: '#ffffff3d' },
-    pressStyle: { backgroundColor: '#ffffff30', transform: [{ scale: 0.96 }] },
-  }
-}
-
-function ghRepoRunBtnStyle(busy: boolean): Record<string, unknown> {
-  return {
-    backgroundColor: '#f8fafc',
-    borderColor: '#ffffff',
-    borderWidth: 1,
-    opacity: busy ? 0.5 : 1,
-    transitionDuration: 120,
-    hoverStyle: { backgroundColor: '#ffffff', borderColor: '#c7d2fe' },
-    pressStyle: { backgroundColor: '#e0e7ff', transform: [{ scale: 0.96 }] },
-  }
-}
-
 function teamLaneStyle(laneKey: string): Record<string, unknown> {
   const isOver = dragOverMemberKey() === laneKey
   return {
@@ -2824,6 +2769,8 @@ async function handleToggleRepoBoardMode(repo: ProjectsGitHubRepo): Promise<void
   patchGitHubRepoLocally(repo.id, { auto_create_board: nextVal })
   try {
     const result = await updateGitHubRepo(p, repo.id, { auto_create_board: nextVal })
+    if (context.aborted)
+      return
     patchGitHubRepoLocally(repo.id, result.repo)
     await refresh()
   }
@@ -2858,6 +2805,7 @@ async function handleToggleGitHubSetting(key: 'auto_sync_enabled' | 'auto_push_e
   const gh = githubInfo()
   if (!p || !gh.connected)
     return
+  const context = account.signal
   const nextVal = !Boolean(gh[key])
   patchGitHubInfoLocally({ [key]: nextVal })
   announceForAccessibility('Updated GitHub sync setting.')
@@ -2865,6 +2813,8 @@ async function handleToggleGitHubSetting(key: 'auto_sync_enabled' | 'auto_push_e
     await updateGitHubSettings(p, { [key]: nextVal })
   }
   catch (err) {
+    if (context.aborted)
+      return
     patchGitHubInfoLocally({ [key]: !nextVal })
     setError(err instanceof Error ? err.message : 'Could not update GitHub settings.')
   }
@@ -4747,15 +4697,11 @@ onMount(() => {
       <Text accessibilityRole="header" class="font-bold text-[18px]" style="color: #f8fafc" :text="'Connect GitHub for Automatic Issue Sync'" />
       <Text class="text-[12px]" style="color: #cbd5e1" :text="'Paste a GitHub Personal Access Token (repo scope) to auto-discover all your personal and org repositories, pull issues into Kanban boards, and push new cards or column moves back to GitHub.'" />
       <View class="flex-row gap-[10px]">
-        <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[8px]" :style="fieldStyle('ghPatInput')">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('ghPatInput')" @blur="blurField('ghPatInput')" accessibilityLabel="GitHub Personal Access Token" secureTextEntry="true" type="password" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(fieldText('ghPatInput', $event))" @submit="void handleConnectGitHub()" />
-        </View>
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[36px] w-[230px] border rounded-[8px]" :style="fieldStyle('ghOrgsInput')">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('ghOrgsInput')" @blur="blurField('ghOrgsInput')" accessibilityLabel="Watched GitHub organizations" returnKeyType="go" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(fieldText('ghOrgsInput', $event))" @submit="void handleConnectGitHub()" />
-        </View>
+        <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="GitHub Personal Access Token" secureTextEntry="true" type="password" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(readEventText($event))" @submit="void handleConnectGitHub()" />
+        <TextInput class="h-[26px] w-[230px] text-[13px]" accessibilityLabel="Watched GitHub organizations" returnKeyType="go" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readEventText($event))" @submit="void handleConnectGitHub()" />
       </View>
       <View class="flex-row justify-end">
-        <PhqPillButton variant="accent" size="md" :disabled="syncingGithub() || !ghPatInput().trim()" :label="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" @press="handleConnectGitHub()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="syncingGithub() || !ghPatInput().trim()" :title="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" @click="handleConnectGitHub()" />
       </View>
     </View>
 
@@ -4767,62 +4713,38 @@ onMount(() => {
           <Text class="text-[12px]" style="color: #cbd5e1" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
         </View>
         <View class="flex-row flex-wrap gap-[8px] items-center">
-          <PhqPillButton variant="primary" rounded="9999" size="sm" :disabled="syncingGithub()" :label="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @press="handleSyncAllGitHub(false)" />
-          <PhqPillButton variant="success" rounded="9999" size="sm" :disabled="syncingGithub()" label="Enable & Sync All" @press="handleSyncAllGitHub(true)" />
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :disabled="syncingGithub()" title="Enable & Sync All" @click="handleSyncAllGitHub(true)" />
           <PhqPillButton variant="pill" size="sm" :disabled="syncingGithub()" label="Discover Repos" @press="handleDiscoverRepos()" />
-          <PhqPillButton variant="danger" rounded="9999" size="sm" label="Disconnect" @press="handleDisconnectGitHub()" />
+          <Button variant="danger" class="h-[26px] text-[12px]" title="Disconnect" @click="handleDisconnectGitHub()" />
         </View>
       </View>
 
       <!-- Global Sync Switches -->
       <View class="flex-row gap-[10px]">
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel="Auto-sync GitHub repositories every 5 minutes"
-          :accessibilityState="{ checked: Boolean(githubInfo().auto_sync_enabled) }"
-          class="flex-1 flex-row items-center justify-between p-[12px] rounded-[12px]"
-          :style="githubSwitchStyle(Boolean(githubInfo().auto_sync_enabled))"
-          @click="handleToggleGitHubSetting('auto_sync_enabled')"
-        >
-          <Text class="font-medium text-[12px]" style="color: #f8fafc" :text="'Auto-sync every 5m'" />
-          <PhqBadge :label="githubInfo().auto_sync_enabled ? 'ON' : 'OFF'" :tone="githubInfo().auto_sync_enabled ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
-        </Pressable>
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel="Push card moves to GitHub"
-          :accessibilityState="{ checked: Boolean(githubInfo().auto_push_enabled) }"
-          class="flex-1 flex-row items-center justify-between p-[12px] rounded-[12px]"
-          :style="githubSwitchStyle(Boolean(githubInfo().auto_push_enabled))"
-          @click="handleToggleGitHubSetting('auto_push_enabled')"
-        >
-          <Text class="font-medium text-[12px]" style="color: #f8fafc" :text="'Push card moves to GitHub'" />
-          <PhqBadge :label="githubInfo().auto_push_enabled ? 'ON' : 'OFF'" :tone="githubInfo().auto_push_enabled ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
-        </Pressable>
-        <Pressable
-          accessibilityRole="switch"
-          accessibilityLabel="Include Pull Requests in GitHub sync"
-          :accessibilityState="{ checked: Boolean(githubInfo().sync_prs) }"
-          class="flex-1 flex-row items-center justify-between p-[12px] rounded-[12px]"
-          :style="githubSwitchStyle(Boolean(githubInfo().sync_prs))"
-          @click="handleToggleGitHubSetting('sync_prs')"
-        >
-          <Text class="font-medium text-[12px]" style="color: #f8fafc" :text="'Include Pull Requests'" />
-          <PhqBadge :label="githubInfo().sync_prs ? 'ON' : 'OFF'" :tone="githubInfo().sync_prs ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
-        </Pressable>
+        <View class="flex-1 flex-row gap-[6px] items-center justify-between p-[12px] rounded-[12px]" style="background-color: #ffffff10">
+          <Text class="flex-1 font-medium text-[12px] text-white" text="Auto-sync every 5m" />
+          <Switch variant="mac" accessibilityLabel="Auto-sync GitHub repositories every 5 minutes" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
+        </View>
+        <View class="flex-1 flex-row gap-[6px] items-center justify-between p-[12px] rounded-[12px]" style="background-color: #ffffff10">
+          <Text class="flex-1 font-medium text-[12px] text-white" text="Push card moves to GitHub" />
+          <Switch variant="mac" accessibilityLabel="Push card moves to GitHub" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
+        </View>
+        <View class="flex-1 flex-row gap-[6px] items-center justify-between p-[12px] rounded-[12px]" style="background-color: #ffffff10">
+          <Text class="flex-1 font-medium text-[12px] text-white" text="Include Pull Requests" />
+          <Switch variant="mac" accessibilityLabel="Include Pull Requests in GitHub sync" :checked="Boolean(githubInfo().sync_prs)" @change="handleToggleGitHubSetting('sync_prs')" />
+        </View>
       </View>
 
       <!-- Repo Filter, Quick Status Tabs & Lightweight List -->
       <View class="flex-col gap-[8px]">
         <View class="flex-row gap-[10px] items-center">
-          <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[8px]" :style="fieldStyle('ghRepoSearch')">
-            <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('ghRepoSearch')" @blur="blurField('ghRepoSearch')" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(fieldText('ghRepoSearch', $event))" />
-          </View>
-          <PhqPillButton
-            testId="gh-repo-sort-btn"
-            :label="ghRepoSortLabel()"
+          <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+            testID="gh-repo-sort-btn"
+            :title="ghRepoSortLabel()"
             accessibilityLabel="Cycle repository sort order"
-            @press="cycleGitHubRepoSort()"
+            @click="cycleGitHubRepoSort()"
           />
           <PhqBadge :label="filteredGitHubRepos().length + ' repos'" tone="info" />
         </View>
@@ -4875,45 +4797,31 @@ onMount(() => {
             <Text class="text-[11px]" style="color: #94a3b8" :numberOfLines="1" :text="row.metaText" />
           </View>
           <View class="flex-row gap-[6px] items-center shrink-0">
-            <Pressable
-              accessibilityRole="switch"
-              :accessibilityState="{ checked: row.syncEnabled }"
-              :accessibilityLabel="(row.syncEnabled ? 'Pause' : 'Enable') + ' sync for ' + row.repo.full_name"
+            <Switch
+              variant="mac"
+              :accessibilityLabel="'Sync ' + row.repo.full_name"
+              :checked="row.syncEnabled"
               :disabled="ghBusyRepoId() === row.repo.id"
-              class="items-center justify-center px-[9px] h-[24px] rounded-[7px]"
-              :style="ghRepoSyncBtnStyle(row.syncEnabled, ghBusyRepoId() === row.repo.id)"
-              @click="handleToggleRepoSync(row.repo)"
-            >
-              <Text class="pt-[1px] font-semibold text-[11px] text-center" style="color: #f8fafc" :text="row.syncEnabled ? 'Syncing' : 'Paused'" />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
+              @change="handleToggleRepoSync(row.repo)"
+            />
+            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+              :title="row.ownBoard ? 'Own Board' : 'Unified'"
               :accessibilityLabel="'Toggle board mode for ' + row.repo.full_name"
               :disabled="ghBusyRepoId() === row.repo.id"
-              class="items-center justify-center px-[9px] h-[24px] rounded-[7px]"
-              :style="ghRepoModeBtnStyle(ghBusyRepoId() === row.repo.id)"
               @click="handleToggleRepoBoardMode(row.repo)"
-            >
-              <Text class="pt-[1px] font-semibold text-[11px] text-center" style="color: #f8fafc" :text="row.ownBoard ? 'Own Board' : 'Unified'" />
-            </Pressable>
-            <Pressable
-              accessibilityRole="button"
+            />
+            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+              :title="ghBusyRepoId() === row.repo.id ? 'Syncing...' : 'Sync'"
               :accessibilityLabel="'Sync ' + row.repo.full_name + ' now'"
               :disabled="ghBusyRepoId() === row.repo.id"
-              class="items-center justify-center px-[9px] h-[24px] rounded-[7px]"
-              :style="ghRepoRunBtnStyle(ghBusyRepoId() === row.repo.id)"
               @click="handleSyncSingleRepo(row.repo)"
-            >
-              <Text class="pt-[1px] font-semibold text-[11px] text-center" style="color: #0f172a" :text="ghBusyRepoId() === row.repo.id ? '...' : 'Sync'" />
-            </Pressable>
+            />
           </View>
         </View>
-        <PhqPillButton
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
           :if="remainingGitHubRepos() > 0"
-          variant="subtle"
-          :fullWidth="true"
-          :label="'Show more (' + remainingGitHubRepos() + ' more repos)'"
-          @press="ghRepoLimit.set(ghRepoLimit() + 25)"
+          :title="'Show more (' + remainingGitHubRepos() + ' more repos)'"
+          @click="ghRepoLimit.set(ghRepoLimit() + 25)"
         />
       </View>
     </View>
