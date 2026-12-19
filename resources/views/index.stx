@@ -299,6 +299,7 @@ function toggleTheme(): void {
       <div>
         <h2 class="font-bold text-2xl tracking-tight">Run every board and repo from one place.</h2>
         <p class="mt-1.5 text-sm text-white/85">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
+        <p class="mt-3 text-sm text-white">ProjectsHQ stays free. <a class="underline underline-offset-4" href="https://hqorgs.com/?projectshq=free#bundle">Explore Stacks bundle discounts on paid HQ apps.</a></p>
       </div>
       <div class="flex gap-3 items-center">
         @if(signedIn)
