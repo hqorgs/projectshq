@@ -1,0 +1,204 @@
+import type { ColumnRow } from '../../Support/access'
+import type { GitHubComment, GitHubIssue } from './client'
+import type { RepositoryJob } from './repository'
+import { db } from '@stacksjs/database/runtime'
+import { boardColumns, ensureBoardForRepo, inferCardTypeFromLabels, inferPriorityFromLabels, normalizeLabels, pickColumnForIssue } from './boards'
+import { rows, withRepository } from './repository'
+
+type Destination = Awaited<ReturnType<typeof ensureBoardForRepo>>
+type IssueOutcome = { id: number, change: 'created' | 'updated' | 'skipped' }
+
+// GitHub has no create idempotency key. A hidden operation marker lets us
+// reconcile a lost response without ever issuing a second, ambiguous POST.
+export function marker(id: string): string {
+  return `<!-- projectshq:${id} -->`
+}
+
+function operationId(body: string): string | undefined {
+  return body.match(/<!-- projectshq:([0-9a-f-]{36}) -->$/)?.[1]
+}
+
+async function findCard(job: RepositoryJob, number: number) {
+  const [card] = await rows<{
+    id: number
+    board_id: number
+    workspace_id: number
+    github_issue_id: string | null
+    github_updated_at: string | null
+    github_sync_status: string
+  }>(
+    `SELECT c.id, c.board_id, c.github_issue_id, c.github_updated_at, c.github_sync_status, b.workspace_id FROM cards c JOIN boards b ON b.id = c.board_id
+     WHERE c.github_workspace_id = ? AND c.github_repo_id = ? AND c.github_issue_number = ?`,
+    [job.conn.workspace_id, job.repo.github_repo_id, number],
+  )
+  if (card && card.workspace_id !== job.conn.workspace_id)
+    throw new Error('Resolve the mismatched board before syncing this issue')
+  return card
+}
+
+/** Shared conditional write for polls and webhook deliveries. Caller owns the repo lease and transaction. */
+export async function importIssue(job: RepositoryJob, destination: Destination, issue: GitHubIssue): Promise<IssueOutcome> {
+  const { conn, repo } = job
+  if (!issue.number || !issue.id || !Number.isFinite(Date.parse(issue.updated_at)))
+    throw new Error('Missing GitHub issue identity or revision')
+  const current = await findCard(job, issue.number)
+  if (current?.github_issue_id && current.github_issue_id !== String(issue.id))
+    throw new Error('The remote issue no longer matches its saved ID')
+  if (current && (current.github_sync_status === 'pending_push' || current.github_sync_status === 'error'
+    || (current.github_updated_at && Date.parse(current.github_updated_at) >= Date.parse(issue.updated_at))))
+    return { id: current.id, change: 'skipped' }
+
+  const body = issue.body ?? ''
+  const op = operationId(body)
+  if (op && !current) {
+    const [pending] = await rows<{ id: number }>(
+      `UPDATE cards SET github_issue_number = ?, github_issue_id = ?, github_url = ?, github_state = ?, github_updated_at = ?
+       WHERE github_workspace_id = ? AND github_repo_id = ? AND github_push_id = ? AND github_issue_number IS NULL RETURNING id`,
+      [issue.number, String(issue.id), issue.html_url, issue.state, issue.updated_at, conn.workspace_id, repo.github_repo_id, op],
+    )
+    if (pending)
+      return { id: pending.id, change: 'updated' }
+  }
+
+  // Locally published cards stay in their original board until an explicit remap.
+  const columns: ColumnRow[] = current && current.board_id !== destination.board.id
+    ? await boardColumns(current.board_id)
+    : destination.columns
+  const labels = normalizeLabels(issue.labels)
+  const column = pickColumnForIssue(columns, issue.state, labels)
+  const assignee = issue.assignee ?? issue.assignees?.[0]
+  const login = assignee?.login ?? null
+  const now = new Date().toISOString()
+  const content = [
+    issue.title.slice(0, 255), op ? body.slice(0, -marker(op).length).trimEnd() : body,
+    inferPriorityFromLabels(labels), inferCardTypeFromLabels(labels), JSON.stringify(labels),
+    login, login, assignee?.avatar_url || null, column.id,
+    issue.state, issue.html_url,
+  ]
+  const fields = [...content, issue.updated_at, now, now]
+
+  if (current) {
+    // Comments also advance an issue's timestamp. Remember that revision so
+    // late events stay stale without invalidating an editor or counting an edit.
+    const metadata = await rows(
+      `UPDATE cards SET github_updated_at = ?, github_synced_at = ?
+       WHERE id = ? AND title IS ? AND description IS ? AND priority IS ? AND card_type IS ? AND labels_json IS ?
+         AND github_assignee IS ? AND (assignee_user_id IS NOT NULL OR (assignee_name IS ? AND assignee_avatar IS ?))
+         AND column_id IS ? AND github_state IS ? AND github_url IS ?
+         AND (github_updated_at IS NULL OR julianday(github_updated_at) < julianday(?)) RETURNING id`,
+      [issue.updated_at, now, current.id, ...content, issue.updated_at],
+    )
+    if (metadata.length)
+      return { id: current.id, change: 'skipped' }
+
+    const changed = await rows(
+      `UPDATE cards SET title = ?, description = ?, priority = ?, card_type = ?, labels_json = ?,
+       github_assignee = ?, assignee_name = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_name END,
+       assignee_avatar = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_avatar END,
+       column_id = ?, github_state = ?, github_url = ?, github_updated_at = ?, github_synced_at = ?, updated_at = ?,
+       github_sync_status = 'synced', github_sync_error = NULL, revision = revision + 1
+       WHERE id = ? AND board_id = ? AND github_sync_status NOT IN ('pending_push', 'error')
+         AND (github_updated_at IS NULL OR julianday(github_updated_at) < julianday(?)) RETURNING id`,
+      [...fields, current.id, column.board_id, issue.updated_at],
+    )
+    return { id: current.id, change: changed.length ? 'updated' : 'skipped' }
+  }
+
+  const [inserted] = await rows<{ id: number }>(
+    `INSERT INTO cards (title, description, priority, card_type, labels_json, github_assignee, assignee_name,
+      assignee_avatar, column_id, github_state, github_url, github_updated_at, github_synced_at, updated_at,
+      board_id, card_key, github_workspace_id, github_repo_id, github_repo, github_issue_number, github_issue_id,
+      github_is_pr, created_at, github_sync_status, position)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
+      (SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?)) RETURNING id`,
+    [
+      ...fields, column.board_id, `${repo.name.slice(0, 8).toUpperCase()}#${issue.number}`,
+      conn.workspace_id, repo.github_repo_id, repo.full_name, issue.number, String(issue.id),
+      issue.pull_request ? 1 : 0, issue.created_at || now, column.id,
+    ],
+  )
+  if (!inserted)
+    throw new Error('Could not save GitHub issue')
+  return { id: inserted.id, change: 'created' }
+}
+
+/** Deletes remove text immediately. Retain only the remote ID so late polls cannot restore it. */
+export async function importComment(cardId: number, comment: GitHubComment, action = 'poll'): Promise<boolean> {
+  const id = String(comment.id)
+  if (action === 'deleted') {
+    await db.unsafe('INSERT OR IGNORE INTO github_comment_tombstones (card_id, github_comment_id) VALUES (?, ?)', [cardId, id])
+    await db.unsafe('DELETE FROM card_comments WHERE card_id = ? AND github_comment_id = ?', [cardId, id])
+    return true
+  }
+  if (!comment.body || (await rows('SELECT id FROM github_comment_tombstones WHERE card_id = ? AND github_comment_id = ?', [cardId, id])).length)
+    return false
+
+  const now = new Date().toISOString()
+  const revision = comment.updated_at || comment.created_at || null
+  const op = operationId(comment.body)
+  if (op) {
+    const linked = await rows(
+      `UPDATE card_comments SET github_comment_id = ?, github_url = ?, posted_to_github = 1, github_updated_at = ?, github_push_id = NULL
+       WHERE card_id = ? AND github_push_id = ? AND github_comment_id IS NULL RETURNING id`,
+      [id, comment.html_url || null, revision, cardId, op],
+    )
+    if (linked.length)
+      return true
+  }
+  const body = op ? comment.body.slice(0, -marker(op).length).trimEnd() : comment.body
+  const changed = await rows(
+    `INSERT INTO card_comments (card_id, author_name, author_avatar, body, posted_to_github, github_comment_id, github_url, created_at, updated_at, github_updated_at)
+     VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+     ON CONFLICT(card_id, github_comment_id) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at,
+       github_updated_at = excluded.github_updated_at
+     WHERE julianday(excluded.github_updated_at) > julianday(card_comments.github_updated_at)
+       OR (card_comments.github_updated_at IS NULL AND (excluded.github_updated_at IS NOT NULL OR (? = 'edited' AND card_comments.body != excluded.body)))
+     RETURNING id`,
+    [cardId, comment.user?.login || 'github', comment.user?.avatar_url || null, body, id, comment.html_url || null,
+      comment.created_at || now, now, revision, action],
+  )
+  return changed.length > 0
+}
+
+/** HTTP callers pass the verified connection IDs. An empty set never matches. */
+export async function processGitHubWebhook(
+  eventName: string,
+  payload: Record<string, any>,
+  connectionIds?: number[],
+): Promise<{ handled: boolean, summary: string }> {
+  const repoId = payload.repository?.id
+  const name = String(payload.repository?.full_name ?? '').trim()
+  const issue = payload.issue as GitHubIssue
+  const comment = payload.comment as GitHubComment
+  const issueEvent = eventName === 'issues' && !['deleted', 'transferred'].includes(payload.action)
+  const commentEvent = eventName === 'issue_comment' && comment?.id && ['created', 'edited', 'deleted'].includes(payload.action)
+  if ((!name && !repoId) || !issue?.number || (!issueEvent && !commentEvent))
+    return { handled: false, summary: 'Ignored unsupported GitHub event' }
+
+  const repos = await rows<{ id: number, connection_id: number }>(
+    `SELECT id, connection_id FROM github_repos WHERE sync_enabled = 1 AND is_archived = 0
+     AND ${repoId ? 'github_repo_id = ?' : 'full_name = ? COLLATE NOCASE'}`,
+    [repoId ? String(repoId) : name],
+  )
+  let handled = 0
+  for (const row of repos) {
+    if (connectionIds && !connectionIds.includes(row.connection_id))
+      continue
+    await withRepository(row.connection_id, row.id, job => job.lease.commit(async () => {
+      if (!job.repo.sync_enabled || (issue.pull_request && !job.conn.sync_prs))
+        return
+      if (issueEvent) {
+        const destination = await ensureBoardForRepo(job.conn.workspace_id, job.repo)
+        await importIssue(job, destination, issue)
+      }
+      else {
+        const card = await findCard(job, issue.number)
+        if (!card)
+          return
+        await importComment(card.id, comment, payload.action)
+      }
+      handled++
+    }))
+  }
+  return { handled: handled > 0, summary: `Processed ${eventName} for ${handled} connection(s).` }
+}
