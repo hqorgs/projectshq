@@ -15,6 +15,7 @@ import {
   activeProfile,
   profileScope,
   sameAccount,
+  selectTeam,
   onProfileChange,
   cancelProfileRequests,
   retryGitHubComment,
@@ -39,6 +40,7 @@ import {
   priorityTone,
   pushCardToGitHub,
   readEventText,
+  RequestError,
   sortCards,
   toggleChecklistItem,
   triggerHaptic,
@@ -179,7 +181,8 @@ function showToast(msg: string): void {
   resetToast.start()
 }
 
-const boards = derived<ProjectsBoard[]>(() => workspace()?.boards ?? [])
+const boards = derived<ProjectsBoard[]>(() => workspace()?.boards.filter(b => b.member_user_id == null) ?? [])
+const teams = derived(() => workspace()?.teams ?? [])
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
 function publishDestination(card?: ProjectsCard): string {
@@ -245,9 +248,20 @@ function cycleSort(): void {
   sortBy.set(next)
 }
 
+function switchTeam(id?: number): void {
+  const current = profile()
+  if (!current || (id != null && !teams().some(t => t.id === id)))
+    return
+  switcherOpen.set(false)
+  if (id != null && id === workspace()?.team?.id)
+    return
+  // selectTeam notifies all mounted native screens through onProfileChange.
+  selectTeam(current, id)
+}
+
 async function selectBoard(boardId: number): Promise<void> {
   const p = profile()
-  if (!p)
+  if (!p || boardId === activeBoardId() || !boards().some(b => b.id === boardId))
     return
   triggerHaptic('selection')
   switcherOpen.set(false)
@@ -307,7 +321,7 @@ async function refresh(): Promise<void> {
       return
     workspace.set(ws)
     const desired = activeBoardId() ?? current.activeBoardId
-    const valid = ws.boards.find(b => b.id === desired)?.id ?? ws.boards[0]?.id
+    const valid = boards().find(b => b.id === desired)?.id ?? boards()[0]?.id
     if (!valid || activeBoardId() !== valid)
       clearBoard()
     if (valid) {
@@ -322,6 +336,8 @@ async function refresh(): Promise<void> {
   catch (err) {
     if (!signal.aborted) {
       clearBoard()
+      if (err instanceof RequestError && [401, 403, 404].includes(err.status))
+        workspace.set(null)
       errorText.set(err instanceof Error ? err.message : 'Unable to load workspace.')
       triggerHaptic('error')
     }
@@ -589,7 +605,7 @@ onMount(() => {
     const cachedWs = loadCachedWorkspace(profileScope(p))
     if (cachedWs) {
       workspace.set(cachedWs)
-      const bId = p.activeBoardId ?? cachedWs.boards[0]?.id ?? null
+      const bId = boards().find(b => b.id === p.activeBoardId)?.id ?? boards()[0]?.id
       if (bId != null) {
         activeBoardId.set(bId)
         const cachedBoard = loadCachedBoard(profileScope(p), bId)
@@ -615,13 +631,13 @@ onMount(() => {
   <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#23284F] to-[#DBA29E] via-[#826897]">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
-        <a class="flex-row gap-1.5 items-center" @click="boards().length > 1 ? switcherOpen.set(!switcherOpen()) : null">
-          <text class="font-bold text-2xl text-white" :text="activeBoard()?.name || 'ProjectsHQ'"></text>
-          @if(boards().length > 1)
+        <a testID="team-switcher" accessibilityLabel="Switch team" class="flex-row gap-1.5 items-center py-1" @click="if (teams().length > 1) switcherOpen.set(!switcherOpen())">
+          <text class="font-bold text-2xl text-white" :text="workspace()?.team?.name || workspace()?.workspace.name || 'ProjectsHQ'"></text>
+          @if(teams().length > 1)
             <text class="text-white/75 text-xs" :text="switcherOpen() ? '▲' : '▼'"></text>
           @endif
         </a>
-        <text class="text-white/80 text-xs" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()?.fetchedAt) : 'Kanban boards & GitHub Issues sync'"></text>
+        <text class="text-white/80 text-xs" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()?.fetchedAt) : 'Projects'"></text>
       </view>
       <view class="flex-row gap-2">
         @if(profile())
@@ -635,12 +651,24 @@ onMount(() => {
       </view>
     </view>
 
-    @if(switcherOpen() && boards().length > 1)
+    @if(switcherOpen() && teams().length > 1)
       <view class="gap-1 mt-3 p-2 bg-black/30 rounded-2xl">
+        @foreach(teams() as t)
+          <a :testID="'select-team-' + t.id" class="flex-row items-center justify-between px-3 py-3 rounded-xl" :class="workspace()?.team?.id === t.id ? 'bg-white/20' : ''" @click="switchTeam(t.id)">
+            <text class="font-semibold text-white text-xs" :text="t.name"></text>
+            <text class="text-[11px] text-white/75" :text="workspace()?.team?.id === t.id ? 'Current' : t.role"></text>
+          </a>
+        @endforeach
+      </view>
+    @endif
+    @if(!workspace() && profile()?.activeTeamId && !loading())
+      <a class="py-3" @click="switchTeam()"><text class="text-white text-xs">Reload available teams</text></a>
+    @endif
+    @if(boards().length > 0)
+      <view class="flex-row flex-wrap gap-2 mt-3">
         @foreach(boards() as b)
-          <a class="flex-row items-center justify-between px-3 py-2 rounded-xl" :class="Number(activeBoard()?.id) === Number(b.id) ? 'bg-white/20' : ''" @click="selectBoard(b.id)">
+          <a :testID="'project-' + b.id" class="px-3 py-2 rounded-xl" :class="activeBoard()?.id === b.id ? 'bg-white/30' : 'bg-black/20'" @click="selectBoard(b.id)">
             <text class="font-semibold text-white text-xs" :text="b.name"></text>
-            <text class="text-[11px] text-white/75" :text="(b.open_count ?? 0) + ' open'"></text>
           </a>
         @endforeach
       </view>
