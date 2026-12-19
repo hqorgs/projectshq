@@ -12,6 +12,7 @@ import {
   discoverRepositories,
   getWorkspaceConnection,
   processGitHubWebhook,
+  remapRepository,
   pushCardToGitHub,
   pushCommentToGitHub,
   syncAllEnabledRepos,
@@ -34,7 +35,7 @@ import {
   resolveUserTeamContext,
   slugify,
 } from '../app/Support/access'
-import { assertGitHubKey, decryptSecret, maskSecret } from '../app/Support/crypto'
+import { assertGitHubKey, decryptSecret, encryptSecret, maskSecret } from '../app/Support/crypto'
 
 if (process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production')
   assertGitHubKey()
@@ -964,9 +965,10 @@ route.get('/github/status', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  const manager = await canManageWorkspace(user.id, workspace.id)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
-    return jsonResponse({ connected: false, has_env_token: Boolean(process.env.GITHUB_TOKEN), repos: [] })
+    return jsonResponse({ connected: false, has_env_token: Boolean(manager && process.env.GITHUB_TOKEN && process.env.PROJECTSHQ_GITHUB_WORKSPACE === workspace.slug), repos: [] })
 
   const repos = ((await db.unsafe(
     'SELECT * FROM github_repos WHERE connection_id = ? ORDER BY sync_enabled DESC, open_issues_count DESC, full_name ASC',
@@ -978,17 +980,19 @@ route.get('/github/status', async (request: any) => {
     id: conn.id,
     account_login: conn.account_login,
     account_avatar: conn.account_avatar,
-    token_preview: maskSecret(decryptSecret(conn.access_token)),
+    token_preview: manager ? maskSecret(decryptSecret(conn.access_token)) : undefined,
     token_scopes: conn.token_scopes,
     watched_orgs: safeJsonArray(conn.watched_orgs_json),
     auto_sync_enabled: Boolean(conn.auto_sync_enabled),
     auto_push_enabled: Boolean(conn.auto_push_enabled),
+    sync_interval_minutes: conn.sync_interval_minutes,
+    webhook_configured: Boolean(conn.webhook_secret),
     sync_prs: Boolean(conn.sync_prs),
     last_synced_at: conn.last_synced_at,
     last_sync_status: conn.last_sync_status,
     last_sync_summary: conn.last_sync_summary,
-    has_env_token: Boolean(process.env.GITHUB_TOKEN),
-    repos,
+    has_env_token: Boolean(manager && process.env.GITHUB_TOKEN && process.env.PROJECTSHQ_GITHUB_WORKSPACE === workspace.slug),
+    repos: repos.map(publicRepo),
   })
 })
 
@@ -997,7 +1001,11 @@ route.post('/github/connect', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  if (!await canManageWorkspace(user.id, workspace.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const body = await readJsonBody(request)
+  if (body.use_env_token && process.env.PROJECTSHQ_GITHUB_WORKSPACE !== workspace.slug)
+    return jsonResponse({ error: 'No server token configured for this workspace.' }, 403)
   const token = String(body.use_env_token ? (process.env.GITHUB_TOKEN || '') : (body.access_token || '')).trim()
   if (!token)
     return jsonResponse({ error: 'A GitHub personal access token is required' }, 400)
@@ -1025,7 +1033,7 @@ route.post('/github/connect', async (request: any) => {
       ok: true,
       account_login: result.connection.account_login,
       orgs: result.orgs,
-      repos: result.repos,
+      repos: result.repos.map(publicRepo),
     })
   }
   catch (err) {
@@ -1038,22 +1046,42 @@ route.patch('/github/settings', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  if (!await canManageWorkspace(user.id, workspace.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'GitHub not connected' }, 404)
 
   const body = await readJsonBody(request)
-  const autoSync = typeof body.auto_sync_enabled === 'boolean' ? (body.auto_sync_enabled ? 1 : 0) : conn.auto_sync_enabled
-  const autoPush = typeof body.auto_push_enabled === 'boolean' ? (body.auto_push_enabled ? 1 : 0) : conn.auto_push_enabled
-  const syncPrs = typeof body.sync_prs === 'boolean' ? (body.sync_prs ? 1 : 0) : conn.sync_prs
-  const watchedJson = body.watched_orgs !== undefined
-    ? JSON.stringify(Array.isArray(body.watched_orgs) ? body.watched_orgs.map(String).filter(Boolean) : [])
-    : conn.watched_orgs_json
-
-  await db.unsafe(
-    'UPDATE github_connections SET auto_sync_enabled = ?, auto_push_enabled = ?, sync_prs = ?, watched_orgs_json = ?, updated_at = ? WHERE id = ?',
-    [autoSync, autoPush, syncPrs, watchedJson, new Date().toISOString(), conn.id],
-  )
+  const interval = body.sync_interval_minutes
+  if (interval !== undefined && (!Number.isInteger(interval) || interval < 1 || interval > 1440))
+    return invalid('sync_interval_minutes', 'Use a sync interval between 1 and 1440 minutes.')
+  for (const key of ['auto_sync_enabled', 'auto_push_enabled', 'sync_prs']) {
+    if (body[key] !== undefined && typeof body[key] !== 'boolean')
+      return invalid(key, 'Supply a boolean setting.')
+  }
+  if (body.watched_orgs !== undefined && !Array.isArray(body.watched_orgs))
+    return invalid('watched_orgs', 'Supply a list of organizations.')
+  const secret = String(body.webhook_secret ?? '').trim()
+  const flag = (value?: boolean) => value === undefined ? null : Number(value)
+  // Merge only the submitted settings, including when two controls save concurrently.
+  await db.transaction(async () => {
+    if (body.sync_prs !== undefined) {
+      await db.unsafe(`UPDATE github_repos SET etag = NULL WHERE connection_id = ?
+        AND EXISTS (SELECT 1 FROM github_connections WHERE id = ? AND sync_prs IS NOT ?)`,
+      [conn.id, conn.id, flag(body.sync_prs)])
+    }
+    await db.unsafe(
+      `UPDATE github_connections SET auto_sync_enabled = COALESCE(?, auto_sync_enabled),
+        auto_push_enabled = COALESCE(?, auto_push_enabled), sync_prs = COALESCE(?, sync_prs),
+        watched_orgs_json = COALESCE(?, watched_orgs_json), sync_interval_minutes = COALESCE(?, sync_interval_minutes),
+        webhook_secret = CASE WHEN ? THEN ? ELSE webhook_secret END, updated_at = ? WHERE id = ?`,
+      [flag(body.auto_sync_enabled), flag(body.auto_push_enabled), flag(body.sync_prs),
+        body.watched_orgs ? JSON.stringify(body.watched_orgs.map(String).filter(Boolean)) : null,
+        interval ?? null, Number(body.webhook_secret !== undefined), secret ? encryptSecret(secret) : null,
+        new Date().toISOString(), conn.id],
+    )
+  })
   return jsonResponse({ ok: true })
 })
 
@@ -1062,11 +1090,15 @@ route.delete('/github/disconnect', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  if (!await canManageWorkspace(user.id, workspace.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ ok: true })
-  await db.unsafe('DELETE FROM github_repos WHERE connection_id = ?', [conn.id])
-  await db.unsafe('DELETE FROM github_connections WHERE id = ?', [conn.id])
+  await db.transaction(async () => {
+    await db.unsafe('DELETE FROM github_repos WHERE connection_id = ?', [conn.id])
+    await db.unsafe('DELETE FROM github_connections WHERE id = ?', [conn.id])
+  })
   return jsonResponse({ ok: true })
 })
 
@@ -1075,12 +1107,14 @@ route.post('/github/discover', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  if (!await canManageWorkspace(user.id, workspace.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'Connect a GitHub account first' }, 400)
   try {
     const repos = await discoverRepositories(conn.id)
-    return jsonResponse({ ok: true, repos })
+    return jsonResponse({ ok: true, repos: repos.map(publicRepo) })
   }
   catch (err) {
     return jsonResponse({ error: err instanceof Error ? err.message : 'Repository discovery failed' }, 400)
@@ -1092,6 +1126,8 @@ route.patch('/github/repos/:repoId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  if (!await canManageWorkspace(user.id, workspace.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'GitHub not connected' }, 404)
@@ -1102,16 +1138,28 @@ route.patch('/github/repos/:repoId', async (request: any) => {
     return jsonResponse({ error: 'Repository not found' }, 404)
 
   const body = await readJsonBody(request)
-  const syncEnabled = typeof body.sync_enabled === 'boolean' ? (body.sync_enabled ? 1 : 0) : repo.sync_enabled
+  const syncEnabled = typeof body.sync_enabled === 'boolean' ? Number(body.sync_enabled) : null
   const autoCreateBoard = typeof body.auto_create_board === 'boolean' ? (body.auto_create_board ? 1 : 0) : repo.auto_create_board
-  const boardId = body.board_id !== undefined ? (body.board_id ? Number(body.board_id) : null) : repo.board_id
-
-  await db.unsafe(
-    'UPDATE github_repos SET sync_enabled = ?, auto_create_board = ?, board_id = ?, updated_at = ? WHERE id = ?',
-    [syncEnabled, autoCreateBoard, boardId, new Date().toISOString(), repo.id],
-  )
-  const updated = ((await db.unsafe('SELECT * FROM github_repos WHERE id = ? LIMIT 1', [repo.id])) as unknown as any[])[0]
-  return jsonResponse({ repo: updated })
+  const modeChanged = autoCreateBoard !== repo.auto_create_board
+  const boardId = body.board_id != null && body.board_id !== '' ? Number(body.board_id) : null
+  if (boardId != null && (!Number.isSafeInteger(boardId) || !await first('SELECT id FROM boards WHERE id = ? AND workspace_id = ? AND is_archived = 0', [boardId, workspace.id])))
+    return invalid('board_id', 'Choose a board in this workspace.')
+  if (syncEnabled && repo.is_archived)
+    return invalid('sync_enabled', 'Archived repositories cannot be enabled.')
+  if (modeChanged || body.board_id !== undefined) {
+    try {
+      await remapRepository(conn.id, repoId, boardId, Boolean(autoCreateBoard))
+    }
+    catch (err) {
+      return jsonResponse({ error: err instanceof Error ? err.message : 'Unable to remap repository' }, 409)
+    }
+  }
+  const updated = await first(`UPDATE github_repos SET sync_enabled = COALESCE(?, sync_enabled), updated_at = ?
+    WHERE id = ? AND connection_id = ? AND (is_archived = 0 OR ? IS NOT 1) RETURNING *`,
+  [syncEnabled, new Date().toISOString(), repo.id, conn.id, syncEnabled])
+  if (!updated)
+    return jsonResponse({ error: 'Repository changed. Refresh and try again.' }, 409)
+  return jsonResponse({ repo: publicRepo(updated) })
 })
 
 route.post('/github/sync', async (request: any) => {
@@ -1119,6 +1167,8 @@ route.post('/github/sync', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  if (!await canManageWorkspace(user.id, workspace.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const conn = await getWorkspaceConnection(workspace.id)
   if (!conn)
     return jsonResponse({ error: 'Connect a GitHub account first' }, 400)
@@ -1141,32 +1191,35 @@ route.post('/github/sync', async (request: any) => {
   }
 })
 
-// Public inbound GitHub webhook receiver (HMAC-SHA256 verified)
-route.post('/webhooks/github', async (request: any) => {
-  const rawBody = typeof request?.text === 'function'
-    ? await request.text()
-    : JSON.stringify(request?.jsonBody ?? {})
-  const headers = request?.headers
-  const eventName = String(
-    (typeof headers?.get === 'function' ? headers.get('x-github-event') : headers?.['x-github-event']) || '',
-  ).trim()
-  const sig = (typeof headers?.get === 'function' ? headers.get('x-hub-signature-256') : headers?.['x-hub-signature-256']) || ''
-
-  let payload: Record<string, any> = {}
+// Verify the exact delivered bytes, then restrict fan-out to matching connections.
+route.post('/webhooks/github', async (request) => {
+  const signature = request.headers.get('x-hub-signature-256')
+  if (!signature)
+    return jsonResponse({ error: 'Signature required.' }, 401)
+  const bytes = new Uint8Array(await request.arrayBuffer())
+  let payload: Record<string, any>
   try {
-    payload = rawBody ? JSON.parse(rawBody) : {}
+    payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
   }
   catch {
     return jsonResponse({ error: 'Invalid JSON payload' }, 400)
   }
-
-  const secret = String(process.env.GITHUB_WEBHOOK_SECRET || '').trim()
-  if (secret && !verifyGitHubWebhookSignature(secret, rawBody, sig))
-    return jsonResponse({ error: 'Invalid signature' }, 401)
-
-  if (!eventName || eventName === 'ping')
-    return jsonResponse({ ok: true, event: eventName || 'ping' })
-
-  const result = await processGitHubWebhook(eventName, payload)
+  const repoId = String(payload?.repository?.id || '')
+  const fullName = String(payload?.repository?.full_name || '')
+  const connections = await rows<{ id: number, webhook_secret: string | null }>(`SELECT DISTINCT c.id, c.webhook_secret
+    FROM github_connections c JOIN github_repos r ON r.connection_id = c.id
+    WHERE r.sync_enabled = 1 AND r.is_archived = 0 AND
+      (r.github_repo_id = ? OR (? = '' AND r.full_name = ? COLLATE NOCASE))`, [repoId, repoId, fullName])
+  const ids = connections.filter((conn) => {
+    const secret = conn.webhook_secret ? decryptSecret(conn.webhook_secret)
+      : connections.length === 1 ? process.env.GITHUB_WEBHOOK_SECRET || '' : ''
+    return verifyGitHubWebhookSignature(secret, bytes, signature)
+  }).map(c => c.id)
+  if (!ids.length)
+    return jsonResponse({ error: 'No matching signature.' }, 401)
+  const eventName = request.headers.get('x-github-event') || ''
+  if (eventName === 'ping')
+    return jsonResponse({ ok: true, event: 'ping' })
+  const result = await processGitHubWebhook(eventName, payload, ids)
   return jsonResponse({ ok: true, ...result })
-})
+}).parseBody(false).skipCsrf().rateLimit(120, 'minute')
