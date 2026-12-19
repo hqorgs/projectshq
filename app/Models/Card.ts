@@ -15,6 +15,9 @@ export default defineModel({
   hasMany: ['CardChecklist', 'CardComment'],
 
   indexes: [
+    { name: 'card_workspace_issue_unique', columns: ['github_workspace_id', 'github_repo_id', 'github_issue_number'], unique: true },
+    { name: 'card_board_key_unique', columns: ['board_id', 'card_key'], unique: true, where: "github_issue_number IS NULL" },
+    { name: 'card_member_idx', columns: ['assignee_user_id'] },
     { name: 'cards_board_column_pos_idx', columns: ['board_id', 'column_id', 'position'] },
     { name: 'cards_board_sprint_idx', columns: ['board_id', 'sprint_id'] },
     { name: 'cards_key_idx', columns: ['card_key'] },
@@ -22,6 +25,13 @@ export default defineModel({
   ],
 
   attributes: {
+    github_workspace_id: { nullable: true, validation: { rule: schema.number().optional() } },
+    github_repo_id: { nullable: true, validation: { rule: schema.string().optional() } },
+    github_assignee: { nullable: true, validation: { rule: schema.string().optional() } },
+    assignee_user_id: { nullable: true, validation: { rule: schema.number().optional() } },
+    revision: { default: 1, validation: { rule: schema.number() } },
+    github_push_id: { nullable: true, validation: { rule: schema.string().optional() } },
+    github_push_started_at: { nullable: true, validation: { rule: schema.string().optional() } },
     board_id: {
       required: true,
       fillable: true,

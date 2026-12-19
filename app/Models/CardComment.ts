@@ -14,11 +14,14 @@ export default defineModel({
   belongsTo: ['Card'],
 
   indexes: [
+    { name: 'comment_remote_unique', columns: ['card_id', 'github_comment_id'], unique: true },
     { name: 'card_comments_card_idx', columns: ['card_id'] },
     { name: 'card_comments_github_id_idx', columns: ['github_comment_id'] },
   ],
 
   attributes: {
+    github_updated_at: { nullable: true, validation: { rule: schema.string().optional() } },
+    github_push_id: { nullable: true, validation: { rule: schema.string().optional() } },
     card_id: {
       required: true,
       fillable: true,
