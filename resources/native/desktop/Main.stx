@@ -3281,9 +3281,7 @@ onMount(() => {
             <Icon symbol="rectangle.3.group.fill" class="h-[14px] w-[14px] text-white" />
           </View>
           <Text class="flex-1 font-medium text-[13px] text-white" text="Board" />
-          <View :if="cards().length > 0" class="items-center justify-center px-[6px] h-[20px] min-w-[20px] bg-white rounded-full">
-            <Text class="font-bold text-[11px] text-center" :style="'color: ' + activeTheme().badgeText" :text="formatCount(cards().length)" />
-          </View>
+          <PhqBadge :if="cards().length > 0" :label="formatCount(cards().length)" bg="#ffffff" :color="activeTheme().badgeText" />
           <Text :if="!cards().length" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘2" />
         </Pressable>
         <Pressable testID="nav-list" accessibilityRole="button" accessibilityLabel="List & Triage" :accessibilityState="{ selected: activeSection() === 'list' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'list' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('list')">
@@ -3305,9 +3303,7 @@ onMount(() => {
             <Icon symbol="person.2.fill" class="h-[14px] w-[14px] text-white" />
           </View>
           <Text class="flex-1 font-medium text-[13px] text-white" text="Team" />
-          <View :if="teamRoster().length > 0" class="items-center justify-center px-[6px] h-[20px] min-w-[20px] bg-white rounded-full">
-            <Text class="font-bold text-[11px] text-center" :style="'color: ' + activeTheme().badgeText" :text="formatCount(teamRoster().length)" />
-          </View>
+          <PhqBadge :if="teamRoster().length > 0" :label="formatCount(teamRoster().length)" bg="#ffffff" :color="activeTheme().badgeText" />
           <Text :if="!teamRoster().length" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘5" />
         </Pressable>
         <Pressable testID="nav-github" accessibilityRole="button" accessibilityLabel="GitHub Sync" :accessibilityState="{ selected: activeSection() === 'github' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'github' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('github')">
@@ -3315,9 +3311,7 @@ onMount(() => {
             <Icon symbol="arrow.triangle.2.circlepath" class="h-[14px] w-[14px] text-white" />
           </View>
           <Text class="flex-1 font-medium text-[13px] text-white" text="GitHub Sync" />
-          <View :if="stats().syncedReposCount > 0" class="items-center justify-center px-[6px] h-[20px] min-w-[20px] bg-white rounded-full">
-            <Text class="font-bold text-[11px] text-center" :style="'color: ' + activeTheme().badgeText" :text="formatCount(stats().syncedReposCount)" />
-          </View>
+          <PhqBadge :if="stats().syncedReposCount > 0" :label="formatCount(stats().syncedReposCount)" bg="#ffffff" :color="activeTheme().badgeText" />
           <Text :if="!stats().syncedReposCount" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘6" />
         </Pressable>
         <View class="mx-[4px] my-[8px] h-[1px]" style="background-color: #ffffff22" />
@@ -3651,34 +3645,24 @@ onMount(() => {
             <Text class="font-bold text-[9px] text-center uppercase" :style="{ color: health().color }" :text="health().label" />
           </View>
         </View>
-        <View class="flex-row gap-[4px] items-center px-[9px] h-[20px] rounded-full" style="background-color: #ffffff14; border-color: #ffffff22; border-width: 1px">
-          <View class="h-[5px] w-[5px] rounded-full" style="background-color: #34d399" />
-          <Text class="font-semibold text-[10px]" style="color: #e2e8f0" :text="completionPct() + '% complete'" />
-        </View>
+        <PhqBadge dotColor="#34d399" :label="completionPct() + '% complete'" size="xs" />
       </View>
 
       <!-- Hero Copy, Segmented Progress Bar & Primary Actions -->
       <View class="flex-1 flex-col gap-[10px] min-w-0">
         <View class="flex-row flex-wrap gap-[6px] items-center">
-          <View class="flex-row gap-[5px] items-center px-[8px] h-[22px] rounded-full" style="background-color: #6366f12e; border-color: #818cf855; border-width: 1px">
-            <View class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: activeBoard()?.color || '#818cf8' }" />
-            <Text class="font-semibold text-[10px]" style="color: #e0e7ff" :text="activeBoard()?.name || workspace()?.workspace?.name || 'Workspace'" />
-          </View>
+          <PhqBadge :dotColor="activeBoard()?.color || '#818cf8'" bg="#6366f12e" color="#e0e7ff" :label="activeBoard()?.name || workspace()?.workspace?.name || 'Workspace'" />
           <Pressable
             :if="activeSprint()"
             accessibilityRole="button"
             accessibilityLabel="Jump to active sprint"
-            class="flex-row gap-[5px] items-center px-[8px] h-[22px] rounded-full"
+            class="flex-row items-center h-[22px] rounded-full"
             :style="quickCaptureChipStyle('#34d399')"
             @click="selectSection('sprints')"
           >
-            <Icon symbol="flag.checkered" aria-hidden="true" class="h-[10px] w-[10px]" style="color: #34d399" />
-            <Text class="font-semibold text-[10px]" style="color: #d1fae5" :numberOfLines="1" :text="activeSprint()?.name + ' · ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')" />
+            <PhqBadge symbol="flag.checkered" iconColor="#34d399" color="#d1fae5" bg="transparent" :label="activeSprint()?.name + ' · ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')" />
           </Pressable>
-          <View :if="workspace()?.team" class="flex-row gap-[4px] items-center px-[8px] h-[22px] rounded-full" style="background-color: #ffffff10; border-color: #ffffff1e; border-width: 1px">
-            <Icon symbol="person.2.fill" aria-hidden="true" class="h-[10px] w-[10px]" style="color: #f472b6" />
-            <Text class="font-medium text-[10px]" style="color: #e2e8f0" :text="workspace()?.team?.memberCount === 1 ? '1 member' : (workspace()?.team?.memberCount || 0) + ' members'" />
-          </View>
+          <PhqBadge :if="workspace()?.team" symbol="person.2.fill" iconColor="#f472b6" :label="workspace()?.team?.memberCount === 1 ? '1 member' : (workspace()?.team?.memberCount || 0) + ' members'" />
         </View>
 
         <View class="flex-col gap-[3px]">
@@ -3897,13 +3881,11 @@ onMount(() => {
               :key="'ov-prio-' + chip.priority"
               accessibilityRole="button"
               :accessibilityLabel="chip.label + ' priority: ' + chip.count + ' open cards'"
-              class="flex-row gap-[6px] items-center px-[9px] h-[26px] rounded-full"
+              class="flex-row items-center h-[26px] rounded-full"
               :style="priorityMixChipStyle(chip.color, chip.count > 0)"
               @click="priorityFilter.set(chip.priority); selectSection('list')"
             >
-              <View class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: chip.color }" />
-              <Text class="font-semibold text-[11px]" style="color: #f1f5f9" :text="chip.label" />
-              <Text class="font-bold font-mono text-[11px]" :style="{ color: chip.color }" :text="String(chip.count)" />
+              <PhqBadge :dotColor="chip.color" :label="chip.label + ' ' + chip.count" bg="transparent" :ariaHidden="true" />
             </Pressable>
           </View>
         </View>
@@ -4052,9 +4034,7 @@ onMount(() => {
             <View class="flex-1 flex-row gap-[8px] items-center min-w-0">
               <View class="shrink-0 h-[9px] w-[9px] rounded-full" :style="{ backgroundColor: row.color }" />
               <Text class="font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="row.board.name" />
-              <View class="px-[5px] py-[1px] rounded-[4px]" style="background-color: #ffffff12">
-                <Text class="font-mono text-[9px]" style="color: #cbd5e1" :text="row.board.key_prefix" />
-              </View>
+              <PhqBadge :label="row.board.key_prefix" :mono="true" size="xs" color="#cbd5e1" bg="#ffffff12" />
             </View>
             <PhqBadge :label="row.openCount + ' open'" :tone="row.isActive ? 'accent' : 'neutral'" size="xs" :ariaHidden="true" />
           </View>
