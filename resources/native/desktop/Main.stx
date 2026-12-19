@@ -3236,13 +3236,10 @@ onMount(() => {
     <View :if="switcherOpen()" testID="team-switcher-panel" class="flex-col gap-[8px] shrink-0 mb-[10px] p-[8px] border rounded-[12px]" style="background-color: #0000004d; border-color: #ffffff26">
       <View class="flex-row items-center justify-between px-[4px]">
         <Text class="font-semibold text-[12px] text-white" :text="newBoardOpen() ? 'New project' : 'Switch team'" />
-        <PhqPillButton label="Close" @press="closeSwitcher()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Close" @click="closeSwitcher()" />
       </View>
       <View :if="!newBoardOpen()" class="flex-col gap-[6px]">
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[32px] border rounded-[8px]" :style="fieldStyle('switcherSearch')">
-          <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('switcherSearch')" @blur="blurField('switcherSearch')" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(fieldText('switcherSearch', $event))" @submit="handleSwitcherSubmit()" />
-        </View>
+        <TextInput class="h-[26px] text-[13px]" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
         <ScrollView :if="filteredTeams().length" :style="'height: ' + Math.min(160, filteredTeams().length * 34) + 'px'">
           <View class="flex-col gap-[2px]">
             <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" :accessibilityLabel="'Select team ' + t.name" class="flex-row gap-[8px] items-center px-[8px] h-[32px] rounded-[8px]" :style="switcherItemStyle(workspace()?.team?.id === t.id)" @click="switchTeam(t.id)">
@@ -3253,17 +3250,13 @@ onMount(() => {
           </View>
         </ScrollView>
         <Text :if="!filteredTeams().length" class="p-[8px] text-[12px] text-slate-200" :text="switcherSearch() ? 'No matching teams' : (workspace() ? 'Personal workspace' : 'Team unavailable')" />
-        <PhqPillButton :if="!workspace()" label="Reload available teams" @press="switchTeam()" />
-        <PhqPillButton label="Manage accounts" @press="closeSwitcher(); openProjectsSettings('workspaces')" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :if="!workspace()" title="Reload available teams" @click="switchTeam()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Manage accounts" @click="closeSwitcher(); openProjectsSettings('workspaces')" />
       </View>
       <View :if="newBoardOpen()" class="flex-col gap-[6px]">
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardName')">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardName')" @blur="blurField('newBoardName')" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(fieldText('newBoardName', $event))" @submit="void handleCreateBoard()" />
-        </View>
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardPrefix')">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardPrefix')" @blur="blurField('newBoardPrefix')" accessibilityLabel="Project key prefix" placeholder="Key prefix (APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(fieldText('newBoardPrefix', $event))" @submit="void handleCreateBoard()" />
-        </View>
-        <PhqPillButton variant="accent" size="xs" :fullWidth="true" :disabled="projectBusy() || !newBoardName().trim()" label="Create Project" @press="handleCreateBoard()" />
+        <TextInput class="h-[26px] text-[13px]" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(readEventText($event))" @submit="void handleCreateBoard()" />
+        <TextInput class="h-[26px] text-[13px]" accessibilityLabel="Project key prefix" placeholder="Key prefix (APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(readEventText($event))" @submit="void handleCreateBoard()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="projectBusy() || !newBoardName().trim()" title="Create Project" @click="handleCreateBoard()" />
       </View>
     </View>
     <ScrollView class="flex-1 min-h-0">
@@ -3326,7 +3319,7 @@ onMount(() => {
           <Text class="flex-1 font-medium text-[12px] text-white" :numberOfLines="1" :text="project.name" />
           <Icon :if="activeBoardId() === project.id" symbol="checkmark" class="h-[10px] w-[10px] text-white" />
         </Pressable>
-        <PhqPillButton :if="workspace() && !projects().length" label="Create a project" @press="openSwitcher(true)" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :if="workspace() && !projects().length" title="Create a project" @click="openSwitcher(true)" />
       </View>
     </ScrollView>
     <View class="flex-col gap-[8px]">
@@ -3357,7 +3350,7 @@ onMount(() => {
   <View class="flex-1 flex-col">
   <View :if="profile()" class="flex-row gap-[8px] items-center justify-between px-[24px] h-[48px]">
     <Text class="font-medium text-[12px]" style="color: #ffffffb0" :text="syncStatusLabel()" />
-    <PhqPillButton :if="parentBreadcrumbLabel()" :label="parentBreadcrumbLabel()" @press="selectSection('team')" />
+    <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :if="parentBreadcrumbLabel()" :title="parentBreadcrumbLabel()" @click="selectSection('team')" />
     <Text class="flex-1 font-semibold text-[14px] text-center text-white" :numberOfLines="1" :text="toolbarTitle()" />
     <PhqPillButton
       :if="profile() && githubInfo().connected"
@@ -3392,14 +3385,14 @@ onMount(() => {
   <Text :if="noticeText()" class="px-[24px] py-[6px] text-[12px] text-white" :text="noticeText()" />
     <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mx-[24px] p-[10px] bg-amber-950 rounded-[10px]">
       <Text class="flex-1 text-[12px] text-white" :text="pendingGitHub()[0]?.message" />
-      <PhqPillButton :disabled="retryBusy()" label="Dismiss" @press="pendingGitHub.set(pendingGitHub().slice(1))" />
-      <PhqPillButton :disabled="retryBusy()" label="Retry GitHub" @press="retryGitHubSave()" />
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="retryBusy()" title="Dismiss" @click="pendingGitHub.set(pendingGitHub().slice(1))" />
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="retryBusy()" title="Retry GitHub" @click="retryGitHubSave()" />
     </View>
     <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #7f1d1dd9; border-color: #f8717166">
       <Text class="flex-1 font-medium text-[12px]" style="color: #fef2f2" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
-        <PhqPillButton variant="primary" size="xs" label="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @press="openProjectsSettings('connect')" />
-        <PhqPillButton variant="glass" size="xs" label="Dismiss" accessibilityLabel="Dismiss error message" @press="errorText.set('')" />
+        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" title="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @click="openProjectsSettings('connect')" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Dismiss" accessibilityLabel="Dismiss error message" @click="errorText.set('')" />
       </View>
     </View>
 
@@ -4253,21 +4246,15 @@ onMount(() => {
         </View>
       </View>
       <View class="flex-row gap-[8px] items-center">
-        <PhqPillButton
+        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
           :if="activeSprint() && activeSprint()?.status === 'planned'"
-          variant="success"
-          rounded="9999"
-          size="md"
-          label="Start Sprint"
-          @press="handleStartSprint(activeSprint())"
+          title="Start Sprint"
+          @click="handleStartSprint(activeSprint())"
         />
-        <PhqPillButton
+        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
           :if="activeSprint() && activeSprint()?.status === 'active'"
-          variant="primary"
-          rounded="9999"
-          size="md"
-          label="Complete Sprint"
-          @press="handleCompleteSprint(activeSprint())"
+          title="Complete Sprint"
+          @click="handleCompleteSprint(activeSprint())"
         />
         <PhqPillButton
           testId="new-sprint-btn"
@@ -4281,13 +4268,9 @@ onMount(() => {
     </View>
 
     <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row gap-[8px] items-center p-[14px] border rounded-[14px]" style="background-color: #090e1eeb; border-color: #ffffff26">
-      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] w-[210px] border rounded-[8px]" :style="fieldStyle('newSprintName')">
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newSprintName')" @blur="blurField('newSprintName')" accessibilityLabel="Sprint name" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(fieldText('newSprintName', $event))" @submit="void handleCreateSprint()" />
-      </View>
-      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newSprintGoal')">
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newSprintGoal')" @blur="blurField('newSprintGoal')" accessibilityLabel="Sprint goal" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(fieldText('newSprintGoal', $event))" @submit="void handleCreateSprint()" />
-      </View>
-      <PhqPillButton variant="primary" height="34" :disabled="!newSprintName().trim()" label="Create" @press="handleCreateSprint()" />
+      <TextInput class="h-[26px] w-[210px] text-[13px]" accessibilityLabel="Sprint name" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Sprint goal" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="!newSprintName().trim()" title="Create" @click="handleCreateSprint()" />
     </View>
 
     <!-- Sprint Scope vs Backlog -->
@@ -4299,7 +4282,7 @@ onMount(() => {
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="3" :text="card.card_key + ' ' + card.title" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="columnNameById(card.column_id) + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
           </Pressable>
-          <PhqPillButton size="xs" label="Backlog" :accessibilityLabel="'Move ' + card.card_key + ' back to backlog'" @press="setCardField(card, { sprint_id: null })" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Backlog" :accessibilityLabel="'Move ' + card.card_key + ' back to backlog'" @click="setCardField(card, { sprint_id: null })" />
         </View>
         <Text :if="activeSprintCards().length === 0" class="py-[12px] text-[12px]" style="color: #94a3b8" :text="'Add cards from the backlog to plan this sprint.'" />
       </View>
@@ -4311,13 +4294,11 @@ onMount(() => {
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="3" :text="card.card_key + ' ' + card.title" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="priorityToneOnDark(card.priority).label + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
           </Pressable>
-          <PhqPillButton
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
             :if="activeSprint()"
-            variant="success"
-            size="xs"
-            label="+ Add to Sprint"
+            title="+ Add to Sprint"
             :accessibilityLabel="'Add ' + card.card_key + ' to ' + (activeSprint()?.name || 'sprint')"
-            @press="setCardField(card, { sprint_id: activeSprint()?.id ?? null })"
+            @click="setCardField(card, { sprint_id: activeSprint()?.id ?? null })"
           />
         </View>
       </View>
