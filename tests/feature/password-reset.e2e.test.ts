@@ -107,6 +107,9 @@ describe('Password reset end-to-end flow', () => {
     })) as Response
     expect(mismatch.status).toBe(422)
 
+    await db.unsafe(`INSERT INTO magic_link_tokens (email, user_id, token, expires_at)
+      VALUES (?, ?, ?, datetime('now', '+1 hour'))`, [email, userId, crypto.randomUUID()])
+    await db.unsafe("INSERT INTO email_suppressions (email, type) VALUES (?, 'manual')", [email])
     const resetOk = await PasswordResetAction.handle(mockRequest({
       email,
       token: capturedToken,
@@ -114,6 +117,9 @@ describe('Password reset end-to-end flow', () => {
       password_confirmation: 'NewStrongPassword!2026',
     })) as Response
     expect(resetOk.status).toBe(200)
+    expect(await db.unsafe('SELECT id FROM magic_link_tokens WHERE user_id = ? AND consumed_at IS NULL', [userId])).toHaveLength(0)
+    expect(await db.unsafe('SELECT id FROM email_suppressions WHERE email = ?', [email])).toHaveLength(1)
+    await db.unsafe('DELETE FROM email_suppressions WHERE email = ?', [email])
 
     // Single-use: reusing the token immediately fails
     const reuse = await VerifyResetTokenAction.handle(mockRequest({
