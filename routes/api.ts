@@ -834,11 +834,10 @@ route.post('/cards/:cardId/checklists', async (request: any) => {
 
   const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM card_checklists WHERE card_id = ?', [card.id])) as unknown as Array<{ pos: number }>)[0]
   const now = new Date().toISOString()
-  await db.unsafe(
-    'INSERT INTO card_checklists (card_id, title, is_completed, position, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?)',
+  const item = await first(
+    'INSERT INTO card_checklists (card_id, title, is_completed, position, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?) RETURNING *',
     [card.id, title, Number(posRow?.pos ?? 0), now, now],
   )
-  const item = ((await db.unsafe('SELECT * FROM card_checklists WHERE card_id = ? ORDER BY id DESC LIMIT 1', [card.id])) as unknown as any[])[0]
   return jsonResponse({ item: { ...item, is_completed: Boolean(item.is_completed) } }, 201)
 })
 
@@ -880,7 +879,7 @@ route.get('/cards/:cardId/comments', async (request: any) => {
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
   const rows = ((await db.unsafe('SELECT * FROM card_comments WHERE card_id = ? ORDER BY id ASC', [card.id])) as unknown as any[]) ?? []
-  return jsonResponse({ comments: rows.map(c => ({ ...c, posted_to_github: Boolean(c.posted_to_github) })) })
+  return jsonResponse({ comments: rows.map(publicComment) })
 })
 
 route.post('/cards/:cardId/comments', async (request: any) => {
@@ -892,20 +891,21 @@ route.post('/cards/:cardId/comments', async (request: any) => {
     return jsonResponse({ error: 'Card not found' }, 404)
 
   const body = await readJsonBody(request)
+  if (body.post_to_github !== undefined && typeof body.post_to_github !== 'boolean')
+    return invalid('post_to_github', 'Choose whether to publish this comment.')
   const text = String(body.body || '').trim()
   if (!text)
     return jsonResponse({ error: 'Comment text is required' }, 400)
 
   const now = new Date().toISOString()
-  await db.unsafe(
+  let comment = await first(
     `INSERT INTO card_comments (card_id, user_id, author_name, author_avatar, body, posted_to_github, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, 0, ?, ?) RETURNING *`,
     [card.id, user.id, user.name, user.avatar || null, text, now, now],
   )
-  let comment = ((await db.unsafe('SELECT * FROM card_comments WHERE card_id = ? ORDER BY id DESC LIMIT 1', [card.id])) as unknown as any[])[0]
 
   let githubError: string | null = null
-  if (body.post_to_github && card.github_issue_number) {
+  if (body.post_to_github === true && card.github_issue_number) {
     try {
       comment = await pushCommentToGitHub(comment.id)
     }
@@ -923,7 +923,22 @@ route.post('/cards/:cardId/comments', async (request: any) => {
     summary: `Commented on ${card.card_key}${comment.posted_to_github ? ' (posted to GitHub)' : ''}.`,
   })
 
-  return jsonResponse({ comment: { ...comment, posted_to_github: Boolean(comment.posted_to_github) }, githubError }, 201)
+  return jsonResponse({ comment: publicComment(comment), githubError }, 201)
+})
+
+route.post('/comments/:commentId/push-github', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const comment = await first('SELECT * FROM card_comments WHERE id = ? AND user_id = ?', [Number(request.params.commentId), user.id])
+  if (!comment || !await findOwnedCard(user.id, comment.card_id))
+    return jsonResponse({ error: 'Comment not found' }, 404)
+  try {
+    return jsonResponse({ comment: publicComment(comment.posted_to_github ? comment : await pushCommentToGitHub(comment.id)) })
+  }
+  catch (err) {
+    return jsonResponse({ error: err instanceof Error ? err.message : 'Could not post comment' }, 409)
+  }
 })
 
 // Sprints
