@@ -104,6 +104,9 @@ it('renders the desktop board and binds saves to the current full card only', as
     await screen.settle()
     const title = screen.byTestID('inspector-title-input')!
     expect(title.props.value).toBe('Example card 11')
+    expect(screen.byTestID('inspector-priority')?.type).toBe('SegmentedControl')
+    expect(screen.byTestID('inspector-type')?.type).toBe('SegmentedControl')
+    expect(screen.byTestID('inspector-desc-input')?.props.multiline).toBe(true)
     expect(screen.byTestID('inspector-desc-input')?.props.value).toHaveLength(1000)
     screen.type(title, 'New title')
     await screen.settle()
@@ -112,8 +115,12 @@ it('renders the desktop board and binds saves to the current full card only', as
     screen.press(save)
     await screen.settle()
     expect(patches).toEqual([{ path: '/api/cards/11', body: { revision: 2, title: 'New title', skip_github_push: false } }])
-    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
+    command('new-card')
     await screen.settle()
+    expect(screen.byTestID('composer-title-input')).toBeUndefined()
+    command('close-overlay')
+    await screen.settle()
+    expect(screen.byTestID('card-inspector')).toBeUndefined()
     legacy = true
     screen.press(card(10)!)
     await screen.waitFor(() => screen.texts().includes('Older server'), 'read-only card from a pre-revision server')
@@ -131,6 +138,138 @@ it('renders the desktop board and binds saves to the current full card only', as
   }
   finally {
     late.resolve()
+    screen.unmount()
+  }
+}, 30000)
+
+it('restores rejected inspector selections without losing a draft or changing the next card', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const delayed = Promise.withResolvers<void>()
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    async api(path, init) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (path.includes('/api/boards/'))
+        return { board, columns, cards, sprints: [] }
+      if (init.method === 'PATCH') {
+        const body = typeof init.body === 'string' ? JSON.parse(init.body) : init.body
+        if (body.card_type)
+          await delayed.promise
+        return status(422, { error: 'Change rejected' })
+      }
+      return { card: cards[path.endsWith('/10') ? 0 : 1], comments: [], checklists: [] }
+    },
+  })
+  try {
+    await screen.waitFor(() => screen.texts().includes('My board'), 'workspace')
+    screen.press(screen.byTestID('nav-board')!)
+    const card = (id: number) => screen.find(n => String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
+    await screen.waitFor(() => !!card(10), 'board')
+    screen.press(card(10)!)
+    await screen.waitFor(() => !!screen.byTestID('inspector-priority'), 'editable card')
+    screen.type(screen.byTestID('inspector-title-input')!, 'Draft title')
+    screen.press(screen.byTestID('inspector-priority')!, 'onValueChange', { value: 'urgent', index: 0 })
+    await screen.settle()
+    expect(screen.requests).toContain('PATCH /api/cards/10')
+    expect(screen.byTestID('inspector-priority')?.props.value).toBe('low')
+    expect(screen.byTestID('inspector-title-input')?.props.value).toBe('Draft title')
+    screen.press(screen.byTestID('inspector-type')!, 'onValueChange', { value: 'bug', index: 1 })
+    await screen.settle()
+    expect(screen.byTestID('inspector-type')?.props.value).toBe('bug')
+    expect(screen.byTestID('inspector-save-btn')?.props.disabled).toBe(true)
+    screen.press(card(11)!)
+    await screen.waitFor(() => screen.byTestID('inspector-title-input')?.props.value === 'Example card 11', 'second card')
+    delayed.resolve()
+    await screen.settle()
+    expect(screen.byTestID('inspector-type')?.props.value).toBe('task')
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    delayed.resolve()
+    screen.unmount()
+  }
+}, 30000)
+
+it('shows GitHub publishing choices and assigns a card beyond the first five members', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const members = Array.from({ length: 6 }, (_, i) => ({ user_id: i + 1, name: 'Member ' + (i + 1), status: 'active' }))
+  const repo = 'team/example'
+  const linked = { ...board, github_repo_full_name: repo }
+  const created: unknown[] = []
+  const updates: unknown[] = []
+  let issue = { ...cards[0]!, github_issue_number: 1, github_repo: repo }
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path, init) {
+      if (path.includes('/api/workspace'))
+        return { ...workspace, team: { id: 1, name: 'Team', members }, boards: [linked], github: { connected: true, repos: [{ full_name: repo, sync_enabled: true }] } }
+      if (path.includes('/api/team/boards'))
+        return { members: [] }
+      if (path.endsWith('/move'))
+        return status(422, { error: 'Cannot move card' })
+      if (init.method === 'POST') {
+        created.push(typeof init.body === 'string' ? JSON.parse(init.body) : init.body)
+        return { card: { ...cards[0], id: 12, card_key: 'APP-12' } }
+      }
+      if (path.includes('/api/boards/'))
+        return { board: linked, columns: [...columns, { id: 2, name: 'Done', board_id: 1, slug: 'done', position: 2 }], cards, sprints: [{ id: 4, name: 'Next sprint', status: 'planned' }] }
+      if (init.method === 'PATCH') {
+        const patch = typeof init.body === 'string' ? JSON.parse(init.body) : init.body
+        updates.push(patch)
+        issue = { ...issue, ...patch, revision: issue.revision + 1 }
+      }
+      return { card: issue, comments: [], checklists: [] }
+    },
+  })
+  try {
+    await screen.waitFor(() => screen.texts().includes('My board'), 'quick capture')
+    expect(screen.texts()).toContain('Post to team/example')
+    screen.press(screen.byTestID('nav-board')!)
+    await screen.settle()
+    screen.press(screen.find(n => String(n.props.accessibilityLabel).startsWith('APP-10,'))!)
+    await screen.waitFor(() => !!screen.byTestID('inspector-title-input'), 'GitHub card')
+    expect(screen.texts()).toContain('Skip GitHub for this edit')
+    expect(screen.texts()).toContain('Also post to GitHub')
+    screen.press(screen.byTestID('inspector-column')!, 'onValueChange', { value: '2', index: 1 })
+    await screen.settle()
+    expect(screen.requests).toContain('POST /api/cards/10/move')
+    expect(screen.byTestID('inspector-column')?.props.value).toBe('1')
+    screen.press(screen.byTestID('inspector-assignee')!, 'onValueChange', { value: '6', index: 6 })
+    await screen.settle()
+    screen.press(screen.byTestID('inspector-sprint')!, 'onValueChange', { value: '4', index: 1 })
+    await screen.settle()
+    screen.press(screen.find(n => n.type === 'Checkbox' && n.props.accessibilityLabel === 'Skip GitHub for this edit')!, 'onValueChange', { value: true })
+    screen.type(screen.byTestID('inspector-title-input')!, 'Local edit')
+    await screen.settle()
+    screen.press(screen.byTestID('inspector-save-btn')!)
+    await screen.settle()
+    expect(updates).toEqual([
+      { revision: 2, assignee_user_id: 6, assignee_name: 'Member 6' },
+      { revision: 3, sprint_id: 4 },
+      { revision: 4, title: 'Local edit', skip_github_push: true },
+    ])
+    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
+    await screen.settle()
+    screen.press(screen.byTestID('nav-team')!)
+    await screen.settle()
+    const picker = screen.byTestID('team-quick-assignee')!
+    expect(picker.props.options).toContainEqual({ label: 'Member 6', value: '6' })
+    screen.press(picker, 'onValueChange', { value: '6', index: 5 })
+    screen.type(screen.byTestID('team-quick-input')!, 'Sixth member')
+    await screen.settle()
+    screen.press(screen.byTestID('team-quick-submit')!)
+    await screen.settle()
+    expect(created).toEqual([expect.objectContaining({ title: 'Sixth member', assignee_user_id: 6, assignee_name: 'Member 6' })])
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
     screen.unmount()
   }
 }, 30000)
