@@ -103,7 +103,9 @@ function isProfileActive(item: ProjectsProfile): boolean {
   return profile()?.id === item.id
 }
 
-function accountLabel(item: ProjectsProfile): string {
+function accountLabel(item: ProjectsProfile | null): string {
+  if (!item)
+    return 'No account connected'
   // Older account records used the first workspace name as a default.
   return item.name === item.workspaceName ? item.userName || item.email : item.name
 }
@@ -343,9 +345,9 @@ onMount(() => {
 
     <SettingsGroup header="Active Account">
       <SettingsRow
-        :label="profile() ? accountLabel(profile()!) : 'No account connected'"
-        :description="profile() ? ((profile()?.email || '') + ' · ' + displayHost(profile()?.url || '')) : 'Sign in under the Sign In pane to connect your boards.'"
-        symbol="checkmark.circle.fill"
+        :label="accountLabel(profile())"
+        :description="profile() ? ((profile()?.email || '') + ' · ' + displayHost(profile()?.url || '')) : 'Choose Sign In to connect your account.'"
+        :symbol="profile() ? 'checkmark.circle.fill' : 'person.crop.circle'"
         tone="blue"
         setting="active-account"
       >
