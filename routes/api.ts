@@ -1,3 +1,6 @@
+import { teamBoards, transferBoard } from '../app/Support/teams'
+import type { CardIdentity } from '../resources/shared/contracts'
+import { cardStats, compactLane, first, invalid, rows, validCount } from '../app/Support/cards'
 import process from 'node:process'
 import { db } from '@stacksjs/database'
 import { route } from '@stacksjs/router'
@@ -13,6 +16,7 @@ import {
   syncSingleRepo,
 } from '../app/Services/GitHub/sync'
 import {
+  canManageWorkspace,
   createDefaultColumns,
   currentUser,
   deriveKeyPrefix,
@@ -24,13 +28,28 @@ import {
   findOwnedColumn,
   findOwnedSprint,
   jsonResponse,
-  memberBoardSlug,
   readJsonBody,
   recordActivity,
   resolveUserTeamContext,
   slugify,
 } from '../app/Support/access'
-import { decryptSecret, maskSecret } from '../app/Support/crypto'
+import { assertGitHubKey, decryptSecret, maskSecret } from '../app/Support/crypto'
+
+if (process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production')
+  assertGitHubKey()
+
+function publicRepo(row: object) {
+  const repo: Record<string, unknown> = { ...row }
+  delete repo.sync_lock
+  delete repo.sync_lock_at
+  return repo
+}
+
+function publicComment(row: object) {
+  const comment: Record<string, unknown> = { ...row }
+  delete comment.github_push_id
+  return { ...comment, posted_to_github: Boolean(comment.posted_to_github) }
+}
 
 function safeJsonArray(value: unknown): any[] {
   if (Array.isArray(value))
@@ -53,24 +72,14 @@ function formatCard(
   options: { compact?: boolean } = {},
 ) {
   const labels = safeJsonArray(row.labels_json)
-  if (options.compact) {
-    const rest = { ...row }
-    delete rest.labels_json
-    return {
-      ...rest,
-      description: typeof rest.description === 'string' && rest.description.length > 240
-        ? rest.description.slice(0, 240)
-        : (rest.description ?? ''),
-      labels,
-      is_archived: Boolean(row.is_archived),
-      github_is_pr: Boolean(row.github_is_pr),
-      checklist_total: checklistStats?.total ?? 0,
-      checklist_done: checklistStats?.done ?? 0,
-      comment_count: commentCount,
-    }
-  }
+  const card: CardIdentity & Record<string, any> = { ...row }
+  delete card.github_push_id
+  delete card.github_push_started_at
+  delete card.labels_json
+  if (options.compact)
+    card.description = String(card.description ?? '').slice(0, 240)
   return {
-    ...row,
+    ...card,
     labels,
     is_archived: Boolean(row.is_archived),
     github_is_pr: Boolean(row.github_is_pr),
@@ -80,50 +89,48 @@ function formatCard(
   }
 }
 
-function requestHasCompactFlag(request: any): boolean {
-  try {
-    const rawUrl = String(request?.url || '')
-    if (!rawUrl.includes('compact='))
-      return false
-    const parsed = new URL(rawUrl, 'http://localhost')
-    const val = parsed.searchParams.get('compact')
-    return val === '1' || val === 'true'
-  }
-  catch {
-    return false
-  }
+async function formatUpdatedCard(card: CardIdentity) {
+  const counts = await cardStats(card.id)
+  return formatCard(card, counts, counts?.comments)
 }
 
-async function hydrateBoardData(boardId: number, options: { compact?: boolean } = {}) {
-  const [columns, rawCards, sprints, checkRows, commentRows] = await Promise.all([
+function pageOptions(request: any) {
+  const params = new URL(request.url, 'http://localhost').searchParams
+  const compact = ['true', '1'].includes(params.get('compact') || '')
+  const limit = params.has('limit') ? Math.max(1, Math.min(250, Math.trunc(Number(params.get('limit')) || 50))) : -1
+  const offset = Math.max(0, Math.trunc(Number(params.get('offset')) || 0))
+  return { compact, limit, offset }
+}
+
+async function hydrateBoardData(boardId: number, options: ReturnType<typeof pageOptions>) {
+  const [columns, rawCards, sprints] = await Promise.all([
     db.unsafe(
       'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
       [boardId],
     ) as unknown as Promise<any[]>,
     db.unsafe(
-      'SELECT * FROM cards WHERE board_id = ? AND is_archived = 0 ORDER BY position ASC, id DESC',
-      [boardId],
+      options.compact
+        ? `SELECT id, board_id, column_id, sprint_id, card_key, title, substr(description,1,240) AS description,
+            priority, card_type, position, story_points, due_date, assignee_name, assignee_avatar, assignee_user_id,
+            labels_json, cover_color, is_archived, github_repo, github_issue_number, github_url, github_state, github_is_pr,
+            github_assignee, github_sync_status, github_sync_error, github_synced_at, revision, created_at, updated_at
+            FROM cards WHERE board_id = ? AND is_archived = 0 ORDER BY position, id DESC LIMIT ? OFFSET ?`
+        : 'SELECT * FROM cards WHERE board_id = ? AND is_archived = 0 ORDER BY position, id DESC LIMIT ? OFFSET ?',
+      [boardId, options.limit < 0 ? -1 : options.limit + 1, options.offset],
     ) as unknown as Promise<any[]>,
     db.unsafe(
       'SELECT * FROM sprints WHERE board_id = ? ORDER BY CASE status WHEN \'active\' THEN 0 WHEN \'planned\' THEN 1 ELSE 2 END, id DESC',
       [boardId],
     ) as unknown as Promise<any[]>,
-    db.unsafe(
-      `SELECT cc.card_id, COUNT(*) AS total, SUM(CASE WHEN cc.is_completed = 1 THEN 1 ELSE 0 END) AS done
-         FROM card_checklists cc
-         JOIN cards c ON c.id = cc.card_id
-        WHERE c.board_id = ? AND c.is_archived = 0
-        GROUP BY cc.card_id`,
-      [boardId],
-    ) as unknown as Promise<Array<{ card_id: number, total: number, done: number }>>,
-    db.unsafe(
-      `SELECT cm.card_id, COUNT(*) AS n
-         FROM card_comments cm
-         JOIN cards c ON c.id = cm.card_id
-        WHERE c.board_id = ? AND c.is_archived = 0
-        GROUP BY cm.card_id`,
-      [boardId],
-    ) as unknown as Promise<Array<{ card_id: number, n: number }>>,
+  ])
+  const pageIds = JSON.stringify(rawCards.map(c => c.id))
+  const [checkRows, commentRows] = await Promise.all([
+    rows<{ card_id: number, total: number, done: number }>(
+      `SELECT card_id, COUNT(*) AS total, SUM(is_completed = 1) AS done FROM card_checklists
+       WHERE card_id IN (SELECT value FROM json_each(?)) GROUP BY card_id`, [pageIds]),
+    rows<{ card_id: number, n: number }>(
+      `SELECT card_id, COUNT(*) AS n FROM card_comments
+       WHERE card_id IN (SELECT value FROM json_each(?)) GROUP BY card_id`, [pageIds]),
   ])
 
   const checklistMap = new Map<number, { total: number, done: number }>()
@@ -134,8 +141,11 @@ async function hydrateBoardData(boardId: number, options: { compact?: boolean } 
   for (const r of (commentRows ?? []))
     commentMap.set(Number(r.card_id), Number(r.n || 0))
 
+  const hasMore = options.limit > 0 && rawCards.length > options.limit
+  if (hasMore)
+    rawCards.pop()
   const cards = (rawCards ?? []).map(c => formatCard(c, checklistMap.get(Number(c.id)), commentMap.get(Number(c.id)) ?? 0, options))
-  return { columns: columns ?? [], cards, sprints: sprints ?? [] }
+  return { columns: columns ?? [], cards, sprints: sprints ?? [], nextOffset: hasMore ? options.offset + options.limit : null }
 }
 
 // Health check
@@ -155,11 +165,10 @@ route.get('/workspace', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
 
-  const [workspace, teamContext] = await Promise.all([
-    ensureUserWorkspace(user, request),
-    resolveUserTeamContext(user.id, request),
-  ])
+  const teamContext = await resolveUserTeamContext(user.id, request)
+  const workspace = await ensureUserWorkspace(user, request, teamContext)
 
+  const manager = !teamContext.activeTeam || ['owner', 'admin'].includes(teamContext.activeTeam.role)
   const [boards, activities, conn, statsRows, priorityRows] = await Promise.all([
     db.unsafe(
       `SELECT b.*,
@@ -181,13 +190,13 @@ route.get('/workspace', async (request: any) => {
       `SELECT
          COUNT(*) AS total_cards,
          SUM(CASE WHEN col.github_state_mapping = 'closed' THEN 1 ELSE 0 END) AS done_cards,
-         SUM(CASE WHEN col.slug = 'in-progress' THEN 1 ELSE 0 END) AS in_progress_cards,
+         SUM(CASE WHEN col.slug = 'in-progress' AND col.github_state_mapping != 'closed' THEN 1 ELSE 0 END) AS in_progress_cards,
          SUM(CASE WHEN c.priority = 'urgent' AND col.github_state_mapping != 'closed' THEN 1 ELSE 0 END) AS urgent_open,
          SUM(CASE WHEN c.github_issue_number IS NOT NULL THEN 1 ELSE 0 END) AS github_synced_cards
        FROM cards c
        JOIN boards b ON b.id = c.board_id
        JOIN board_columns col ON col.id = c.column_id
-      WHERE b.workspace_id = ? AND c.is_archived = 0`,
+      WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0`,
       [workspace.id],
     ) as unknown as Promise<any[]>,
     db.unsafe(
@@ -195,7 +204,7 @@ route.get('/workspace', async (request: any) => {
          FROM cards c
          JOIN boards b ON b.id = c.board_id
          JOIN board_columns col ON col.id = c.column_id
-        WHERE b.workspace_id = ? AND c.is_archived = 0 AND col.github_state_mapping != 'closed'
+        WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND col.github_state_mapping != 'closed'
         GROUP BY c.priority`,
       [workspace.id],
     ) as unknown as Promise<Array<{ priority: string, count: number }>>,
@@ -237,21 +246,23 @@ route.get('/workspace', async (request: any) => {
           id: conn.id,
           account_login: conn.account_login,
           account_avatar: conn.account_avatar,
-          token_preview: maskSecret(decryptSecret(conn.access_token)),
+          token_preview: manager ? maskSecret(decryptSecret(conn.access_token)) : undefined,
           token_scopes: conn.token_scopes,
           watched_orgs: safeJsonArray(conn.watched_orgs_json),
           auto_sync_enabled: Boolean(conn.auto_sync_enabled),
           auto_push_enabled: Boolean(conn.auto_push_enabled),
+          sync_interval_minutes: conn.sync_interval_minutes,
+          webhook_configured: Boolean(conn.webhook_secret),
           sync_prs: Boolean(conn.sync_prs),
           last_synced_at: conn.last_synced_at,
           last_sync_status: conn.last_sync_status,
           last_sync_summary: conn.last_sync_summary,
-          has_env_token: Boolean(process.env.GITHUB_TOKEN),
-          repos,
+          has_env_token: Boolean(manager && process.env.GITHUB_TOKEN && process.env.PROJECTSHQ_GITHUB_WORKSPACE === workspace.slug),
+          repos: repos.map(publicRepo),
         }
       : {
           connected: false,
-          has_env_token: Boolean(process.env.GITHUB_TOKEN),
+          has_env_token: Boolean(manager && process.env.GITHUB_TOKEN && process.env.PROJECTSHQ_GITHUB_WORKSPACE === workspace.slug),
           repos: [],
         },
   })
@@ -278,93 +289,10 @@ route.patch('/workspace', async (request: any) => {
   return jsonResponse({ workspace: updated })
 })
 
-// Team boards — every team member gets their own board + unified assigned work overview
-route.get('/team/boards', async (request: any) => {
-  const user = await currentUser(request)
-  if (!user)
-    return jsonResponse({ error: 'Unauthorized' }, 401)
-  const [workspace, teamContext] = await Promise.all([
-    ensureUserWorkspace(user, request),
-    resolveUserTeamContext(user.id, request),
-  ])
-
-  const ensureAll = String(request?.url || '').includes('ensure=1')
-  const roster = teamContext.activeTeam?.members?.length
-    ? teamContext.activeTeam.members
-    : [{ id: user.id, user_id: user.id, name: user.name, email: user.email, role: 'owner', status: 'active' }]
-
-  if (ensureAll) {
-    for (let i = 0; i < roster.length; i++) {
-      const m = roster[i]!
-      await ensureTeamMemberBoard(workspace.id, { user_id: m.user_id, name: m.name, email: m.email }, i)
-    }
-  }
-
-  const [boards, cards] = await Promise.all([
-    db.unsafe(
-      `SELECT b.*,
-              (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.is_archived = 0) AS card_count,
-              (SELECT COUNT(*) FROM cards c
-                 JOIN board_columns col ON col.id = c.column_id
-                WHERE c.board_id = b.id AND c.is_archived = 0 AND col.slug != 'done') AS open_count
-         FROM boards b
-        WHERE b.workspace_id = ? AND b.is_archived = 0
-        ORDER BY b.position ASC, b.id ASC`,
-      [workspace.id],
-    ) as unknown as Promise<any[]>,
-    db.unsafe(
-      `SELECT c.*, col.slug AS column_slug, col.name AS column_name, b.name AS board_name
-         FROM cards c
-         JOIN boards b ON b.id = c.board_id
-         JOIN board_columns col ON col.id = c.column_id
-        WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0
-        ORDER BY c.updated_at DESC, c.id DESC
-        LIMIT 500`,
-      [workspace.id],
-    ) as unknown as Promise<any[]>,
-  ])
-
-  const members = roster.map((m) => {
-    const slug = memberBoardSlug(m.user_id)
-    const lowerName = String(m.name || '').trim().toLowerCase()
-    const lowerPossessive = `${lowerName}'s board`
-    const personalBoard = boards.find(b =>
-      String(b.slug || '') === slug
-      || String(b.name || '').trim().toLowerCase() === lowerPossessive
-      || String(b.name || '').trim().toLowerCase() === lowerName,
-    ) ?? null
-
-    const memberCards = cards.filter((c) => {
-      if (personalBoard && Number(c.board_id) === Number(personalBoard.id))
-        return true
-      const assignee = String(c.assignee_name || '').trim().toLowerCase()
-      return Boolean(assignee && (assignee === lowerName || assignee === String(m.email || '').trim().toLowerCase()))
-    })
-    const openCards = memberCards.filter(c => String(c.column_slug || '') !== 'done')
-    const inProgress = openCards.filter(c => String(c.column_slug || '') === 'in-progress')
-    const urgent = openCards.filter(c => String(c.priority || '').toLowerCase() === 'urgent')
-    const done = memberCards.length - openCards.length
-
-    return {
-      user_id: m.user_id,
-      name: m.name,
-      email: m.email,
-      avatar: m.avatar ?? null,
-      role: m.role,
-      board: personalBoard,
-      open_count: openCards.length,
-      in_progress_count: inProgress.length,
-      urgent_count: urgent.length,
-      done_count: done,
-      cards: openCards.slice(0, 40),
-    }
-  })
-
-  return jsonResponse({
-    team: teamContext.activeTeam,
-    members,
-  })
-})
+route.get('/team/boards', request => teamBoards(request, false))
+route.post('/team/boards', request => teamBoards(request, true))
+route.get('/workspace/transfer', request => transferBoard(request, false))
+route.post('/workspace/transfer', request => transferBoard(request, true))
 
 route.post('/team/members/:userId/board', async (request: any) => {
   const user = await currentUser(request)
@@ -374,10 +302,8 @@ route.post('/team/members/:userId/board', async (request: any) => {
   if (!Number.isFinite(targetUserId) || targetUserId <= 0)
     return jsonResponse({ error: 'Invalid team member id' }, 400)
 
-  const [workspace, teamContext] = await Promise.all([
-    ensureUserWorkspace(user, request),
-    resolveUserTeamContext(user.id, request),
-  ])
+  const teamContext = await resolveUserTeamContext(user.id, request)
+  const workspace = await ensureUserWorkspace(user, request, teamContext)
   const roster = teamContext.activeTeam?.members?.length
     ? teamContext.activeTeam.members
     : [{ id: user.id, user_id: user.id, name: user.name, email: user.email, role: 'owner', status: 'active' }]
@@ -417,40 +343,44 @@ route.post('/boards', async (request: any) => {
   if (!name)
     return jsonResponse({ error: 'Board name is required' }, 400)
 
-  const baseSlug = slugify(name)
-  let slug = baseSlug
-  let attempt = 2
-  while (((await db.unsafe('SELECT id FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1', [workspace.id, slug])) as unknown as any[]).length > 0) {
-    slug = `${baseSlug}-${attempt++}`
-  }
+  return db.transaction(async () => {
+    if (body.github_repo_full_name && !await canManageWorkspace(user.id, workspace.id))
+      return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+    const baseSlug = slugify(name).replace(/^member-(\d+)$/, 'board-member-$1')
+    let slug = baseSlug
+    let attempt = 2
+    while (((await db.unsafe('SELECT id FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1', [workspace.id, slug])) as unknown as any[]).length > 0) {
+      slug = `${baseSlug}-${attempt++}`
+    }
 
-  const keyPrefix = String(body.key_prefix || deriveKeyPrefix(name)).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'PRJ'
-  const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : '#2563eb'
-  const icon = typeof body.icon === 'string' && body.icon.startsWith('i-') ? body.icon.slice(0, 80) : 'i-hugeicons-kanban'
-  const githubRepo = typeof body.github_repo_full_name === 'string' && body.github_repo_full_name.trim()
-    ? body.github_repo_full_name.trim().slice(0, 255)
-    : null
-  const now = new Date().toISOString()
-  const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM boards WHERE workspace_id = ?', [workspace.id])) as unknown as Array<{ pos: number }>)[0]
+    const keyPrefix = String(body.key_prefix || deriveKeyPrefix(name)).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'PRJ'
+    const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : '#2563eb'
+    const icon = typeof body.icon === 'string' && body.icon.startsWith('i-') ? body.icon.slice(0, 80) : 'i-hugeicons-kanban'
+    const githubRepo = typeof body.github_repo_full_name === 'string' && body.github_repo_full_name.trim()
+      ? body.github_repo_full_name.trim().slice(0, 255)
+      : null
+    const now = new Date().toISOString()
+    const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM boards WHERE workspace_id = ?', [workspace.id])) as unknown as Array<{ pos: number }>)[0]
 
-  await db.unsafe(
-    `INSERT INTO boards (workspace_id, name, slug, key_prefix, description, icon, color, default_view, github_repo_full_name, next_card_number, is_archived, position, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'board', ?, 1, 0, ?, ?, ?)`,
-    [workspace.id, name, slug, keyPrefix, body.description ? String(body.description).slice(0, 500) : null, icon, color, githubRepo, Number(posRow?.pos ?? 0), now, now],
-  )
+    await db.unsafe(
+      `INSERT INTO boards (workspace_id, name, slug, key_prefix, description, icon, color, default_view, github_repo_full_name, next_card_number, is_archived, position, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 'board', ?, 1, 0, ?, ?, ?)`,
+      [workspace.id, name, slug, keyPrefix, body.description ? String(body.description).slice(0, 500) : null, icon, color, githubRepo, Number(posRow?.pos ?? 0), now, now],
+    )
 
-  const board = ((await db.unsafe('SELECT * FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1', [workspace.id, slug])) as unknown as any[])[0]
-  const columns = await createDefaultColumns(board.id)
+    const board = ((await db.unsafe('SELECT * FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1', [workspace.id, slug])) as unknown as any[])[0]
+    const columns = await createDefaultColumns(board.id)
 
-  await recordActivity({
-    workspaceId: workspace.id,
-    boardId: board.id,
-    actorName: user.name,
-    action: 'board.created',
-    summary: `Created board ${name} (${keyPrefix}).`,
+    await recordActivity({
+      workspaceId: workspace.id,
+      boardId: board.id,
+      actorName: user.name,
+      action: 'board.created',
+      summary: `Created board ${name} (${keyPrefix}).`,
+    })
+
+    return jsonResponse({ board, columns }, 201)
   })
-
-  return jsonResponse({ board, columns }, 201)
 })
 
 route.get('/boards/:boardId', async (request: any) => {
@@ -462,7 +392,7 @@ route.get('/boards/:boardId', async (request: any) => {
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
 
-  const data = await hydrateBoardData(board.id, { compact: requestHasCompactFlag(request) })
+  const data = await hydrateBoardData(board.id, pageOptions(request))
   return jsonResponse({ board, ...data })
 })
 
@@ -479,6 +409,8 @@ route.patch('/boards/:boardId', async (request: any) => {
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : board.name
   const description = typeof body.description === 'string' ? body.description.trim().slice(0, 500) : board.description
   const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : board.color
+  if (body.github_repo_full_name !== undefined && !await canManageWorkspace(user.id, board.workspace_id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const githubRepo = body.github_repo_full_name !== undefined
     ? (body.github_repo_full_name ? String(body.github_repo_full_name).trim().slice(0, 255) : null)
     : board.github_repo_full_name
@@ -521,17 +453,18 @@ route.post('/boards/:boardId/columns', async (request: any) => {
 
   const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM board_columns WHERE board_id = ?', [board.id])) as unknown as Array<{ pos: number }>)[0]
   const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : '#64748b'
+  if (!validCount(body.wip_limit))
+    return invalid('wip_limit', 'Use a nonnegative whole number for the WIP limit.')
   const wipLimit = body.wip_limit !== undefined && body.wip_limit !== null && body.wip_limit !== '' ? Math.max(0, Number(body.wip_limit)) : null
   const ghState = body.github_state_mapping === 'closed' || body.github_state_mapping === 'none' ? body.github_state_mapping : 'open'
   const ghLabel = body.github_label_mapping ? String(body.github_label_mapping).trim().slice(0, 80) : null
   const now = new Date().toISOString()
 
-  await db.unsafe(
+  const column = await first(
     `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, github_state_mapping, github_label_mapping, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
     [board.id, name, slugify(name), color, Number(posRow?.pos ?? 0), wipLimit, ghState, ghLabel, now, now],
   )
-  const column = ((await db.unsafe('SELECT * FROM board_columns WHERE board_id = ? ORDER BY id DESC LIMIT 1', [board.id])) as unknown as any[])[0]
   return jsonResponse({ column }, 201)
 })
 
@@ -547,6 +480,8 @@ route.patch('/columns/:columnId', async (request: any) => {
   const body = await readJsonBody(request)
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : col.name
   const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : col.color
+  if (!validCount(body.wip_limit))
+    return invalid('wip_limit', 'Use a nonnegative whole number for the WIP limit.')
   const wipLimit = body.wip_limit !== undefined ? (body.wip_limit === null || body.wip_limit === '' ? null : Math.max(0, Number(body.wip_limit))) : col.wip_limit
   const ghState = body.github_state_mapping === 'open' || body.github_state_mapping === 'closed' || body.github_state_mapping === 'none'
     ? body.github_state_mapping
@@ -570,14 +505,17 @@ route.delete('/columns/:columnId', async (request: any) => {
   if (!col)
     return jsonResponse({ error: 'Column not found' }, 404)
 
-  const siblings = ((await db.unsafe('SELECT id FROM board_columns WHERE board_id = ? AND id != ? ORDER BY position ASC', [col.board_id, col.id])) as unknown as Array<{ id: number }>) ?? []
-  const fallbackSibling = siblings[0]
-  if (!fallbackSibling)
-    return jsonResponse({ error: 'A board must keep at least one column' }, 400)
+  return db.transaction(async () => {
+    const siblings = ((await db.unsafe('SELECT id FROM board_columns WHERE board_id = ? AND id != ? ORDER BY position ASC', [col.board_id, col.id])) as unknown as Array<{ id: number }>) ?? []
+    const fallbackSibling = siblings[0]
+    if (!fallbackSibling)
+      return jsonResponse({ error: 'A board must keep at least one column' }, 400)
 
-  await db.unsafe('UPDATE cards SET column_id = ? WHERE column_id = ?', [fallbackSibling.id, col.id])
-  await db.unsafe('DELETE FROM board_columns WHERE id = ?', [col.id])
-  return jsonResponse({ ok: true })
+    await db.unsafe('UPDATE cards SET column_id = ?, revision = revision + 1 WHERE column_id = ?', [fallbackSibling.id, col.id])
+    await compactLane(fallbackSibling.id)
+    await db.unsafe('DELETE FROM board_columns WHERE id = ?', [col.id])
+    return jsonResponse({ ok: true })
+  })
 })
 
 // Cards
@@ -588,7 +526,7 @@ route.get('/boards/:boardId/cards', async (request: any) => {
   const board = await findOwnedBoard(user.id, Number(request.params?.boardId))
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
-  const data = await hydrateBoardData(board.id)
+  const data = await hydrateBoardData(board.id, pageOptions(request))
   return jsonResponse({ cards: data.cards, columns: data.columns, sprints: data.sprints })
 })
 

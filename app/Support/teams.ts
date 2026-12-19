@@ -1,0 +1,107 @@
+import { db } from '@stacksjs/database'
+import { canManageWorkspace, currentUser, ensureTeamMemberBoard, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from './access'
+import { first, rows } from './cards'
+
+export async function teamBoards(request: any, provision: boolean) {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const context = await resolveUserTeamContext(user.id, request)
+  const workspace = await ensureUserWorkspace(user, request, context)
+  const roster = context.activeTeam?.members ?? [{ ...user, user_id: user.id, role: 'owner' }]
+  const created: number[] = []
+  const existing: number[] = []
+  const failed: number[] = []
+  if (provision) {
+    for (const [i, member] of roster.entries()) {
+      try {
+        const result = await ensureTeamMemberBoard(workspace.id, member, i)
+        const group = result.created ? created : existing
+        group.push(member.user_id)
+      }
+      catch {
+        failed.push(member.user_id)
+      }
+    }
+  }
+
+  const offset = Math.max(0, Math.trunc(Number(new URL(request.url, 'http://localhost').searchParams.get('offset')) || 0))
+  const boards = await rows(`SELECT b.*, COUNT(c.id) AS card_count,
+    COUNT(CASE WHEN col.github_state_mapping != 'closed' THEN 1 END) AS open_count
+    FROM boards b LEFT JOIN cards c ON c.board_id = b.id AND c.is_archived = 0
+    LEFT JOIN board_columns col ON col.id = c.column_id
+    WHERE b.workspace_id = ? AND b.is_archived = 0 AND b.member_user_id IS NOT NULL
+    GROUP BY b.id`, [workspace.id])
+
+  // UNION removes the duplicate when an assigned card is on its assignee's own board.
+  const assignments = `WITH assigned AS (
+    SELECT c.id, b.member_user_id AS member FROM cards c JOIN boards b ON b.id = c.board_id
+      WHERE b.workspace_id = ? AND b.member_user_id IS NOT NULL AND b.is_archived = 0 AND c.is_archived = 0
+    UNION
+    SELECT c.id, c.assignee_user_id FROM cards c JOIN boards b ON b.id = c.board_id
+      WHERE b.workspace_id = ? AND c.assignee_user_id IS NOT NULL AND b.is_archived = 0 AND c.is_archived = 0
+  )`
+  const totals = await rows(assignments + `
+    SELECT a.member, SUM(col.github_state_mapping != 'closed') AS open_count,
+      SUM(col.github_state_mapping = 'closed') AS done_count,
+      SUM(col.github_state_mapping != 'closed' AND col.slug = 'in-progress') AS in_progress_count,
+      SUM(col.github_state_mapping != 'closed' AND c.priority = 'urgent') AS urgent_count
+    FROM assigned a JOIN cards c ON a.id = c.id JOIN board_columns col ON col.id = c.column_id GROUP BY a.member`, [workspace.id, workspace.id])
+  const page = await rows(assignments + `, ranked AS (
+    SELECT a.member, c.id, row_number() OVER (PARTITION BY a.member ORDER BY c.updated_at DESC, c.id DESC) AS rank
+    FROM assigned a JOIN cards c ON c.id = a.id JOIN board_columns col ON col.id = c.column_id
+    WHERE col.github_state_mapping != 'closed'
+  ) SELECT c.id, c.board_id, c.column_id, c.sprint_id, c.title, c.card_key, c.priority, c.card_type, c.position, c.revision,
+      c.assignee_name, c.assignee_user_id, c.github_assignee, c.story_points, c.due_date, c.github_repo, c.github_url,
+      c.github_issue_number, c.updated_at, col.slug AS column_slug, col.name AS column_name, b.name AS board_name, ranked.member
+    FROM ranked JOIN cards c ON c.id = ranked.id JOIN board_columns col ON col.id = c.column_id
+    JOIN boards b ON b.id = c.board_id WHERE rank > ? AND rank <= ? ORDER BY ranked.member, rank`,
+  [workspace.id, workspace.id, offset, offset + 40])
+  const members = roster.map((m) => {
+    const count = totals.find(t => t.member === m.user_id)
+    return {
+      ...m,
+      board: boards.find(b => b.member_user_id === m.user_id) ?? null,
+      open_count: count?.open_count ?? 0,
+      in_progress_count: count?.in_progress_count ?? 0,
+      urgent_count: count?.urgent_count ?? 0,
+      done_count: count?.done_count ?? 0,
+      cards: page.filter(c => c.member === m.user_id),
+      nextOffset: count?.open_count > offset + 40 ? offset + 40 : null,
+    }
+  })
+  return jsonResponse({ team: context.activeTeam, members, created, existing, failed })
+}
+
+export async function transferBoard(request: any, move: boolean) {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const context = await resolveUserTeamContext(user.id, request)
+  const team = context.activeTeam
+  if (!team || !['admin', 'owner'].includes(team.role))
+    return jsonResponse({ error: 'Only team administrators can accept a transfer.' }, 403)
+  const target = await ensureUserWorkspace(user, request, context)
+  const body = move ? await readJsonBody(request) : {}
+  return db.transaction(async () => {
+    if (!await canManageWorkspace(user.id, target.id))
+      return jsonResponse({ error: 'Team membership changed.' }, 403)
+    const candidates = await rows(`SELECT b.id, b.name, COUNT(c.id) AS card_count,
+      (b.github_repo_full_name IS NULL AND b.member_user_id IS NULL AND COUNT(c.github_issue_number) = 0
+      AND COUNT(c.github_workspace_id) = 0 AND COUNT(c.github_repo_id) = 0 AND COUNT(c.github_push_id) = 0
+      AND COUNT(c.github_repo) = 0 AND COUNT(c.github_issue_id) = 0
+      AND NOT EXISTS (SELECT 1 FROM github_repos WHERE board_id = b.id)
+      AND NOT EXISTS (SELECT 1 FROM boards other WHERE other.workspace_id = ? AND other.slug = b.slug)
+      AND NOT EXISTS (SELECT 1 FROM deployment_cards dc JOIN cards linked ON linked.id = dc.card_id WHERE linked.board_id = b.id)) AS eligible
+      FROM boards b JOIN workspaces w ON w.id = b.workspace_id LEFT JOIN cards c ON c.board_id = b.id
+      WHERE w.owner_id = ? AND w.team_id IS NULL AND b.is_archived = 0 GROUP BY b.id`, [target.id, user.id])
+    if (!move)
+      return jsonResponse({ teamId: team.id, teamName: team.name, boards: candidates.map(b => ({ ...b, eligible: Boolean(b.eligible) })) })
+    if (body.confirm !== true || body.teamId !== team.id || !candidates.some(b => b.id === body.boardId && b.eligible))
+      return jsonResponse({ error: 'Review the destination and select an eligible personal board.' }, 409)
+    const board = await first('UPDATE boards SET workspace_id = ? WHERE id = ? RETURNING id', [target.id, body.boardId])
+    await db.unsafe('UPDATE activity_logs SET workspace_id = ? WHERE board_id = ?', [target.id, board.id])
+    await db.unsafe('UPDATE cards SET revision = revision + 1 WHERE board_id = ?', [board.id])
+    return jsonResponse({ ok: true })
+  })
+}
