@@ -31,6 +31,7 @@ it('renders the desktop board and binds saves to the current full card only', as
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const patches: Array<{ path: string, body: unknown }> = []
   const late = Promise.withResolvers<void>()
+  let legacy = false
   // The host reports unsupported hover effects once per node. Keep one warning per style.
   const warnings = new Set<string>()
   const screenConsole = {
@@ -44,6 +45,7 @@ it('renders the desktop board and binds saves to the current full card only', as
   }
   const screen = mountNativeScreen(bundle.code, 'Main', {
     platform: 'macos',
+    viewportWidth: 940,
     apiBase: profile.url,
     storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
     globals: { AbortController, URL, console: screenConsole },
@@ -52,6 +54,8 @@ it('renders the desktop board and binds saves to the current full card only', as
         return workspace
       if (path.includes('/api/boards/'))
         return { board, columns, cards, sprints: [] }
+      if (legacy)
+        return { card: { ...cards[0], revision: undefined, description: 'Older server' }, comments: [], checklists: [] }
       if (path.endsWith('/10'))
         await late.promise
       if (init.method === 'PATCH')
@@ -81,6 +85,13 @@ it('renders the desktop board and binds saves to the current full card only', as
     screen.press(save)
     await screen.settle()
     expect(patches).toEqual([{ path: '/api/cards/11', body: { revision: 2, title: 'New title', skip_github_push: false } }])
+    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
+    await screen.settle()
+    legacy = true
+    screen.press(card(10)!)
+    await screen.waitFor(() => screen.texts().includes('Older server'), 'read-only card from a pre-revision server')
+    expect(screen.byTestID('inspector-title-input')).toBeUndefined()
+    expect(screen.byTestID('inspector-save-btn')).toBeUndefined()
     expect(screen.mutationErrors).toHaveLength(0)
   }
   finally {

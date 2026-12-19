@@ -57,7 +57,7 @@ import {
   discoverGitHubRepos,
   ensureMemberPersonalBoard,
   fetchBoard,
-  fetchCardDetail,
+  inspectCard,
   fetchTeamBoards,
   fetchWorkspace,
   filterCards,
@@ -185,6 +185,7 @@ const SECTION_LABELS: Record<Section, string> = {
 const EMPTY_CARDS: ProjectsCard[] = []
 
 const activeSection = state<Section>('overview')
+const narrowWindow = useMediaQuery('(max-width: 1219px)')
 const activeTheme = derived(() => SECTION_THEMES[activeSection()])
 
 const profile = state<ProjectsProfile | null>(activeProfile())
@@ -379,7 +380,8 @@ const detailBusy = state(false)
 const detailBase = state<ProjectsCard | null>(null)
 const editConflict = state(false)
 const editSkipGitHub = state(false)
-const detailReady = derived(() => !detailLoading() && detailBase() != null && detailBase()?.id === selectedCardId())
+const detailLoaded = derived(() => !detailLoading() && detailBase() != null && detailBase()?.id === selectedCardId())
+const detailReady = derived(() => detailLoaded() && detailBase()?.revision != null)
 const editTitle = state('')
 const editDescription = state('')
 const editPoints = state('')
@@ -583,14 +585,6 @@ function remainingCardsInColumn(colId: number): number {
   return Math.max(0, cardsInColumn(colId).length - columnCardLimit())
 }
 
-function priorityBadgeTone(priority: string | null | undefined): string {
-  const p = String(priority || 'medium').toLowerCase()
-  if (p === 'urgent') return 'urgent'
-  if (p === 'high') return 'high'
-  if (p === 'low') return 'low'
-  return 'medium'
-}
-
 const visibleListCards = derived<ProjectsCard[]>(() => {
   const list = filteredCards()
   const limit = listCardLimit()
@@ -623,7 +617,7 @@ const inspectorRepo = derived(() => {
   return name && githubInfo().repos.some(r => r.sync_enabled && r.full_name === name) ? name : ''
 })
 
-const compactBoardGrid = derived(() => Boolean(selectedCard()) && visibleColumns().length > 2)
+const compactBoardGrid = derived(() => narrowWindow() && visibleColumns().length > 3)
 
 const activeSprint = derived<ProjectsSprint | null>(() => {
   const list = sprints()
@@ -855,7 +849,7 @@ const memberVisibleColumns = derived<ProjectsColumn[]>(() => {
     return cols.filter(c => Number(c.id) === Number(focused))
   return cols
 })
-const compactMemberBoardGrid = derived(() => Boolean(selectedCard()) && memberVisibleColumns().length > 2)
+const compactMemberBoardGrid = derived(() => narrowWindow() && memberVisibleColumns().length > 3)
 
 const memberFilteredCards = derived<ProjectsCard[]>(() => {
   const list = (memberBoardData()?.cards ?? []).filter(c => !c.is_archived)
@@ -1217,8 +1211,8 @@ function kanbanColumnHeaderStyle(colId: number): Record<string, unknown> {
   return {
     backgroundColor: isFocused ? '#6366f124' : '#00000000',
     borderRadius: 8,
-    paddingLeft: 6,
-    paddingRight: 6,
+    paddingLeft: narrowWindow() ? 0 : 6,
+    paddingRight: narrowWindow() ? 0 : 6,
     paddingTop: 4,
     paddingBottom: 4,
     transitionDuration: 110,
@@ -1771,7 +1765,7 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false): Promise
   detailLoading.set(true)
   announceForAccessibility(`Inspecting card ${card.card_key}: ${card.title}`)
   try {
-    const payload: CardDetailPayload = await fetchCardDetail(p, card.id, controller.signal)
+    const payload: CardDetailPayload = await inspectCard(p, card.id, controller.signal)
     if (controller.signal.aborted)
       return
     detailChecklists.set(payload.checklists ?? [])
@@ -3012,7 +3006,7 @@ async function openLinkedCard(cardId: number): Promise<void> {
   const controller = new AbortController()
   deepLinkLoad = controller
   try {
-    const { card } = await fetchCardDetail(p, cardId, controller.signal)
+    const { card } = await inspectCard(p, cardId, controller.signal)
     if (controller.signal.aborted)
       return
     selectSection('board')
@@ -3203,7 +3197,7 @@ onMount(() => {
 
 <View class="relative flex-1">
 <View testID="projectshq-main" class="flex-1 flex-row bg-slate-950" :style="{ gradientFrom: activeTheme().canvasFrom, gradientVia: activeTheme().canvasVia, gradientTo: activeTheme().canvasTo }" @escape="handleEscapeDismiss()">
-  <View class="flex-col gap-[8px] p-[12px] w-[202px] bg-black/20">
+  <View :if="profile()" class="flex-col gap-[8px] p-[12px] w-[202px] bg-black/20">
     <ScrollView class="flex-1">
     <View class="flex-col gap-[6px]">
     <!-- Top-Left Board & Workspace Switcher Trigger (popover floats above shell, never pushing sidebar down) -->
@@ -3232,7 +3226,7 @@ onMount(() => {
       <Pressable testID="nav-board" accessibilityRole="button" accessibilityLabel="Board" :accessibilityState="{ selected: activeSection() === 'board' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'board' ? '#ffffff28' : 'transparent' }" @click="selectSection('board')">
         <Icon symbol="rectangle.3.group.fill" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
         <Text class="flex-1 font-semibold text-[12px] text-white" text="Board" />
-        <Text class="text-[11px] text-slate-200" :text="stats().openCards > 0 ? formatCount(stats().openCards) : ''" />
+        <Text class="text-[11px] text-slate-200" :text="boardData() ? formatCount(cards().length) : ''" />
       </Pressable>
 
       <Pressable testID="nav-list" accessibilityRole="button" accessibilityLabel="List & Triage" :accessibilityState="{ selected: activeSection() === 'list' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'list' ? '#ffffff28' : 'transparent' }" @click="selectSection('list')">
@@ -3289,7 +3283,7 @@ onMount(() => {
   </View>
 
   <View class="flex-1 flex-col">
-  <View class="flex-row gap-[8px] items-center px-[24px] py-[12px]">
+  <View :if="profile()" class="flex-row gap-[8px] items-center px-[24px] py-[12px]">
     <PhqPillButton :if="parentBreadcrumbLabel()" :label="parentBreadcrumbLabel()" @press="selectSection('team')" />
     <Text class="flex-1 font-bold text-[17px] text-white" :text="toolbarTitle()" />
     <Text class="text-[11px] text-slate-200" :text="syncStatusLabel()" />
@@ -3339,9 +3333,9 @@ onMount(() => {
 
     <!-- Pinned Filter Strip (shared across Board & List views) + Column Focus Strip & Card Composer -->
     <View :if="profile() && (activeSection() === 'board' || activeSection() === 'list')" class="flex-col gap-[8px] shrink-0 pb-[10px] pt-[10px] px-[24px]">
-      <View class="flex-row flex-wrap gap-[8px] items-center justify-between p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
-        <View class="flex-1 flex-row flex-wrap gap-[6px] items-center">
-          <TextInput class="px-[10px] h-[30px] w-[240px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
+      <View :class="narrowWindow() ? 'flex-col gap-[8px] p-[10px] border rounded-[14px]' : 'flex-row gap-[8px] items-center justify-between p-[10px] border rounded-[14px]'" style="background-color: #ffffff0c; border-color: #ffffff1a">
+        <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-1 flex-row gap-[6px] items-center'">
+          <TextInput class="flex-1 px-[10px] h-[30px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
           <PhqPillButton testId="filter-priority-all" label="All" accessibilityLabel="Show all priorities" :active="priorityFilter() === 'all'" @press="priorityFilter.set('all')" />
           <PhqPillButton
             testId="filter-priority-urgent"
@@ -3354,7 +3348,7 @@ onMount(() => {
             testId="filter-priority-high"
             label="High"
             accessibilityLabel="Filter high priority cards"
-            :variant="priorityFilter() === 'high' ? 'warning' : 'glass'"
+            :active="priorityFilter() === 'high'"
             @press="priorityFilter.set(priorityFilter() === 'high' ? 'all' : 'high')"
           />
           <PhqPillButton
@@ -3375,10 +3369,10 @@ onMount(() => {
             @press="clearAllFilters()"
           />
         </View>
-        <View class="flex-row gap-[6px] items-center">
+        <View class="flex-row gap-[6px] items-center justify-end">
           <PhqPillButton testId="sort-cycle-btn" :label="sortLabel()" accessibilityLabel="Cycle card sort order" @press="cycleSortMode()" />
           <PhqPillButton testId="copy-digest-btn" label="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @press="copyBoardDigest()" />
-          <PhqPillButton testId="new-card-btn" variant="accent" symbol="plus" label="New Card" tooltip="Create a new card (⌘N)" @press="composerOpen.set(!composerOpen())" />
+          <PhqPillButton testId="new-card-btn" variant="primary" symbol="plus" label="New Card" tooltip="Create a new card (⌘N)" @press="composerOpen.set(!composerOpen())" />
         </View>
       </View>
 
@@ -3411,14 +3405,14 @@ onMount(() => {
           <TextInput class="px-[10px] h-[34px] w-[96px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
         <TextInput class="px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
-        <View class="flex-row flex-wrap gap-[8px] items-center justify-between">
+        <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[10px]' : 'flex-row gap-[8px] items-center justify-between'">
           <View class="flex-row flex-wrap gap-[6px] items-center">
             <PhqPillButton
               :for="prio in ['urgent', 'high', 'medium', 'low']"
               :key="'cp-' + prio"
               size="xs"
               :active="composerPriority() === prio"
-              :label="prio"
+              :label="priorityToneOnDark(prio).label"
               :accessibilityLabel="'Set priority ' + prio"
               @press="composerPriority.set(prio)"
             />
@@ -3432,6 +3426,8 @@ onMount(() => {
               :accessibilityLabel="'Set card type ' + cardTypeLabel(ctype)"
               @press="composerType.set(ctype)"
             />
+          </View>
+          <View class="flex-row gap-[8px] items-center justify-end">
             <PhqPillButton
               :if="quickDestination()"
               size="xs"
@@ -3441,8 +3437,6 @@ onMount(() => {
               :label="'Post to ' + quickDestination()"
               @press="composerPostGitHub.set(!composerPostGitHub())"
             />
-          </View>
-          <View class="flex-row gap-[8px]">
             <PhqPillButton variant="subtle" label="Cancel" @press="composerOpen.set(false)" />
             <PhqPillButton testId="composer-submit-btn" variant="primary" :disabled="composerBusy() || !composerTitle().trim()" :label="composerBusy() ? 'Creating...' : 'Create Card'" @press="handleComposerSubmit()" />
           </View>
@@ -3452,13 +3446,14 @@ onMount(() => {
 
     <!-- Pinned List Bulk Selection Bar -->
     <View :if="profile() && activeSection() === 'list' && selectedBulkIds().length > 0" testID="bulk-action-bar" class="flex-row flex-wrap gap-[8px] items-center justify-between shrink-0 mb-[10px] mx-[24px] p-[10px] border rounded-[12px]" style="background-color: #6366f128; border-color: #818cf855">
-      <Text class="font-bold text-[12px]" style="color: #ffffff" :text="selectedBulkIds().length + ' card(s) selected'" />
+      <Text class="font-bold text-[12px]" style="color: #ffffff" :text="selectedBulkIds().length + (selectedBulkIds().length === 1 ? ' selected card' : ' selected cards')" />
       <View class="flex-row flex-wrap gap-[6px] items-center">
         <PhqPillButton
           :for="col in columns()"
           :key="'blk-' + col.id"
           size="xs"
-          :label="'Move to ' + col.name"
+          :label="narrowWindow() ? col.name : ('Move to ' + col.name)"
+          :accessibilityLabel="'Move selected cards to ' + col.name"
           @press="handleBulkMove(col.id)"
         />
         <PhqPillButton variant="danger" size="xs" label="Archive" @press="handleBulkArchive()" />
@@ -3468,18 +3463,18 @@ onMount(() => {
   <ScrollView class="flex-1" :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
   <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
   <!-- UNCONNECTED AUTH STAGE -->
-  <View :if="!profile()" testID="auth-stage" class="flex-col gap-[24px] items-center pb-[24px] pt-[16px]">
+  <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px] pt-[40px]">
     <View class="items-center justify-center h-[96px] w-[96px] border-[2px] rounded-[24px] shadow-lg" style="gradient-direction: to-br; gradient-from: #4338ca; gradient-to: #6366f1; border-color: #a5b4fc55" aria-hidden="true">
       <Icon symbol="rectangle.3.group.fill" aria-hidden="true" class="h-[44px] w-[44px]" style="color: #ffffff" />
     </View>
     <View class="flex-col gap-[8px] items-center max-w-[540px]">
       <Text accessibilityRole="header" class="font-bold text-[30px] text-center" style="color: #ffffff" :text="'Welcome to ProjectsHQ'" />
-      <Text class="text-[14px] text-center" style="color: #cbd5e1" :text="'Kanban boards, sprints, and automatic two-way GitHub Issues sync, native on macOS.'" />
+      <Text class="text-[14px] text-center" style="color: #cbd5e1" :text="'Plan sprints, manage boards, and sync GitHub issues on your Mac.'" />
     </View>
 
     <!-- Auth Mode Selector -->
     <View class="flex-col gap-[12px] p-[22px] w-[520px] border rounded-[18px]" style="background-color: #ffffff0e; border-color: #ffffff22">
-      <View class="flex-row gap-[6px]" accessibilityRole="tablist" accessibilityLabel="Authentication mode">
+      <View class="flex-row gap-[6px] justify-center" accessibilityRole="tablist" accessibilityLabel="Authentication mode">
         <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Sign In" :active="authMode() === 'login'" @press="authMode.set('login')" />
         <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Create Account" :active="authMode() === 'register'" @press="authMode.set('register')" />
         <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Bearer Token" :active="authMode() === 'token'" @press="authMode.set('token')" />
@@ -3492,7 +3487,7 @@ onMount(() => {
 
       <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[4px]">
         <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="authMode() === 'register' ? 'Full Name' : 'Workspace Label (optional)'" />
-        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full Name' : 'Workspace Label'" placeholder="Chris Breuer" :value="authName()" @input="authName.set(readEventText($event))" />
+        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full Name' : 'Workspace Label'" :placeholder="authMode() === 'register' ? 'Full name' : 'Workspace name'" :value="authName()" @input="authName.set(readEventText($event))" />
       </View>
 
       <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
@@ -3512,7 +3507,7 @@ onMount(() => {
 
       <PhqPillButton
         testId="auth-submit-btn"
-        variant="accent"
+        variant="primary"
         height="38"
         rounded="10"
         :fullWidth="true"
@@ -3662,7 +3657,7 @@ onMount(() => {
         <Text class="font-semibold text-[11px]" style="color: #f8fafc" :numberOfLines="1" :text="activeBoard()?.key_prefix || activeBoard()?.name || 'Board'" />
         <Icon symbol="chevron.down" aria-hidden="true" class="h-[9px] w-[9px]" style="color: #94a3b8" />
       </Pressable>
-      <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" :placeholder="'Quick capture onto ' + (activeBoard()?.name || 'board') + '... (Press Enter)'" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
+      <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
       <Pressable
         testId="quick-capture-priority"
         accessibilityRole="button"
@@ -3753,7 +3748,7 @@ onMount(() => {
               <Text class="text-[10px]" style="color: #94a3b8" :text="'Click any stage to focus on Kanban'" />
             </View>
           </View>
-          <PhqBadge :label="formatCount(cards().length) + ' cards'" tone="neutral" size="xs" />
+          <PhqBadge :label="formatCount(cards().length) + (cards().length === 1 ? ' card' : ' cards')" tone="neutral" size="xs" />
         </View>
 
         <View :if="overviewColumnPipeline().length === 0" class="py-[10px]">
@@ -3883,7 +3878,7 @@ onMount(() => {
                   <Text class="text-[10px]" style="color: #cbd5e1" :numberOfLines="1" :text="columnByIdMap().get(Number(card.column_id))?.name || 'Open'" />
                 </View>
               </View>
-              <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+              <PhqBadge :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
             </Pressable>
           </View>
         </View>
@@ -3898,7 +3893,7 @@ onMount(() => {
             <Icon symbol="person.2.fill" aria-hidden="true" class="h-[12px] w-[12px]" style="color: #f472b6" />
           </View>
           <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :text="'Team Pulse'" />
-          <PhqBadge :label="teamLanes().length + ' members'" tone="neutral" size="xs" />
+          <PhqBadge :label="teamLanes().length + (teamLanes().length === 1 ? ' member' : ' members')" tone="neutral" size="xs" />
         </View>
         <PhqPillButton variant="subtle" size="xs" label="Team Boards" @press="selectSection('team')" />
       </View>
@@ -3946,7 +3941,7 @@ onMount(() => {
           accessibilityRole="button"
           :accessibilityLabel="'Open board ' + row.board.name + ', ' + row.openCount + ' open cards'"
           :accessibilityState="{ selected: row.isActive }"
-          class="flex-col gap-[7px] p-[11px] rounded-[12px]"
+          :class="narrowWindow() ? 'flex-col gap-[6px] p-[7px] rounded-[10px]' : 'flex-col gap-[7px] p-[11px] rounded-[12px]'"
           :style="overviewBoardRowStyle(row.board.id)"
           @click="void loadBoardById(row.board.id); selectSection('board')"
         >
@@ -4004,7 +3999,7 @@ onMount(() => {
     </View>
   </View>
 
-  <!-- SECTION 2: KANBAN BOARD (native drag-and-drop between columns + clean wrap when Inspector is open) -->
+  <!-- SECTION 2: KANBAN BOARD (native drag-and-drop between columns) -->
   <View
     :if="profile() && activeSection() === 'board'"
     testID="section-board"
@@ -4015,7 +4010,7 @@ onMount(() => {
       :for="col in visibleColumns()"
       :key="'col-' + col.id"
       drop-inside
-      :class="compactBoardGrid() ? 'flex-col gap-[8px] p-[11px] w-[48%] rounded-[16px]' : 'flex-1 flex-col gap-[8px] p-[11px] min-w-0 rounded-[16px]'"
+      :class="compactBoardGrid() ? 'flex-1 flex-col gap-[8px] p-[6px] min-w-0 rounded-[16px]' : 'flex-1 flex-col gap-[8px] p-[11px] min-w-0 rounded-[16px]'"
       :style="kanbanColumnStyle(col.id)"
       @drag-over="dragOverColId.set(col.id)"
       @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
@@ -4036,7 +4031,7 @@ onMount(() => {
         </View>
         <View class="flex-row gap-[4px] items-center shrink-0">
           <PhqBadge :if="isColumnOverWip(col)" label="WIP!" tone="danger" size="xs" />
-          <PhqBadge :label="String(cardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
+          <PhqBadge :if="!compactBoardGrid()" :label="String(cardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
         </View>
       </Pressable>
 
@@ -4052,7 +4047,7 @@ onMount(() => {
           :accessibilityLabel="card.card_key + ', ' + card.title + ', ' + priorityToneOnDark(card.priority).label + ' priority, ' + cardTypeLabel(card.card_type) + (card.github_issue_number ? (', GitHub issue ' + card.github_issue_number) : '') + '. Drag to move column, click to inspect, right-click for actions.'"
           :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
           tooltip="Drag to move column · Click to inspect · Right-click for actions"
-          class="flex-col gap-[7px] p-[11px] rounded-[12px]"
+          :class="narrowWindow() ? 'flex-col gap-[6px] p-[7px] rounded-[10px]' : 'flex-col gap-[7px] p-[11px] rounded-[12px]'"
           :style="kanbanCardStyle(card.id)"
           @click="openCardInspector(card)"
           @contextmenu="void openCardActionsMenu(card)"
@@ -4065,8 +4060,9 @@ onMount(() => {
             <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
             <View class="flex-row gap-[4px] items-center shrink-0">
               <PhqBadge
+                :if="!compactBoardGrid()"
                 :label="priorityToneOnDark(card.priority).label"
-                :tone="priorityBadgeTone(card.priority)"
+                :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg"
                 size="xs"
                 :ariaHidden="true"
               />
@@ -4082,14 +4078,15 @@ onMount(() => {
               </Pressable>
             </View>
           </View>
-          <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="3" :text="card.title" />
-          <View class="flex-row flex-wrap gap-[6px] items-center">
+          <PhqBadge class="self-start" :if="compactBoardGrid() && card.priority !== 'medium'" :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" />
+          <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="compactBoardGrid() ? 5 : 3" :text="card.title" />
+          <View :class="compactBoardGrid() ? 'flex-col gap-[3px] items-start' : 'flex-row gap-[6px] items-center'">
             <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" style="color: #38bdf8" :text="'GH #' + card.github_issue_number" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="cardTypeLabel(card.card_type)" />
             <Text :if="card.assignee_name" class="font-medium text-[10px]" style="color: #f472b6" :numberOfLines="1" :text="'@' + String(card.assignee_name).split(' ')[0]" />
             <Text :if="card.story_points" class="text-[10px]" style="color: #cbd5e1" :text="card.story_points + ' pts'" />
             <Text :if="(card.checklist_total ?? 0) > 0" class="text-[10px]" style="color: #cbd5e1" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
-            <Text :if="(card.comment_count ?? 0) > 0" class="text-[10px]" style="color: #cbd5e1" :text="card.comment_count + ' notes'" />
+            <Text :if="(card.comment_count ?? 0) > 0" class="text-[10px]" style="color: #cbd5e1" :text="card.comment_count + (card.comment_count === 1 ? ' note' : ' notes')" />
           </View>
         </Pressable>
 
@@ -4135,7 +4132,7 @@ onMount(() => {
       >
         <Text class="w-[72px] font-mono font-semibold text-[11px]" style="color: #94a3b8" :text="card.card_key" />
         <Text class="flex-1 font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="card.title" />
-        <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
         <PhqBadge :label="columnNameById(card.column_id)" tone="glass" size="xs" :ariaHidden="true" />
         <Text :if="card.github_issue_number" class="font-mono text-[11px]" style="color: #38bdf8" :text="'#' + card.github_issue_number" />
       </Pressable>
@@ -4212,7 +4209,7 @@ onMount(() => {
         <Text accessibilityRole="header" class="font-bold text-[14px]" style="color: #f8fafc" :text="'Sprint Scope (' + activeSprintCards().length + ')'" />
         <View :for="card in activeSprintCards()" :key="'sp-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" :style="sprintCardRowStyle(card.id)">
           <Pressable accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 pr-[8px]" @click="openCardInspector(card)">
-            <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
+            <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="3" :text="card.card_key + ' ' + card.title" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="columnNameById(card.column_id) + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
           </Pressable>
           <PhqPillButton size="xs" label="Backlog" :accessibilityLabel="'Move ' + card.card_key + ' back to backlog'" @press="setCardField(card, { sprint_id: null })" />
@@ -4224,7 +4221,7 @@ onMount(() => {
         <Text accessibilityRole="header" class="font-bold text-[14px]" style="color: #f8fafc" :text="'Backlog Grooming (' + backlogCards().length + ')'" />
         <View :for="card in backlogCards().slice(0, 60)" :key="'bk-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" :style="sprintCardRowStyle(card.id)">
           <Pressable accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 pr-[8px]" @click="openCardInspector(card)">
-            <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
+            <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="3" :text="card.card_key + ' ' + card.title" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="priorityToneOnDark(card.priority).label + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
           </Pressable>
           <PhqPillButton
@@ -4336,7 +4333,7 @@ onMount(() => {
         :for="lane in visibleTeamLanes()"
         :key="'tl-' + lane.member.user_id"
         drop-inside
-        :class="visibleTeamLanes().length === 1 ? 'flex-1 flex-col gap-[10px] p-[14px] min-w-0 rounded-[16px]' : 'flex-1 flex-col gap-[10px] p-[14px] min-w-[280px] rounded-[16px]'"
+        class="flex-1 flex-col gap-[10px] p-[14px] min-w-0 rounded-[16px]"
         :style="teamLaneStyle('member-' + lane.member.user_id)"
         @drag-over="dragOverMemberKey.set('member-' + lane.member.user_id)"
         @dragleave="if (dragOverMemberKey() === 'member-' + lane.member.user_id) dragOverMemberKey.set(null)"
@@ -4393,7 +4390,7 @@ onMount(() => {
           >
             <View class="flex-row gap-[6px] items-center justify-between">
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
-              <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+              <PhqBadge :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
             </View>
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="2" :text="card.title" />
             <View class="flex-row flex-wrap gap-[6px] items-center">
@@ -4412,7 +4409,7 @@ onMount(() => {
       <View
         :if="focusedTeamMemberId() === null && unassignedActiveCards().length > 0"
         drop-inside
-        class="flex-1 flex-col gap-[10px] p-[14px] min-w-[260px] rounded-[16px]"
+        class="flex-1 flex-col gap-[10px] p-[14px] min-w-0 rounded-[16px]"
         :style="teamLaneStyle('unassigned')"
         @drag-over="dragOverMemberKey.set('unassigned')"
         @dragleave="if (dragOverMemberKey() === 'unassigned') dragOverMemberKey.set(null)"
@@ -4447,7 +4444,7 @@ onMount(() => {
           >
             <View class="flex-row gap-[6px] items-center justify-between">
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
-              <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+              <PhqBadge :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
             </View>
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="2" :text="card.title" />
           </Pressable>
@@ -4552,7 +4549,7 @@ onMount(() => {
         :for="col in memberVisibleColumns()"
         :key="'mcol-' + col.id"
         drop-inside
-        :class="compactMemberBoardGrid() ? 'flex-col gap-[8px] p-[11px] w-[48%] rounded-[16px]' : 'flex-1 flex-col gap-[8px] p-[11px] min-w-0 rounded-[16px]'"
+        :class="compactMemberBoardGrid() ? 'flex-1 flex-col gap-[8px] p-[6px] min-w-0 rounded-[16px]' : 'flex-1 flex-col gap-[8px] p-[11px] min-w-0 rounded-[16px]'"
         :style="kanbanColumnStyle(col.id)"
         @drag-over="dragOverColId.set(col.id)"
         @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
@@ -4569,7 +4566,7 @@ onMount(() => {
             <View class="shrink-0 h-[8px] w-[8px] rounded-full" :style="'background-color: ' + (col.color || '#e879f9')" aria-hidden="true" />
             <Text class="flex-1 font-bold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="col.name" />
           </View>
-          <PhqBadge :label="String(memberCardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
+          <PhqBadge :if="!compactMemberBoardGrid()" :label="String(memberCardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
         </Pressable>
 
         <View class="flex-col gap-[8px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
@@ -4584,7 +4581,7 @@ onMount(() => {
             :accessibilityLabel="card.card_key + ', ' + card.title"
             :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
             tooltip="Drag to move column · Click to inspect · Right-click for actions"
-            class="flex-col gap-[7px] p-[11px] rounded-[12px]"
+            :class="narrowWindow() ? 'flex-col gap-[6px] p-[7px] rounded-[10px]' : 'flex-col gap-[7px] p-[11px] rounded-[12px]'"
             :style="kanbanCardStyle(card.id)"
             @click="openCardInspector(card)"
             @contextmenu="void openCardActionsMenu(card)"
@@ -4596,7 +4593,7 @@ onMount(() => {
             <View class="flex-row gap-[6px] items-center justify-between">
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
               <View class="flex-row gap-[4px] items-center shrink-0">
-                <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+                <PhqBadge :if="!compactMemberBoardGrid()" :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
                 <Pressable
                   accessibilityRole="button"
                   :accessibilityLabel="'More actions for ' + card.card_key"
@@ -4609,8 +4606,9 @@ onMount(() => {
                 </Pressable>
               </View>
             </View>
-            <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="3" :text="card.title" />
-            <View class="flex-row flex-wrap gap-[6px] items-center">
+            <PhqBadge class="self-start" :if="compactMemberBoardGrid() && card.priority !== 'medium'" :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" />
+            <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="compactMemberBoardGrid() ? 5 : 3" :text="card.title" />
+            <View :class="compactMemberBoardGrid() ? 'flex-col gap-[3px] items-start' : 'flex-row gap-[6px] items-center'">
               <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" style="color: #38bdf8" :text="'GH #' + card.github_issue_number" />
               <Text class="text-[10px]" style="color: #94a3b8" :text="cardTypeLabel(card.card_type)" />
               <Text :if="card.story_points" class="text-[10px]" style="color: #cbd5e1" :text="card.story_points + ' pts'" />
@@ -4637,7 +4635,7 @@ onMount(() => {
       >
         <Text class="w-[74px] font-mono font-semibold text-[11px]" style="color: #94a3b8" :text="card.card_key" />
         <Text class="flex-1 font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="card.title" />
-        <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
         <PhqBadge :label="columnNameById(card.column_id)" tone="glass" size="xs" :ariaHidden="true" />
       </Pressable>
       <View :if="memberFilteredCards().length === 0" class="items-center justify-center py-[28px] border rounded-[14px]" style="background-color: #ffffff08; border-color: #ffffff14">
@@ -4662,7 +4660,7 @@ onMount(() => {
       >
         <Text class="w-[74px] font-mono font-semibold text-[11px]" style="color: #94a3b8" :text="card.card_key" />
         <Text class="flex-1 font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="card.title" />
-        <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
       </Pressable>
     </View>
   </View>
@@ -4843,8 +4841,9 @@ onMount(() => {
   </ScrollView>
   </View>
 
-  <!-- CARD DETAIL INSPECTOR SIDE PANE -->
-  <View :if="profile() && selectedCard()" testID="card-inspector" class="flex-col gap-[10px] p-[14px] w-[320px] bg-slate-900">
+  <!-- Keep board and toolbar measurements stable while inspecting a card. -->
+  <Pressable :if="profile() && selectedCard()" class="absolute inset-0 z-[20]" style="background-color: #02061777" accessibilityLabel="Dismiss inspector" @click="closeCardInspector()" />
+  <View :if="profile() && selectedCard()" testID="card-inspector" class="absolute bottom-0 right-0 top-0 z-[30] flex-col gap-[10px] p-[18px] w-[420px] bg-slate-900 border-l" style="border-color: #ffffff22">
     <View class="flex-row gap-[6px] items-center">
       <Text class="flex-1 font-bold text-[15px] text-white" :text="selectedCard()?.card_key || 'Card'" />
       <PhqPillButton label="Close" accessibilityLabel="Close card inspector" @press="closeCardInspector()" />
@@ -4852,7 +4851,20 @@ onMount(() => {
     <Text :if="selectedCard()?.github_repo" class="text-[12px] text-slate-200" :text="selectedCard()?.github_repo + ' #' + selectedCard()?.github_issue_number" />
     <ScrollView class="flex-1" :scrollPosition="{ key: inspectorScrollResetKey(), y: 0 }">
       <Text :if="detailLoading()" class="text-[12px] text-white" text="Loading full card..." />
-      <PhqPillButton :if="!detailReady() && !detailLoading()" label="Retry loading card" @press="retryInspector(editConflict())" />
+      <View :if="detailLoaded() && !detailReady()" testID="inspector-read-only" class="flex-col gap-[14px] pb-[18px]">
+        <Text class="font-bold text-[19px] text-white" :text="selectedCard()?.title || ''" />
+        <View class="flex-row gap-[8px] items-center p-[10px] rounded-[9px]" style="background-color: #818cf822">
+          <Icon symbol="lock.fill" class="h-[14px] w-[14px]" style="color: #c7d2fe" />
+          <Text class="flex-1 text-[12px] text-slate-200" text="Read only. This server needs an update to support versioned edits." />
+        </View>
+        <Text class="text-[13px] text-slate-200" :text="selectedCard()?.description || 'No description'" />
+        <Text :for="item in detailChecklists()" :key="'preview-check-' + item.id" class="text-[12px] text-white" :text="(item.is_completed ? '✓ ' : '○ ') + item.title" />
+        <View :for="comment in detailComments()" :key="'preview-comment-' + comment.id" class="flex-col gap-[6px] p-[12px] bg-white/10 rounded-[10px]">
+          <Text class="font-semibold text-[12px] text-white" :text="comment.author_name" />
+          <Text class="text-[12px] text-slate-200" :text="comment.body" />
+        </View>
+      </View>
+      <PhqPillButton :if="!detailLoaded() && !detailLoading()" label="Retry loading card" @press="retryInspector(editConflict())" />
       <View :if="detailReady()" class="flex-col gap-[8px]">
       <View :if="editConflict()" class="flex-col gap-[5px]">
         <Text class="text-[12px] text-white" text="This card changed. Keep your edits over the latest version or discard your draft." />
@@ -4911,7 +4923,7 @@ onMount(() => {
             :style="inspectorPillStyle(selectedCard()?.priority === pr)"
             @click="setCardField(selectedCard(), { priority: pr })"
           >
-            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="selectedCard()?.priority === pr ? 'color: #0f172a' : 'color: #f8fafc'" :text="pr" />
+            <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="selectedCard()?.priority === pr ? 'color: #0f172a' : 'color: #f8fafc'" :text="priorityToneOnDark(pr).label" />
           </Pressable>
         </View>
       </View>
@@ -5087,7 +5099,7 @@ onMount(() => {
 >
   <View class="flex-row items-center justify-between px-[4px]">
     <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Switch Board'" />
-    <Text class="font-mono text-[10px]" style="color: #64748b" :text="boards().length + ' boards · Esc'" />
+    <Text class="font-mono text-[10px]" style="color: #64748b" :text="boards().length + (boards().length === 1 ? ' board' : ' boards') + ' · Esc'" />
   </View>
 
   <TextInput class="px-[10px] h-[32px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="switcher-search-input" accessibilityLabel="Filter boards" :autoFocus="true" returnKeyType="go" placeholder="Jump to board..." :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
