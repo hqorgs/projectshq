@@ -1709,6 +1709,13 @@ function scheduleAutoRefresh(): void {
   }, intervalMs)
 }
 
+function selectAuthMode(mode: 'login' | 'register' | 'token'): void {
+  if (authBusy() || mode === authMode())
+    return
+  errorText.set('')
+  authMode.set(mode)
+}
+
 async function handleAuthSubmit(): Promise<void> {
   if (authBusy())
     return
@@ -3394,7 +3401,7 @@ onMount(() => {
       <PhqPillButton :disabled="retryBusy()" label="Dismiss" @press="pendingGitHub.set(pendingGitHub().slice(1))" />
       <PhqPillButton :disabled="retryBusy()" label="Retry GitHub" @press="retryGitHubSave()" />
     </View>
-    <View :if="errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #7f1d1dd9; border-color: #f8717166">
+    <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #7f1d1dd9; border-color: #f8717166">
       <Text class="flex-1 font-medium text-[12px]" style="color: #fef2f2" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
         <PhqPillButton variant="primary" size="xs" label="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @press="openProjectsSettings('connect')" />
@@ -3549,13 +3556,13 @@ onMount(() => {
     </View>
     <View class="flex-col gap-[16px] p-[22px] w-[416px] border rounded-[18px] shadow-lg" style="background-color: #ffffff0d; border-color: #ffffff26">
       <View class="flex-row gap-[2px] p-[3px] rounded-[10px]" style="background-color: #050c205c" accessibilityRole="tablist" accessibilityLabel="Authentication mode">
-        <Pressable testID="mode-login" accessibilityRole="tab" accessibilityLabel="Sign In" :accessibilityState="{ selected: authMode() === 'login' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'login' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="authMode.set('login')">
+        <Pressable testID="mode-login" accessibilityRole="tab" accessibilityLabel="Sign In" :accessibilityState="{ selected: authMode() === 'login' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'login' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="selectAuthMode('login')">
           <Text class="font-medium text-[12px]" :style="authMode() === 'login' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Sign In" />
         </Pressable>
-        <Pressable testID="mode-register" accessibilityRole="tab" accessibilityLabel="Create Account" :accessibilityState="{ selected: authMode() === 'register' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'register' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="authMode.set('register')">
+        <Pressable testID="mode-register" accessibilityRole="tab" accessibilityLabel="Create Account" :accessibilityState="{ selected: authMode() === 'register' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'register' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="selectAuthMode('register')">
           <Text class="font-medium text-[12px]" :style="authMode() === 'register' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Create Account" />
         </Pressable>
-        <Pressable testID="mode-token" accessibilityRole="tab" accessibilityLabel="Token" :accessibilityState="{ selected: authMode() === 'token' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'token' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="authMode.set('token')">
+        <Pressable testID="mode-token" accessibilityRole="tab" accessibilityLabel="Token" :accessibilityState="{ selected: authMode() === 'token' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'token' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="selectAuthMode('token')">
           <Text class="font-medium text-[12px]" :style="authMode() === 'token' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Token" />
         </Pressable>
       </View>
@@ -3596,6 +3603,13 @@ onMount(() => {
         </View>
       </View>
 
+      <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[10px] border rounded-[8px]" style="background-color: #7f1d1d52; border-color: #fda4af55">
+        <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[15px] w-[15px]" style="color: #fda4af" />
+        <Text class="flex-1 text-[12px]" style="color: #ffe4e6" :text="errorText()" />
+        <Pressable testID="dismiss-auth-error" accessibilityRole="button" accessibilityLabel="Dismiss error" class="items-center justify-center h-[20px] w-[20px]" @click="errorText.set('')">
+          <Icon aria-hidden="true" symbol="xmark" class="h-[10px] w-[10px]" style="color: #fecdd3" />
+        </Pressable>
+      </View>
       <Pressable testID="auth-submit-btn" accessibilityRole="button" :disabled="authBusy()" class="flex-row gap-[8px] items-center justify-center h-[38px] border rounded-[9px]" style="background-color: #1674e8; border-color: #ffffff30" @click="handleAuthSubmit()">
         <Text class="font-semibold text-[13px] text-white" :text="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In'))" />
         <Icon symbol="arrow.right" aria-hidden="true" class="h-[12px] w-[12px]" style="color: #ffffff" />

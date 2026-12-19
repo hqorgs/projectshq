@@ -243,3 +243,25 @@ it('uses the packaged Mac icon on the sign-in and accounts screens', async () =>
     }
   }
 }, 30000)
+
+it('keeps sign-in errors inside the form and clears them on dismissal or mode change', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const screen = mountNativeScreen(bundle.code, 'Main', { platform: 'macos', globals: { AbortController, URL } })
+  try {
+    for (const action of ['dismiss-auth-error', 'mode-register', 'mode-login']) {
+      screen.press(screen.byTestID('mode-token')!)
+      await screen.settle()
+      screen.press(screen.byTestID('auth-submit-btn')!)
+      await screen.waitFor(() => !!screen.byTestID('auth-error'), 'inline error')
+      expect(screen.byTestID('auth-error')?.props.accessibilityLabel).toBe('Access token is required')
+      expect(screen.byTestID('error-banner')).toBeUndefined()
+      screen.press(screen.byTestID(action)!)
+      await screen.settle()
+      expect(screen.byTestID('auth-error')).toBeUndefined()
+    }
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    screen.unmount()
+  }
+}, 30000)
