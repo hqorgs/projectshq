@@ -37,7 +37,7 @@ import type {
   WorkspaceSection,
 } from '../functions/projectshq-api'
 import {
-  apiJson,
+  apiJson as requestJson,
   cardTypeIcon,
   dueDateBadge,
   formatRelativeDate,
@@ -53,6 +53,15 @@ import {
   bulkUpdate, captureDestination, cardChanges, dashboardFocus, dashboardLogin, focusCard,
   groupByColumn, indexBoard, insertionIndex, latestRequest, roadmapAxis, sprintTotals,
 } from '../functions/projectshq-dashboard'
+
+// A team link starts a new dashboard lifetime. In-flight edits in another
+// tab keep their original scope and cannot follow a shared cookie change.
+const teamParam = String(useRoute().query.team || '')
+const requestedTeam = /^[1-9]\d*$/.test(teamParam) ? teamParam : ''
+function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const teamId = requestedTeam || team()?.id
+  return requestJson<T>(url, teamId ? { ...init, headers: { ...init.headers, 'X-ProjectsHQ-Team': String(teamId) } } : init)
+}
 
 const colorMode = useColorMode()
 const theme = state(colorMode.mode)
@@ -264,13 +273,8 @@ const completionScore = derived(() => {
   return Math.round((s.doneCards / s.totalCards) * 100)
 })
 
-const filteredSwitcherBoards = derived(() => {
-  const q = switcherSearch().trim().toLowerCase()
-  const list = boards()
-  if (!q)
-    return list
-  return list.filter(b => `${b.name} ${b.key_prefix} ${b.github_repo_full_name || ''}`.toLowerCase().includes(q))
-})
+const teams = state<NonNullable<PhqWorkspacePayload['teams']>>([])
+const filteredTeams = derived(() => teams().filter(t => t.name.toLowerCase().includes(switcherSearch().trim().toLowerCase())))
 
 const overviewProgress = derived(() => {
   const s = stats()
@@ -462,6 +466,8 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
     const data = includeWorkspace ? await apiJson<PhqWorkspacePayload>('/api/workspace', { signal }) : null
     if (!snapshot.current(signal))
       return
+    if (data && requestedTeam && String(data.team?.id) !== requestedTeam)
+      throw new Error('Team unavailable. Open the dashboard to select an active team.')
     const list = data?.boards ?? boards()
     const id = list.some(b => b.id === boardId) ? boardId : list[0]?.id
     const detail = id ? await loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal })) : null
@@ -472,6 +478,7 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
         user.set(data.user)
         workspace.set(data.workspace)
         team.set(data.team)
+        teams.set(data.teams ?? [])
         boards.set(data.boards)
         activities.set(data.activities)
         stats.set(data.stats)
@@ -485,7 +492,9 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
     if (!snapshot.current(signal))
       return
     batch(() => installBoard(null))
-    if (err?.status === 401)
+    if (err?.status === 401 && requestedTeam)
+      navigate('/dashboard', { reload: true })
+    else if (err?.status === 401)
       navigate(loginUrl, { reload: true })
     else
       fetchError.set(err instanceof Error ? err.message : 'Could not load workspace')
@@ -1558,66 +1567,22 @@ onMount(() => {
       :class="sidebarThemeClass() + (sidebarOpen() ? ' translate-x-0' : ' -translate-x-full lg:translate-x-0')"
     >
       <div class="flex flex-1 flex-col min-h-0">
-        <!-- Top Workspace / Board Switcher (Floating Overlay, Zero Sidebar Shift) -->
         <div class="relative mb-3">
-          <button
-            type="button"
-            class="flex gap-2 items-center px-2.5 h-10 w-full text-left bg-white/15 hover:bg-white/22 border border-white/20 rounded-xl transition-colors"
-            :style="switcherOpen() ? 'background: rgba(255,255,255,0.24); border-color: rgba(255,255,255,0.36)' : ''"
-            @click="switcherOpen.set(!switcherOpen()); if (!switcherOpen()) switcherSearch.set('')"
-          >
-            <span class="flex items-center justify-center shrink-0 h-6 w-6 bg-white/20 rounded-lg">
-              <span class="h-2.5 w-2.5 rounded-full" :style="'background: ' + (activeBoard()?.color || '#818cf8')"></span>
-            </span>
-            <span class="flex-1 font-semibold text-white text-xs truncate" :text="activeBoard()?.name || workspace()?.name || 'ProjectsHQ'"></span>
-            <span class="px-1.5 py-0.5 text-[10px] text-white/75 bg-white/10 rounded mono">⌘K</span>
-            <i class="h-3.5 w-3.5 text-white/70" :class="switcherOpen() ? 'i-hugeicons-arrow-up-01' : 'i-hugeicons-unfold-more'"></i>
+          <button type="button" aria-label="Switch team" :aria-expanded="switcherOpen()" class="flex gap-2 items-center px-2.5 h-10 w-full text-left text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl" @click="switcherOpen.set(!switcherOpen()); switcherSearch.set('')">
+            <i class="h-4 w-4 i-hugeicons-user-group"></i>
+            <span class="flex-1 font-semibold text-xs truncate" :text="team()?.name || workspace()?.name || 'Personal'"></span>
+            <i class="h-3.5 w-3.5 i-hugeicons-unfold-more"></i>
           </button>
-
-          <div
-            :if="switcherOpen()"
-            class="fixed inset-0 z-40"
-            @click="switcherOpen.set(false); switcherSearch.set('')"
-          ></div>
-
-          <div :if="switcherOpen()" class="absolute left-0 top-12 z-50 p-2.5 w-[268px] bg-[#0b0f22]/96 border border-white/20 rounded-2xl shadow-2xl backdrop-blur-xl">
-            <div class="flex items-center justify-between mb-1.5 px-1.5">
-              <span class="font-semibold text-[10px] text-white/55 tracking-wider uppercase">Switch board</span>
-              <span class="text-[10px] text-white/45 mono" :text="boards().length + ' total'"></span>
+          <div :if="switcherOpen()" class="fixed inset-0 z-40" @click="switcherOpen.set(false)"></div>
+          <div :if="switcherOpen()" class="absolute left-0 top-12 z-50 p-3 w-[260px] text-white bg-[#10182b] border border-white/20 rounded-xl shadow-xl">
+            <input class="mb-2 px-3 py-2 w-full text-white text-xs bg-white/10 border border-white/20 rounded-lg focus:border-white/60" aria-label="Filter teams" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readInputVal($event))">
+            <div class="flex overflow-y-auto flex-col max-h-52">
+              <a :for="t in filteredTeams()" :href="'/dashboard?team=' + t.id" class="flex gap-2 items-center justify-between px-2 py-2 text-xs hover:bg-white/10 rounded-lg">
+                <span class="truncate" :text="t.name"></span>
+                <span class="text-white/70" :text="t.id === team()?.id ? 'Current' : t.role"></span>
+              </a>
+              <span :if="!filteredTeams().length" class="p-2 text-xs text-white/70" :text="teams().length ? 'No matching teams' : 'Personal workspace'"></span>
             </div>
-            <input
-              type="search"
-              class="placeholder-white/40 mb-2 px-2.5 py-1.5 w-full text-white text-xs bg-white/10 border border-white/15 outline-none rounded-lg focus:border-white/35"
-              placeholder="Filter boards..."
-              aria-label="Filter boards" :value="switcherSearch()"
-              @input="switcherSearch.set(readInputVal($event))"
-            >
-            <div class="flex overflow-y-auto flex-col gap-0.5 max-h-52 phq-scroll">
-              <button
-                :for="b in filteredSwitcherBoards()"
-                type="button"
-                class="flex gap-2.5 items-center px-2.5 py-2 text-left text-white/90 text-xs hover:bg-white/14 rounded-lg transition-colors"
-                :style="activeBoard()?.id === b.id ? 'background: rgba(129,140,248,0.24); border: 1px solid rgba(165,180,252,0.35)' : 'border: 1px solid transparent'"
-                @click="selectBoard(b.id, true)"
-              >
-                <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
-                <div class="flex-1 min-w-0">
-                  <div class="font-medium truncate" :text="b.name"></div>
-                  <div class="text-[10px] text-white/50 truncate mono" :text="b.github_repo_full_name || b.key_prefix"></div>
-                </div>
-                <span class="px-1.5 py-0.5 font-semibold text-[10px] text-white/80 bg-white/12 rounded-full mono" :text="String(b.open_count ?? 0)"></span>
-              </button>
-              <div :if="filteredSwitcherBoards().length === 0" class="py-3 text-[11px] text-center text-white/50">No matching boards</div>
-            </div>
-            <div class="my-2 h-px bg-white/15"></div>
-            <button
-              type="button"
-              class="flex gap-2 items-center px-2.5 py-1.5 w-full text-white/90 text-xs hover:bg-white/14 rounded-lg transition-colors"
-              @click="switcherOpen.set(false); switcherSearch.set(''); newBoardOpen.set(true)"
-            >
-              <i class="h-3.5 w-3.5 text-[#a5b4fc] i-hugeicons-plus-sign"></i>
-              <span>New board...</span>
-            </button>
           </div>
         </div>
 
@@ -1709,12 +1674,12 @@ onMount(() => {
 
         <!-- Boards List -->
         <div class="flex items-center justify-between mb-1.5 px-2">
-          <span class="font-semibold text-[10px] text-white/60 tracking-wider uppercase">Boards</span>
+          <span class="font-semibold text-[10px] text-white/60 tracking-wider uppercase">Projects</span>
           <button
             type="button"
             class="flex items-center justify-center h-5 w-5 text-white/80 hover:text-white hover:bg-white/15 rounded"
-            title="New board"
-            aria-label="New board"
+            title="New project"
+            aria-label="New project"
             @click="newBoardOpen.set(true)"
           >
             <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>

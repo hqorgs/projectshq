@@ -137,7 +137,8 @@ export interface PhqActivity {
 }
 
 export interface PhqWorkspacePayload {
-  team: { id: number, role: string, members: Array<{ user_id: number, name: string, email: string }> } | null
+  teams?: Array<{ id: number, name: string, role: string }>
+  team: { id: number, name: string, role: string, members: Array<{ user_id: number, name: string, email: string }> } | null
   user: PhqUser
   workspace: PhqWorkspace
   boards: PhqBoard[]
