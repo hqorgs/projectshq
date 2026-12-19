@@ -298,3 +298,26 @@ it('keeps a repeated move on the same card from changing its lane order twice', 
   expect(lane[0].id).toBe(cards[0].id)
   expect(lane.map((card: any) => card.position)).toEqual(lane.map((_: any, index: number) => index))
 })
+
+it('selects an active team, isolates its projects and rejects stale membership', async () => {
+  for (const id of [41, 42]) {
+    await db.unsafe("INSERT INTO teams (id, name) VALUES (?, 'Studio')", [id])
+    await db.unsafe("INSERT INTO team_members (team_id, user_id, role) VALUES (?, 1, 'owner')", [id])
+  }
+  function scoped(id: number, path = '/workspace', name?: string) {
+    const headers = { 'authorization': 'Bearer ' + token, 'x-projectshq-team': String(id), 'content-type': 'application/json' }
+    return route.handleRequest(new Request(origin + path, { headers, method: name ? 'POST' : 'GET', body: name ? JSON.stringify({ name }) : undefined }))
+  }
+  const first = await (await scoped(41)).json() as any
+  const second = await (await scoped(42)).json() as any
+  expect(second.team.id).toBe(42)
+  expect(second.teams.map(t => t.current)).toEqual([false, true])
+  expect((await scoped(42, '/boards/' + first.boards[0].id)).status).toBe(404)
+  expect((await scoped(42, '/boards', 'Website')).status).toBe(201)
+  const updated = await (await scoped(42)).json() as any
+  expect(updated.boards.map(b => b.name)).toEqual(['Product Roadmap', 'Website'])
+  expect((await scoped(888, '/boards', 'Forbidden')).ok).toBe(false)
+  await db.unsafe('DELETE FROM team_members WHERE team_id = 42')
+  expect((await scoped(42, '/boards', 'Stale')).ok).toBe(false)
+  expect(await db.unsafe("SELECT id FROM boards WHERE name IN ('Forbidden', 'Stale')")).toHaveLength(0)
+})

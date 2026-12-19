@@ -22,6 +22,7 @@ export interface TeamMemberSummary {
 }
 
 export interface SessionUser {
+  selectedTeamId?: number
   id: number
   name: string
   email: string
@@ -119,8 +120,30 @@ export async function sessionUser(token: string | null | undefined): Promise<Ses
   }
 }
 
+function requestedTeam(request: any): number | undefined {
+  const headers = request?.headers
+  const value = headers?.get?.('x-projectshq-team') ?? headers?.['x-projectshq-team']
+  if (value == null)
+    return undefined
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0
+}
+
 /** Extract bearer or HttpOnly auth-token cookie from a Request or Stacks EnhancedRequest. */
 export async function currentUser(request: any): Promise<SessionUser | null> {
+  const user = await authenticatedUser(request)
+  const selectedTeamId = requestedTeam(request)
+  if (!user || selectedTeamId === undefined)
+    return user
+  // An explicit scope must never fall back to the first team after removal.
+  if (!selectedTeamId)
+    return null
+  const membership = await db.unsafe(`SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id
+    WHERE tm.user_id = ? AND t.id = ? AND tm.status = 'active' AND t.status = 'active'`,
+  [user.id, selectedTeamId]) as unknown as unknown[]
+  return membership.length ? { ...user, selectedTeamId } : null
+}
+
+async function authenticatedUser(request: any): Promise<SessionUser | null> {
   const headers = request?.headers
   const authHeader = typeof headers?.get === 'function'
     ? headers.get('authorization')
@@ -215,12 +238,15 @@ export async function resolveUserTeamContext(userId: number, request?: any): Pro
     [userId],
   )) as unknown as Array<{ team_id: number, role: string, name: string, description: string | null, member_count: number }>) ?? []
 
+  const selected = requestedTeam(request)
+  if (selected !== undefined && !rows.some(row => Number(row.team_id) === selected))
+    throw new Error('Selected team is no longer available.')
   if (rows.length === 0)
     return { activeTeam: null, teams: [] }
 
   const picked = selectActiveTeam({
     memberships: rows.map(r => ({ team_id: Number(r.team_id), role: r.role || 'member' })),
-    activeTeamId: readActiveTeamCookie(request),
+    activeTeamId: selected ?? readActiveTeamCookie(request),
   })
 
   const teams: TeamSummary[] = rows.map(r => ({
@@ -425,14 +451,14 @@ export async function recordActivity(input: {
 }
 
 // Aliased as w in each resource query. Team ownership is never a membership shortcut.
-export const workspaceAccess = `(
+const workspaceAccess = `(
   (w.team_id IS NULL AND w.owner_id = ?)
   OR EXISTS (
     SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id
     WHERE tm.team_id = w.team_id AND tm.user_id = ?
       AND tm.status = 'active' AND t.status = 'active'
   )
-)`
+) AND (? IS NULL OR w.team_id = ?)`
 
 export async function canManageWorkspace(userId: number, workspaceId: number): Promise<boolean> {
   const rows = await db.unsafe(`SELECT 1 FROM workspaces w
@@ -444,7 +470,15 @@ export async function canManageWorkspace(userId: number, workspaceId: number): P
   return rows.length > 0
 }
 
-export async function findOwnedBoard(userId: number, boardId: number): Promise<(BoardRow & { workspace_owner_id: number }) | null> {
+// A selected team also constrains lookups by resource ID, even for users
+// with active memberships on both sides of a stale link or bulk selection.
+function accessBindings(user: number | SessionUser) {
+  const id = typeof user === 'number' ? user : user.id
+  const team = typeof user === 'number' ? null : user.selectedTeamId ?? null
+  return [id, id, team, team]
+}
+
+export async function findOwnedBoard(user: number | SessionUser, boardId: number): Promise<(BoardRow & { workspace_owner_id: number }) | null> {
   const rows = (await db.unsafe(
     `SELECT b.*, w.owner_id AS workspace_owner_id
        FROM boards b
@@ -452,12 +486,12 @@ export async function findOwnedBoard(userId: number, boardId: number): Promise<(
       WHERE b.id = ?
         AND b.is_archived = 0 AND ${workspaceAccess}
       LIMIT 1`,
-    [boardId, userId, userId],
+    [boardId, ...accessBindings(user)],
   )) as unknown as Array<BoardRow & { workspace_owner_id: number }>
   return rows?.[0] ?? null
 }
 
-export async function findOwnedCard(userId: number, cardId: number): Promise<any | null> {
+export async function findOwnedCard(user: number | SessionUser, cardId: number): Promise<any | null> {
   const rows = (await db.unsafe(
     `SELECT c.*, b.workspace_id, b.github_repo_full_name AS board_github_repo
        FROM cards c
@@ -466,12 +500,12 @@ export async function findOwnedCard(userId: number, cardId: number): Promise<any
       WHERE c.id = ?
         AND b.is_archived = 0 AND ${workspaceAccess}
       LIMIT 1`,
-    [cardId, userId, userId],
+    [cardId, ...accessBindings(user)],
   )) as unknown as any[]
   return rows?.[0] ?? null
 }
 
-export async function findOwnedColumn(userId: number, columnId: number): Promise<any | null> {
+export async function findOwnedColumn(user: number | SessionUser, columnId: number): Promise<any | null> {
   const rows = (await db.unsafe(
     `SELECT col.*
        FROM board_columns col
@@ -480,12 +514,12 @@ export async function findOwnedColumn(userId: number, columnId: number): Promise
       WHERE col.id = ?
         AND b.is_archived = 0 AND ${workspaceAccess}
       LIMIT 1`,
-    [columnId, userId, userId],
+    [columnId, ...accessBindings(user)],
   )) as unknown as any[]
   return rows?.[0] ?? null
 }
 
-export async function findOwnedChecklistItem(userId: number, itemId: number): Promise<any | null> {
+export async function findOwnedChecklistItem(user: number | SessionUser, itemId: number): Promise<any | null> {
   const rows = (await db.unsafe(
     `SELECT cl.*
        FROM card_checklists cl
@@ -495,12 +529,12 @@ export async function findOwnedChecklistItem(userId: number, itemId: number): Pr
       WHERE cl.id = ?
         AND b.is_archived = 0 AND ${workspaceAccess}
       LIMIT 1`,
-    [itemId, userId, userId],
+    [itemId, ...accessBindings(user)],
   )) as unknown as any[]
   return rows?.[0] ?? null
 }
 
-export async function findOwnedSprint(userId: number, sprintId: number): Promise<any | null> {
+export async function findOwnedSprint(user: number | SessionUser, sprintId: number): Promise<any | null> {
   const rows = (await db.unsafe(
     `SELECT s.*
        FROM sprints s
@@ -509,7 +543,7 @@ export async function findOwnedSprint(userId: number, sprintId: number): Promise
       WHERE s.id = ?
         AND b.is_archived = 0 AND ${workspaceAccess}
       LIMIT 1`,
-    [sprintId, userId, userId],
+    [sprintId, ...accessBindings(user)],
   )) as unknown as any[]
   return rows?.[0] ?? null
 }

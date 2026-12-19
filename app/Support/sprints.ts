@@ -6,7 +6,7 @@ export async function createSprint(request: any) {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const board = await findOwnedBoard(user.id, Number(request.params?.boardId))
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
   const body = await readJsonBody(request)
@@ -43,7 +43,7 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   return db.transaction(async () => {
-    const sprint = await findOwnedSprint(user.id, Number(request.params?.sprintId))
+    const sprint = await findOwnedSprint(user, Number(request.params?.sprintId))
     if (!sprint)
       return jsonResponse({ error: 'Sprint not found' }, 404)
     if (sprint.status === 'completed')

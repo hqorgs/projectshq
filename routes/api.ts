@@ -390,7 +390,7 @@ route.get('/boards/:boardId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const boardId = Number(request.params?.boardId)
-  const board = await findOwnedBoard(user.id, boardId)
+  const board = await findOwnedBoard(user, boardId)
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
 
@@ -403,7 +403,7 @@ route.patch('/boards/:boardId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const boardId = Number(request.params?.boardId)
-  const board = await findOwnedBoard(user.id, boardId)
+  const board = await findOwnedBoard(user, boardId)
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
 
@@ -431,7 +431,7 @@ route.delete('/boards/:boardId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const boardId = Number(request.params?.boardId)
-  const board = await findOwnedBoard(user.id, boardId)
+  const board = await findOwnedBoard(user, boardId)
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
 
@@ -444,7 +444,7 @@ route.post('/boards/:boardId/columns', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const board = await findOwnedBoard(user.id, Number(request.params?.boardId))
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
 
@@ -475,7 +475,7 @@ route.patch('/columns/:columnId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const colId = Number(request.params?.columnId)
-  const col = await findOwnedColumn(user.id, colId)
+  const col = await findOwnedColumn(user, colId)
   if (!col)
     return jsonResponse({ error: 'Column not found' }, 404)
 
@@ -503,7 +503,7 @@ route.delete('/columns/:columnId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const colId = Number(request.params?.columnId)
-  const col = await findOwnedColumn(user.id, colId)
+  const col = await findOwnedColumn(user, colId)
   if (!col)
     return jsonResponse({ error: 'Column not found' }, 404)
 
@@ -525,7 +525,7 @@ route.get('/boards/:boardId/cards', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const board = await findOwnedBoard(user.id, Number(request.params?.boardId))
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
   const data = await hydrateBoardData(board.id, pageOptions(request))
@@ -536,7 +536,7 @@ route.post('/boards/:boardId/cards', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const board = await findOwnedBoard(user.id, Number(request.params?.boardId))
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
 
@@ -629,7 +629,7 @@ route.get('/cards/:cardId', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const card = await findOwnedCard(user.id, Number(request.params?.cardId))
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
 
@@ -653,7 +653,7 @@ async function editCard(request: any, move: boolean) {
   const input = await readJsonBody(request)
   const body = move ? { column_id: input.column_id ?? null, position: input.position ?? 0, revision: input.revision } : input
   const result = await db.transaction(async () => {
-    const card = await findOwnedCard(user.id, Number(request.params?.cardId))
+    const card = await findOwnedCard(user, Number(request.params?.cardId))
     if (!card || card.is_archived)
       return jsonResponse({ error: 'Card not found' }, 404)
     if (body.skip_github_push !== undefined && typeof body.skip_github_push !== 'boolean')
@@ -705,7 +705,7 @@ async function editCard(request: any, move: boolean) {
     }
     catch (err) {
       githubError = err instanceof Error ? err.message : 'GitHub sync failed'
-      updated = await findOwnedCard(user.id, updated.id) ?? updated
+      updated = await findOwnedCard(user, updated.id) ?? updated
     }
   }
   return jsonResponse({ card: await formatUpdatedCard(updated), githubError, pushed: result.push && !githubError })
@@ -718,7 +718,7 @@ route.post('/cards/:cardId/push-github', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const card = await findOwnedCard(user.id, Number(request.params?.cardId))
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
 
@@ -754,7 +754,7 @@ route.post('/cards/bulk', async (request: any) => {
   const failure = await db.transaction(async () => {
     const batch = []
     for (const id of ids) {
-      const card = await findOwnedCard(user.id, id)
+      const card = await findOwnedCard(user, id)
       if (!card || card.is_archived) {
         skippedIds.push(id)
         continue
@@ -805,7 +805,7 @@ route.delete('/cards/:cardId', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const card = await findOwnedCard(user.id, Number(request.params?.cardId))
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
 
@@ -824,7 +824,7 @@ route.post('/cards/:cardId/checklists', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const card = await findOwnedCard(user.id, Number(request.params?.cardId))
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
 
@@ -847,7 +847,7 @@ route.patch('/checklists/:itemId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const itemId = Number(request.params?.itemId)
-  const item = await findOwnedChecklistItem(user.id, itemId)
+  const item = await findOwnedChecklistItem(user, itemId)
   if (!item)
     return jsonResponse({ error: 'Checklist item not found' }, 404)
 
@@ -864,7 +864,7 @@ route.delete('/checklists/:itemId', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const itemId = Number(request.params?.itemId)
-  const item = await findOwnedChecklistItem(user.id, itemId)
+  const item = await findOwnedChecklistItem(user, itemId)
   if (!item)
     return jsonResponse({ error: 'Checklist item not found' }, 404)
   await db.unsafe('DELETE FROM card_checklists WHERE id = ?', [item.id])
@@ -876,7 +876,7 @@ route.get('/cards/:cardId/comments', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const card = await findOwnedCard(user.id, Number(request.params?.cardId))
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
   const rows = ((await db.unsafe('SELECT * FROM card_comments WHERE card_id = ? ORDER BY id ASC', [card.id])) as unknown as any[]) ?? []
@@ -887,7 +887,7 @@ route.post('/cards/:cardId/comments', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const card = await findOwnedCard(user.id, Number(request.params?.cardId))
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
 
@@ -932,7 +932,7 @@ route.post('/comments/:commentId/push-github', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const comment = await first('SELECT * FROM card_comments WHERE id = ? AND user_id = ?', [Number(request.params.commentId), user.id])
-  if (!comment || !await findOwnedCard(user.id, comment.card_id))
+  if (!comment || !await findOwnedCard(user, comment.card_id))
     return jsonResponse({ error: 'Comment not found' }, 404)
   try {
     return jsonResponse({ comment: publicComment(comment.posted_to_github ? comment : await pushCommentToGitHub(comment.id)) })
@@ -947,7 +947,7 @@ route.get('/boards/:boardId/sprints', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  const board = await findOwnedBoard(user.id, Number(request.params?.boardId))
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
   const sprints = ((await db.unsafe('SELECT * FROM sprints WHERE board_id = ? ORDER BY id DESC', [board.id])) as unknown as any[]) ?? []
