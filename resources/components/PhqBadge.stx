@@ -1,25 +1,18 @@
 <script server>
-export const label = $props.label ?? ''
-export const bg = $props.bg || '#ffffff20'
-export const color = $props.color || '#ffffff'
-export const size = $props.size || 'sm'
 export const mono = $bool($props.mono)
-export const minWidth = $props.minWidth || ''
-export const accessibilityLabel = $props.accessibilityLabel || ''
-export const accessibilityHidden = $bool($props.accessibilityHidden)
 const extraClass = String($props.className || $props.class || '').trim()
 export const rootClasses = `shrink-0 flex-row items-center justify-center rounded-full ${extraClass}`.trim()
 export const textClasses = mono ? 'font-bold font-mono text-center' : 'font-bold text-center'
 </script>
 <script client>
 const asText = (value: unknown): string => (value == null ? '' : String(value))
-const labelProp = useReactiveProp('label', {{ label }}, { parse: asText })
-const bgProp = useReactiveProp('bg', {{ bg }}, { parse: asText })
-const colorProp = useReactiveProp('color', {{ color }}, { parse: asText })
-const sizeProp = useReactiveProp('size', {{ size }}, { parse: asText })
-const minWidthProp = useReactiveProp('minWidth', {{ minWidth }}, { parse: asText })
-const a11yLabelProp = useReactiveProp('accessibilityLabel', {{ accessibilityLabel }}, { parse: asText })
-const a11yHiddenProp = useReactiveProp('accessibilityHidden', {{ accessibilityHidden }})
+const labelProp = useReactiveProp('label', '', { parse: asText })
+const bgProp = useReactiveProp('bg', '#ffffff20', { parse: asText })
+const colorProp = useReactiveProp('color', '#ffffff', { parse: asText })
+const sizeProp = useReactiveProp('size', 'sm', { parse: asText })
+const minWidthProp = useReactiveProp('minWidth', '', { parse: asText })
+const a11yLabelProp = useReactiveProp('accessibilityLabel', '', { parse: asText })
+const a11yHiddenProp = useReactiveProp('accessibilityHidden', false)
 
 const boxStyle = derived(() => {
   const s = sizeProp()

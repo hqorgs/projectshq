@@ -3,10 +3,9 @@ const extraClass = String($props.className || $props.class || '').trim()
 export const scrollClasses = `flex-1 min-h-0 ${extraClass}`.trim()
 export const contentClass = String($props.contentClass || 'flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]').trim()
 export const testID = String($props.testID || '').trim()
-export const resetKey = $num($props.resetKey, 0)
 </script>
 <script client>
-const resetKeyProp = useReactiveProp('resetKey', {{ resetKey }}, { parse: (v: unknown) => Number(v) || 0 })
+const resetKeyProp = useReactiveProp('resetKey', 0, { parse: (v: unknown) => Number(v) || 0 })
 const scrollPositionValue = derived(() => ({ key: resetKeyProp(), y: 0 }))
 </script>
 

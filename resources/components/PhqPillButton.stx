@@ -1,18 +1,5 @@
 <script server>
-export const label = $props.label ?? ''
-export const symbol = $props.symbol || ''
-export const active = $bool($props.active)
-export const disabled = $bool($props.disabled)
-export const variant = $props.variant || 'chip'
-export const bg = $props.bg || ''
-export const color = $props.color || ''
-export const iconColor = $props.iconColor || ''
-export const height = $props.height || ''
-export const rounded = $props.rounded || ''
 export const testID = $props.testID || ''
-export const accessibilityLabel = $props.accessibilityLabel || ''
-export const accessibilityRole = $props.accessibilityRole || 'button'
-export const tooltip = $props.tooltip || ''
 const extraClass = String($props.className || $props.class || '').trim()
 const shrinkClass = extraClass.includes('flex-1') ? '' : 'shrink-0'
 export const rootClasses = `${shrinkClass} flex-row gap-[3px] items-center justify-center ${extraClass}`.replace(/\s+/g, ' ').trim()
@@ -20,19 +7,19 @@ export const rootClasses = `${shrinkClass} flex-row gap-[3px] items-center justi
 <script client>
 const emit = defineEmits(['press', 'click'])
 const asText = (value: unknown): string => (value == null ? '' : String(value))
-const labelProp = useReactiveProp('label', {{ label }}, { parse: asText })
-const symbolProp = useReactiveProp('symbol', {{ symbol }}, { parse: asText })
-const activeProp = useReactiveProp('active', {{ active }})
-const disabledProp = useReactiveProp('disabled', {{ disabled }})
-const variantProp = useReactiveProp('variant', {{ variant }}, { parse: asText })
-const bgProp = useReactiveProp('bg', {{ bg }}, { parse: asText })
-const colorProp = useReactiveProp('color', {{ color }}, { parse: asText })
-const iconColorProp = useReactiveProp('iconColor', {{ iconColor }}, { parse: asText })
-const heightProp = useReactiveProp('height', {{ height }}, { parse: asText })
-const roundedProp = useReactiveProp('rounded', {{ rounded }}, { parse: asText })
-const a11yLabelProp = useReactiveProp('accessibilityLabel', {{ accessibilityLabel }}, { parse: asText })
-const a11yRoleProp = useReactiveProp('accessibilityRole', {{ accessibilityRole }}, { parse: asText })
-const tooltipProp = useReactiveProp('tooltip', {{ tooltip }}, { parse: asText })
+const labelProp = useReactiveProp('label', '', { parse: asText })
+const symbolProp = useReactiveProp('symbol', '', { parse: asText })
+const activeProp = useReactiveProp('active', false)
+const disabledProp = useReactiveProp('disabled', false)
+const variantProp = useReactiveProp('variant', 'chip', { parse: asText })
+const bgProp = useReactiveProp('bg', '', { parse: asText })
+const colorProp = useReactiveProp('color', '', { parse: asText })
+const iconColorProp = useReactiveProp('iconColor', '', { parse: asText })
+const heightProp = useReactiveProp('height', '', { parse: asText })
+const roundedProp = useReactiveProp('rounded', '', { parse: asText })
+const a11yLabelProp = useReactiveProp('accessibilityLabel', '', { parse: asText })
+const a11yRoleProp = useReactiveProp('accessibilityRole', 'button', { parse: asText })
+const tooltipProp = useReactiveProp('tooltip', '', { parse: asText })
 
 const resolvedBg = derived(() => {
   if (bgProp())
