@@ -113,8 +113,10 @@ const themeCss = [
   `.phq-card { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; transition: border-color .15s ease, box-shadow .15s ease, transform .12s ease; }`,
   `.phq-card:hover { border-color: color-mix(in srgb, var(--indigo-plum) 48%, var(--border)); box-shadow: 0 8px 24px -14px rgba(35, 40, 79, 0.32); }`,
   `.phq-col-drop { border-color: var(--accent) !important; background: color-mix(in srgb, var(--accent) 8%, var(--panel-2)) !important; }`,
-  `.phq-input { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; outline: none; transition: border-color .15s ease; }`,
-  `.phq-input:focus { border-color: var(--accent); }`,
+  `.phq-input { background: var(--panel); color: var(--text); border: 1px solid var(--border); border-radius: 10px; outline: none; transition: border-color .15s ease, box-shadow .15s ease; }`,
+  `.phq-input::placeholder { color: var(--text-3); opacity: 1; }`,
+  `.phq-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }`,
+  `@media (forced-colors: active) { .phq-input:focus { outline: 2px solid Highlight; } }`,
   `.phq-scroll::-webkit-scrollbar { height: 7px; width: 7px; }`,
   `.phq-scroll::-webkit-scrollbar-thumb { background: var(--border); border-radius: 9999px; }`,
 ].join('\n')
