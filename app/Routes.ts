@@ -1,11 +1,9 @@
-/**
- * Route Registry
- *
- * This file re-exports the default route registry.
- * Customize this file to add your own route files.
- *
- * @see https://docs.stacksjs.com/routing
- */
+import type { RouteDefinition } from '@stacksjs/router'
+import defaultRoutes from '@stacksjs/defaults/app/Routes.ts'
 
-export * from '@stacksjs/defaults/app/Routes.ts'
-export { default } from '@stacksjs/defaults/app/Routes.ts'
+export type { RouteDefinition, RouteRegistry } from '@stacksjs/router'
+
+export default {
+  ...defaultRoutes,
+  hq: { path: 'hq', prefix: '' },
+} satisfies Record<string, string | RouteDefinition>
