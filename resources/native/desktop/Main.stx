@@ -3544,9 +3544,7 @@ onMount(() => {
   <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
   <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px]" :style="shortWindow() ? 'padding-top: 18px' : 'padding-top: 82px'">
     <View class="flex-col gap-[12px] items-center">
-      <View class="items-center justify-center h-[62px] w-[62px] border rounded-[16px] shadow-lg" style="gradient-direction: to-br; gradient-from: #388bff; gradient-to: #6054ee; border-color: #ffffff4d">
-        <Icon symbol="rectangle.3.group.fill" aria-hidden="true" class="h-[31px] w-[31px]" style="color: #ffffff" />
-      </View>
+      <Image testID="auth-app-icon" src="bundle://AppIcon" aria-hidden="true" class="overflow-hidden h-[64px] w-[64px] rounded-[15px]" />
       <Text accessibilityRole="header" class="font-bold text-[26px] text-white" text="ProjectsHQ" />
     </View>
     <View class="flex-col gap-[16px] p-[22px] w-[416px] border rounded-[18px] shadow-lg" style="background-color: #ffffff0d; border-color: #ffffff26">

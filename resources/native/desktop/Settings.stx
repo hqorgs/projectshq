@@ -336,12 +336,11 @@ onMount(() => {
   </template>
 
   <SettingsPane id="workspaces" title="Accounts" :active="true" keywords="accounts workspaces switch">
-    <SettingsPaneHeader
-      symbol="rectangle.3.group.fill"
-      tone="blue"
-      title="ProjectsHQ Accounts"
-      description="Switch between connected ProjectsHQ accounts or self-hosted servers."
-    />
+    <View class="flex-col items-center mb-[10px] p-[22px] bg-[#000000]/4 dark:bg-[#ffffff]/5 rounded-[12px]">
+      <Image testID="accounts-app-icon" src="bundle://AppIcon" aria-hidden="true" class="overflow-hidden h-[48px] w-[48px] rounded-[12px]" />
+      <Text accessibilityRole="header" class="mt-[10px] font-semibold text-[17px] text-center" style="color: label" text="ProjectsHQ Accounts" />
+      <Text class="mt-[4px] text-[13px] text-center" style="color: secondaryLabel" text="Switch between connected ProjectsHQ accounts or self-hosted servers." />
+    </View>
 
     <SettingsGroup header="Active Account">
       <SettingsRow

@@ -229,3 +229,17 @@ for (const [name, platform, path] of [
     }
   }, 30000)
 }
+
+it('uses the packaged Mac icon on the sign-in and accounts screens', async () => {
+  const screens = { Main: 'resources/native/desktop/Main.stx', Settings: 'resources/native/desktop/Settings.stx' }
+  const bundle = await compileNativeBundle({ screens, root: process.cwd() })
+  for (const [name, id] of [['Main', 'auth-app-icon'], ['Settings', 'accounts-app-icon']] as const) {
+    const screen = mountNativeScreen(bundle.code, name, { platform: 'macos', globals: { AbortController, URL } })
+    try {
+      expect(screen.byTestID(id)?.props.source).toBe('bundle://AppIcon')
+    }
+    finally {
+      screen.unmount()
+    }
+  }
+}, 30000)
