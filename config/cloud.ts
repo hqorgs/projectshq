@@ -129,7 +129,7 @@ export const tsCloud: TsCloudConfig = {
       domain: APP_DOMAIN,
       start: 'bun --smol node_modules/@stacksjs/buddy/dist/serve-entry.js',
       port: PORT_MAIN,
-      scheduler: false,
+      scheduler: true,
       memoryHigh: '256M',
       memoryMax: '512M',
       preStart: [

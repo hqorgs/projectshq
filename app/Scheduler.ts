@@ -1,30 +1,21 @@
 import process from 'node:process'
 import { db } from '@stacksjs/database'
-import { log } from '@stacksjs/logging'
 import { Schedule, schedule } from '@stacksjs/scheduler'
-import { syncAllEnabledRepos } from './Services/GitHub/sync'
+import { syncDueConnections } from './Services/GitHub/sync'
+import { assertGitHubKey } from './Support/crypto'
 
-/**
- * **Scheduler**
- *
- * Automatically pulls GitHub Issue updates across all connected repositories
- * every five minutes when auto-sync is enabled.
- */
 export default function (): void {
+  if (process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production')
+    assertGitHubKey()
   new Schedule(async () => {
-    const connections = ((await db.unsafe(
-      'SELECT id, account_login FROM github_connections WHERE auto_sync_enabled = 1',
-    )) as unknown as Array<{ id: number, account_login: string }>) ?? []
+    const result = await syncDueConnections()
+    if (!result.ok)
+      throw new Error(`GitHub sync failed for ${result.failedConnections} connection(s)`)
+  }).withName('github-auto-sync').withoutOverlapping().everyMinute()
 
-    for (const conn of connections) {
-      try {
-        await syncAllEnabledRepos(conn.id)
-      }
-      catch (err) {
-        log.error(`[ProjectsHQ] GitHub auto-sync failed for @${conn.account_login}:`, err)
-      }
-    }
-  }).withName('github-auto-sync').withoutOverlapping().everyFiveMinutes()
+  new Schedule(async () => {
+    await db.unsafe('DELETE FROM cli_connect_sessions WHERE expires_at <= ?', [Date.now()])
+  }).withName('expire-cli-connect-sessions').withoutOverlapping().everyFiveMinutes()
 }
 
 process.on('SIGINT', () => {
