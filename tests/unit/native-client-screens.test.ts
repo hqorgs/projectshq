@@ -30,6 +30,8 @@ const workspace = {
 it('renders the desktop board and binds saves to the current full card only', async () => {
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const patches: Array<{ path: string, body: unknown }> = []
+  let command: (id: string) => void = () => {}
+  let sync: (message: { type: string, reason: string }) => void = () => {}
   const late = Promise.withResolvers<void>()
   let legacy = false
   // The host reports unsupported hover effects once per node. Keep one warning per style.
@@ -49,6 +51,12 @@ it('renders the desktop board and binds saves to the current full card only', as
     apiBase: profile.url,
     storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
     globals: { AbortController, URL, console: screenConsole },
+    craft: {
+      desktop: {
+        onCommand(handler: typeof command) { command = handler },
+        onMessage(handler: typeof sync) { sync = handler },
+      },
+    },
     async api(path, init) {
       if (path.includes('/api/workspace'))
         return workspace
@@ -65,9 +73,28 @@ it('renders the desktop board and binds saves to the current full card only', as
   })
   try {
     await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
+    expect(screen.byTestID('quick-capture-priority')?.type).toBe('Picker')
+    expect(screen.byTestID('quick-capture-type')?.type).toBe('Picker')
+    screen.stored['projectshq.native.defaultPriority.v1'] = 'low'
+    sync({ type: 'projectshq:sync', reason: 'priority-default' })
+    await screen.settle()
+    expect(screen.byTestID('quick-capture-priority')?.props.value).toBe('low')
     screen.press(screen.byTestID('nav-board')!)
     const card = (id: number) => screen.find(n => String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
     await screen.waitFor(() => !!card(10), 'first card')
+    expect(screen.byTestID('board-search-input')?.props.type).toBe('search')
+    screen.press(screen.byTestID('new-card-btn')!)
+    await screen.settle()
+    expect(screen.byTestID('composer-priority')?.type).toBe('SegmentedControl')
+    expect(screen.byTestID('composer-type')?.type).toBe('SegmentedControl')
+    expect(screen.byTestID('composer-priority')?.props.value).toBe('low')
+    screen.press(screen.byTestID('composer-priority')!, 'onValueChange', { value: 'high', index: 1 })
+    await screen.settle()
+    sync({ type: 'projectshq:sync', reason: 'dock-badge' })
+    await screen.settle()
+    expect(screen.byTestID('composer-priority')?.props.value).toBe('high')
+    screen.press(screen.byTestID('new-card-btn')!)
+    await screen.settle()
     screen.press(card(10)!)
     await screen.waitFor(() => screen.requests.includes('GET /api/cards/10'), 'slow card')
     expect(screen.find(n => n.props.accessibilityLabel === 'Save Changes')).toBeUndefined()
@@ -92,6 +119,14 @@ it('renders the desktop board and binds saves to the current full card only', as
     await screen.waitFor(() => screen.texts().includes('Older server'), 'read-only card from a pre-revision server')
     expect(screen.byTestID('inspector-title-input')).toBeUndefined()
     expect(screen.byTestID('inspector-save-btn')).toBeUndefined()
+    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
+    await screen.settle()
+    screen.press(screen.byTestID('nav-list')!)
+    await screen.settle()
+    const checkbox = screen.find(n => n.type === 'Checkbox' && n.props.accessibilityLabel === 'Select APP-10 for bulk action')
+    screen.press(checkbox!, 'onValueChange', { value: true })
+    await screen.settle()
+    expect(screen.byTestID('bulk-action-bar')).toBeDefined()
     expect(screen.mutationErrors).toHaveLength(0)
   }
   finally {

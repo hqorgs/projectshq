@@ -384,17 +384,8 @@ const quickDestination = derived(() => {
 const quickCapturePriority = state<CardPriority>(getDefaultCardPriority())
 const quickCaptureType = state<CardType>('task')
 
-function cycleQuickCapturePriority(): void {
-  const order: CardPriority[] = ['medium', 'high', 'urgent', 'low']
-  const idx = order.indexOf(quickCapturePriority())
-  quickCapturePriority.set(order[(idx + 1) % order.length] ?? 'medium')
-}
-
-function cycleQuickCaptureType(): void {
-  const order = cardTypes
-  const idx = order.indexOf(quickCaptureType())
-  quickCaptureType.set(order[(idx + 1) % order.length] ?? 'task')
-}
+const priorityOptions = (['urgent', 'high', 'medium', 'low'] as const).map(value => ({ value, label: priorityToneOnDark(value).label }))
+const typeOptions = cardTypes.map(value => ({ value, label: cardTypeLabel(value) }))
 
 // Card inspector, drag-and-drop & bulk selection
 const selectedCardId = state<number | null>(null)
@@ -3145,8 +3136,13 @@ onMount(() => {
 
   const stopMessages = onDesktopMessage((msg) => {
     if (msg.type === 'projectshq:sync') {
-      composerPriority.set(getDefaultCardPriority())
-      composerPostGitHub.set(getDefaultPostToGitHub())
+      if (msg.reason === 'priority-default') {
+        const priority = getDefaultCardPriority()
+        composerPriority.set(priority)
+        quickCapturePriority.set(priority)
+      }
+      if (msg.reason === 'github-default')
+        composerPostGitHub.set(getDefaultPostToGitHub())
       scheduleAutoRefresh()
       const next = activeProfile()
       const previous = profile()
@@ -3362,10 +3358,7 @@ onMount(() => {
     <View :if="profile() && (activeSection() === 'board' || activeSection() === 'list')" class="flex-col gap-[8px] shrink-0 pb-[10px] pt-[10px] px-[24px]">
       <View :class="narrowWindow() ? 'flex-col gap-[8px] p-[10px] border rounded-[14px]' : 'flex-row gap-[8px] items-center justify-between p-[10px] border rounded-[14px]'" style="background-color: #ffffff0c; border-color: #ffffff1a">
         <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-1 flex-row gap-[6px] items-center'">
-          <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[30px] border rounded-[8px]" :style="fieldStyle('searchQuery')">
-            <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('searchQuery')" @blur="blurField('searchQuery')" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(fieldText('searchQuery', $event))" />
-          </View>
+          <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
           <PhqPillButton testId="filter-priority-all" label="All" accessibilityLabel="Show all priorities" :active="priorityFilter() === 'all'" @press="priorityFilter.set('all')" />
           <PhqPillButton
             testId="filter-priority-urgent"
@@ -3389,20 +3382,19 @@ onMount(() => {
             @press="typeFilter.set(typeFilter() === 'bug' ? 'all' : 'bug')"
           />
           <PhqPillButton testId="filter-github-only" label="GitHub Only" accessibilityLabel="Filter cards synced with GitHub" :active="githubOnly()" @press="githubOnly.set(!githubOnly())" />
-          <PhqPillButton
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
             :if="hasActiveFilters()"
-            testId="filter-clear-all"
-            variant="subtle"
+            testID="filter-clear-all"
             symbol="xmark"
-            label="Clear"
+            title="Clear"
             accessibilityLabel="Clear all active filters"
-            @press="clearAllFilters()"
+            @click="clearAllFilters()"
           />
         </View>
         <View class="flex-row gap-[6px] items-center justify-end">
-          <PhqPillButton testId="sort-cycle-btn" :label="sortLabel()" accessibilityLabel="Cycle card sort order" @press="cycleSortMode()" />
-          <PhqPillButton testId="copy-digest-btn" label="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @press="copyBoardDigest()" />
-          <PhqPillButton testId="new-card-btn" variant="primary" symbol="plus" label="New Card" tooltip="Create a new card (⌘N)" @press="composerOpen.set(!composerOpen())" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" testID="sort-cycle-btn" :title="sortLabel()" accessibilityLabel="Cycle card sort order" @click="cycleSortMode()" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" testID="copy-digest-btn" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="new-card-btn" title="New Card" tooltip="Create a new card (⌘N)" @click="composerOpen.set(!composerOpen())" />
         </View>
       </View>
 
@@ -3431,50 +3423,22 @@ onMount(() => {
       <!-- Collapsible New Card Composer -->
       <View :if="composerOpen()" testID="card-composer" animationType="fade-scale" class="flex-col gap-[10px] p-[14px] border rounded-[14px]" style="background-color: #0c1126eb; border-color: #ffffff28">
         <View class="flex-row gap-[10px]">
-          <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('composerTitle')">
-            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('composerTitle')" @blur="blurField('composerTitle')" testID="composer-title-input" accessibilityLabel="New card title" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(fieldText('composerTitle', $event))" @submit="void handleComposerSubmit()" />
-          </View>
-          <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] w-[96px] border rounded-[8px]" :style="fieldStyle('composerPoints')">
-            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('composerPoints')" @blur="blurField('composerPoints')" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(fieldText('composerPoints', $event))" @submit="void handleComposerSubmit()" />
-          </View>
+          <TextInput class="flex-1 h-[26px] text-[13px]" testID="composer-title-input" accessibilityLabel="New card title" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+          <TextInput class="h-[26px] w-[96px] text-[13px]" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
-        <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('composerDesc')">
-          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('composerDesc')" @blur="blurField('composerDesc')" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(fieldText('composerDesc', $event))" @submit="void handleComposerSubmit()" />
-        </View>
+        <TextInput class="h-[26px] text-[13px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[10px]' : 'flex-row gap-[8px] items-center justify-between'">
           <View class="flex-row flex-wrap gap-[6px] items-center">
-            <PhqPillButton
-              :for="prio in ['urgent', 'high', 'medium', 'low']"
-              :key="'cp-' + prio"
-              size="xs"
-              :active="composerPriority() === prio"
-              :label="priorityToneOnDark(prio).label"
-              :accessibilityLabel="'Set priority ' + prio"
-              @press="composerPriority.set(prio)"
-            />
-            <View class="mx-[2px] h-[16px] w-[1px]" style="background-color: #ffffff26" aria-hidden="true" />
-            <PhqPillButton
-              :for="ctype in cardTypes"
-              :key="'ct-' + ctype"
-              size="xs"
-              :active="composerType() === ctype"
-              :label="cardTypeLabel(ctype)"
-              :accessibilityLabel="'Set card type ' + cardTypeLabel(ctype)"
-              @press="composerType.set(ctype)"
-            />
+            <NativeSegmentedControl testID="composer-priority" accessibilityLabel="Card priority" class="h-[26px] w-[244px] text-[12px]" :items="priorityOptions" :value="composerPriority()" @change="composerPriority.set($event.value)" />
+            <NativeSegmentedControl testID="composer-type" accessibilityLabel="Card type" class="h-[26px] w-[278px] text-[12px]" :items="typeOptions" :value="composerType()" @change="composerType.set($event.value)" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-end">
-            <PhqPillButton
-              :if="quickDestination()"
-              size="xs"
-              accessibilityRole="switch"
-              :variant="composerPostGitHub() ? 'success' : 'glass'"
-              :symbol="composerPostGitHub() ? 'checkmark.circle.fill' : 'circle'"
-              :label="'Post to ' + quickDestination()"
-              @press="composerPostGitHub.set(!composerPostGitHub())"
-            />
-            <PhqPillButton variant="subtle" label="Cancel" @press="composerOpen.set(false)" />
-            <PhqPillButton testId="composer-submit-btn" variant="primary" :disabled="composerBusy() || !composerTitle().trim()" :label="composerBusy() ? 'Creating...' : 'Create Card'" @press="handleComposerSubmit()" />
+            <View :if="quickDestination()" class="flex-row gap-[6px] items-center">
+              <Text class="text-[12px] text-white" :text="'Post to ' + quickDestination()" />
+              <Switch variant="mac" :accessibilityLabel="'Post to ' + quickDestination()" :checked="composerPostGitHub()" @change="composerPostGitHub.set($event)" />
+            </View>
+            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Cancel" @click="composerOpen.set(false)" />
+            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" testID="composer-submit-btn" :disabled="composerBusy() || !composerTitle().trim()" :title="composerBusy() ? 'Creating...' : 'Create Card'" @click="handleComposerSubmit()" />
           </View>
         </View>
       </View>
@@ -3492,8 +3456,8 @@ onMount(() => {
           :accessibilityLabel="'Move selected cards to ' + col.name"
           @press="handleBulkMove(col.id)"
         />
-        <PhqPillButton variant="danger" size="xs" label="Archive" @press="handleBulkArchive()" />
-        <PhqPillButton variant="subtle" size="xs" label="Clear" @press="selectedBulkIds.set([])" />
+        <Button variant="danger" class="h-[26px] text-[12px]" title="Archive" @click="handleBulkArchive()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Clear" @click="selectedBulkIds.set([])" />
       </View>
     </View>
   <ScrollView class="flex-1" :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
@@ -3662,14 +3626,10 @@ onMount(() => {
 
         <!-- Action Strip -->
         <View class="flex-row flex-wrap gap-[8px] items-center pt-[4px]">
-          <PhqPillButton
-            testId="overview-open-board"
-            variant="primary"
-            rounded="9999"
-            size="md"
-            symbol="rectangle.3.group.fill"
-            label="Open Kanban Board"
-            @press="selectSection('board')"
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
+            testID="overview-open-board"
+            title="Open Kanban Board"
+            @click="selectSection('board')"
           />
           <PhqPillButton
             testId="overview-open-list"
@@ -3693,45 +3653,19 @@ onMount(() => {
 
     <!-- Smart Quick Capture Bar -->
     <View class="flex-row gap-[8px] items-center p-[10px] rounded-[15px]" :style="overviewGlassPanelStyle">
-      <View class="flex-row gap-[6px] items-center shrink-0 px-[10px] h-[36px] rounded-[9px]" :style="quickCaptureChipStyle(activeBoard()?.color || '#818cf8')">
-        <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: activeBoard()?.color || '#818cf8' }" />
-        <Text class="font-semibold text-[11px] text-white" :text="activeBoard()?.key_prefix || 'Project'" />
+      <PhqBadge :dotColor="activeBoard()?.color || '#818cf8'" :label="activeBoard()?.key_prefix || 'Project'" />
+      <TextInput class="flex-1 h-[26px] text-[13px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
+      <Picker testID="quick-capture-priority" accessibilityLabel="Card priority" class="h-[26px] w-[98px] text-[12px]" :options="priorityOptions" :value="quickCapturePriority()" @change="quickCapturePriority.set($event.value)" />
+      <Picker testID="quick-capture-type" accessibilityLabel="Card type" class="h-[26px] w-[92px] text-[12px]" :options="typeOptions" :value="quickCaptureType()" @change="quickCaptureType.set($event.value)" />
+      <View :if="quickDestination()" class="flex-row gap-[6px] items-center max-w-[205px]">
+        <Text class="min-w-0 text-[12px] text-white" :numberOfLines="1" :tooltip="quickDestination()" :text="'Post to ' + quickDestination()" />
+        <Switch variant="mac" :accessibilityLabel="'Post to ' + quickDestination()" :checked="quickPublish()" @change="quickPublish.set($event)" />
       </View>
-      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[8px]" :style="fieldStyle('quickCaptureTitle')">
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('quickCaptureTitle')" @blur="blurField('quickCaptureTitle')" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(fieldText('quickCaptureTitle', $event))" @submit="void handleQuickCapture()" />
-      </View>
-      <Pressable
-        testId="quick-capture-priority"
-        accessibilityRole="button"
-        :accessibilityLabel="'Priority: ' + quickCapturePriority() + '. Click to cycle.'"
-        tooltip="Cycle priority"
-        class="flex-row gap-[5px] items-center shrink-0 px-[10px] h-[36px] rounded-[9px]"
-        :style="quickCaptureChipStyle(priorityToneOnDark(quickCapturePriority()).fg)"
-        @click="cycleQuickCapturePriority()"
-      >
-        <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: priorityToneOnDark(quickCapturePriority()).fg }" />
-        <Text class="font-semibold text-[11px]" :style="{ color: priorityToneOnDark(quickCapturePriority()).fg }" :text="priorityToneOnDark(quickCapturePriority()).label" />
-      </Pressable>
-      <Pressable
-        testId="quick-capture-type"
-        accessibilityRole="button"
-        :accessibilityLabel="'Card type: ' + cardTypeLabel(quickCaptureType()) + '. Click to cycle.'"
-        tooltip="Cycle card type"
-        class="flex-row gap-[5px] items-center shrink-0 px-[10px] h-[36px] rounded-[9px]"
-        :style="quickCaptureChipStyle('#94a3b8')"
-        @click="cycleQuickCaptureType()"
-      >
-        <Text class="font-semibold text-[11px]" style="color: #e2e8f0" :text="cardTypeLabel(quickCaptureType())" />
-      </Pressable>
-      <PhqPillButton :if="quickDestination()" :active="quickPublish()" height="36" :label="quickPublish() ? 'Post to ' + quickDestination() : 'Local only'" :tooltip="'Also post to ' + quickDestination()" @press="quickPublish.set(!quickPublish())" />
-      <PhqPillButton
-        testId="quick-capture-submit"
-        variant="accent"
-        height="36"
-        rounded="9"
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+        testID="quick-capture-submit"
         :disabled="composerBusy() || !quickCaptureTitle().trim()"
-        :label="composerBusy() ? 'Adding...' : 'Add Card'"
-        @press="handleQuickCapture()"
+        :title="composerBusy() ? 'Adding...' : 'Add Card'"
+        @click="handleQuickCapture()"
       />
     </View>
 
@@ -3857,11 +3791,9 @@ onMount(() => {
               </View>
               <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="activeSprint()?.name || 'Sprint Focus'" />
             </View>
-            <PhqPillButton
-              variant="subtle"
-              size="xs"
-              :label="activeSprint() ? 'Open Sprints' : 'Plan Sprint'"
-              @press="selectSection('sprints')"
+            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+              :title="activeSprint() ? 'Open Sprints' : 'Plan Sprint'"
+              @click="selectSection('sprints')"
             />
           </View>
 
@@ -3891,7 +3823,7 @@ onMount(() => {
               <Icon symbol="flame.fill" aria-hidden="true" class="h-[13px] w-[13px]" style="color: #fb7185" />
               <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :text="'Needs Attention'" />
             </View>
-            <PhqPillButton variant="subtle" size="xs" label="View All" @press="selectSection('list')" />
+            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="View All" @click="selectSection('list')" />
           </View>
 
           <View :if="overviewAttentionCards().length === 0" class="flex-row gap-[8px] items-center py-[10px]">
@@ -3935,7 +3867,7 @@ onMount(() => {
           <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :text="'Team Pulse'" />
           <PhqBadge :label="teamLanes().length + (teamLanes().length === 1 ? ' member' : ' members')" tone="neutral" size="xs" />
         </View>
-        <PhqPillButton variant="subtle" size="xs" label="Team Boards" @press="selectSection('team')" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Team Boards" @click="selectSection('team')" />
       </View>
       <View class="flex-row flex-wrap gap-[8px]">
         <Pressable
@@ -3967,12 +3899,10 @@ onMount(() => {
             <Text accessibilityRole="header" class="font-semibold text-[14px]" style="color: #f8fafc" :text="'Team projects'" />
             <Text class="text-[11px]" style="color: #94a3b8" :text="projects().length + ' total'" />
           </View>
-          <PhqPillButton
-            variant="subtle"
-            size="xs"
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
             symbol="plus"
-            label="New Project"
-            @press="openSwitcher(true)"
+            title="New Project"
+            @click="openSwitcher(true)"
           />
         </View>
         <Pressable
@@ -4128,13 +4058,11 @@ onMount(() => {
           </View>
         </Pressable>
 
-        <PhqPillButton
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
           :if="remainingCardsInColumn(col.id) > 0"
-          variant="subtle"
-          :fullWidth="true"
-          :label="'Show more (' + remainingCardsInColumn(col.id) + ' more)'"
+          :title="'Show more (' + remainingCardsInColumn(col.id) + ' more)'"
           :accessibilityLabel="'Show 40 more cards in ' + col.name"
-          @press="columnCardLimit.set(columnCardLimit() + 40)"
+          @click="columnCardLimit.set(columnCardLimit() + 40)"
         />
 
         <View :if="cardsInColumn(col.id).length === 0" class="items-center justify-center px-[8px] py-[22px] border rounded-[10px]" :style="Number(dragOverColId()) === Number(col.id) ? 'background-color: #6366f122; border-color: #818cf888' : 'background-color: #ffffff08; border-color: #ffffff10'">
@@ -4152,15 +4080,12 @@ onMount(() => {
       class="flex-row gap-[10px] items-center p-[12px] rounded-[12px]"
       :style="listRowStyle(card.id)"
     >
-      <Pressable
-        accessibilityRole="checkbox"
+      <Checkbox
         :accessibilityLabel="'Select ' + card.card_key + ' for bulk action'"
-        :accessibilityState="{ checked: isBulkSelected(card.id) }"
-        class="items-center justify-center h-[24px] w-[24px]"
-        @click="toggleBulkSelect(card.id)"
-      >
-        <Icon :symbol="isBulkSelected(card.id) ? 'checkmark.square.fill' : 'square'" aria-hidden="true" class="h-[15px] w-[15px]" :style="isBulkSelected(card.id) ? 'color: #818cf8' : 'color: #94a3b8'" />
-      </Pressable>
+        :checked="isBulkSelected(card.id)"
+        class="h-[22px] w-[22px]"
+        @change="toggleBulkSelect(card.id)"
+      />
       <Pressable
         accessibilityRole="button"
         :accessibilityLabel="card.card_key + ', ' + card.title + ', ' + priorityToneOnDark(card.priority).label + ' priority, column ' + columnNameById(card.column_id)"
@@ -4175,16 +4100,14 @@ onMount(() => {
         <Text :if="card.github_issue_number" class="font-mono text-[11px]" style="color: #38bdf8" :text="'#' + card.github_issue_number" />
       </Pressable>
     </View>
-    <PhqPillButton
+    <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
       :if="remainingListCards() > 0"
-      variant="subtle"
-      :fullWidth="true"
-      :label="'Show more (' + remainingListCards() + ' remaining)'"
-      @press="listCardLimit.set(listCardLimit() + 80)"
+      :title="'Show more (' + remainingListCards() + ' remaining)'"
+      @click="listCardLimit.set(listCardLimit() + 80)"
     />
     <View :if="filteredCards().length === 0" class="flex-col gap-[10px] items-center justify-center py-[36px] border rounded-[14px]" style="background-color: #ffffff0a; border-color: #ffffff18">
       <Text class="text-[13px] text-center" style="color: #cbd5e1" :text="'No matching cards on this board.'" />
-      <PhqPillButton :if="hasActiveFilters()" variant="primary" label="Clear Filters" @press="clearAllFilters()" />
+      <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :if="hasActiveFilters()" title="Clear Filters" @click="clearAllFilters()" />
     </View>
   </View>
 
