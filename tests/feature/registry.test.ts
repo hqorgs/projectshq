@@ -10,6 +10,8 @@ it('registers the public HQ endpoints alongside the authenticated ProjectsHQ API
   expect(await summary.json()).toMatchObject({ service: 'projectshq', status: 'ok' })
   const workspace = await route.handleRequest(new Request('http://localhost/api/workspace'))
   expect(workspace.status).toBe(401)
+  const provision = await route.handleRequest(new Request('http://localhost/api/v1/projects/provision', { method: 'POST' }))
+  expect(provision.status).toBe(401)
   const deliveries = await route.handleRequest(new Request('http://localhost/api/v1/integrations/deployments', { method: 'POST' }))
   expect(deliveries.status).toBe(401)
 })
