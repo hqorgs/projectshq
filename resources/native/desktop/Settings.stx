@@ -414,16 +414,24 @@ onMount(() => {
   <SettingsPane id="connect" title="Sign In" keywords="login register token host">
     <SettingsGroup header="Email & Password" :footer="connectNotice() || 'Sign in to projectshq.org or a self-hosted ProjectsHQ server.'">
       <SettingsRow label="Server URL" setting="connect-url">
-        <TextInput testID="settings-url-input" accessibilityLabel="ProjectsHQ Server URL" type="url" returnKeyType="next" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
+        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-url-input" accessibilityLabel="ProjectsHQ Server URL" type="url" returnKeyType="next" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
+        </View>
       </SettingsRow>
       <SettingsRow label="Name (for new accounts)" setting="connect-name">
-        <TextInput testID="settings-name-input" accessibilityLabel="Display name for new accounts" returnKeyType="next" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="Optional display name" :value="formName()" @input="formName.set(readEventText($event))" />
+        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-name-input" accessibilityLabel="Display name for new accounts" returnKeyType="next" placeholder="Optional display name" :value="formName()" @input="formName.set(readEventText($event))" />
+        </View>
       </SettingsRow>
       <SettingsRow label="Email" setting="connect-email">
-        <TextInput testID="settings-email-input" accessibilityLabel="Email address" type="email" returnKeyType="next" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" placeholder="you@company.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
+        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-email-input" accessibilityLabel="Email address" type="email" returnKeyType="next" placeholder="you@company.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
+        </View>
       </SettingsRow>
       <SettingsRow label="Password" setting="connect-password">
-        <TextInput testID="settings-password-input" accessibilityLabel="Account password" returnKeyType="go" class="px-[8px] h-[28px] w-[240px] text-[12px] border rounded-[6px]" style="border-color: separator" :secure="true" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void signInAccount()" />
+        <View class="flex-row items-center px-[8px] h-[30px] w-[240px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-password-input" accessibilityLabel="Account password" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void signInAccount()" />
+        </View>
       </SettingsRow>
       <SettingsRow label="Authenticate" setting="connect-actions">
         <View class="flex-row gap-[6px]">
@@ -445,7 +453,9 @@ onMount(() => {
     <SettingsGroup header="Manual Bearer Token" footer="Verified directly against /api/workspace before saving.">
       <SettingsRow label="Access Token" setting="manual-token">
         <View class="flex-row gap-[6px]">
-          <TextInput testID="settings-token-input" accessibilityLabel="Personal access bearer token" returnKeyType="go" class="px-[8px] h-[28px] w-[180px] text-[12px] border rounded-[6px]" style="border-color: separator" :secure="true" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void saveManualToken()" />
+          <View class="flex-row items-center px-[8px] h-[30px] w-[180px] border rounded-[7px]" style="border-color: separator; background-color: controlBackground">
+            <TextInput :bordered="false" class="flex-1 h-[20px] text-[12px]" testID="settings-token-input" accessibilityLabel="Personal access bearer token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void saveManualToken()" />
+          </View>
           <PhqPillButton testId="settings-token-connect-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" label="Connect" accessibilityLabel="Connect with bearer token" @press="saveManualToken()" />
         </View>
       </SettingsRow>

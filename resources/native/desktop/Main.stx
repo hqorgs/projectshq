@@ -187,12 +187,14 @@ const activeSection = state<Section>('overview')
 const narrowWindow = useMediaQuery('(max-width: 1219px)')
 const activeTheme = derived(() => SECTION_THEMES[activeSection()])
 
+const profile = state<ProjectsProfile | null>(activeProfile())
 const rootCanvasStyle = derived(() => {
+  if (!profile())
+    return 'gradient-direction: to-br; gradient-from: #0b1221; gradient-via: #192541; gradient-to: #252453'
   const t = activeTheme()
   return `gradient-direction: to-br; gradient-from: ${t.canvasFrom}; gradient-via: ${t.canvasVia}; gradient-to: ${t.canvasTo}`
 })
 
-const profile = state<ProjectsProfile | null>(activeProfile())
 const workspace = state<WorkspaceBootstrap | null>(null)
 const boardData = state<BoardSnapshot | null>(null)
 const activeBoardId = state<number | null>(profile()?.activeBoardId ?? null)
@@ -253,6 +255,26 @@ const newBoardName = state('')
 const newBoardPrefix = state('')
 
 // Onboarding auth form
+const focusedField = state('')
+const editServer = state(false)
+
+function fieldStyle(name: string): string {
+  return focusedField() === name
+    ? 'background-color: #0b172ea6; border-color: #71baff'
+    : 'background-color: #0b12255c; border-color: #ffffff38'
+}
+
+// AppKit reports edits and blur even on hosts without a focus event.
+function fieldText(name: string, event: unknown): string {
+  focusedField.set(name)
+  return readEventText(event)
+}
+
+function blurField(name: string): void {
+  if (focusedField() === name)
+    focusedField.set('')
+}
+
 const authMode = state<'login' | 'register' | 'token'>('login')
 const authUrl = state(DEFAULT_PROJECTSHQ_URL)
 const authName = state('')
@@ -3377,7 +3399,10 @@ onMount(() => {
     <View :if="profile() && (activeSection() === 'board' || activeSection() === 'list')" class="flex-col gap-[8px] shrink-0 pb-[10px] pt-[10px] px-[24px]">
       <View :class="narrowWindow() ? 'flex-col gap-[8px] p-[10px] border rounded-[14px]' : 'flex-row gap-[8px] items-center justify-between p-[10px] border rounded-[14px]'" style="background-color: #ffffff0c; border-color: #ffffff1a">
         <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-1 flex-row gap-[6px] items-center'">
-          <TextInput class="flex-1 px-[10px] h-[30px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
+          <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[30px] border rounded-[8px]" :style="fieldStyle('searchQuery')">
+            <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('searchQuery')" @blur="blurField('searchQuery')" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(fieldText('searchQuery', $event))" />
+          </View>
           <PhqPillButton testId="filter-priority-all" label="All" accessibilityLabel="Show all priorities" :active="priorityFilter() === 'all'" @press="priorityFilter.set('all')" />
           <PhqPillButton
             testId="filter-priority-urgent"
@@ -3443,10 +3468,16 @@ onMount(() => {
       <!-- Collapsible New Card Composer -->
       <View :if="composerOpen()" testID="card-composer" animationType="fade-scale" class="flex-col gap-[10px] p-[14px] border rounded-[14px]" style="background-color: #0c1126eb; border-color: #ffffff28">
         <View class="flex-row gap-[10px]">
-          <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-title-input" accessibilityLabel="New card title" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
-          <TextInput class="px-[10px] h-[34px] w-[96px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+          <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('composerTitle')">
+            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('composerTitle')" @blur="blurField('composerTitle')" testID="composer-title-input" accessibilityLabel="New card title" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(fieldText('composerTitle', $event))" @submit="void handleComposerSubmit()" />
+          </View>
+          <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] w-[96px] border rounded-[8px]" :style="fieldStyle('composerPoints')">
+            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('composerPoints')" @blur="blurField('composerPoints')" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(fieldText('composerPoints', $event))" @submit="void handleComposerSubmit()" />
+          </View>
         </View>
-        <TextInput class="px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('composerDesc')">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('composerDesc')" @blur="blurField('composerDesc')" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(fieldText('composerDesc', $event))" @submit="void handleComposerSubmit()" />
+        </View>
         <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[10px]' : 'flex-row gap-[8px] items-center justify-between'">
           <View class="flex-row flex-wrap gap-[6px] items-center">
             <PhqPillButton
@@ -3504,63 +3535,79 @@ onMount(() => {
     </View>
   <ScrollView class="flex-1" :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
   <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
-  <!-- UNCONNECTED AUTH STAGE -->
-  <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px] pt-[40px]">
-    <View class="items-center justify-center h-[96px] w-[96px] border-[2px] rounded-[24px] shadow-lg" style="gradient-direction: to-br; gradient-from: #4338ca; gradient-to: #6366f1; border-color: #a5b4fc55" aria-hidden="true">
-      <Icon symbol="rectangle.3.group.fill" aria-hidden="true" class="h-[44px] w-[44px]" style="color: #ffffff" />
+  <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px] pt-[82px]">
+    <View class="flex-col gap-[12px] items-center">
+      <View class="items-center justify-center h-[62px] w-[62px] border rounded-[16px] shadow-lg" style="gradient-direction: to-br; gradient-from: #388bff; gradient-to: #6054ee; border-color: #ffffff4d">
+        <Icon symbol="rectangle.3.group.fill" aria-hidden="true" class="h-[31px] w-[31px]" style="color: #ffffff" />
+      </View>
+      <Text accessibilityRole="header" class="font-bold text-[26px] text-white" text="ProjectsHQ" />
     </View>
-    <View class="flex-col gap-[8px] items-center max-w-[540px]">
-      <Text accessibilityRole="header" class="font-bold text-[30px] text-center" style="color: #ffffff" :text="'Welcome to ProjectsHQ'" />
-      <Text class="text-[14px] text-center" style="color: #cbd5e1" :text="'Plan sprints, manage boards, and sync GitHub issues on your Mac.'" />
-    </View>
-
-    <!-- Auth Mode Selector -->
-    <View class="flex-col gap-[12px] p-[22px] w-[520px] border rounded-[18px]" style="background-color: #ffffff0e; border-color: #ffffff22">
-      <View class="flex-row gap-[6px] justify-center" accessibilityRole="tablist" accessibilityLabel="Authentication mode">
-        <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Sign In" :active="authMode() === 'login'" @press="authMode.set('login')" />
-        <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Create Account" :active="authMode() === 'register'" @press="authMode.set('register')" />
-        <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Bearer Token" :active="authMode() === 'token'" @press="authMode.set('token')" />
+    <View class="flex-col gap-[16px] p-[22px] w-[416px] border rounded-[18px] shadow-lg" style="background-color: #ffffff0d; border-color: #ffffff26">
+      <View class="flex-row gap-[2px] p-[3px] rounded-[10px]" style="background-color: #050c205c" accessibilityRole="tablist" accessibilityLabel="Authentication mode">
+        <Pressable testID="mode-login" accessibilityRole="tab" accessibilityLabel="Sign In" :accessibilityState="{ selected: authMode() === 'login' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'login' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="authMode.set('login')">
+          <Text class="font-medium text-[12px]" :style="authMode() === 'login' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Sign In" />
+        </Pressable>
+        <Pressable testID="mode-register" accessibilityRole="tab" accessibilityLabel="Create Account" :accessibilityState="{ selected: authMode() === 'register' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'register' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="authMode.set('register')">
+          <Text class="font-medium text-[12px]" :style="authMode() === 'register' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Create Account" />
+        </Pressable>
+        <Pressable testID="mode-token" accessibilityRole="tab" accessibilityLabel="Token" :accessibilityState="{ selected: authMode() === 'token' }" class="flex-1 items-center justify-center h-[28px] rounded-[7px]" :style="authMode() === 'token' ? 'background-color: #ffffff30' : 'background-color: transparent'" :disabled="authBusy()" @click="authMode.set('token')">
+          <Text class="font-medium text-[12px]" :style="authMode() === 'token' ? 'color: #ffffff' : 'color: #c6d1e5'" text="Token" />
+        </Pressable>
+      </View>
+      <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[6px]">
+        <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="authMode() === 'register' ? 'Full name' : 'Account label (optional)'" />
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authName')">
+          <Icon symbol="person" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authName')" @blur="blurField('authName')" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Full name' : 'Account name'" :value="authName()" @input="authName.set(fieldText('authName', $event))" />
+        </View>
       </View>
 
-      <View class="flex-col gap-[4px]">
-        <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Server URL'" />
-        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-url-input" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" />
+      <View :if="authMode() !== 'token'" class="flex-col gap-[6px]">
+        <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Email'" />
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authEmail')">
+          <Icon symbol="envelope" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authEmail')" @blur="blurField('authEmail')" testID="auth-email-input" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(fieldText('authEmail', $event))" />
+        </View>
       </View>
 
-      <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[4px]">
-        <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="authMode() === 'register' ? 'Full Name' : 'Workspace Label (optional)'" />
-        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full Name' : 'Workspace Label'" :placeholder="authMode() === 'register' ? 'Full name' : 'Workspace name'" :value="authName()" @input="authName.set(readEventText($event))" />
+      <View :if="authMode() !== 'token'" class="flex-col gap-[6px]">
+        <View class="flex-row items-center justify-between">
+          <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Password'" />
+          <Pressable :if="authMode() === 'login'" accessibilityRole="link" accessibilityLabel="Forgot password, reset on web" class="items-center justify-center h-[16px]" @click="openExternalUrl(authUrl().replace(/\/+$/, '') + '/forgot-password')">
+            <Text class="pt-[2px] font-medium text-[11px] text-center" style="color: #92c7ff" :text="'Forgot password?'" />
+          </Pressable>
+        </View>
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authPassword')">
+          <Icon symbol="lock" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authPassword')" @blur="blurField('authPassword')" testID="auth-password-input" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(fieldText('authPassword', $event))" @submit="void handleAuthSubmit()" />
+        </View>
       </View>
 
-      <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
-        <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Email'" />
-        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-email-input" accessibilityLabel="Email address" placeholder="you@company.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" />
+      <View :if="authMode() === 'token'" class="flex-col gap-[6px]">
+        <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Access token'" />
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authToken')">
+          <Icon symbol="key" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authToken')" @blur="blurField('authToken')" testID="auth-token-input" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(fieldText('authToken', $event))" @submit="void handleAuthSubmit()" />
+        </View>
       </View>
 
-      <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
-        <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Password'" />
-        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-password-input" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
-      </View>
-
-      <View :if="authMode() === 'token'" class="flex-col gap-[4px]">
-        <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Access Token'" />
-        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-token-input" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste bearer token..." :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
-      </View>
-
-      <PhqPillButton
-        testId="auth-submit-btn"
-        variant="primary"
-        height="38"
-        rounded="10"
-        :fullWidth="true"
-        :disabled="authBusy()"
-        :label="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account & Launch' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In to ProjectsHQ'))"
-        @press="handleAuthSubmit()"
-      />
-
-      <Pressable :if="authMode() === 'login'" accessibilityRole="link" accessibilityLabel="Forgot password, reset on web" class="items-center justify-center h-[24px]" @click="openExternalUrl(authUrl().replace(/\/+$/, '') + '/forgot-password')">
-        <Text class="pt-[2px] font-medium text-[11px] text-center" style="color: #a5b4fc" :text="'Forgot password? Reset on web'" />
+      <Pressable testID="auth-submit-btn" accessibilityRole="button" :disabled="authBusy()" class="flex-row gap-[8px] items-center justify-center h-[38px] border rounded-[9px]" style="background-color: #1674e8; border-color: #ffffff30" @click="handleAuthSubmit()">
+        <Text class="font-semibold text-[13px] text-white" :text="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In'))" />
+        <Icon symbol="arrow.right" aria-hidden="true" class="h-[12px] w-[12px]" style="color: #ffffff" />
       </Pressable>
+      <View class="h-[1px]" style="background-color: #ffffff1f" />
+      <Pressable testID="auth-server" accessibilityRole="button" accessibilityLabel="Edit server URL" :accessibilityState="{ expanded: editServer() }" class="flex-row gap-[7px] items-center h-[18px]" @click="editServer.set(!editServer())">
+        <Icon symbol="globe" class="h-[13px] w-[13px]" style="color: #becde7" />
+        <Text class="font-medium text-[12px]" style="color: #becde7" text="Server" />
+        <Text class="flex-1 text-[12px] text-right" style="color: #e1e7f3" :numberOfLines="1" :text="authUrl().replace('https://', '') || 'Set server URL'" />
+        <Icon :symbol="editServer() ? 'chevron.up' : 'chevron.down'" class="h-[10px] w-[10px]" style="color: #becde7" />
+      </Pressable>
+      <View :if="editServer()">
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[40px] border rounded-[8px]" :style="fieldStyle('authUrl')">
+          <Icon symbol="link" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('authUrl')" @blur="blurField('authUrl')" testID="auth-url-input" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(fieldText('authUrl', $event))" />
+        </View>
+      </View>
     </View>
   </View>
 
@@ -3692,7 +3739,9 @@ onMount(() => {
         <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: activeBoard()?.color || '#818cf8' }" />
         <Text class="font-semibold text-[11px] text-white" :text="activeBoard()?.key_prefix || 'Project'" />
       </View>
-      <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
+      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[8px]" :style="fieldStyle('quickCaptureTitle')">
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('quickCaptureTitle')" @blur="blurField('quickCaptureTitle')" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(fieldText('quickCaptureTitle', $event))" @submit="void handleQuickCapture()" />
+      </View>
       <Pressable
         testId="quick-capture-priority"
         accessibilityRole="button"
@@ -4233,8 +4282,12 @@ onMount(() => {
     </View>
 
     <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row gap-[8px] items-center p-[14px] border rounded-[14px]" style="background-color: #090e1eeb; border-color: #ffffff26">
-      <TextInput class="px-[10px] h-[34px] w-[210px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Sprint name" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
-      <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Sprint goal" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] w-[210px] border rounded-[8px]" :style="fieldStyle('newSprintName')">
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newSprintName')" @blur="blurField('newSprintName')" accessibilityLabel="Sprint name" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(fieldText('newSprintName', $event))" @submit="void handleCreateSprint()" />
+      </View>
+      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newSprintGoal')">
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newSprintGoal')" @blur="blurField('newSprintGoal')" accessibilityLabel="Sprint goal" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(fieldText('newSprintGoal', $event))" @submit="void handleCreateSprint()" />
+      </View>
       <PhqPillButton variant="primary" height="34" :disabled="!newSprintName().trim()" label="Create" @press="handleCreateSprint()" />
     </View>
 
@@ -4336,7 +4389,9 @@ onMount(() => {
 
     <!-- Quick Assign / Create Card onto a Member's Board -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
-      <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="team-quick-input" accessibilityLabel="Quick assign card to a team member" :placeholder="'Add card for ' + (teamRoster().find(m => Number(m.user_id) === Number(teamQuickTargetUserId() ?? focusedTeamMemberId()))?.name || teamRoster()[0]?.name || 'team member') + '...'" :value="teamQuickTitle()" @input="teamQuickTitle.set(readEventText($event))" @submit="void handleTeamQuickCreate()" />
+      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('teamQuickTitle')">
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('teamQuickTitle')" @blur="blurField('teamQuickTitle')" testID="team-quick-input" accessibilityLabel="Quick assign card to a team member" :placeholder="'Add card for ' + (teamRoster().find(m => Number(m.user_id) === Number(teamQuickTargetUserId() ?? focusedTeamMemberId()))?.name || teamRoster()[0]?.name || 'team member') + '...'" :value="teamQuickTitle()" @input="teamQuickTitle.set(fieldText('teamQuickTitle', $event))" @submit="void handleTeamQuickCreate()" />
+      </View>
       <View class="flex-row gap-[4px] items-center">
         <Pressable
           :for="m in teamRoster().slice(0, 5)"
@@ -4545,7 +4600,9 @@ onMount(() => {
 
     <!-- Member Quick Add & Search Bar -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
-      <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="member-quick-add-input" :accessibilityLabel="'Add card to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'" :placeholder="memberQuickAddPlaceholder()" :value="memberQuickCardTitle()" @input="memberQuickCardTitle.set(readEventText($event))" @submit="void handleMemberQuickCreateCard()" />
+      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('memberQuickCardTitle')">
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('memberQuickCardTitle')" @blur="blurField('memberQuickCardTitle')" testID="member-quick-add-input" :accessibilityLabel="'Add card to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'" :placeholder="memberQuickAddPlaceholder()" :value="memberQuickCardTitle()" @input="memberQuickCardTitle.set(fieldText('memberQuickCardTitle', $event))" @submit="void handleMemberQuickCreateCard()" />
+      </View>
       <PhqPillButton
         testId="member-quick-add-submit"
         variant="accent"
@@ -4555,7 +4612,10 @@ onMount(() => {
         :label="composerBusy() ? 'Adding...' : 'Add Card'"
         @press="handleMemberQuickCreateCard()"
       />
-      <TextInput class="px-[10px] h-[34px] w-[200px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="member-search-input" accessibilityLabel="Filter cards on member board" placeholder="Filter cards..." :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
+      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] w-[200px] border rounded-[8px]" :style="fieldStyle('memberSearchQuery')">
+        <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('memberSearchQuery')" @blur="blurField('memberSearchQuery')" testID="member-search-input" accessibilityLabel="Filter cards on member board" placeholder="Filter cards..." :value="memberSearchQuery()" @input="memberSearchQuery.set(fieldText('memberSearchQuery', $event))" />
+      </View>
     </View>
 
     <!-- Member Column Focus Strip -->
@@ -4707,8 +4767,12 @@ onMount(() => {
       <Text accessibilityRole="header" class="font-bold text-[18px]" style="color: #f8fafc" :text="'Connect GitHub for Automatic Issue Sync'" />
       <Text class="text-[12px]" style="color: #cbd5e1" :text="'Paste a GitHub Personal Access Token (repo scope) to auto-discover all your personal and org repositories, pull issues into Kanban boards, and push new cards or column moves back to GitHub.'" />
       <View class="flex-row gap-[10px]">
-        <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="GitHub Personal Access Token" secureTextEntry="true" type="password" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(readEventText($event))" @submit="void handleConnectGitHub()" />
-        <TextInput class="px-[10px] h-[36px] w-[230px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Watched GitHub organizations" returnKeyType="go" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readEventText($event))" @submit="void handleConnectGitHub()" />
+        <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[8px]" :style="fieldStyle('ghPatInput')">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('ghPatInput')" @blur="blurField('ghPatInput')" accessibilityLabel="GitHub Personal Access Token" secureTextEntry="true" type="password" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(fieldText('ghPatInput', $event))" @submit="void handleConnectGitHub()" />
+        </View>
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[36px] w-[230px] border rounded-[8px]" :style="fieldStyle('ghOrgsInput')">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('ghOrgsInput')" @blur="blurField('ghOrgsInput')" accessibilityLabel="Watched GitHub organizations" returnKeyType="go" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(fieldText('ghOrgsInput', $event))" @submit="void handleConnectGitHub()" />
+        </View>
       </View>
       <View class="flex-row justify-end">
         <PhqPillButton variant="accent" size="md" :disabled="syncingGithub() || !ghPatInput().trim()" :label="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" @press="handleConnectGitHub()" />
@@ -4770,7 +4834,10 @@ onMount(() => {
       <!-- Repo Filter, Quick Status Tabs & Lightweight List -->
       <View class="flex-col gap-[8px]">
         <View class="flex-row gap-[10px] items-center">
-          <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
+          <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[36px] border rounded-[8px]" :style="fieldStyle('ghRepoSearch')">
+            <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('ghRepoSearch')" @blur="blurField('ghRepoSearch')" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(fieldText('ghRepoSearch', $event))" />
+          </View>
           <PhqPillButton
             testId="gh-repo-sort-btn"
             :label="ghRepoSortLabel()"
@@ -4908,18 +4975,24 @@ onMount(() => {
       </View>
       <View class="flex-col gap-[5px]">
         <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Title'" />
-        <TextInput class="px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-title-input" accessibilityLabel="Card title" :value="editTitle()" @input="editTitle.set(readEventText($event))" @submit="void saveInspectorCard()" />
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('editTitle')">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('editTitle')" @blur="blurField('editTitle')" testID="inspector-title-input" accessibilityLabel="Card title" :value="editTitle()" @input="editTitle.set(fieldText('editTitle', $event))" @submit="void saveInspectorCard()" />
+        </View>
       </View>
 
       <View class="flex-col gap-[5px]">
         <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Description'" />
-        <TextInput class="px-[10px] h-[92px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details..." :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[92px] border rounded-[8px]" :style="fieldStyle('editDescription')">
+          <TextInput :bordered="false" class="flex-1 h-[76px] text-[13px] text-white" @focus="focusedField.set('editDescription')" @blur="blurField('editDescription')" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details..." :value="editDescription()" @input="editDescription.set(fieldText('editDescription', $event))" />
+        </View>
       </View>
 
       <View class="flex-row gap-[8px] items-end">
         <View class="flex-1 flex-col gap-[5px]">
           <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Story Points'" />
-          <TextInput class="px-[10px] h-[32px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set(readEventText($event))" @submit="void saveInspectorCard()" />
+          <View class="flex-row gap-[8px] items-center px-[10px] h-[32px] border rounded-[8px]" :style="fieldStyle('editPoints')">
+            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('editPoints')" @blur="blurField('editPoints')" testID="inspector-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set(fieldText('editPoints', $event))" @submit="void saveInspectorCard()" />
+          </View>
         </View>
         <PhqPillButton testId="inspector-save-btn" variant="primary" height="32" :disabled="detailBusy() || editConflict() || !detailReady()" :label="detailBusy() ? 'Saving...' : 'Save Changes'" @press="saveInspectorCard()" />
       </View>
@@ -5076,7 +5149,9 @@ onMount(() => {
           <PhqPillButton variant="icon" size="xs" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @press="handleRemoveChecklist(item)" />
         </View>
         <View class="flex-row gap-[6px] items-center">
-          <TextInput class="flex-1 px-[10px] h-[30px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-checklist-input" accessibilityLabel="Add checklist item" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" @submit="void handleAddChecklist()" />
+          <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[30px] border rounded-[8px]" :style="fieldStyle('newChecklistTitle')">
+            <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newChecklistTitle')" @blur="blurField('newChecklistTitle')" testID="inspector-checklist-input" accessibilityLabel="Add checklist item" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set(fieldText('newChecklistTitle', $event))" @submit="void handleAddChecklist()" />
+          </View>
           <PhqPillButton height="30" :disabled="!newChecklistTitle().trim()" label="Add" accessibilityLabel="Add checklist item" @press="handleAddChecklist()" />
         </View>
       </View>
@@ -5091,7 +5166,9 @@ onMount(() => {
           </View>
           <Text class="text-[12px]" style="color: #e2e8f0" :text="cm.body" />
         </View>
-        <TextInput class="px-[10px] h-[32px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-comment-input" accessibilityLabel="Write a comment" returnKeyType="send" placeholder="Write a comment..." :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" @submit="void handleAddComment()" />
+        <View class="flex-row gap-[8px] items-center px-[10px] h-[32px] border rounded-[8px]" :style="fieldStyle('newCommentBody')">
+          <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newCommentBody')" @blur="blurField('newCommentBody')" testID="inspector-comment-input" accessibilityLabel="Write a comment" returnKeyType="send" placeholder="Write a comment..." :value="newCommentBody()" @input="newCommentBody.set(fieldText('newCommentBody', $event))" @submit="void handleAddComment()" />
+        </View>
         <View class="flex-row items-center justify-between">
           <Pressable
             :if="selectedCard()?.github_issue_number"
@@ -5137,7 +5214,10 @@ onMount(() => {
     <PhqPillButton label="Close" @press="closeSwitcher()" />
   </View>
   <View :if="!newBoardOpen()" class="flex-col gap-[6px]">
-    <TextInput class="px-[10px] h-[32px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
+    <View class="flex-row gap-[8px] items-center px-[10px] h-[32px] border rounded-[8px]" :style="fieldStyle('switcherSearch')">
+      <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
+      <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('switcherSearch')" @blur="blurField('switcherSearch')" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(fieldText('switcherSearch', $event))" @submit="handleSwitcherSubmit()" />
+    </View>
     <ScrollView :if="filteredTeams().length" :style="'height: ' + Math.min(220, filteredTeams().length * 40) + 'px'">
       <View class="flex-col gap-[2px]">
         <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" :accessibilityLabel="'Select team ' + t.name" class="flex-row gap-[8px] items-center px-[8px] h-[38px] rounded-[8px]" :style="switcherItemStyle(workspace()?.team?.id === t.id)" @click="switchTeam(t.id)">
@@ -5152,8 +5232,12 @@ onMount(() => {
     <PhqPillButton label="Manage accounts" @press="closeSwitcher(); openProjectsSettings('workspaces')" />
   </View>
     <View :if="newBoardOpen()" class="flex-col gap-[6px] p-[8px] rounded-[9px]" style="background-color: #ffffff0e; border-color: #ffffff1a; border-width: 1px">
-      <TextInput class="px-[10px] h-[28px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(readEventText($event))" @submit="void handleCreateBoard()" />
-      <TextInput class="px-[10px] h-[28px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Project key prefix" placeholder="Key prefix (e.g. APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(readEventText($event))" @submit="void handleCreateBoard()" />
+      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardName')">
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardName')" @blur="blurField('newBoardName')" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(fieldText('newBoardName', $event))" @submit="void handleCreateBoard()" />
+      </View>
+      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('newBoardPrefix')">
+        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('newBoardPrefix')" @blur="blurField('newBoardPrefix')" accessibilityLabel="Project key prefix" placeholder="Key prefix (e.g. APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(fieldText('newBoardPrefix', $event))" @submit="void handleCreateBoard()" />
+      </View>
       <PhqPillButton variant="accent" size="xs" :fullWidth="true" :disabled="projectBusy() || !newBoardName().trim()" label="Create Project" @press="handleCreateBoard()" />
     </View>
 
