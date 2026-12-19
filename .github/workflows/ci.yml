@@ -88,6 +88,12 @@ jobs:
       - name: Typecheck STX Views
         run: bun run typecheck:views
 
+      - name: Typecheck STX Components
+        run: bun run typecheck:components
+
+      - name: Typecheck Native STX Screens
+        run: bun run typecheck:native
+
   security:
     name: Security scan
     runs-on: ubuntu-latest
@@ -168,7 +174,14 @@ jobs:
         run: bun buddy release:prepare
 
       - name: Test Suite
-        run: bun run test
+        shell: bash
+        run: |
+          set -o pipefail
+          bun run test 2>&1 | tee "$RUNNER_TEMP/projectshq-tests.log"
+          if grep -Ei 'Query failed|no such table|no such column' "$RUNNER_TEMP/projectshq-tests.log"; then
+            echo "::error::Unexpected database errors during tests"
+            exit 1
+          fi
 
       # This upload is reached only after lint, types and the actual tests pass.
       - name: Retain Tested Library Candidate
