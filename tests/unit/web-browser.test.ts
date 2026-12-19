@@ -21,7 +21,7 @@ test.skipIf(!findChrome())('dashboard targets only the current card and publishe
   const teams = [{ id: 6, name: 'Design', role: 'owner' }, { id: 7, name: 'Platform', role: 'member' }]
   const requestedTeams: Array<string | null> = []
   const workspace = {
-    boards: [board], teams, team: teams[0], workspace: { id: 5, name: 'Team' },
+    boards: [{ ...board, id: 99, member_user_id: 3, name: 'Private assignments' }, board], teams, team: teams[0], workspace: { id: 5, name: 'Team' },
     user: { id: 3, email: 'test@localhost', name: 'Test' },
     activities: [], stats: { totalCards: 2, openCards: 2, doneCards: 0 }, priorityBreakdown: [],
     github: { connected: true, repos: [{ id: 1, full_name: 'org/web', sync_enabled: 1, name: 'web', owner: 'org' }] },
@@ -73,6 +73,7 @@ test.skipIf(!findChrome())('dashboard targets only the current card and publishe
   try {
     await navigate(cdp, `${server.url}dashboard?connect=request-code`)
     await ready('!!document.querySelector("[data-card-id]")')
+    expect(await read('document.body.innerText.includes("Private assignments")')).toBe(false)
     await read('document.querySelector("[data-card-id]").focus()')
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: "\r", windowsVirtualKeyCode: 13 })
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })

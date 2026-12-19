@@ -144,7 +144,7 @@ const overviewCaptureTitle = state('')
 const overviewCapturePriority = state<'urgent' | 'high' | 'medium' | 'low'>('medium')
 const overviewCaptureBusy = state(false)
 
-// New board modal
+// New project modal
 const newBoardOpen = state(false)
 const newBoardName = state('')
 const newBoardPrefix = state('')
@@ -468,7 +468,7 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
       return
     if (data && requestedTeam && String(data.team?.id) !== requestedTeam)
       throw new Error('Team unavailable. Open the dashboard to select an active team.')
-    const list = data?.boards ?? boards()
+    const list = data?.boards.filter(b => b.member_user_id == null) ?? boards()
     const id = list.some(b => b.id === boardId) ? boardId : list[0]?.id
     const detail = id ? await loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal })) : null
     if (!snapshot.current(signal))
@@ -479,7 +479,7 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
         workspace.set(data.workspace)
         team.set(data.team)
         teams.set(data.teams ?? [])
-        boards.set(data.boards)
+        boards.set(list)
         activities.set(data.activities)
         stats.set(data.stats)
         priorityBreakdown.set(data.priorityBreakdown)
@@ -574,7 +574,7 @@ async function signOut(): Promise<void> {
   navigate('/login', { reload: true })
 }
 
-// Create board
+// Create project
 async function submitNewBoard(e: Event): Promise<void> {
   e.preventDefault()
   const name = newBoardName().trim()
@@ -599,10 +599,10 @@ async function submitNewBoard(e: Event): Promise<void> {
     newBoardOpen.set(false)
     await refreshSnapshot(res.board.id, true)
     activeSection.set('board')
-    flashNotice(`Created board ${res.board.name}.`)
+    flashNotice(`Created project ${res.board.name}.`)
   }
   catch (err) {
-    errorBanner.set(err instanceof Error ? err.message : 'Could not create board')
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create project')
   }
   finally {
     newBoardBusy.set(false)
@@ -1566,22 +1566,21 @@ onMount(() => {
       class="flex fixed left-0 top-0 z-40 lg:sticky flex-col justify-between shrink-0 p-3.5 h-[100dvh] w-[256px] duration-200 transition-transform select-none"
       :class="sidebarThemeClass() + (sidebarOpen() ? ' translate-x-0' : ' -translate-x-full lg:translate-x-0')"
     >
-      <div class="flex flex-1 flex-col min-h-0">
-        <div class="relative mb-3">
+      <div class="flex overflow-y-auto flex-1 flex-col min-h-0 phq-scroll">
+        <div class="shrink-0 mb-3">
           <button type="button" aria-label="Switch team" :aria-expanded="switcherOpen()" class="flex gap-2 items-center px-2.5 h-10 w-full text-left text-white bg-white/10 hover:bg-white/20 border border-white/20 rounded-xl" @click="switcherOpen.set(!switcherOpen()); switcherSearch.set('')">
             <i class="h-4 w-4 i-hugeicons-user-group"></i>
             <span class="flex-1 font-semibold text-xs truncate" :text="team()?.name || workspace()?.name || 'Personal'"></span>
             <i class="h-3.5 w-3.5 i-hugeicons-unfold-more"></i>
           </button>
-          <div :if="switcherOpen()" class="fixed inset-0 z-40" @click="switcherOpen.set(false)"></div>
-          <div :if="switcherOpen()" class="absolute left-0 top-12 z-50 p-3 w-[260px] text-white bg-[#10182b] border border-white/20 rounded-xl shadow-xl">
-            <input class="mb-2 px-3 py-2 w-full text-white text-xs bg-white/10 border border-white/20 rounded-lg focus:border-white/60" aria-label="Filter teams" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readInputVal($event))">
+          <div :if="switcherOpen()" class="mt-1.5 p-2 w-full text-white bg-black/30 border border-white/20 rounded-xl">
+            <input class="mb-2 px-3 py-2 w-full text-white text-xs bg-white/10 border border-white/20 rounded-lg focus:border-white/60" aria-label="Filter teams" @keydown.escape="switcherOpen.set(false)" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readInputVal($event))">
             <div class="flex overflow-y-auto flex-col max-h-52">
               <a :for="t in filteredTeams()" :href="'/dashboard?team=' + t.id" class="flex gap-2 items-center justify-between px-2 py-2 text-xs hover:bg-white/10 rounded-lg">
                 <span class="truncate" :text="t.name"></span>
                 <span class="text-white/70" :text="t.id === team()?.id ? 'Current' : t.role"></span>
               </a>
-              <span :if="!filteredTeams().length" class="p-2 text-xs text-white/70" :text="teams().length ? 'No matching teams' : 'Personal workspace'"></span>
+              <span :if="!filteredTeams().length" class="p-2 text-white/70 text-xs" :text="teams().length ? 'No matching teams' : 'Personal workspace'"></span>
             </div>
           </div>
         </div>
@@ -1686,7 +1685,7 @@ onMount(() => {
           </button>
         </div>
 
-        <div class="flex overflow-y-auto flex-1 flex-col gap-0.5 pr-0.5 phq-scroll">
+        <div class="flex flex-col gap-0.5 pr-0.5">
           <button
             :for="b in boards()"
             type="button"
@@ -1858,8 +1857,8 @@ onMount(() => {
                   </button>
                 </div>
 
-                <h2 class="font-bold text-2xl tracking-tight" :text="stats().openCards === 0 ? 'All clear across your workspace' : (stats().openCards + ' open cards across ' + boards().length + ' board' + (boards().length === 1 ? '' : 's'))"></h2>
-                <p class="mt-1 text-muted text-sm">Local SQLite boards with live sprint tracking and automatic two-way GitHub Issues sync.</p>
+                <h2 class="font-bold text-2xl tracking-tight" :text="stats().openCards === 0 ? 'All clear across your workspace' : (stats().openCards + (stats().openCards === 1 ? ' open card' : ' open cards'))"></h2>
+                <p class="mt-1 text-muted text-sm"><span :text="team()?.name || workspace()?.name || 'Personal'"></span> · <span :text="boards().length + (boards().length === 1 ? ' project' : ' projects')"></span></p>
 
                 <!-- Segmented Workspace Progress Strip -->
                 <div class="mt-3.5 max-w-xl">
@@ -1888,7 +1887,7 @@ onMount(() => {
                     <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
                     <span :text="github().connected ? ('@' + github().account_login) : 'Connect GitHub'"></span>
                   </button>
-                  <button type="button" class="px-3.5 py-2 text-xs btn-ghost" @click="newBoardOpen.set(true)">+ New Board</button>
+                  <button type="button" class="px-3.5 py-2 text-xs btn-ghost" @click="newBoardOpen.set(true)">+ New Project</button>
                 </div>
               </div>
             </div>
@@ -2084,13 +2083,13 @@ onMount(() => {
           </div>
         </div>
 
-        <!-- Bottom 2-Column Overview Grid: Boards Portfolio + Activity Feed -->
+        <!-- Bottom 2-Column Overview Grid: Team projects + Activity Feed -->
         <div class="grid gap-5 grid-cols-1 lg:grid-cols-12">
           <div class="flex flex-col gap-4 lg:col-span-7">
             <div class="p-5 panel">
               <div class="flex items-center justify-between mb-4">
-                <h3 class="font-semibold text-sm">Boards Portfolio</h3>
-                <button type="button" class="font-medium text-[#826897] text-xs hover:underline" @click="newBoardOpen.set(true)">+ New board</button>
+                <h3 class="font-semibold text-sm">Team projects</h3>
+                <button type="button" class="font-medium text-[#826897] text-xs hover:underline" @click="newBoardOpen.set(true)">+ New project</button>
               </div>
               <div class="grid gap-3 grid-cols-1 sm:grid-cols-2">
                 <button
@@ -3030,15 +3029,15 @@ onMount(() => {
     <!-- ================================================================ -->
     <!-- NEW BOARD MODAL                                                  -->
     <!-- ================================================================ -->
-    <div :if="newBoardOpen()" role="dialog" aria-modal="true" aria-label="Create board" id="create-board" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
+    <div :if="newBoardOpen()" role="dialog" aria-modal="true" aria-label="Create project" id="create-board" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
       <form class="flex flex-col gap-4 p-6 max-w-md w-full shadow-2xl panel" @submit="submitNewBoard">
         <div class="flex items-center justify-between">
-          <h2 class="font-bold text-lg">Create Board</h2>
+          <h2 class="font-bold text-lg">Create Project</h2>
           <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newBoardOpen.set(false)">&times;</button>
         </div>
 
         <div class="flex flex-col gap-1">
-          <label for="newBoardName" class="font-medium text-muted text-xs">Board Name</label>
+          <label for="newBoardName" class="font-medium text-muted text-xs">Project Name</label>
           <input id="newBoardName" type="text" required class="px-3 py-2 text-sm phq-input" placeholder="e.g. Stacks Core, Mobile App" data-initial-focus="true" :value="newBoardName()" @input="newBoardName.set(readInputVal($event))">
         </div>
 
@@ -3069,7 +3068,7 @@ onMount(() => {
 
         <div class="flex gap-2 justify-end pt-2">
           <button type="button" class="px-3.5 py-2 text-xs btn-ghost" @click="newBoardOpen.set(false)">Cancel</button>
-          <button type="submit" :disabled="newBoardBusy()" class="px-4 py-2 text-xs btn-primary" :text="newBoardBusy() ? 'Creating...' : 'Create Board'"></button>
+          <button type="submit" :disabled="newBoardBusy()" class="px-4 py-2 text-xs btn-primary" :text="newBoardBusy() ? 'Creating...' : 'Create Project'"></button>
         </div>
       </form>
     </div>
@@ -3084,8 +3083,8 @@ onMount(() => {
           <input
             type="search"
             class="flex-1 text-ink text-sm bg-transparent outline-none"
-            placeholder="Jump to board, card, or action..."
-            aria-label="Search boards, cards and commands" data-initial-focus="true" :value="commandQuery()"
+            placeholder="Jump to project, card, or action..."
+            aria-label="Search projects, cards and commands" data-initial-focus="true" :value="commandQuery()"
             @input="commandQuery.set(readInputVal($event))"
           >
           <span class="text-[10px] text-subtle mono">ESC</span>
@@ -3093,7 +3092,7 @@ onMount(() => {
 
         <div class="flex overflow-y-auto flex-col gap-2 p-2 max-h-80 phq-scroll">
           <div>
-            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Boards</div>
+            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Projects</div>
             <button
               :for="b in commandMatches().boardItems"
               type="button"
@@ -3124,7 +3123,7 @@ onMount(() => {
             <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Quick Actions</div>
             <button type="button" class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg" @click="commandOpen.set(false); newBoardOpen.set(true)">
               <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
-              <span>Create new board</span>
+              <span>Create new project</span>
             </button>
             <button type="button" class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg" @click="commandOpen.set(false); activeSection.set('github')">
               <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
