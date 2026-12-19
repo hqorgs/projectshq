@@ -15,10 +15,17 @@ export default defineModel({
   hasMany: ['Card'],
 
   indexes: [
+    { name: 'sprint_active_unique', columns: ['board_id'], unique: true, where: "status = 'active'" },
     { name: 'sprints_board_status_idx', columns: ['board_id', 'status'] },
   ],
 
   attributes: {
+    committed_points: { nullable: true, validation: { rule: schema.number().optional() } },
+    delivered_points: { nullable: true, validation: { rule: schema.number().optional() } },
+    carried_points: { nullable: true, validation: { rule: schema.number().optional() } },
+    committed_cards: { nullable: true, validation: { rule: schema.number().optional() } },
+    delivered_cards: { nullable: true, validation: { rule: schema.number().optional() } },
+    carried_cards: { nullable: true, validation: { rule: schema.number().optional() } },
     board_id: {
       required: true,
       fillable: true,
