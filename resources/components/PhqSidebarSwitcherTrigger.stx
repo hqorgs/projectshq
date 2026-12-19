@@ -66,8 +66,6 @@ const keycapStyle = derived(() => ({
   backgroundColor: '#ffffff24',
   borderColor: '#ffffff3d',
   borderWidth: 1,
-  opacity: cmdHeld() ? 1 : 0,
-  transitionDuration: 140,
 }))
 
 const resolvedTooltip = derived(() => {
@@ -97,7 +95,7 @@ const resolvedTooltip = derived(() => {
     </View>
     <Text class="flex-1 font-semibold text-[12px]" style="color: #ffffff" :numberOfLines="1" :text="String(label() || 'Workspace')" />
     <View
-      :if="Boolean(String(shortcut() || ''))"
+      :if="cmdHeld() && Boolean(String(shortcut() || ''))"
       aria-hidden="true"
       class="items-center justify-center shrink-0 px-[5px] h-[18px] rounded-[5px]"
       :style="keycapStyle()"

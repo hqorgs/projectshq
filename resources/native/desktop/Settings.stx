@@ -373,7 +373,7 @@ onMount(() => {
       <SettingsRow :if="profile()" label="Session Token" :description="pingSummary() || maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
     </SettingsGroup>
 
-    <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + ' saved workspace(s)')">
+    <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved workspace' : ' saved workspaces'))">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
         <PhqPillButton testId="settings-open-signin" variant="accent" size="xs" rounded="6" label="Sign In" accessibilityLabel="Open Sign In pane" @press="currentPane.set('connect')" />
       </SettingsRow>
