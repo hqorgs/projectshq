@@ -348,6 +348,7 @@ const focusedTeamMemberId = state<number | null>(null)
 const activeMemberUserId = state<number | null>(null)
 const memberBoardData = state<BoardSnapshot | null>(null)
 const memberBoardLoading = state(false)
+const memberViewOptions = [{ label: 'Board', value: 'board' }, { label: 'List', value: 'list' }]
 const memberBoardView = state<'board' | 'list'>('board')
 const memberSearchQuery = state('')
 const memberFocusedColumnId = state<number | null>(null)
@@ -780,6 +781,19 @@ function ghRepoSortLabel(): string {
 
 // Team Board roster & computed lanes
 const teamRoster = derived<TeamMemberInfo[]>(() => buildTeamRoster(workspace()))
+const memberOptions = derived(() => teamRoster().map(member => ({ label: member.name, value: String(member.user_id) })))
+const assigneeOptions = derived(() => {
+  const options = [{ label: 'Unassigned', value: 'none' }, ...memberOptions()]
+  const card = selectedCard()
+  const id = card?.assignee_user_id
+  if (id != null && !options.some(o => o.value === String(id)))
+    options.push({ label: card?.assignee_name || `Member #${id}`, value: String(id) })
+  return options
+})
+const quickAssignee = derived(() => {
+  const id = teamQuickTargetUserId() ?? focusedTeamMemberId()
+  return teamRoster().find(member => member.user_id === id) ?? teamRoster()[0] ?? null
+})
 
 interface TeamLaneView {
   member: TeamMemberInfo
@@ -2676,9 +2690,7 @@ async function handleTeamQuickCreate(): Promise<void> {
   const title = teamQuickTitle().trim()
   if (!p || !title || composerBusy())
     return
-  const roster = teamRoster()
-  const targetUserId = teamQuickTargetUserId() ?? focusedTeamMemberId() ?? roster[0]?.user_id ?? null
-  const member = roster.find(m => Number(m.user_id) === Number(targetUserId)) ?? roster[0] ?? null
+  const member = quickAssignee()
   const memberBoard = member ? matchMemberPersonalBoard(member, boards()) : null
   const targetBoardId = memberBoard?.id ?? activeBoard()?.id ?? boards()[0]?.id ?? null
   if (!targetBoardId)
@@ -4264,16 +4276,12 @@ onMount(() => {
         <Text class="text-[12px]" style="color: #cbd5e1" :text="teamRoster().length + ' team member' + (teamRoster().length === 1 ? '' : 's') + ' · Every member gets a dedicated Kanban board. Drag cards between lanes to reassign.'" />
       </View>
       <View class="flex-row flex-wrap gap-[8px] items-center">
-        <PhqPillButton
+        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
           :if="missingPersonalBoardsCount() > 0"
-          testId="team-provision-all"
-          variant="accent"
-          rounded="9999"
-          size="md"
-          symbol="plus.rectangle.on.rectangle"
+          testID="team-provision-all"
           :disabled="teamProvisionAllBusy()"
-          :label="teamProvisionAllBusy() ? 'Creating Boards...' : ('Create ' + missingPersonalBoardsCount() + ' Member Board' + (missingPersonalBoardsCount() === 1 ? '' : 's'))"
-          @press="handleProvisionAllMemberBoards()"
+          :title="teamProvisionAllBusy() ? 'Creating Boards...' : ('Create ' + missingPersonalBoardsCount() + ' Member Board' + (missingPersonalBoardsCount() === 1 ? '' : 's'))"
+          @click="handleProvisionAllMemberBoards()"
         />
         <PhqPillButton
           :if="teamNextOffset() !== null"
@@ -4319,31 +4327,13 @@ onMount(() => {
 
     <!-- Quick Assign / Create Card onto a Member's Board -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
-      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('teamQuickTitle')">
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('teamQuickTitle')" @blur="blurField('teamQuickTitle')" testID="team-quick-input" accessibilityLabel="Quick assign card to a team member" :placeholder="'Add card for ' + (teamRoster().find(m => Number(m.user_id) === Number(teamQuickTargetUserId() ?? focusedTeamMemberId()))?.name || teamRoster()[0]?.name || 'team member') + '...'" :value="teamQuickTitle()" @input="teamQuickTitle.set(fieldText('teamQuickTitle', $event))" @submit="void handleTeamQuickCreate()" />
-      </View>
-      <View class="flex-row gap-[4px] items-center">
-        <Pressable
-          :for="m in teamRoster().slice(0, 5)"
-          :key="'tqt-' + m.user_id"
-          accessibilityRole="button"
-          :accessibilityLabel="'Target ' + m.name"
-          :accessibilityState="{ selected: Number(teamQuickTargetUserId() ?? focusedTeamMemberId() ?? teamRoster()[0]?.user_id) === Number(m.user_id) }"
-          class="items-center justify-center px-[8px] h-[28px] rounded-[7px]"
-          :style="inspectorPillStyle(Number(teamQuickTargetUserId() ?? focusedTeamMemberId() ?? teamRoster()[0]?.user_id) === Number(m.user_id))"
-          @click="teamQuickTargetUserId.set(m.user_id)"
-        >
-          <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="Number(teamQuickTargetUserId() ?? focusedTeamMemberId() ?? teamRoster()[0]?.user_id) === Number(m.user_id) ? 'color: #0f172a' : 'color: #f8fafc'" :text="m.name.split(' ')[0] || m.name" />
-        </Pressable>
-      </View>
-      <PhqPillButton
-        testId="team-quick-submit"
-        variant="accent"
-        height="34"
-        rounded="9"
+      <TextInput class="flex-1 h-[26px] text-[13px]" testID="team-quick-input" accessibilityLabel="Quick assign card to a team member" :placeholder="'Add card for ' + (quickAssignee()?.name || 'team member') + '...'" :value="teamQuickTitle()" @input="teamQuickTitle.set(readEventText($event))" @submit="void handleTeamQuickCreate()" />
+      <Picker :if="quickAssignee()" testID="team-quick-assignee" accessibilityLabel="Assign new card to" class="h-[26px] w-[168px] text-[12px]" :options="memberOptions()" :value="String(quickAssignee()?.user_id)" @change="teamQuickTargetUserId.set(Number($event.value))" />
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+        testID="team-quick-submit"
         :disabled="composerBusy() || !teamQuickTitle().trim()"
-        :label="composerBusy() ? 'Adding...' : 'Assign Card'"
-        @press="handleTeamQuickCreate()"
+        :title="composerBusy() ? 'Adding...' : 'Assign Card'"
+        @click="handleTeamQuickCreate()"
       />
     </View>
 
@@ -4492,60 +4482,33 @@ onMount(() => {
         </View>
       </View>
       <View class="flex-row flex-wrap gap-[8px] items-center">
-        <PhqPillButton
-          testId="member-view-board-btn"
-          size="sm"
-          :active="memberBoardView() === 'board'"
-          symbol="rectangle.3.group.fill"
-          label="Board"
-          @press="memberBoardView.set('board')"
-        />
-        <PhqPillButton
-          testId="member-view-list-btn"
-          size="sm"
-          :active="memberBoardView() === 'list'"
-          symbol="list.bullet"
-          label="List"
-          @press="memberBoardView.set('list')"
-        />
-        <PhqPillButton
-          testId="member-refresh-board-btn"
-          variant="pill"
-          size="sm"
+        <NativeSegmentedControl testID="member-view" accessibilityLabel="Member board view" class="h-[26px] w-[130px] text-[12px]" :items="memberViewOptions" :value="memberBoardView()" @change="memberBoardView.set($event.value)" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+          testID="member-refresh-board-btn"
           symbol="arrow.clockwise"
           :disabled="memberBoardLoading()"
-          :label="memberBoardLoading() ? 'Loading...' : 'Refresh'"
-          @press="if (memberBoardData()?.board?.id) void loadMemberBoardSnapshot(memberBoardData()?.board?.id ?? 0)"
+          :title="memberBoardLoading() ? 'Loading...' : 'Refresh'"
+          @click="if (memberBoardData()?.board?.id) void loadMemberBoardSnapshot(memberBoardData()?.board?.id ?? 0)"
         />
-        <PhqPillButton
-          testId="member-back-team-btn"
-          variant="subtle"
-          size="sm"
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+          testID="member-back-team-btn"
           symbol="chevron.left"
-          label="All Team"
-          @press="selectSection('team')"
+          title="All Team"
+          @click="selectSection('team')"
         />
       </View>
     </View>
 
     <!-- Member Quick Add & Search Bar -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
-      <View class="flex-1 flex-row gap-[8px] items-center px-[10px] h-[34px] border rounded-[8px]" :style="fieldStyle('memberQuickCardTitle')">
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('memberQuickCardTitle')" @blur="blurField('memberQuickCardTitle')" testID="member-quick-add-input" :accessibilityLabel="'Add card to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'" :placeholder="memberQuickAddPlaceholder()" :value="memberQuickCardTitle()" @input="memberQuickCardTitle.set(fieldText('memberQuickCardTitle', $event))" @submit="void handleMemberQuickCreateCard()" />
-      </View>
-      <PhqPillButton
-        testId="member-quick-add-submit"
-        variant="accent"
-        height="34"
-        rounded="9"
+      <TextInput class="flex-1 h-[26px] text-[13px]" testID="member-quick-add-input" :accessibilityLabel="'Add card to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'" :placeholder="memberQuickAddPlaceholder()" :value="memberQuickCardTitle()" @input="memberQuickCardTitle.set(readEventText($event))" @submit="void handleMemberQuickCreateCard()" />
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+        testID="member-quick-add-submit"
         :disabled="composerBusy() || !memberQuickCardTitle().trim()"
-        :label="composerBusy() ? 'Adding...' : 'Add Card'"
-        @press="handleMemberQuickCreateCard()"
+        :title="composerBusy() ? 'Adding...' : 'Add Card'"
+        @click="handleMemberQuickCreateCard()"
       />
-      <View class="flex-row gap-[8px] items-center px-[10px] h-[34px] w-[200px] border rounded-[8px]" :style="fieldStyle('memberSearchQuery')">
-        <Icon symbol="magnifyingglass" aria-hidden="true" class="h-[15px] w-[15px]" style="color: #afc2de" />
-        <TextInput :bordered="false" class="flex-1 h-[20px] text-[13px] text-white" @focus="focusedField.set('memberSearchQuery')" @blur="blurField('memberSearchQuery')" testID="member-search-input" accessibilityLabel="Filter cards on member board" placeholder="Filter cards..." :value="memberSearchQuery()" @input="memberSearchQuery.set(fieldText('memberSearchQuery', $event))" />
-      </View>
+      <TextInput class="h-[26px] w-[200px] text-[13px]" type="search" testID="member-search-input" accessibilityLabel="Filter cards on member board" placeholder="Filter cards..." :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
     </View>
 
     <!-- Member Column Focus Strip -->
