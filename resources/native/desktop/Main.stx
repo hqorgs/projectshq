@@ -1,4 +1,5 @@
 <script client>
+import { cardTypes } from '../../shared/contracts'
 import type {
   BoardSnapshot,
   CardDetailPayload,
@@ -20,6 +21,9 @@ import type {
 } from '../projectshq-client'
 import {
   activeProfile,
+  profileScope,
+  sameAccount,
+  cancelProfileRequests,
   addCardComment,
   addChecklistItem,
   buildBoardDigestMarkdown,
@@ -27,7 +31,16 @@ import {
   buildTeamRoster,
   bulkUpdateCards,
   cardBelongsToMember,
+  assignmentFor,
+  readDraggedCardId,
+  readEventText,
+  retryGitHubComment,
+  formatSyncResult,
   cardTypeLabel,
+  cardEditPatch,
+  cardRevision,
+  parseStoryPoints,
+  RequestError,
   cleanupLegacyStorageCaches,
   completeSprint,
   computeBoardHealthScore,
@@ -183,11 +196,53 @@ const activeBoardId = state<number | null>(profile()?.activeBoardId ?? null)
 const loading = state(false)
 const syncingGithub = state(false)
 const errorText = state('')
+const pendingGitHub = state<Array<{ card: ProjectsCard, commentId?: number, message: string }>>([])
+const retryBusy = state(false)
+
+function reportCardSave(res: { card: ProjectsCard, githubError?: string | null }, message: string, commentId?: number): void {
+  if (!res.githubError) {
+    flashNotice(message)
+    return
+  }
+  const item = { card: res.card, commentId, message: `${res.card.card_key} saved locally. ${res.githubError}` }
+  pendingGitHub.set([...pendingGitHub().filter(p => p.card.id !== item.card.id || p.commentId !== commentId), item])
+}
+
+async function retryGitHubSave(): Promise<void> {
+  const p = profile()
+  const item = pendingGitHub()[0]
+  if (!p || !item || retryBusy())
+    return
+  retryBusy.set(true)
+  try {
+    if (item.commentId) {
+      const result = await retryGitHubComment(p, item.commentId)
+      if (!result.comment.posted_to_github)
+        throw new Error('Comment is still local.')
+      if (item.card.id === selectedCardId())
+        detailComments.set(detailComments().map(c => c.id === item.commentId ? result.comment : c))
+    }
+    else {
+      const response = await pushCardToGitHub(p, item.card.id, item.card.github_repo || undefined, cardRevision(item.card))
+      if (response.card.revision === item.card.revision)
+        patchCardLocally(item.card.id, response.card)
+    }
+    pendingGitHub.set(pendingGitHub().filter(entry => entry !== item))
+    flashNotice('Synced to GitHub.')
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'GitHub retry failed.')
+  }
+  finally {
+    retryBusy.set(false)
+  }
+}
 const noticeText = state('')
 
 // Switcher & board creation
 const switcherOpen = state(false)
 const switcherSearch = state('')
+const emptySwitcherLabel = derived(() => `No boards match "${switcherSearch()}"`)
 const newBoardOpen = state(false)
 const newBoardName = state('')
 const newBoardPrefix = state('')
@@ -257,6 +312,8 @@ function selectSection(next: Section): void {
 
 // Team Board & per-member subpage state
 const teamServerMembers = state<TeamMemberBoardEntry[] | null>(null)
+const teamNextOffset = derived(() => teamServerMembers()?.find(entry => entry.nextOffset)?.nextOffset ?? null)
+const loadingTeamPage = state(false)
 const resolvedAvatars = state<Record<string, string>>({})
 let avatarResolveInFlight = false
 const focusedTeamMemberId = state<number | null>(null)
@@ -272,7 +329,9 @@ const teamQuickTargetUserId = state<number | null>(null)
 const teamBusyMemberId = state<number | null>(null)
 const teamProvisionAllBusy = state(false)
 const dragOverMemberKey = state<string | null>(null)
-const memberBoardCache = new Map<number, BoardSnapshot>()
+let account = new AbortController()
+let teamLoad: AbortController | null = null
+let deepLinkLoad: AbortController | null = null
 let memberBoardAbortController: AbortController | null = null
 
 // Quick card composer
@@ -288,6 +347,11 @@ const composerBusy = state(false)
 
 // Overview quick capture
 const quickCaptureTitle = state('')
+const quickPublish = state(false)
+const quickDestination = derived(() => {
+  const name = activeBoard()?.github_repo_full_name
+  return name && githubInfo().repos.some(repo => repo.full_name === name && repo.sync_enabled) ? name : ''
+})
 const quickCapturePriority = state<CardPriority>(getDefaultCardPriority())
 const quickCaptureType = state<CardType>('task')
 
@@ -298,7 +362,7 @@ function cycleQuickCapturePriority(): void {
 }
 
 function cycleQuickCaptureType(): void {
-  const order: CardType[] = ['task', 'bug', 'feature']
+  const order = cardTypes
   const idx = order.indexOf(quickCaptureType())
   quickCaptureType.set(order[(idx + 1) % order.length] ?? 'task')
 }
@@ -312,10 +376,16 @@ const detailChecklists = state<ProjectsChecklistItem[]>([])
 const detailComments = state<ProjectsComment[]>([])
 const detailLoading = state(false)
 const detailBusy = state(false)
+const detailBase = state<ProjectsCard | null>(null)
+const editConflict = state(false)
+const editSkipGitHub = state(false)
+const detailReady = derived(() => !detailLoading() && detailBase() != null && detailBase()?.id === selectedCardId())
 const editTitle = state('')
 const editDescription = state('')
 const editPoints = state('')
 const newChecklistTitle = state('')
+const addingChecklist = state(false)
+const addingComment = state(false)
 const newCommentBody = state('')
 const commentPostGitHub = state(true)
 const selectedBulkIds = state<number[]>([])
@@ -464,7 +534,7 @@ const activeBoard = derived<ProjectsBoard | null>(() => {
     if (found)
       return found
   }
-  return boardData()?.board ?? list[0] ?? null
+  return boardData()?.board ?? null
 })
 
 const toolbarTitle = derived(() => {
@@ -532,18 +602,25 @@ const selectedCard = derived<ProjectsCard | null>(() => {
   const id = selectedCardId()
   if (id == null)
     return null
+  const detail = detailBase()
+  if (detail && detail.id === id)
+    return detail
   return cards().find(c => Number(c.id) === Number(id))
     ?? (memberBoardData()?.cards ?? []).find(c => Number(c.id) === Number(id))
     ?? teamLanes().flatMap(l => l.cards).find(c => Number(c.id) === Number(id))
     ?? null
 })
 
-const inspectorColumns = derived<ProjectsColumn[]>(() => {
-  const sel = selectedCard()
-  const mSnap = memberBoardData()
-  if (sel && mSnap && Number(sel.board_id) === Number(mSnap.board.id))
-    return mSnap.columns
-  return columns()
+const inspectorBoard = derived(() => {
+  const id = selectedCard()?.board_id
+  return id ? [memberBoardData(), boardData()].find(snapshot => snapshot?.board.id === id) : null
+})
+const inspectorColumns = derived<ProjectsColumn[]>(() => inspectorBoard()?.columns ?? [])
+const inspectorSprints = derived(() => (inspectorBoard()?.sprints ?? []).filter(s => s.status !== 'completed'))
+const inspectorRepo = derived(() => {
+  const card = selectedCard()
+  const name = card?.github_repo || inspectorBoard()?.board.github_repo_full_name
+  return name && githubInfo().repos.some(r => r.sync_enabled && r.full_name === name) ? name : ''
 })
 
 const compactBoardGrid = derived(() => Boolean(selectedCard()) && visibleColumns().length > 2)
@@ -714,7 +791,7 @@ const teamLanes = derived<TeamLaneView[]>(() => {
     const serverEntry = serverMap.get(Number(member.user_id))
     const personalBoard = serverEntry?.board ?? matchMemberPersonalBoard(member, allBoards)
     const localAssigned = activeCards.filter(c => cardBelongsToMember(c, member, personalBoard?.id))
-    const mergedCards = serverEntry && serverEntry.cards.length > 0 ? serverEntry.cards : localAssigned
+    const mergedCards = serverEntry?.cards ?? localAssigned
     const openCount = serverEntry ? serverEntry.open_count : (personalBoard ? Math.max(Number(personalBoard.open_count ?? 0), mergedCards.length) : mergedCards.length)
     const urgentCount = serverEntry ? serverEntry.urgent_count : mergedCards.filter(c => String(c.priority || '').toLowerCase() === 'urgent').length
     const doneCount = serverEntry ? serverEntry.done_count : 0
@@ -732,7 +809,7 @@ const teamLanes = derived<TeamLaneView[]>(() => {
       initials: memberInitials(member.name),
       gradient: memberAvatarGradient(index),
       board: personalBoard,
-      cards: mergedCards.slice(0, 20),
+      cards: mergedCards,
       openCount,
       urgentCount,
       doneCount,
@@ -810,7 +887,7 @@ function memberCardsInColumn(colId: number): ProjectsCard[] {
 const memberStats = derived(() => {
   const all = (memberBoardData()?.cards ?? []).filter(c => !c.is_archived)
   const cols = memberColumns()
-  const doneIds = new Set(cols.filter(c => c.slug === 'done' || c.github_state_mapping === 'closed').map(c => Number(c.id)))
+  const doneIds = new Set(cols.filter(c => c.github_state_mapping === 'closed').map(c => Number(c.id)))
   const progIds = new Set(cols.filter(c => c.slug === 'in-progress').map(c => Number(c.id)))
   let open = 0
   let inProgress = 0
@@ -863,7 +940,7 @@ const completedChecklistCount = derived(() => detailChecklists().filter(i => i.i
 const doneColumnIdSet = derived<Set<number>>(() => {
   const set = new Set<number>()
   for (const col of columns()) {
-    if (col.slug === 'done' || col.github_state_mapping === 'closed')
+    if (col.github_state_mapping === 'closed')
       set.add(Number(col.id))
   }
   return set
@@ -901,7 +978,7 @@ const overviewColumnPipeline = derived<OverviewPipelineRow[]>(() => {
   return cols.map((col) => {
     const count = counts.get(Number(col.id)) ?? 0
     const wipLimit = Number(col.wip_limit || 0)
-    const isDone = col.slug === 'done' || col.github_state_mapping === 'closed'
+    const isDone = col.github_state_mapping === 'closed'
     return {
       id: col.id,
       name: col.name,
@@ -1363,6 +1440,9 @@ function syncDockBadge(): void {
 }
 
 function patchCardLocally(cardId: number, patch: Partial<ProjectsCard>): void {
+  const base = detailBase()
+  if (base?.id === cardId && (patch.revision == null || patch.revision === base.revision || patch.revision === Number(base.revision) + 1))
+    detailBase.set({ ...base, ...patch })
   const snap = boardData()
   if (snap && snap.cards.some(c => Number(c.id) === Number(cardId))) {
     boardData.set({
@@ -1377,7 +1457,6 @@ function patchCardLocally(cardId: number, patch: Partial<ProjectsCard>): void {
       cards: mSnap.cards.map(c => Number(c.id) === Number(cardId) ? { ...c, ...patch } : c),
     }
     memberBoardData.set(nextMemberSnap)
-    memberBoardCache.set(Number(mSnap.board.id), nextMemberSnap)
   }
 }
 
@@ -1389,10 +1468,6 @@ function pickBestBoardId(list: readonly ProjectsBoard[], preferredId: number | n
     return preferred.id
   const richest = [...list].sort((a, b) => Number(b.open_count || b.card_count || 0) - Number(a.open_count || a.card_count || 0))[0]
   return richest?.id ?? preferred?.id ?? list[0]?.id ?? null
-}
-
-function isAbortError(err: unknown): boolean {
-  return Boolean(err && typeof err === 'object' && ((err as any).name === 'AbortError' || /abort/i.test(String((err as any).message || ''))))
 }
 
 function formatSyncError(err: unknown, fallback: string): string {
@@ -1413,10 +1488,11 @@ function syncTeamAvatarsInBackground(p: ProjectsProfile, ws: WorkspaceBootstrap 
   const needsLookup = roster.some(m => !resolveMemberAvatar(m, ws, activeCards, currentMap))
   if (!needsLookup)
     return
+  const { signal } = account
   avatarResolveInFlight = true
-  void resolveMissingTeamAvatars(p.id, ws, roster, activeCards)
+  void resolveMissingTeamAvatars(profileScope(p), ws, roster, activeCards, signal)
     .then((nextMap) => {
-      if (Object.keys(nextMap).length > 0)
+      if (!signal.aborted && Object.keys(nextMap).length > 0)
         resolvedAvatars.set(nextMap)
     })
     .catch(() => {})
@@ -1426,15 +1502,15 @@ function syncTeamAvatarsInBackground(p: ProjectsProfile, ws: WorkspaceBootstrap 
 }
 
 function hydrateFromCache(p: ProjectsProfile): void {
-  resolvedAvatars.set(loadCachedAvatarMap(p.id))
-  const cachedWs = loadCachedWorkspace(p.id)
+  resolvedAvatars.set(loadCachedAvatarMap(profileScope(p)))
+  const cachedWs = loadCachedWorkspace(profileScope(p))
   if (cachedWs) {
     workspace.set(cachedWs)
     syncDockBadge()
     const targetBoard = pickBestBoardId(cachedWs.boards, p.activeBoardId, false)
     if (targetBoard != null) {
       activeBoardId.set(targetBoard)
-      const cachedBoard = loadCachedBoard(p.id, targetBoard)
+      const cachedBoard = loadCachedBoard(profileScope(p), targetBoard)
       if (cachedBoard)
         boardData.set(cachedBoard)
     }
@@ -1442,105 +1518,189 @@ function hydrateFromCache(p: ProjectsProfile): void {
   }
 }
 
-async function loadBoardById(boardId: number): Promise<void> {
-  const p = profile()
-  if (!p)
-    return
-  boardAbortController?.abort()
-  const controller = new AbortController()
-  boardAbortController = controller
-
+function resetBoard(): void {
+  closeCardInspector()
+  activeBoardId.set(null)
+  boardData.set(null)
   focusedColumnId.set(null)
-  selectedCardId.set(null)
   selectedBulkIds.set([])
+  draggingCardId.set(null)
+  dragOverMemberKey.set(null)
+  dragOverColId.set(null)
+  composerColumnId.set(null)
+  composerTitle.set('')
+  composerDesc.set('')
+  composerPoints.set('')
+  composerOpen.set(false)
+  quickCaptureTitle.set('')
+  quickPublish.set(false)
+  composerPostGitHub.set(getDefaultPostToGitHub())
+  newSprintOpen.set(false)
+  newSprintName.set('')
+  newSprintGoal.set('')
   columnCardLimit.set(40)
   listCardLimit.set(80)
   resetMainScroll()
-  activeBoardId.set(boardId)
-  updateProfileBoardId(p.id, boardId)
-  const cached = loadCachedBoard(p.id, boardId)
+}
+
+function changeAccount(next: ProjectsProfile | null): void {
+  const old = profile()
+  if (old)
+    cancelProfileRequests(old)
+  account.abort()
+  account = new AbortController()
+  boardAbortController?.abort()
+  memberBoardAbortController?.abort()
+  teamLoad?.abort()
+  deepLinkLoad?.abort()
+  refreshInFlight = false
+  avatarResolveInFlight = false
+  resetBoard()
+  clearAllFilters()
+  profile.set(next)
+  workspace.set(null)
+  memberBoardData.set(null)
+  activeMemberUserId.set(null)
+  memberFocusedColumnId.set(null)
+  memberBoardLoading.set(false)
+  teamServerMembers.set(null)
+  focusedTeamMemberId.set(null)
+  teamQuickTargetUserId.set(null)
+  teamBusyMemberId.set(null)
+  teamQuickTitle.set('')
+  memberQuickCardTitle.set('')
+  memberSearchQuery.set('')
+  resolvedAvatars.set({})
+  activeSection.set('overview')
+  newBoardName.set('')
+  newBoardPrefix.set('')
+  switcherSearch.set('')
+  switcherOpen.set(false)
+  newBoardOpen.set(false)
+  ghPatInput.set('')
+  ghOrgsInput.set('')
+  setGhRepoSearchInput('')
+  authPassword.set('')
+  authToken.set('')
+  errorText.set('')
+  noticeText.set('')
+  pendingGitHub.set([])
+  setNativeDockBadge(0)
+  if (next)
+    hydrateFromCache(next)
+}
+
+function beginBoardLoad(): AbortSignal {
+  boardAbortController?.abort()
+  boardAbortController = new AbortController()
+  return boardAbortController.signal
+}
+
+function applyBoard(p: ProjectsProfile, snap: BoardSnapshot): void {
+  if (activeBoardId() !== snap.board.id)
+    resetBoard()
+  boardData.set(snap)
+  activeBoardId.set(snap.board.id)
+  updateProfileBoardId(p.id, snap.board.id)
+  if (composerColumnId() == null && snap.columns[0])
+    composerColumnId.set(snap.columns[0].id)
+}
+
+async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  if (!viaDeepLink)
+    deepLinkLoad?.abort()
+  const signal = beginBoardLoad()
+  refreshInFlight = false
+  loading.set(true)
+  resetBoard()
+  const cached = loadCachedBoard(profileScope(p), boardId)
   if (cached)
-    boardData.set(cached)
+    applyBoard(p, cached)
   try {
-    const snap = await fetchBoard(p, boardId, controller.signal)
-    if (controller.signal.aborted)
+    const snap = await fetchBoard(p, boardId, signal)
+    if (signal.aborted)
       return
-    boardData.set(snap)
-    if (composerColumnId() == null && snap.columns[0])
-      composerColumnId.set(snap.columns[0].id)
+    applyBoard(p, snap)
     announceForAccessibility(`Loaded board ${snap.board.name} with ${snap.cards.length} cards.`)
   }
   catch (err) {
-    if (isAbortError(err))
-      return
-    setError(formatSyncError(err, 'Unable to load board.'))
+    if (!signal.aborted) {
+      resetBoard()
+      setError(formatSyncError(err, 'Unable to load board.'))
+    }
+  }
+  finally {
+    if (!signal.aborted)
+      loading.set(false)
   }
 }
 
 async function refresh(silent = false): Promise<void> {
-  if (refreshInFlight && silent)
-    return
   const p = activeProfile()
-  profile.set(p)
+  const previous = profile()
+  if (!sameAccount(previous, p))
+    changeAccount(p)
+  else
+    profile.set(p)
   profiles.set(loadProfiles().profiles)
-  if (!p) {
-    workspace.set(null)
-    boardData.set(null)
-    syncDockBadge()
+  if (!p || (silent && (refreshInFlight || loading())))
     return
-  }
+  const signal = beginBoardLoad()
   refreshInFlight = true
+  loading.set(!silent)
   if (!silent)
-    loading.set(true)
-  errorText.set('')
+    errorText.set('')
   try {
-    const optimisticBoardId = activeBoardId() ?? p.activeBoardId ?? null
-    if (optimisticBoardId != null) {
-      const [ws, prefetchedBoard] = await Promise.all([
-        fetchWorkspace(p),
-        fetchBoard(p, optimisticBoardId).catch(() => null),
-      ])
-      workspace.set(ws)
-      syncDockBadge()
-      syncTeamAvatarsInBackground(p, ws)
-      const validId = pickBestBoardId(ws.boards, optimisticBoardId, activeBoardId() != null)
-      if (validId != null) {
-        activeBoardId.set(validId)
-        updateProfileBoardId(p.id, validId)
-        const snap = (prefetchedBoard && Number(prefetchedBoard.board.id) === Number(validId))
-          ? prefetchedBoard
-          : await fetchBoard(p, validId)
-        boardData.set(snap)
-        if (composerColumnId() == null && snap.columns[0])
-          composerColumnId.set(snap.columns[0].id)
-      }
-    }
-    else {
-      const ws = await fetchWorkspace(p)
-      workspace.set(ws)
-      syncDockBadge()
-      syncTeamAvatarsInBackground(p, ws)
-      const validId = pickBestBoardId(ws.boards, null, false)
-      if (validId != null) {
-        activeBoardId.set(validId)
-        updateProfileBoardId(p.id, validId)
-        const snap = await fetchBoard(p, validId)
-        boardData.set(snap)
-        if (composerColumnId() == null && snap.columns[0])
-          composerColumnId.set(snap.columns[0].id)
-      }
+    const ws = await fetchWorkspace(p, signal)
+    if (signal.aborted)
+      return
+    const validId = pickBestBoardId(ws.boards, activeBoardId() ?? p.activeBoardId, activeBoardId() != null)
+    if (workspace()?.workspace.id !== ws.workspace.id)
+      changeWorkspaceData()
+    if (validId !== activeBoardId() || validId == null)
+      resetBoard()
+    workspace.set(ws)
+    syncDockBadge()
+    syncTeamAvatarsInBackground(p, ws)
+    if (validId != null) {
+      const snap = await fetchBoard(p, validId, signal)
+      if (signal.aborted)
+        return
+      applyBoard(p, snap)
     }
     lastRefreshAt = Date.now()
   }
   catch (err) {
-    if (!isAbortError(err))
+    if (!signal.aborted) {
+      if (err instanceof RequestError && [401, 403, 404].includes(err.status)) {
+        resetBoard()
+        changeWorkspaceData()
+        workspace.set(null)
+      }
       setError(formatSyncError(err, 'Could not refresh ProjectsHQ workspace.'))
+    }
   }
   finally {
-    refreshInFlight = false
-    if (!silent)
+    if (!signal.aborted) {
+      refreshInFlight = false
       loading.set(false)
+    }
   }
+}
+
+function changeWorkspaceData(): void {
+  memberBoardAbortController?.abort()
+  teamLoad?.abort()
+  memberBoardData.set(null)
+  teamServerMembers.set(null)
+  activeMemberUserId.set(null)
+  resolvedAvatars.set({})
+  memberQuickCardTitle.set('')
+  teamQuickTitle.set('')
+  teamQuickTargetUserId.set(null)
 }
 
 function scheduleAutoRefresh(): void {
@@ -1574,7 +1734,7 @@ async function handleAuthSubmit(): Promise<void> {
     else {
       result = await signInWithCredentials({ url: authUrl(), email: authEmail(), password: authPassword() })
     }
-    profile.set(result.profile)
+    changeAccount(result.profile)
     profiles.set(loadProfiles().profiles)
     workspace.set(result.workspace)
     syncDockBadge()
@@ -1583,7 +1743,7 @@ async function handleAuthSubmit(): Promise<void> {
     const bestBoard = pickBestBoardId(result.workspace.boards, result.workspace.boards[0]?.id, false)
     if (bestBoard != null)
       await loadBoardById(bestBoard)
-    flashNotice(`Connected to ${result.workspace.workspace.name}.`)
+    flashNotice(result.profile.sessionOnly ? 'Connected for this session only. Secure storage is unavailable.' : `Connected to ${result.workspace.workspace.name}.`)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'Sign-in failed.')
@@ -1593,21 +1753,21 @@ async function handleAuthSubmit(): Promise<void> {
   }
 }
 
-async function openCardInspector(card: ProjectsCard): Promise<void> {
+async function openCardInspector(card: ProjectsCard, keepDraft = false): Promise<void> {
   const p = profile()
   if (!p)
     return
-  detailAbortController?.abort()
+  deepLinkLoad?.abort()
+  const previous = detailBase()
+  const preserve = keepDraft && previous?.id === card.id
   const controller = new AbortController()
+  if (!preserve)
+    closeCardInspector()
+  else
+    detailAbortController?.abort()
   detailAbortController = controller
-
   selectedCardId.set(card.id)
   inspectorScrollResetKey.set(inspectorScrollResetKey() + 1)
-  editTitle.set(card.title)
-  editDescription.set(card.description || '')
-  editPoints.set(card.story_points != null ? String(card.story_points) : '')
-  detailChecklists.set([])
-  detailComments.set([])
   detailLoading.set(true)
   announceForAccessibility(`Inspecting card ${card.card_key}: ${card.title}`)
   try {
@@ -1616,14 +1776,22 @@ async function openCardInspector(card: ProjectsCard): Promise<void> {
       return
     detailChecklists.set(payload.checklists ?? [])
     detailComments.set(payload.comments ?? [])
-    editTitle.set(payload.card.title)
-    editDescription.set(payload.card.description || '')
-    editPoints.set(payload.card.story_points != null ? String(payload.card.story_points) : '')
-    patchCardLocally(card.id, payload.card)
+    const latest = payload.card
+    if (!preserve || editTitle() === previous.title)
+      editTitle.set(latest.title)
+    if (!preserve || editDescription() === (previous.description ?? ''))
+      editDescription.set(latest.description ?? '')
+    if (!preserve || editPoints() === String(previous.story_points ?? ''))
+      editPoints.set(String(latest.story_points ?? ''))
+    detailBase.set(latest)
+    editConflict.set(false)
+    patchCardLocally(card.id, latest)
+    if (preserve)
+      flashNotice('Latest version loaded. Review your changes before saving.')
   }
   catch (err) {
-    if (!isAbortError(err))
-      flashNotice(err instanceof Error ? err.message : 'Could not load card details.')
+    if (!controller.signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not load card details.')
   }
   finally {
     if (!controller.signal.aborted)
@@ -1631,12 +1799,30 @@ async function openCardInspector(card: ProjectsCard): Promise<void> {
   }
 }
 
+function retryInspector(keepDraft: boolean): void {
+  const card = selectedCard()
+  if (card)
+    void openCardInspector(card, keepDraft)
+}
+
 function closeCardInspector(): void {
   detailAbortController?.abort()
   selectedCardId.set(null)
+  detailLoading.set(false)
+  detailBusy.set(false)
+  detailBase.set(null)
+  editConflict.set(false)
+  editSkipGitHub.set(false)
+  editTitle.set('')
+  editDescription.set('')
+  editPoints.set('')
+  newChecklistTitle.set('')
+  newCommentBody.set('')
+  addingChecklist.set(false)
+  addingComment.set(false)
+  commentPostGitHub.set(false)
   detailChecklists.set([])
   detailComments.set([])
-  announceForAccessibility('Closed card inspector.')
 }
 
 function openSwitcher(withNewBoard = false): void {
@@ -1742,11 +1928,13 @@ async function handleQuickCapture(): Promise<void> {
       title,
       priority: quickCapturePriority(),
       card_type: quickCaptureType(),
-      post_to_github: getDefaultPostToGitHub() && githubInfo().connected,
+      post_to_github: quickPublish() && !!quickDestination() && githubInfo().connected,
+      github_repo: quickPublish() ? quickDestination() : undefined,
     })
     quickCaptureTitle.set('')
+    quickPublish.set(false)
     appendCreatedCardLocally(res.card)
-    flashNotice(res.githubError ? `Card ${res.card.card_key} saved (GitHub: ${res.githubError})` : `Created ${res.card.card_key}.`)
+    reportCardSave(res, `Created ${res.card.card_key}.`)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'Could not create card.')
@@ -1764,22 +1952,22 @@ async function handleComposerSubmit(): Promise<void> {
     return
   composerBusy.set(true)
   try {
-    const pts = composerPoints().trim() ? Number(composerPoints().trim()) : null
     const res = await createCard(p, b.id, {
       title,
       description: composerDesc().trim(),
       column_id: composerColumnId() ?? columns()[0]?.id,
       priority: composerPriority(),
       card_type: composerType(),
-      story_points: pts && Number.isFinite(pts) ? pts : null,
-      post_to_github: composerPostGitHub() && githubInfo().connected,
+      story_points: parseStoryPoints(composerPoints()),
+      post_to_github: composerPostGitHub() && !!quickDestination() && githubInfo().connected,
+      github_repo: composerPostGitHub() ? quickDestination() || undefined : undefined,
     })
     composerTitle.set('')
     composerDesc.set('')
     composerPoints.set('')
     composerOpen.set(false)
     appendCreatedCardLocally(res.card)
-    flashNotice(res.githubError ? `Saved ${res.card.card_key} (GitHub: ${res.githubError})` : `Created ${res.card.card_key}.`)
+    reportCardSave(res, `Created ${res.card.card_key}.`)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'Could not create card.')
@@ -1793,15 +1981,18 @@ async function moveCardToColumn(card: ProjectsCard | null, targetColId: number):
   const p = profile()
   if (!p || !card || Number(card.column_id) === Number(targetColId))
     return
+  const context = account.signal
   const prevColumnId = card.column_id
   patchCardLocally(card.id, { column_id: targetColId })
   try {
-    const res = await moveCard(p, card.id, targetColId)
+    const res = await moveCard(p, card.id, targetColId, cardRevision(card))
     patchCardLocally(card.id, res.card)
     const targetName = columnNameById(targetColId)
-    flashNotice(res.githubError ? `Moved to ${targetName} (GitHub: ${res.githubError})` : `Moved ${card.card_key} to ${targetName}.`)
+    reportCardSave(res, `Moved ${card.card_key} to ${targetName}.`)
   }
   catch (err) {
+    if (context.aborted)
+      return
     patchCardLocally(card.id, { column_id: prevColumnId })
     setError(err instanceof Error ? err.message : 'Move failed.')
   }
@@ -1819,11 +2010,7 @@ async function stepCardColumn(card: ProjectsCard, delta: -1 | 1): Promise<void> 
 }
 
 function handleCardDropOnColumn(targetColId: number, event?: unknown): void {
-  const rawData = event && typeof event === 'object'
-    ? String((event as Record<string, any>).data ?? (event as Record<string, any>).dragData ?? '')
-    : (typeof event === 'string' ? event : '')
-  const parsedId = Number(rawData)
-  const cardId = (Number.isFinite(parsedId) && parsedId > 0) ? parsedId : draggingCardId()
+  const cardId = readDraggedCardId(event, draggingCardId())
   draggingCardId.set(null)
   dragOverColId.set(null)
   if (cardId == null)
@@ -1838,6 +2025,7 @@ function handleCardDropOnColumn(targetColId: number, event?: unknown): void {
 async function openCardActionsMenu(card: ProjectsCard): Promise<void> {
   const idx = columnIndexById(card.column_id)
   const cols = columns()
+  const context = account.signal
   const choice = await openNativeContextMenu([
     { id: 'inspect', title: `Inspect ${card.card_key}`, icon: 'sidebar.right' },
     { separator: true },
@@ -1846,11 +2034,11 @@ async function openCardActionsMenu(card: ProjectsCard): Promise<void> {
     { separator: true },
     { id: 'copy-ai', title: 'Copy AI Implementation Prompt', icon: 'sparkles' },
     { id: 'copy-link', title: 'Copy Link', icon: 'link' },
-    ...(card.github_issue_url ? [{ id: 'open-gh', title: `Open GitHub #${card.github_issue_number}`, icon: 'safari' }] : []),
+    ...(card.github_url ? [{ id: 'open-gh', title: `Open GitHub #${card.github_issue_number}`, icon: 'safari' }] : []),
     { separator: true },
     { id: 'delete', title: 'Delete Card...', icon: 'trash' },
   ])
-  if (!choice)
+  if (!choice || context.aborted)
     return
   if (choice === 'inspect')
     await openCardInspector(card)
@@ -1861,11 +2049,11 @@ async function openCardActionsMenu(card: ProjectsCard): Promise<void> {
   else if (choice === 'copy-ai')
     await copyAiPromptForCard(card)
   else if (choice === 'copy-link') {
-    if (await copyToClipboard(card.github_issue_url || profileDashboardUrl()))
+    if (await copyToClipboard(card.github_url || profileDashboardUrl()))
       flashNotice(`Copied link for ${card.card_key}.`)
   }
-  else if (choice === 'open-gh' && card.github_issue_url)
-    openExternalUrl(card.github_issue_url)
+  else if (choice === 'open-gh' && card.github_url)
+    openExternalUrl(card.github_url)
   else if (choice === 'delete')
     await handleDeleteCard(card)
 }
@@ -1873,25 +2061,32 @@ async function openCardActionsMenu(card: ProjectsCard): Promise<void> {
 async function saveInspectorCard(): Promise<void> {
   const p = profile()
   const card = selectedCard()
-  if (!p || !card || detailBusy())
+  const session = detailAbortController
+  if (!p || !card || !session || !detailReady() || detailBusy() || editConflict())
     return
   detailBusy.set(true)
   try {
-    const pts = editPoints().trim() ? Number(editPoints().trim()) : null
-    const res = await updateCard(p, card.id, {
-      title: editTitle().trim() || card.title,
-      description: editDescription(),
-      story_points: pts && Number.isFinite(pts) ? pts : null,
-      sync_github: Boolean(card.github_issue_number),
-    })
+    const changes = cardEditPatch(card.id, detailBase(), { title: editTitle(), description: editDescription(), points: editPoints() })
+    if (!changes || Object.keys(changes).length === 1)
+      return
+    const res = await updateCard(p, card.id, { ...changes, skip_github_push: editSkipGitHub() })
+    if (session.signal.aborted)
+      return
+    editSkipGitHub.set(false)
+    detailBase.set(res.card)
     patchCardLocally(card.id, res.card)
-    flashNotice(`Saved ${card.card_key}.`)
+    reportCardSave(res, `Saved ${card.card_key}.`)
   }
   catch (err) {
-    flashNotice(err instanceof Error ? err.message : 'Could not update card.')
+    if (session.signal.aborted)
+      return
+    if (err instanceof RequestError && err.status === 409)
+      editConflict.set(true)
+    setError(err instanceof Error ? err.message : 'Could not update card.')
   }
   finally {
-    detailBusy.set(false)
+    if (!session.signal.aborted)
+      detailBusy.set(false)
   }
 }
 
@@ -1899,14 +2094,12 @@ async function setCardField(card: ProjectsCard | null, patch: Partial<{ priority
   const p = profile()
   if (!p || !card)
     return
-  patchCardLocally(card.id, patch)
   try {
-    const res = await updateCard(p, card.id, patch)
+    const res = await updateCard(p, card.id, { ...patch, revision: cardRevision(card) })
     patchCardLocally(card.id, res.card)
-    flashNotice(`Updated ${card.card_key}.`)
+    reportCardSave(res, `Updated ${card.card_key}.`)
   }
   catch (err) {
-    patchCardLocally(card.id, card)
     flashNotice(err instanceof Error ? err.message : 'Update failed.')
   }
 }
@@ -1917,8 +2110,13 @@ async function handlePushCardToGitHub(card: ProjectsCard | null): Promise<void> 
     return
   detailBusy.set(true)
   try {
-    const res = await pushCardToGitHub(p, card.id)
-    patchCardLocally(card.id, res.card)
+    const res = await pushCardToGitHub(p, card.id, inspectorRepo(), cardRevision(card))
+    if (!sameAccount(p, profile()))
+      return
+    if (res.card.revision !== card.revision && selectedCardId() === card.id)
+      editConflict.set(true)
+    else
+      patchCardLocally(card.id, res.card)
     flashNotice(`Synced ${card.card_key} to GitHub (#${res.card.github_issue_number || ''}).`)
   }
   catch (err) {
@@ -1933,6 +2131,7 @@ async function handleDeleteCard(card: ProjectsCard | null): Promise<void> {
   const p = profile()
   if (!p || !card || detailBusy())
     return
+  const context = account.signal
   const ok = await confirmNativeAction({
     title: `Delete ${card.card_key}?`,
     message: `"${card.title}" and its checklists and comments will be permanently deleted from ProjectsHQ.`,
@@ -1940,7 +2139,7 @@ async function handleDeleteCard(card: ProjectsCard | null): Promise<void> {
     cancelLabel: 'Cancel',
     destructive: true,
   })
-  if (!ok)
+  if (!ok || context.aborted)
     return
   detailBusy.set(true)
   try {
@@ -1961,7 +2160,6 @@ async function handleDeleteCard(card: ProjectsCard | null): Promise<void> {
         cards: mSnap.cards.filter(c => Number(c.id) !== Number(card.id)),
       }
       memberBoardData.set(nextMemberSnap)
-      memberBoardCache.set(Number(mSnap.board.id), nextMemberSnap)
     }
     flashNotice(`Deleted ${card.card_key}.`)
   }
@@ -1982,10 +2180,14 @@ async function handleAddChecklist(): Promise<void> {
   const p = profile()
   const card = selectedCard()
   const title = newChecklistTitle().trim()
-  if (!p || !card || !title)
+  if (!p || !card || !title || addingChecklist())
     return
+  const session = detailAbortController
+  addingChecklist.set(true)
   try {
     const res = await addChecklistItem(p, card.id, title)
+    if (session?.signal.aborted)
+      return
     const next = [...detailChecklists(), res.item]
     detailChecklists.set(next)
     newChecklistTitle.set('')
@@ -1995,12 +2197,17 @@ async function handleAddChecklist(): Promise<void> {
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Could not add checklist item.')
   }
+  finally {
+    if (!session?.signal.aborted)
+      addingChecklist.set(false)
+  }
 }
 
 async function handleToggleChecklist(item: ProjectsChecklistItem): Promise<void> {
   const p = profile()
   if (!p)
     return
+  const session = detailAbortController
   const nextCompleted = !Boolean(item.is_completed)
   const nextList = detailChecklists().map(i => i.id === item.id ? { ...i, is_completed: nextCompleted } : i)
   detailChecklists.set(nextList)
@@ -2010,6 +2217,8 @@ async function handleToggleChecklist(item: ProjectsChecklistItem): Promise<void>
     announceForAccessibility(`${item.title} marked ${nextCompleted ? 'completed' : 'incomplete'}.`)
   }
   catch {
+    if (session?.signal.aborted)
+      return
     const reverted = detailChecklists().map(i => i.id === item.id ? { ...i, is_completed: !nextCompleted } : i)
     detailChecklists.set(reverted)
     syncCardChecklistCounts(item.card_id, reverted)
@@ -2021,6 +2230,10 @@ async function handleRemoveChecklist(item: ProjectsChecklistItem): Promise<void>
   const p = profile()
   if (!p)
     return
+  const context = account.signal
+  const ok = await confirmNativeAction({ title: 'Delete checklist item?', message: item.title, destructive: true })
+  if (!ok || context.aborted || selectedCardId() !== item.card_id)
+    return
   const prev = detailChecklists()
   const next = prev.filter(i => i.id !== item.id)
   detailChecklists.set(next)
@@ -2030,6 +2243,8 @@ async function handleRemoveChecklist(item: ProjectsChecklistItem): Promise<void>
     announceForAccessibility(`Removed checklist item ${item.title}.`)
   }
   catch {
+    if (context.aborted || selectedCardId() !== item.card_id)
+      return
     detailChecklists.set(prev)
     syncCardChecklistCounts(item.card_id, prev)
     flashNotice('Could not delete checklist item.')
@@ -2040,19 +2255,28 @@ async function handleAddComment(): Promise<void> {
   const p = profile()
   const card = selectedCard()
   const body = newCommentBody().trim()
-  if (!p || !card || !body)
+  if (!p || !card || !body || addingComment())
     return
+  const session = detailAbortController
+  addingComment.set(true)
   try {
     const postGh = commentPostGitHub() && Boolean(card.github_issue_number)
     const res = await addCardComment(p, card.id, body, postGh)
+    if (session?.signal.aborted)
+      return
     const next = [...detailComments(), res.comment]
     detailComments.set(next)
     patchCardLocally(card.id, { comment_count: next.length })
     newCommentBody.set('')
-    flashNotice(res.githubError ? `Comment saved (GitHub: ${res.githubError})` : (postGh ? 'Posted comment to ProjectsHQ and GitHub.' : 'Added comment.'))
+    const githubError = res.githubError || (postGh && !res.comment.posted_to_github ? 'Comment was not posted to GitHub.' : null)
+    reportCardSave({ card, githubError }, res.comment.posted_to_github ? 'Posted comment to ProjectsHQ and GitHub.' : 'Added comment.', res.comment.id)
   }
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Could not post comment.')
+  }
+  finally {
+    if (!session?.signal.aborted)
+      addingComment.set(false)
   }
 }
 
@@ -2063,7 +2287,9 @@ async function handleBulkMove(columnId: number): Promise<void> {
     return
   try {
     const res = await bulkUpdateCards(p, { card_ids: ids, column_id: columnId })
-    const movedSet = new Set(ids.map(Number))
+    if (!sameAccount(profile(), p) || selectedBulkIds() !== ids)
+      return
+    const movedSet = new Set(res.changedIds)
     const snap = boardData()
     if (snap) {
       boardData.set({
@@ -2071,7 +2297,11 @@ async function handleBulkMove(columnId: number): Promise<void> {
         cards: snap.cards.map(c => movedSet.has(Number(c.id)) ? { ...c, column_id: columnId } : c),
       })
     }
-    selectedBulkIds.set([])
+    selectedBulkIds.set(res.skippedIds)
+    if (!res.ok)
+      setError([`${res.updated} updated, ${res.skippedIds.length} remaining.`, ...res.errors].join(' '))
+    if (res.ok)
+      void refresh(true)
     flashNotice(`Moved ${res.updated} card${res.updated === 1 ? '' : 's'} to ${columnNameById(columnId)}.`)
   }
   catch (err) {
@@ -2084,6 +2314,7 @@ async function handleBulkArchive(): Promise<void> {
   const ids = selectedBulkIds()
   if (!p || ids.length === 0)
     return
+  const context = account.signal
   const ok = await confirmNativeAction({
     title: `Archive ${ids.length} card${ids.length === 1 ? '' : 's'}?`,
     message: 'Archived cards are hidden from the active board and triage list.',
@@ -2091,11 +2322,13 @@ async function handleBulkArchive(): Promise<void> {
     cancelLabel: 'Cancel',
     destructive: true,
   })
-  if (!ok)
+  if (!ok || context.aborted)
     return
   try {
     const res = await bulkUpdateCards(p, { card_ids: ids, archive: true })
-    const archivedSet = new Set(ids.map(Number))
+    if (context.aborted || selectedBulkIds() !== ids)
+      return
+    const archivedSet = new Set(res.changedIds)
     const snap = boardData()
     if (snap) {
       boardData.set({
@@ -2103,7 +2336,9 @@ async function handleBulkArchive(): Promise<void> {
         cards: snap.cards.filter(c => !archivedSet.has(Number(c.id))),
       })
     }
-    selectedBulkIds.set([])
+    selectedBulkIds.set(res.skippedIds)
+    if (!res.ok)
+      setError([`${res.updated} updated, ${res.skippedIds.length} remaining.`, ...res.errors].join(' '))
     flashNotice(`Archived ${res.updated} card${res.updated === 1 ? '' : 's'}.`)
   }
   catch (err) {
@@ -2123,7 +2358,7 @@ async function handleCreateSprint(): Promise<void> {
     newSprintGoal.set('')
     newSprintOpen.set(false)
     const snap = boardData()
-    if (snap && res.sprint) {
+    if (snap && res.sprint && snap.board.id === b.id) {
       boardData.set({
         ...snap,
         sprints: [res.sprint, ...snap.sprints],
@@ -2143,12 +2378,9 @@ async function handleStartSprint(sprint: ProjectsSprint | null): Promise<void> {
   try {
     const res = await startSprint(p, sprint.id)
     const snap = boardData()
-    if (snap) {
-      boardData.set({
-        ...snap,
-        sprints: snap.sprints.map(s => Number(s.id) === Number(sprint.id) ? res.sprint : (s.status === 'active' ? { ...s, status: 'planned' } : s)),
-      })
-    }
+    if (!sameAccount(p, profile()) || !snap || snap.board.id !== sprint.board_id)
+      return
+    boardData.set({ ...snap, sprints: snap.sprints.map(s => s.id === sprint.id ? res.sprint : s) })
     flashNotice(`Started ${sprint.name}.`)
   }
   catch (err) {
@@ -2160,13 +2392,14 @@ async function handleCompleteSprint(sprint: ProjectsSprint | null): Promise<void
   const p = profile()
   if (!p || !sprint)
     return
+  const context = account.signal
   const ok = await confirmNativeAction({
     title: `Complete ${sprint.name}?`,
     message: 'Unfinished cards in this sprint will return to the backlog.',
     confirmLabel: 'Complete Sprint',
     cancelLabel: 'Cancel',
   })
-  if (!ok)
+  if (!ok || context.aborted)
     return
   try {
     await completeSprint(p, sprint.id)
@@ -2223,6 +2456,14 @@ async function handleDiscoverRepos(): Promise<void> {
   }
 }
 
+function showSyncResult(res: Awaited<ReturnType<typeof syncGitHub>>): void {
+  const result = 'result' in res ? res.result : res
+  if (result.errors.length > 0 || result.failed > 0)
+    setError(formatSyncResult(res))
+  else
+    flashNotice(formatSyncResult(res))
+}
+
 async function handleSyncAllGitHub(enableAll = false): Promise<void> {
   const p = profile()
   if (!p || syncingGithub())
@@ -2232,7 +2473,7 @@ async function handleSyncAllGitHub(enableAll = false): Promise<void> {
   try {
     const res = await syncGitHub(p, { enable_all: enableAll })
     await refresh(true)
-    flashNotice(`Synced ${res.reposSynced ?? 0} repo(s), ${res.issuesSynced ?? 0} issue(s).`)
+    showSyncResult(res)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'GitHub sync failed.')
@@ -2265,13 +2506,35 @@ function patchGitHubInfoLocally(patch: Partial<WorkspaceBootstrap['github']>): v
   })
 }
 
-async function refreshTeamBoards(ensureAll = false): Promise<void> {
+async function refreshTeamBoards(ensureAll = false, offset = 0): Promise<void> {
   const p = profile()
   if (!p)
     return
-  const data = await fetchTeamBoards(p, ensureAll)
-  if (data?.members)
-    teamServerMembers.set(data.members)
+  teamLoad?.abort()
+  const controller = new AbortController()
+  teamLoad = controller
+  try {
+    loadingTeamPage.set(offset > 0)
+    const data = await fetchTeamBoards(p, ensureAll, controller.signal, offset)
+    if (controller.signal.aborted)
+      return
+    const previous = new Map((teamServerMembers() ?? []).map(member => [member.user_id, member]))
+    teamServerMembers.set(data.members.map((member) => {
+      const old = previous.get(member.user_id)
+      if (!offset || !old)
+        return member
+      const cardsById = new Map([...old.cards, ...member.cards].map(card => [card.id, card]))
+      return { ...member, cards: [...cardsById.values()] }
+    }))
+  }
+  catch (err) {
+    if (!controller.signal.aborted)
+      setError(formatSyncError(err, 'Unable to refresh team boards.'))
+  }
+  finally {
+    if (teamLoad === controller)
+      loadingTeamPage.set(false)
+  }
 }
 
 async function loadMemberBoardSnapshot(boardId: number): Promise<void> {
@@ -2282,20 +2545,20 @@ async function loadMemberBoardSnapshot(boardId: number): Promise<void> {
   const controller = new AbortController()
   memberBoardAbortController = controller
 
-  const memCached = memberBoardCache.get(Number(boardId)) ?? loadCachedBoard(p.id, boardId)
-  if (memCached)
-    memberBoardData.set(memCached)
+  const memCached = loadCachedBoard(profileScope(p), boardId)
+  memberBoardData.set(memCached)
   memberBoardLoading.set(!memCached)
   try {
     const snap = await fetchBoard(p, boardId, controller.signal)
     if (controller.signal.aborted)
       return
-    memberBoardCache.set(Number(boardId), snap)
     memberBoardData.set(snap)
   }
   catch (err) {
-    if (!isAbortError(err))
+    if (!controller.signal.aborted) {
+      memberBoardData.set(null)
       setError(formatSyncError(err, 'Unable to load member board.'))
+    }
   }
   finally {
     if (!controller.signal.aborted)
@@ -2308,7 +2571,10 @@ async function openMemberSubpage(member: TeamMemberInfo): Promise<void> {
   activeMemberUserId.set(member.user_id)
   memberFocusedColumnId.set(null)
   memberSearchQuery.set('')
-  selectedCardId.set(null)
+  closeCardInspector()
+  memberBoardAbortController?.abort()
+  memberBoardData.set(null)
+  memberQuickCardTitle.set('')
   activeSection.set('member')
   resetMainScroll()
   announceForAccessibility(`Opened ${member.name}'s page and personal board.`)
@@ -2328,6 +2594,8 @@ async function openMemberSubpage(member: TeamMemberInfo): Promise<void> {
   teamBusyMemberId.set(member.user_id)
   try {
     const res = await ensureMemberPersonalBoard(p, member, boards())
+    if (activeMemberUserId() !== member.user_id)
+      return
     const ws = workspace()
     if (ws && res.board && !ws.boards.some(b => Number(b.id) === Number(res.board.id))) {
       workspace.set({ ...ws, boards: [...ws.boards, res.board] })
@@ -2357,26 +2625,29 @@ async function handleMemberQuickCreateCard(): Promise<void> {
     let targetBoardId = memberBoardData()?.board?.id ?? lane.board?.id ?? null
     if (targetBoardId == null) {
       const ensured = await ensureMemberPersonalBoard(p, lane.member, boards())
+      if (activeMemberUserId() !== lane.member.user_id)
+        return
       targetBoardId = ensured.board.id
       const ws = workspace()
       if (ws && !ws.boards.some(b => Number(b.id) === Number(ensured.board.id)))
         workspace.set({ ...ws, boards: [...ws.boards, ensured.board] })
       await loadMemberBoardSnapshot(targetBoardId)
     }
+    if (activeMemberUserId() !== lane.member.user_id)
+      return
     const targetColId = memberFocusedColumnId() ?? memberColumns()[1]?.id ?? memberColumns()[0]?.id
     const res = await createCard(p, targetBoardId, {
       title,
       column_id: targetColId,
       priority: getDefaultCardPriority(),
       card_type: 'task',
-      assignee_name: lane.member.name,
+      ...assignmentFor(lane.member),
     })
     memberQuickCardTitle.set('')
     const mSnap = memberBoardData()
     if (mSnap && Number(mSnap.board.id) === Number(targetBoardId)) {
       const nextSnap = { ...mSnap, cards: [res.card, ...mSnap.cards] }
       memberBoardData.set(nextSnap)
-      memberBoardCache.set(Number(targetBoardId), nextSnap)
     }
     if (Number(activeBoard()?.id) === Number(targetBoardId)) {
       const snap = boardData()
@@ -2427,20 +2698,18 @@ async function handleProvisionAllMemberBoards(): Promise<void> {
     return
   teamProvisionAllBusy.set(true)
   try {
-    let createdCount = 0
-    for (const lane of teamLanes()) {
-      if (lane.board)
-        continue
-      const res = await ensureMemberPersonalBoard(p, lane.member, boards())
-      const ws = workspace()
-      if (ws && res.board && !ws.boards.some(b => Number(b.id) === Number(res.board.id))) {
-        workspace.set({ ...ws, boards: [...ws.boards, res.board] })
-      }
-      if (res.created)
-        createdCount += 1
-    }
-    await refreshTeamBoards()
-    flashNotice(createdCount > 0 ? `Created ${createdCount} personal team board${createdCount === 1 ? '' : 's'}.` : 'Every team member already has a personal board.')
+    teamLoad?.abort()
+    const controller = new AbortController()
+    teamLoad = controller
+    const result = await fetchTeamBoards(p, true, controller.signal)
+    if (controller.signal.aborted)
+      return
+    teamServerMembers.set(result.members)
+    await refresh()
+    if (result.failed?.length)
+      setError(`Could not provision boards for member IDs ${result.failed.join(', ')}. Retry to finish.`)
+    else
+      flashNotice(`Created ${result.created?.length ?? 0} personal boards. ${result.existing?.length ?? 0} already existed.`)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'Could not provision team boards.')
@@ -2469,7 +2738,7 @@ async function handleTeamQuickCreate(): Promise<void> {
       title,
       priority: getDefaultCardPriority(),
       card_type: 'task',
-      assignee_name: member?.name ?? null,
+      ...assignmentFor(member),
     })
     teamQuickTitle.set('')
     if (Number(activeBoard()?.id) === Number(targetBoardId)) {
@@ -2488,28 +2757,26 @@ async function handleTeamQuickCreate(): Promise<void> {
   }
 }
 
-async function handleAssignCardToMember(card: ProjectsCard | null, memberName: string | null): Promise<void> {
+async function handleAssignCardToMember(card: ProjectsCard | null, member: TeamMemberInfo | null): Promise<void> {
   const p = profile()
   if (!p || !card)
     return
-  const prev = card.assignee_name ?? null
-  if (prev === memberName)
+  const patch = assignmentFor(member)
+  if (card.assignee_user_id === patch.assignee_user_id && card.assignee_name === patch.assignee_name)
     return
-  patchCardLocally(card.id, { assignee_name: memberName })
   try {
-    const res = await updateCard(p, card.id, { assignee_name: memberName })
+    const res = await updateCard(p, card.id, { ...patch, revision: cardRevision(card) })
     patchCardLocally(card.id, res.card)
     void refreshTeamBoards()
-    flashNotice(memberName ? `Assigned ${card.card_key} to ${memberName}.` : `Unassigned ${card.card_key}.`)
+    reportCardSave(res, member ? `Assigned ${card.card_key} to ${member.name}.` : `Unassigned ${card.card_key}.`)
   }
   catch (err) {
-    patchCardLocally(card.id, { assignee_name: prev })
-    flashNotice(err instanceof Error ? err.message : 'Could not update assignee.')
+    setError(err instanceof Error ? err.message : 'Could not update assignee.')
   }
 }
 
-function handleCardDropOnMember(memberName: string | null, event: unknown): void {
-  const cardId = readDraggedCardId(event)
+function handleCardDropOnMember(member: TeamMemberInfo | null, event: unknown): void {
+  const cardId = readDraggedCardId(event, draggingCardId())
   dragOverMemberKey.set(null)
   draggingCardId.set(null)
   if (cardId == null)
@@ -2519,13 +2786,14 @@ function handleCardDropOnMember(memberName: string | null, event: unknown): void
     ?? null
   if (!card)
     return
-  void handleAssignCardToMember(card, memberName)
+  void handleAssignCardToMember(card, member)
 }
 
 async function handleToggleRepoSync(repo: ProjectsGitHubRepo): Promise<void> {
   const p = profile()
   if (!p)
     return
+  const context = account.signal
   const nextVal = !Boolean(repo.sync_enabled)
   patchGitHubRepoLocally(repo.id, { sync_enabled: nextVal })
   announceForAccessibility(`${repo.full_name} sync ${nextVal ? 'enabled' : 'paused'}.`)
@@ -2533,6 +2801,8 @@ async function handleToggleRepoSync(repo: ProjectsGitHubRepo): Promise<void> {
     await updateGitHubRepo(p, repo.id, { sync_enabled: nextVal })
   }
   catch (err) {
+    if (context.aborted)
+      return
     patchGitHubRepoLocally(repo.id, { sync_enabled: !nextVal })
     setError(err instanceof Error ? err.message : 'Could not update repository.')
   }
@@ -2542,12 +2812,17 @@ async function handleToggleRepoBoardMode(repo: ProjectsGitHubRepo): Promise<void
   const p = profile()
   if (!p)
     return
+  const context = account.signal
   const nextVal = !Boolean(repo.auto_create_board)
   patchGitHubRepoLocally(repo.id, { auto_create_board: nextVal })
   try {
-    await updateGitHubRepo(p, repo.id, { auto_create_board: nextVal })
+    const result = await updateGitHubRepo(p, repo.id, { auto_create_board: nextVal })
+    patchGitHubRepoLocally(repo.id, result.repo)
+    await refresh()
   }
   catch (err) {
+    if (context.aborted)
+      return
     patchGitHubRepoLocally(repo.id, { auto_create_board: !nextVal })
     setError(err instanceof Error ? err.message : 'Could not update board mode.')
   }
@@ -2559,10 +2834,9 @@ async function handleSyncSingleRepo(repo: ProjectsGitHubRepo): Promise<void> {
     return
   ghBusyRepoId.set(repo.id)
   try {
-    await syncGitHub(p, { repo_id: repo.id })
-    patchGitHubRepoLocally(repo.id, { last_synced_at: new Date().toISOString() })
-    flashNotice(`Synced ${repo.full_name}.`)
-    void refresh(true)
+    const res = await syncGitHub(p, { repo_id: repo.id })
+    await refresh()
+    showSyncResult(res)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : `Sync failed for ${repo.full_name}.`)
@@ -2593,6 +2867,7 @@ async function handleDisconnectGitHub(): Promise<void> {
   const p = profile()
   if (!p)
     return
+  const context = account.signal
   const ok = await confirmNativeAction({
     title: 'Disconnect GitHub?',
     message: 'Automatic two-way GitHub issue sync will stop. Existing Kanban cards will stay on your boards.',
@@ -2600,7 +2875,7 @@ async function handleDisconnectGitHub(): Promise<void> {
     cancelLabel: 'Cancel',
     destructive: true,
   })
-  if (!ok)
+  if (!ok || context.aborted)
     return
   try {
     await disconnectGitHub(p)
@@ -2645,7 +2920,7 @@ async function copyBoardDigest(): Promise<void> {
 
 async function copySelectedLink(): Promise<void> {
   const card = selectedCard()
-  const url = card?.github_issue_url || profileDashboardUrl()
+  const url = card?.github_url || profileDashboardUrl()
   if (await copyToClipboard(url))
     flashNotice('Copied link to clipboard.')
 }
@@ -2721,11 +2996,38 @@ function handleDeepLinks(urls: string[]): void {
       return
     }
     if (link.kind === 'card' && link.cardId) {
-      const existing = cards().find(c => Number(c.id) === link.cardId)
-      if (existing)
-        void openCardInspector(existing)
+      void openLinkedCard(link.cardId)
       return
     }
+  }
+}
+
+async function openLinkedCard(cardId: number): Promise<void> {
+  const p = profile()
+  if (!p) {
+    setError('Sign in to open this card.')
+    return
+  }
+  deepLinkLoad?.abort()
+  const controller = new AbortController()
+  deepLinkLoad = controller
+  try {
+    const { card } = await fetchCardDetail(p, cardId, controller.signal)
+    if (controller.signal.aborted)
+      return
+    selectSection('board')
+    await loadBoardById(card.board_id, true)
+    if (controller.signal.aborted || activeBoardId() !== card.board_id)
+      return
+    const target = cards().find(c => c.id === card.id)
+    if (target)
+      await openCardInspector(target)
+    else
+      setError('This card is unavailable.')
+  }
+  catch {
+    if (!controller.signal.aborted)
+      setError('This card is unavailable or you no longer have access.')
   }
 }
 
@@ -2733,12 +3035,8 @@ function switchAccount(id: string): void {
   const picked = selectProfile(id)
   if (!picked)
     return
-  profile.set(picked)
+  changeAccount(picked)
   profiles.set(loadProfiles().profiles)
-  selectedCardId.set(null)
-  activeBoardId.set(picked.activeBoardId ?? null)
-  switcherOpen.set(false)
-  hydrateFromCache(picked)
   void refresh()
   announceForAccessibility(`Switched workspace account to ${picked.name}.`)
 }
@@ -2846,7 +3144,7 @@ onMount(() => {
     else if (id === 'close-overlay')
       handleEscapeDismiss()
     else if (id === 'open-web')
-      openExternalUrl(selectedCard()?.github_issue_url || profileDashboardUrl())
+      openExternalUrl(selectedCard()?.github_url || profileDashboardUrl())
     else if (id === 'nav-overview')
       selectSection('overview')
     else if (id === 'nav-board')
@@ -2869,22 +3167,15 @@ onMount(() => {
       const store = loadProfiles()
       profiles.set(store.profiles)
       const next = activeProfile()
-      const prevId = profile()?.id
-      profile.set(next)
-      syncDockBadge()
-      if (next) {
-        if (next.id !== prevId) {
-          selectedCardId.set(null)
-          activeBoardId.set(next.activeBoardId ?? null)
-          hydrateFromCache(next)
+      const previous = profile()
+      if (!sameAccount(previous, next)) {
+        changeAccount(next)
+        if (next)
           void refresh()
-        }
       }
       else {
-        workspace.set(null)
-        boardData.set(null)
-        selectedCardId.set(null)
-        setNativeDockBadge(0)
+        profile.set(next)
+        syncDockBadge()
       }
     }
   })
@@ -2899,6 +3190,9 @@ onMount(() => {
     boardAbortController?.abort()
     memberBoardAbortController?.abort()
     detailAbortController?.abort()
+    teamLoad?.abort()
+    deepLinkLoad?.abort()
+    account.abort()
     stopLifecycle()
     stopOpenUrls()
     stopCommands()
@@ -2908,22 +3202,10 @@ onMount(() => {
 </script>
 
 <View class="relative flex-1">
-<AppShell
-  testId="projectshq-main"
-  appName="ProjectsHQ"
-  :parentBreadcrumb="parentBreadcrumbLabel()"
-  :layoutMode="activeSection() === 'overview' ? 'canvas' : 'sheet'"
-  :canvasFrom="activeTheme().canvasFrom"
-  :canvasVia="activeTheme().canvasVia"
-  :canvasTo="activeTheme().canvasTo"
-  :toolbarTitle="toolbarTitle()"
-  :toolbarStatus="syncStatusLabel()"
-  :notice="noticeText()"
-  :scrollResetKey="mainScrollResetKey()"
-  @escape="handleEscapeDismiss()"
-  @breadcrumbParent="selectSection('team')"
->
-  <template #sidebar>
+<View testID="projectshq-main" class="flex-1 flex-row bg-slate-950" :style="{ gradientFrom: activeTheme().canvasFrom, gradientVia: activeTheme().canvasVia, gradientTo: activeTheme().canvasTo }" @escape="handleEscapeDismiss()">
+  <View class="flex-col gap-[8px] p-[12px] w-[202px] bg-black/20">
+    <ScrollView class="flex-1">
+    <View class="flex-col gap-[6px]">
     <!-- Top-Left Board & Workspace Switcher Trigger (popover floats above shell, never pushing sidebar down) -->
     <PhqSidebarSwitcherTrigger
       testId="board-switcher"
@@ -2938,76 +3220,36 @@ onMount(() => {
     />
 
     <!-- Overview Nav -->
-    <AppNavItem
-      testId="nav-overview"
-      label="Overview"
-      symbol="sparkles"
-      iconColor="#fde68a"
-      iconFrom="#1e1b4b"
-      iconTo="#4f46e5"
-      :active="activeSection() === 'overview'"
-      shortcut="⌘1"
-      @press="selectSection('overview')"
-    />
+    <Pressable testID="nav-overview" accessibilityRole="button" accessibilityLabel="Overview" :accessibilityState="{ selected: activeSection() === 'overview' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'overview' ? '#ffffff28' : 'transparent' }" @click="selectSection('overview')">
+        <Icon symbol="sparkles" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
+        <Text class="flex-1 font-semibold text-[12px] text-white" text="Overview" />
+      </Pressable>
 
     <View class="mx-[4px] my-[10px] h-[1px]" style="background-color: #ffffff22" />
 
     <!-- Primary Sections -->
     <View class="flex-col gap-[3px]">
-      <AppNavItem
-        testId="nav-board"
-        label="Board"
-        symbol="rectangle.3.group.fill"
-        iconFrom="#2563eb"
-        iconTo="#06b6d4"
-        :active="activeSection() === 'board'"
-        :badge="stats().openCards > 0 ? formatCount(stats().openCards) : ''"
-        badgeBg="#ffffff"
-        :badgeColor="activeTheme().badgeText"
-        shortcut="⌘2"
-        :accessibilityLabel="'Kanban Board, ' + stats().openCards + ' open cards'"
-        @press="selectSection('board')"
-      />
+      <Pressable testID="nav-board" accessibilityRole="button" accessibilityLabel="Board" :accessibilityState="{ selected: activeSection() === 'board' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'board' ? '#ffffff28' : 'transparent' }" @click="selectSection('board')">
+        <Icon symbol="rectangle.3.group.fill" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
+        <Text class="flex-1 font-semibold text-[12px] text-white" text="Board" />
+        <Text class="text-[11px] text-slate-200" :text="stats().openCards > 0 ? formatCount(stats().openCards) : ''" />
+      </Pressable>
 
-      <AppNavItem
-        testId="nav-list"
-        label="List & Triage"
-        symbol="list.bullet.rectangle.portrait.fill"
-        iconFrom="#7c3aed"
-        iconTo="#c026d3"
-        :active="activeSection() === 'list'"
-        shortcut="⌘3"
-        accessibilityLabel="List and Triage"
-        @press="selectSection('list')"
-      />
+      <Pressable testID="nav-list" accessibilityRole="button" accessibilityLabel="List & Triage" :accessibilityState="{ selected: activeSection() === 'list' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'list' ? '#ffffff28' : 'transparent' }" @click="selectSection('list')">
+        <Icon symbol="list.bullet.rectangle.portrait.fill" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
+        <Text class="flex-1 font-semibold text-[12px] text-white" text="List & Triage" />
+      </Pressable>
 
-      <AppNavItem
-        testId="nav-sprints"
-        label="Sprints"
-        symbol="flag.checkered"
-        iconFrom="#059669"
-        iconTo="#14b8a6"
-        :active="activeSection() === 'sprints'"
-        shortcut="⌘4"
-        accessibilityLabel="Sprints and Backlog"
-        @press="selectSection('sprints')"
-      />
+      <Pressable testID="nav-sprints" accessibilityRole="button" accessibilityLabel="Sprints" :accessibilityState="{ selected: activeSection() === 'sprints' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'sprints' ? '#ffffff28' : 'transparent' }" @click="selectSection('sprints')">
+        <Icon symbol="flag.checkered" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
+        <Text class="flex-1 font-semibold text-[12px] text-white" text="Sprints" />
+      </Pressable>
 
-      <AppNavItem
-        testId="nav-team"
-        label="Team"
-        symbol="person.2.fill"
-        iconColor="#fce7f3"
-        iconFrom="#db2777"
-        iconTo="#8b5cf6"
-        :active="activeSection() === 'team'"
-        :badge="teamRoster().length > 0 ? String(teamRoster().length) : ''"
-        badgeBg="#ffffff26"
-        badgeColor="#ffffff"
-        shortcut="⌘5"
-        :accessibilityLabel="'Team Boards, ' + teamRoster().length + ' team members'"
-        @press="selectSection('team')"
-      />
+      <Pressable testID="nav-team" accessibilityRole="button" accessibilityLabel="Team" :accessibilityState="{ selected: activeSection() === 'team' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'team' ? '#ffffff28' : 'transparent' }" @click="selectSection('team')">
+        <Icon symbol="person.2.fill" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
+        <Text class="flex-1 font-semibold text-[12px] text-white" text="Team" />
+        <Text class="text-[11px] text-slate-200" :text="teamRoster().length > 0 ? String(teamRoster().length) : ''" />
+      </Pressable>
 
       <!-- Nested Team Member Subpages (each member gets their own page & personal board) -->
       <View
@@ -3015,67 +3257,43 @@ onMount(() => {
         class="flex-col gap-[2px] mb-[2px] ml-[20px] mt-[2px] pl-[8px] border-l"
         style="border-color: #ffffff26"
       >
-        <AppNavSubItem
-          :for="lane in teamLanes()"
-          :key="'nav-tm-' + lane.member.user_id"
-          :testId="'nav-member-' + lane.member.user_id"
-          :label="lane.member.name"
-          :avatar="lane.avatar"
-          :initials="lane.initials"
-          :avatarFrom="lane.gradient.from"
-          :avatarTo="lane.gradient.to"
-          :active="activeSection() === 'member' && Number(activeMemberUserId()) === Number(lane.member.user_id)"
-          :badge="lane.openCount > 0 ? String(lane.openCount) : ''"
-          :tooltip="'Open ' + lane.member.name + '\'s page & personal board'"
-          @press="openMemberSubpage(lane.member)"
-        />
+        <Pressable :for="lane in teamLanes()" :key="'nav-tm-' + lane.member.user_id" :testID="'nav-member-' + lane.member.user_id" class="flex-row gap-[6px] items-center p-[6px]" @click="openMemberSubpage(lane.member)">
+          <Text class="flex-1 text-[12px] text-white" :text="lane.member.name" />
+          <Text class="text-[11px] text-slate-200" :text="lane.openCount" />
+        </Pressable>
       </View>
 
-      <AppNavItem
-        testId="nav-github"
-        label="GitHub Sync"
-        symbol="arrow.triangle.2.circlepath.circle.fill"
-        iconColor="#e0f2fe"
-        iconFrom="#0284c7"
-        iconTo="#38bdf8"
-        :active="activeSection() === 'github'"
-        :badge="stats().syncedReposCount > 0 ? String(stats().syncedReposCount) : ''"
-        badgeBg="#ffffff26"
-        badgeColor="#ffffff"
-        shortcut="⌘6"
-        :accessibilityLabel="'GitHub Sync, ' + stats().syncedReposCount + ' synced repositories'"
-        @press="selectSection('github')"
-      />
+      <Pressable testID="nav-github" accessibilityRole="button" accessibilityLabel="GitHub Sync" :accessibilityState="{ selected: activeSection() === 'github' }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: activeSection() === 'github' ? '#ffffff28' : 'transparent' }" @click="selectSection('github')">
+        <Icon symbol="arrow.triangle.2.circlepath.circle.fill" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
+        <Text class="flex-1 font-semibold text-[12px] text-white" text="GitHub Sync" />
+        <Text class="text-[11px] text-slate-200" :text="stats().syncedReposCount > 0 ? String(stats().syncedReposCount) : ''" />
+      </Pressable>
     </View>
-  </template>
-
-  <template #sidebar-footer>
-    <AppNavItem
-      testId="nav-settings"
-      label="Settings"
-      symbol="gearshape.fill"
-      :compact="true"
-      shortcut="⌘,"
-      accessibilityLabel="Open ProjectsHQ Settings"
-      @press="openProjectsSettings('workspaces')"
-    />
+    </View>
+    </ScrollView>
+    <Pressable testID="nav-settings" accessibilityRole="button" accessibilityLabel="Settings" :accessibilityState="{ selected: false }" class="flex-row gap-[8px] items-center px-[10px] py-[8px] rounded-[8px]" :style="{ backgroundColor: false ? '#ffffff28' : 'transparent' }" @click="openProjectsSettings('workspaces')">
+        <Icon symbol="gearshape.fill" class="h-[15px] w-[15px]" style="color: #e0e7ff" />
+        <Text class="flex-1 font-semibold text-[12px] text-white" text="Settings" />
+      </Pressable>
 
     <View class="mx-[4px] h-[1px]" style="background-color: #ffffff20" />
 
-    <AppSidebarFooterCard
-      testId="sidebar-workspace-progress"
-      :title="workspace()?.workspace?.name || 'Not signed in'"
-      :value="profile() ? (completionPct() + '% done') : 'Offline'"
-      :percent="profile() ? completionPct() : 0"
-      barColor="#ffffff"
-      :host="profileHost()"
-      tooltip="Jump to Workspace Overview"
-      @press="selectSection('overview')"
-    />
-  </template>
+    <Pressable testID="sidebar-workspace-progress" class="gap-[5px] p-[10px] bg-white/10 rounded-[10px]" @click="selectSection('overview')">
+      <Text class="font-semibold text-[12px] text-white" :text="workspace()?.workspace?.name || 'Not signed in'" />
+      <Text class="text-[11px] text-slate-200" :text="profile() ? (completionPct() + '% done') : 'Offline'" />
+      <View class="overflow-hidden h-[4px] bg-white/20 rounded-full">
+        <View class="h-[4px] bg-white" :style="{ width: completionPct() + '%' }" />
+      </View>
+      <Text class="text-[10px] text-slate-200" :text="profileHost()" />
+    </Pressable>
+  </View>
 
-  <template #toolbar-actions>
-    <AppPillButton
+  <View class="flex-1 flex-col">
+  <View class="flex-row gap-[8px] items-center px-[24px] py-[12px]">
+    <PhqPillButton :if="parentBreadcrumbLabel()" :label="parentBreadcrumbLabel()" @press="selectSection('team')" />
+    <Text class="flex-1 font-bold text-[17px] text-white" :text="toolbarTitle()" />
+    <Text class="text-[11px] text-slate-200" :text="syncStatusLabel()" />
+    <PhqPillButton
       :if="profile() && githubInfo().connected"
       testId="toolbar-sync-github"
       variant="pill"
@@ -3085,7 +3303,7 @@ onMount(() => {
       tooltip="Sync all enabled GitHub repositories (⌘⇧G)"
       @press="handleSyncAllGitHub(false)"
     />
-    <AppPillButton
+    <PhqPillButton
       :if="profile()"
       testId="toolbar-refresh"
       variant="pill"
@@ -3095,7 +3313,7 @@ onMount(() => {
       tooltip="Refresh workspace and active board (⌘R)"
       @press="refresh()"
     />
-    <AppPillButton
+    <PhqPillButton
       testId="toolbar-open-web"
       variant="pill"
       symbol="safari"
@@ -3104,60 +3322,50 @@ onMount(() => {
       tooltip="Open in Web Browser (⌘⇧O)"
       @press="openExternalUrl(profileDashboardUrl())"
     />
-  </template>
-
-  <template #banner>
+  </View>
+  <Text :if="noticeText()" class="px-[24px] py-[6px] text-[12px] text-white" :text="noticeText()" />
+    <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mx-[24px] p-[10px] bg-amber-950 rounded-[10px]">
+      <Text class="flex-1 text-[12px] text-white" :text="pendingGitHub()[0]?.message" />
+      <PhqPillButton :disabled="retryBusy()" label="Dismiss" @press="pendingGitHub.set(pendingGitHub().slice(1))" />
+      <PhqPillButton :disabled="retryBusy()" label="Retry GitHub" @press="retryGitHubSave()" />
+    </View>
     <View :if="errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #7f1d1dd9; border-color: #f8717166">
       <Text class="flex-1 font-medium text-[12px]" style="color: #fef2f2" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
-        <AppPillButton variant="primary" size="xs" label="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @press="openProjectsSettings('connect')" />
-        <AppPillButton variant="glass" size="xs" label="Dismiss" accessibilityLabel="Dismiss error message" @press="errorText.set('')" />
+        <PhqPillButton variant="primary" size="xs" label="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @press="openProjectsSettings('connect')" />
+        <PhqPillButton variant="glass" size="xs" label="Dismiss" accessibilityLabel="Dismiss error message" @press="errorText.set('')" />
       </View>
     </View>
-  </template>
 
-  <template #subbar>
     <!-- Pinned Filter Strip (shared across Board & List views) + Column Focus Strip & Card Composer -->
     <View :if="profile() && (activeSection() === 'board' || activeSection() === 'list')" class="flex-col gap-[8px] shrink-0 pb-[10px] pt-[10px] px-[24px]">
       <View class="flex-row flex-wrap gap-[8px] items-center justify-between p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
         <View class="flex-1 flex-row flex-wrap gap-[6px] items-center">
-          <AppInput
-            testId="board-search-input"
-            accessibilityLabel="Search cards by key, title, description, or operators like is:github"
-            symbol="magnifyingglass"
-            width="240"
-            height="30"
-            :clearable="true"
-            returnKeyType="search"
-            placeholder="Search cards or is:github..."
-            :accent="activeTheme().accent"
-            :value="searchQuery()"
-            @input="setSearchQueryInput($event)"
-          />
-          <AppPillButton testId="filter-priority-all" label="All" accessibilityLabel="Show all priorities" :active="priorityFilter() === 'all'" @press="priorityFilter.set('all')" />
-          <AppPillButton
+          <TextInput class="px-[10px] h-[30px] w-[240px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
+          <PhqPillButton testId="filter-priority-all" label="All" accessibilityLabel="Show all priorities" :active="priorityFilter() === 'all'" @press="priorityFilter.set('all')" />
+          <PhqPillButton
             testId="filter-priority-urgent"
             label="Urgent"
             accessibilityLabel="Filter urgent priority cards"
             :variant="priorityFilter() === 'urgent' ? 'danger' : 'glass'"
             @press="priorityFilter.set(priorityFilter() === 'urgent' ? 'all' : 'urgent')"
           />
-          <AppPillButton
+          <PhqPillButton
             testId="filter-priority-high"
             label="High"
             accessibilityLabel="Filter high priority cards"
             :variant="priorityFilter() === 'high' ? 'warning' : 'glass'"
             @press="priorityFilter.set(priorityFilter() === 'high' ? 'all' : 'high')"
           />
-          <AppPillButton
+          <PhqPillButton
             testId="filter-type-bug"
             label="Bugs"
             accessibilityLabel="Filter bug cards"
             :active="typeFilter() === 'bug'"
             @press="typeFilter.set(typeFilter() === 'bug' ? 'all' : 'bug')"
           />
-          <AppPillButton testId="filter-github-only" label="GitHub Only" accessibilityLabel="Filter cards synced with GitHub" :active="githubOnly()" @press="githubOnly.set(!githubOnly())" />
-          <AppPillButton
+          <PhqPillButton testId="filter-github-only" label="GitHub Only" accessibilityLabel="Filter cards synced with GitHub" :active="githubOnly()" @press="githubOnly.set(!githubOnly())" />
+          <PhqPillButton
             :if="hasActiveFilters()"
             testId="filter-clear-all"
             variant="subtle"
@@ -3168,15 +3376,15 @@ onMount(() => {
           />
         </View>
         <View class="flex-row gap-[6px] items-center">
-          <AppPillButton testId="sort-cycle-btn" :label="sortLabel()" accessibilityLabel="Cycle card sort order" @press="cycleSortMode()" />
-          <AppPillButton testId="copy-digest-btn" label="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @press="copyBoardDigest()" />
-          <AppPillButton testId="new-card-btn" variant="accent" symbol="plus" label="New Card" tooltip="Create a new card (⌘N)" @press="composerOpen.set(!composerOpen())" />
+          <PhqPillButton testId="sort-cycle-btn" :label="sortLabel()" accessibilityLabel="Cycle card sort order" @press="cycleSortMode()" />
+          <PhqPillButton testId="copy-digest-btn" label="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @press="copyBoardDigest()" />
+          <PhqPillButton testId="new-card-btn" variant="accent" symbol="plus" label="New Card" tooltip="Create a new card (⌘N)" @press="composerOpen.set(!composerOpen())" />
         </View>
       </View>
 
       <!-- Column Focus Strip (Kanban Board only) -->
       <View :if="activeSection() === 'board' && columns().length > 0" class="flex-row flex-wrap gap-[6px] items-center">
-        <AppPillButton
+        <PhqPillButton
           testId="column-focus-all"
           variant="pill"
           size="xs"
@@ -3184,7 +3392,7 @@ onMount(() => {
           :label="'All Columns (' + filteredCards().length + ')'"
           @press="focusedColumnId.set(null); resetMainScroll()"
         />
-        <AppPillButton
+        <PhqPillButton
           :for="col in columns()"
           :key="'cf-' + col.id"
           variant="pill"
@@ -3199,13 +3407,13 @@ onMount(() => {
       <!-- Collapsible New Card Composer -->
       <View :if="composerOpen()" testID="card-composer" animationType="fade-scale" class="flex-col gap-[10px] p-[14px] border rounded-[14px]" style="background-color: #0c1126eb; border-color: #ffffff28">
         <View class="flex-row gap-[10px]">
-          <AppInput testId="composer-title-input" accessibilityLabel="New card title" :flex="true" height="34" placeholder="Card title..." :accent="activeTheme().accent" :value="composerTitle()" @input="composerTitle.set($event)" @submit="void handleComposerSubmit()" />
-          <AppInput testId="composer-points-input" accessibilityLabel="Story points" width="96" height="34" inputMode="numeric" placeholder="Points" :accent="activeTheme().accent" :value="composerPoints()" @input="composerPoints.set($event)" @submit="void handleComposerSubmit()" />
+          <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-title-input" accessibilityLabel="New card title" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+          <TextInput class="px-[10px] h-[34px] w-[96px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
-        <AppInput testId="composer-desc-input" accessibilityLabel="Card description" height="34" placeholder="Optional description or acceptance criteria..." :accent="activeTheme().accent" :value="composerDesc()" @input="composerDesc.set($event)" @submit="void handleComposerSubmit()" />
+        <TextInput class="px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         <View class="flex-row flex-wrap gap-[8px] items-center justify-between">
           <View class="flex-row flex-wrap gap-[6px] items-center">
-            <AppPillButton
+            <PhqPillButton
               :for="prio in ['urgent', 'high', 'medium', 'low']"
               :key="'cp-' + prio"
               size="xs"
@@ -3215,8 +3423,8 @@ onMount(() => {
               @press="composerPriority.set(prio)"
             />
             <View class="mx-[2px] h-[16px] w-[1px]" style="background-color: #ffffff26" aria-hidden="true" />
-            <AppPillButton
-              :for="ctype in ['task', 'bug', 'feature', 'chore']"
+            <PhqPillButton
+              :for="ctype in cardTypes"
               :key="'ct-' + ctype"
               size="xs"
               :active="composerType() === ctype"
@@ -3224,19 +3432,19 @@ onMount(() => {
               :accessibilityLabel="'Set card type ' + cardTypeLabel(ctype)"
               @press="composerType.set(ctype)"
             />
-            <AppPillButton
-              :if="githubInfo().connected"
+            <PhqPillButton
+              :if="quickDestination()"
               size="xs"
               accessibilityRole="switch"
               :variant="composerPostGitHub() ? 'success' : 'glass'"
               :symbol="composerPostGitHub() ? 'checkmark.circle.fill' : 'circle'"
-              label="Post to GitHub"
+              :label="'Post to ' + quickDestination()"
               @press="composerPostGitHub.set(!composerPostGitHub())"
             />
           </View>
           <View class="flex-row gap-[8px]">
-            <AppPillButton variant="subtle" label="Cancel" @press="composerOpen.set(false)" />
-            <AppPillButton testId="composer-submit-btn" variant="primary" :disabled="composerBusy() || !composerTitle().trim()" :label="composerBusy() ? 'Creating...' : 'Create Card'" @press="handleComposerSubmit()" />
+            <PhqPillButton variant="subtle" label="Cancel" @press="composerOpen.set(false)" />
+            <PhqPillButton testId="composer-submit-btn" variant="primary" :disabled="composerBusy() || !composerTitle().trim()" :label="composerBusy() ? 'Creating...' : 'Create Card'" @press="handleComposerSubmit()" />
           </View>
         </View>
       </View>
@@ -3246,19 +3454,19 @@ onMount(() => {
     <View :if="profile() && activeSection() === 'list' && selectedBulkIds().length > 0" testID="bulk-action-bar" class="flex-row flex-wrap gap-[8px] items-center justify-between shrink-0 mb-[10px] mx-[24px] p-[10px] border rounded-[12px]" style="background-color: #6366f128; border-color: #818cf855">
       <Text class="font-bold text-[12px]" style="color: #ffffff" :text="selectedBulkIds().length + ' card(s) selected'" />
       <View class="flex-row flex-wrap gap-[6px] items-center">
-        <AppPillButton
+        <PhqPillButton
           :for="col in columns()"
           :key="'blk-' + col.id"
           size="xs"
           :label="'Move to ' + col.name"
           @press="handleBulkMove(col.id)"
         />
-        <AppPillButton variant="danger" size="xs" label="Archive" @press="handleBulkArchive()" />
-        <AppPillButton variant="subtle" size="xs" label="Clear" @press="selectedBulkIds.set([])" />
+        <PhqPillButton variant="danger" size="xs" label="Archive" @press="handleBulkArchive()" />
+        <PhqPillButton variant="subtle" size="xs" label="Clear" @press="selectedBulkIds.set([])" />
       </View>
     </View>
-  </template>
-
+  <ScrollView class="flex-1" :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
+  <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
   <!-- UNCONNECTED AUTH STAGE -->
   <View :if="!profile()" testID="auth-stage" class="flex-col gap-[24px] items-center pb-[24px] pt-[16px]">
     <View class="items-center justify-center h-[96px] w-[96px] border-[2px] rounded-[24px] shadow-lg" style="gradient-direction: to-br; gradient-from: #4338ca; gradient-to: #6366f1; border-color: #a5b4fc55" aria-hidden="true">
@@ -3272,37 +3480,37 @@ onMount(() => {
     <!-- Auth Mode Selector -->
     <View class="flex-col gap-[12px] p-[22px] w-[520px] border rounded-[18px]" style="background-color: #ffffff0e; border-color: #ffffff22">
       <View class="flex-row gap-[6px]" accessibilityRole="tablist" accessibilityLabel="Authentication mode">
-        <AppPillButton :flex="true" size="md" accessibilityRole="tab" label="Sign In" :active="authMode() === 'login'" @press="authMode.set('login')" />
-        <AppPillButton :flex="true" size="md" accessibilityRole="tab" label="Create Account" :active="authMode() === 'register'" @press="authMode.set('register')" />
-        <AppPillButton :flex="true" size="md" accessibilityRole="tab" label="Bearer Token" :active="authMode() === 'token'" @press="authMode.set('token')" />
+        <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Sign In" :active="authMode() === 'login'" @press="authMode.set('login')" />
+        <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Create Account" :active="authMode() === 'register'" @press="authMode.set('register')" />
+        <PhqPillButton :flex="true" size="md" accessibilityRole="tab" label="Bearer Token" :active="authMode() === 'token'" @press="authMode.set('token')" />
       </View>
 
       <View class="flex-col gap-[4px]">
         <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Server URL'" />
-        <AppInput testId="auth-url-input" accessibilityLabel="Server URL" height="36" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set($event)" />
+        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-url-input" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" />
       </View>
 
       <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[4px]">
         <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="authMode() === 'register' ? 'Full Name' : 'Workspace Label (optional)'" />
-        <AppInput testId="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full Name' : 'Workspace Label'" height="36" placeholder="Chris Breuer" :value="authName()" @input="authName.set($event)" />
+        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full Name' : 'Workspace Label'" placeholder="Chris Breuer" :value="authName()" @input="authName.set(readEventText($event))" />
       </View>
 
       <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
         <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Email'" />
-        <AppInput testId="auth-email-input" accessibilityLabel="Email address" height="36" placeholder="you@company.com" :value="authEmail()" @input="authEmail.set($event)" />
+        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-email-input" accessibilityLabel="Email address" placeholder="you@company.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" />
       </View>
 
       <View :if="authMode() !== 'token'" class="flex-col gap-[4px]">
         <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Password'" />
-        <AppInput testId="auth-password-input" accessibilityLabel="Password" height="36" :secure="true" returnKeyType="go" placeholder="Enter password" :value="authPassword()" @input="authPassword.set($event)" @submit="void handleAuthSubmit()" />
+        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-password-input" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
       </View>
 
       <View :if="authMode() === 'token'" class="flex-col gap-[4px]">
         <Text class="font-medium text-[11px]" style="color: #cbd5e1" :text="'Access Token'" />
-        <AppInput testId="auth-token-input" accessibilityLabel="Personal access token" height="36" :secure="true" returnKeyType="go" placeholder="Paste bearer token..." :value="authToken()" @input="authToken.set($event)" @submit="void handleAuthSubmit()" />
+        <TextInput class="px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="auth-token-input" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste bearer token..." :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
       </View>
 
-      <AppPillButton
+      <PhqPillButton
         testId="auth-submit-btn"
         variant="accent"
         height="38"
@@ -3362,7 +3570,7 @@ onMount(() => {
             @click="selectSection('sprints')"
           >
             <Icon symbol="flag.checkered" aria-hidden="true" class="h-[10px] w-[10px]" style="color: #34d399" />
-            <Text class="font-semibold text-[10px]" style="color: #d1fae5" :numberOfLines="1" :text="activeSprint()?.name + ' · ' + activeSprintStats().percent + '%'" />
+            <Text class="font-semibold text-[10px]" style="color: #d1fae5" :numberOfLines="1" :text="activeSprint()?.name + ' · ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')" />
           </Pressable>
           <View :if="workspace()?.team" class="flex-row gap-[4px] items-center px-[8px] h-[22px] rounded-full" style="background-color: #ffffff10; border-color: #ffffff1e; border-width: 1px">
             <Icon symbol="person.2.fill" aria-hidden="true" class="h-[10px] w-[10px]" style="color: #f472b6" />
@@ -3412,7 +3620,7 @@ onMount(() => {
 
         <!-- Action Strip -->
         <View class="flex-row flex-wrap gap-[8px] items-center pt-[4px]">
-          <AppPillButton
+          <PhqPillButton
             testId="overview-open-board"
             variant="primary"
             rounded="9999"
@@ -3421,7 +3629,7 @@ onMount(() => {
             label="Open Kanban Board"
             @press="selectSection('board')"
           />
-          <AppPillButton
+          <PhqPillButton
             testId="overview-open-list"
             variant="pill"
             size="md"
@@ -3429,7 +3637,7 @@ onMount(() => {
             label="Triage List"
             @press="selectSection('list')"
           />
-          <AppPillButton
+          <PhqPillButton
             testId="overview-open-github"
             variant="pill"
             size="md"
@@ -3454,19 +3662,7 @@ onMount(() => {
         <Text class="font-semibold text-[11px]" style="color: #f8fafc" :numberOfLines="1" :text="activeBoard()?.key_prefix || activeBoard()?.name || 'Board'" />
         <Icon symbol="chevron.down" aria-hidden="true" class="h-[9px] w-[9px]" style="color: #94a3b8" />
       </Pressable>
-      <AppInput
-        testId="quick-capture-input"
-        :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')"
-        symbol="plus.circle.fill"
-        :flex="true"
-        height="36"
-        :clearable="true"
-        :accent="activeTheme().accent"
-        :placeholder="'Quick capture onto ' + (activeBoard()?.name || 'board') + '... (Press Enter)'"
-        :value="quickCaptureTitle()"
-        @input="quickCaptureTitle.set($event)"
-        @submit="void handleQuickCapture()"
-      />
+      <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" :placeholder="'Quick capture onto ' + (activeBoard()?.name || 'board') + '... (Press Enter)'" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
       <Pressable
         testId="quick-capture-priority"
         accessibilityRole="button"
@@ -3490,7 +3686,8 @@ onMount(() => {
       >
         <Text class="font-semibold text-[11px]" style="color: #e2e8f0" :text="cardTypeLabel(quickCaptureType())" />
       </Pressable>
-      <AppPillButton
+      <PhqPillButton :if="quickDestination()" :active="quickPublish()" height="36" :label="quickPublish() ? 'Post to ' + quickDestination() : 'Local only'" :tooltip="'Also post to ' + quickDestination()" @press="quickPublish.set(!quickPublish())" />
+      <PhqPillButton
         testId="quick-capture-submit"
         variant="accent"
         height="36"
@@ -3504,57 +3701,41 @@ onMount(() => {
     <!-- 2x2 Glass KPI Cards with Gradient Icon Orbs -->
     <View class="flex-col gap-[12px]">
       <View class="flex-row gap-[12px]">
-        <AppKpiCard
-          testId="kpi-open-cards"
-          label="Open Cards"
-          :value="formatCount(stats().openCards)"
-          :subtitle="formatCount(stats().doneCards) + ' completed · ' + completionPct() + '% done'"
-          accent="#60a5fa"
-          iconFrom="#3b82f6"
-          iconTo="#06b6d4"
-          actionLabel="Board"
-          symbol="rectangle.3.group.fill"
-          @press="priorityFilter.set('all'); selectSection('board')"
-        />
-        <AppKpiCard
-          testId="kpi-in-progress"
-          label="In Progress"
-          :value="formatCount(stats().inProgressCards)"
-          :subtitle="wipOverages() > 0 ? (wipOverages() + ' column over WIP limit') : 'Healthy WIP flow'"
-          accent="#fbbf24"
-          iconFrom="#f59e0b"
-          iconTo="#ea580c"
-          actionLabel="Active"
-          symbol="bolt.fill"
-          @press="selectSection('board')"
-        />
+        <Pressable testID="kpi-open-cards" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="priorityFilter.set('all'); selectSection('board')">
+          <View class="flex-row gap-[8px] items-center">
+            <Icon symbol="rectangle.3.group.fill" class="h-[16px] w-[16px]" style="color: #60a5fa" />
+            <Text class="font-semibold text-[12px] text-slate-100" text="Open Cards" />
+          </View>
+          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().openCards)" />
+          <Text class="text-[11px] text-slate-200" :text="formatCount(stats().doneCards) + ' completed · ' + completionPct() + '% done'" />
+        </Pressable>
+        <Pressable testID="kpi-in-progress" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="selectSection('board')">
+          <View class="flex-row gap-[8px] items-center">
+            <Icon symbol="bolt.fill" class="h-[16px] w-[16px]" style="color: #fbbf24" />
+            <Text class="font-semibold text-[12px] text-slate-100" text="In Progress" />
+          </View>
+          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().inProgressCards)" />
+          <Text class="text-[11px] text-slate-200" :text="wipOverages() > 0 ? (wipOverages() + ' column over WIP limit') : 'Healthy WIP flow'" />
+        </Pressable>
       </View>
 
       <View class="flex-row gap-[12px]">
-        <AppKpiCard
-          testId="kpi-urgent-open"
-          label="Urgent Open"
-          :value="formatCount(stats().urgentOpen)"
-          :subtitle="stats().urgentOpen > 0 ? 'Needs immediate triage' : 'Zero urgent blockers'"
-          accent="#fb7185"
-          iconFrom="#f43f5e"
-          iconTo="#be123c"
-          actionLabel="Triage"
-          symbol="exclamationmark.triangle.fill"
-          @press="priorityFilter.set('urgent'); selectSection('list')"
-        />
-        <AppKpiCard
-          testId="kpi-github-synced"
-          label="GitHub Synced"
-          :value="formatCount(stats().githubSyncedCards)"
-          :subtitle="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'"
-          accent="#34d399"
-          iconFrom="#10b981"
-          iconTo="#0d9488"
-          actionLabel="Repos"
-          symbol="arrow.triangle.2.circlepath"
-          @press="selectSection('github')"
-        />
+        <Pressable testID="kpi-urgent-open" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="priorityFilter.set('urgent'); selectSection('list')">
+          <View class="flex-row gap-[8px] items-center">
+            <Icon symbol="exclamationmark.triangle.fill" class="h-[16px] w-[16px]" style="color: #fb7185" />
+            <Text class="font-semibold text-[12px] text-slate-100" text="Urgent Open" />
+          </View>
+          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().urgentOpen)" />
+          <Text class="text-[11px] text-slate-200" :text="stats().urgentOpen > 0 ? 'Needs immediate triage' : 'Zero urgent blockers'" />
+        </Pressable>
+        <Pressable testID="kpi-github-synced" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="selectSection('github')">
+          <View class="flex-row gap-[8px] items-center">
+            <Icon symbol="arrow.triangle.2.circlepath" class="h-[16px] w-[16px]" style="color: #34d399" />
+            <Text class="font-semibold text-[12px] text-slate-100" text="GitHub Synced" />
+          </View>
+          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().githubSyncedCards)" />
+          <Text class="text-[11px] text-slate-200" :text="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'" />
+        </Pressable>
       </View>
     </View>
 
@@ -3572,7 +3753,7 @@ onMount(() => {
               <Text class="text-[10px]" style="color: #94a3b8" :text="'Click any stage to focus on Kanban'" />
             </View>
           </View>
-          <AppBadge :label="formatCount(cards().length) + ' cards'" tone="neutral" size="xs" />
+          <PhqBadge :label="formatCount(cards().length) + ' cards'" tone="neutral" size="xs" />
         </View>
 
         <View :if="overviewColumnPipeline().length === 0" class="py-[10px]">
@@ -3595,7 +3776,7 @@ onMount(() => {
                 <Text class="font-semibold text-[12px]" style="color: #f1f5f9" :numberOfLines="1" :text="stage.name" />
               </View>
               <View class="flex-row gap-[6px] items-center shrink-0">
-                <AppBadge :if="stage.overWip" :label="'WIP ' + stage.count + '/' + stage.wipLimit" tone="urgent" size="xs" />
+                <PhqBadge :if="stage.overWip" :label="'WIP ' + stage.count + '/' + stage.wipLimit" tone="urgent" size="xs" />
                 <Text :if="!stage.overWip" class="font-mono font-semibold text-[11px]" style="color: #cbd5e1" :text="stage.wipLimit > 0 ? (stage.count + '/' + stage.wipLimit) : String(stage.count)" />
               </View>
             </View>
@@ -3641,7 +3822,7 @@ onMount(() => {
               </View>
               <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="activeSprint()?.name || 'Sprint Focus'" />
             </View>
-            <AppPillButton
+            <PhqPillButton
               variant="subtle"
               size="xs"
               :label="activeSprint() ? 'Open Sprints' : 'Plan Sprint'"
@@ -3654,12 +3835,12 @@ onMount(() => {
             <View class="overflow-hidden h-[6px] w-full rounded-full" style="background-color: #ffffff16">
               <View
                 class="h-[6px] rounded-full"
-                :style="{ width: Math.max(activeSprintStats().percent > 0 ? 6 : 0, activeSprintStats().percent) + '%', backgroundColor: '#34d399' }"
+                :style="{ width: Math.max(activeSprintStats().pct > 0 ? 6 : 0, activeSprintStats().pct) + '%', backgroundColor: '#34d399' }"
               />
             </View>
             <View class="flex-row items-center justify-between">
               <Text class="font-medium text-[11px]" style="color: #e2e8f0" :text="activeSprintStats().doneCards + ' of ' + activeSprintStats().totalCards + ' cards completed'" />
-              <Text class="font-mono font-semibold text-[11px]" style="color: #34d399" :text="activeSprintStats().percent + '% · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts'" />
+              <Text class="font-mono font-semibold text-[11px]" style="color: #34d399" :text="activeSprintStats().pct + '% · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts'" />
             </View>
           </View>
 
@@ -3675,7 +3856,7 @@ onMount(() => {
               <Icon symbol="flame.fill" aria-hidden="true" class="h-[13px] w-[13px]" style="color: #fb7185" />
               <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :text="'Needs Attention'" />
             </View>
-            <AppPillButton variant="subtle" size="xs" label="View All" @press="selectSection('list')" />
+            <PhqPillButton variant="subtle" size="xs" label="View All" @press="selectSection('list')" />
           </View>
 
           <View :if="overviewAttentionCards().length === 0" class="flex-row gap-[8px] items-center py-[10px]">
@@ -3702,7 +3883,7 @@ onMount(() => {
                   <Text class="text-[10px]" style="color: #cbd5e1" :numberOfLines="1" :text="columnByIdMap().get(Number(card.column_id))?.name || 'Open'" />
                 </View>
               </View>
-              <AppBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+              <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
             </Pressable>
           </View>
         </View>
@@ -3717,27 +3898,24 @@ onMount(() => {
             <Icon symbol="person.2.fill" aria-hidden="true" class="h-[12px] w-[12px]" style="color: #f472b6" />
           </View>
           <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :text="'Team Pulse'" />
-          <AppBadge :label="teamLanes().length + ' members'" tone="neutral" size="xs" />
+          <PhqBadge :label="teamLanes().length + ' members'" tone="neutral" size="xs" />
         </View>
-        <AppPillButton variant="subtle" size="xs" label="Team Boards" @press="selectSection('team')" />
+        <PhqPillButton variant="subtle" size="xs" label="Team Boards" @press="selectSection('team')" />
       </View>
       <View class="flex-row flex-wrap gap-[8px]">
         <Pressable
           :for="lane in teamLanes()"
           :key="'ov-tm-' + lane.member.user_id"
           accessibilityRole="button"
-          :accessibilityLabel="'Open ' + lane.member.name + '\'s personal board, ' + lane.openCount + ' open cards'"
+          :accessibilityLabel="'Open personal board for ' + lane.member.name + ', ' + lane.openCount + ' open cards'"
           class="flex-row gap-[8px] items-center px-[10px] py-[7px] rounded-[11px]"
           :style="overviewTeamChipStyle"
           @click="openMemberSubpage(lane.member)"
         >
-          <AppAvatar
-            :src="lane.avatar"
-            :initials="lane.initials"
-            :from="lane.gradient.from"
-            :to="lane.gradient.to"
-            size="26"
-          />
+          <View class="items-center justify-center h-[26px] w-[26px] rounded-full" :style="{ backgroundColor: lane.gradient.from }">
+              <Image :if="lane.avatar" class="h-[26px] w-[26px] rounded-full" :src="lane.avatar" />
+              <Text :if="!(lane.avatar)" class="font-semibold text-[11px] text-white" :text="lane.initials" />
+            </View>
           <View class="flex-col">
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="lane.member.name" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="lane.openCount + ' open' + (lane.urgentCount > 0 ? (' · ' + lane.urgentCount + ' urgent') : '')" />
@@ -3754,7 +3932,7 @@ onMount(() => {
             <Text accessibilityRole="header" class="font-semibold text-[14px]" style="color: #f8fafc" :text="'Boards Portfolio'" />
             <Text class="text-[11px]" style="color: #94a3b8" :text="boards().length + ' total'" />
           </View>
-          <AppPillButton
+          <PhqPillButton
             variant="subtle"
             size="xs"
             symbol="plus"
@@ -3780,7 +3958,7 @@ onMount(() => {
                 <Text class="font-mono text-[9px]" style="color: #cbd5e1" :text="row.board.key_prefix" />
               </View>
             </View>
-            <AppBadge :label="row.openCount + ' open'" :tone="row.isActive ? 'accent' : 'neutral'" size="xs" :ariaHidden="true" />
+            <PhqBadge :label="row.openCount + ' open'" :tone="row.isActive ? 'accent' : 'neutral'" size="xs" :ariaHidden="true" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" style="color: #94a3b8" :numberOfLines="1" :text="row.board.github_repo_full_name ? ('GitHub · ' + row.board.github_repo_full_name) : 'Local SQLite board'" />
@@ -3857,8 +4035,8 @@ onMount(() => {
           <Text class="flex-1 font-bold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="col.name" />
         </View>
         <View class="flex-row gap-[4px] items-center shrink-0">
-          <AppBadge :if="isColumnOverWip(col)" label="WIP!" tone="danger" size="xs" />
-          <AppBadge :label="String(cardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
+          <PhqBadge :if="isColumnOverWip(col)" label="WIP!" tone="danger" size="xs" />
+          <PhqBadge :label="String(cardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
         </View>
       </Pressable>
 
@@ -3869,7 +4047,7 @@ onMount(() => {
           draggable
           drop-inside
           :drag-data="String(card.id)"
-          :drag-url="card.github_issue_url || ''"
+          :drag-url="card.github_url || ''"
           accessibilityRole="button"
           :accessibilityLabel="card.card_key + ', ' + card.title + ', ' + priorityToneOnDark(card.priority).label + ' priority, ' + cardTypeLabel(card.card_type) + (card.github_issue_number ? (', GitHub issue ' + card.github_issue_number) : '') + '. Drag to move column, click to inspect, right-click for actions.'"
           :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
@@ -3886,7 +4064,7 @@ onMount(() => {
           <View class="flex-row gap-[6px] items-center justify-between">
             <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
             <View class="flex-row gap-[4px] items-center shrink-0">
-              <AppBadge
+              <PhqBadge
                 :label="priorityToneOnDark(card.priority).label"
                 :tone="priorityBadgeTone(card.priority)"
                 size="xs"
@@ -3915,7 +4093,7 @@ onMount(() => {
           </View>
         </Pressable>
 
-        <AppPillButton
+        <PhqPillButton
           :if="remainingCardsInColumn(col.id) > 0"
           variant="subtle"
           :fullWidth="true"
@@ -3957,12 +4135,12 @@ onMount(() => {
       >
         <Text class="w-[72px] font-mono font-semibold text-[11px]" style="color: #94a3b8" :text="card.card_key" />
         <Text class="flex-1 font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="card.title" />
-        <AppBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
-        <AppBadge :label="columnNameById(card.column_id)" tone="glass" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="columnNameById(card.column_id)" tone="glass" size="xs" :ariaHidden="true" />
         <Text :if="card.github_issue_number" class="font-mono text-[11px]" style="color: #38bdf8" :text="'#' + card.github_issue_number" />
       </Pressable>
     </View>
-    <AppPillButton
+    <PhqPillButton
       :if="remainingListCards() > 0"
       variant="subtle"
       :fullWidth="true"
@@ -3971,7 +4149,7 @@ onMount(() => {
     />
     <View :if="filteredCards().length === 0" class="flex-col gap-[10px] items-center justify-center py-[36px] border rounded-[14px]" style="background-color: #ffffff0a; border-color: #ffffff18">
       <Text class="text-[13px] text-center" style="color: #cbd5e1" :text="'No matching cards on this board.'" />
-      <AppPillButton :if="hasActiveFilters()" variant="primary" label="Clear Filters" @press="clearAllFilters()" />
+      <PhqPillButton :if="hasActiveFilters()" variant="primary" label="Clear Filters" @press="clearAllFilters()" />
     </View>
   </View>
 
@@ -3985,17 +4163,17 @@ onMount(() => {
           :if="activeSprint()"
           accessibilityRole="progressbar"
           accessibilityLabel="Sprint completion progress"
-          :accessibilityValue="activeSprintStats().doneCards + ' of ' + activeSprintStats().totalCards + ' cards, ' + activeSprintStats().pct + '%'"
+          :accessibilityValue="activeSprintStats().doneCards + ' of ' + activeSprintStats().totalCards + ' cards, ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')"
           class="flex-row gap-[12px] items-center pt-[6px]"
         >
           <View class="overflow-hidden h-[7px] w-[220px] rounded-full" style="background-color: #ffffff1f">
             <View class="h-[7px] rounded-full" :style="'background-color: #34d399; width: ' + activeSprintStats().pct + '%'" />
           </View>
-          <Text class="font-semibold text-[12px]" style="color: #f8fafc" :text="activeSprintStats().doneCards + '/' + activeSprintStats().totalCards + ' cards (' + activeSprintStats().pct + '%)'" />
+          <Text class="font-semibold text-[12px]" style="color: #f8fafc" :text="activeSprintStats().doneCards + '/' + activeSprintStats().totalCards + ' cards (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
         </View>
       </View>
       <View class="flex-row gap-[8px] items-center">
-        <AppPillButton
+        <PhqPillButton
           :if="activeSprint() && activeSprint()?.status === 'planned'"
           variant="success"
           rounded="9999"
@@ -4003,7 +4181,7 @@ onMount(() => {
           label="Start Sprint"
           @press="handleStartSprint(activeSprint())"
         />
-        <AppPillButton
+        <PhqPillButton
           :if="activeSprint() && activeSprint()?.status === 'active'"
           variant="primary"
           rounded="9999"
@@ -4011,7 +4189,7 @@ onMount(() => {
           label="Complete Sprint"
           @press="handleCompleteSprint(activeSprint())"
         />
-        <AppPillButton
+        <PhqPillButton
           testId="new-sprint-btn"
           variant="pill"
           size="md"
@@ -4023,9 +4201,9 @@ onMount(() => {
     </View>
 
     <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row gap-[8px] items-center p-[14px] border rounded-[14px]" style="background-color: #090e1eeb; border-color: #ffffff26">
-      <AppInput accessibilityLabel="Sprint name" width="210" height="34" placeholder="Sprint name (e.g. Sprint 12)" :accent="activeTheme().accent" :value="newSprintName()" @input="newSprintName.set($event)" @submit="void handleCreateSprint()" />
-      <AppInput accessibilityLabel="Sprint goal" :flex="true" height="34" placeholder="Sprint goal..." :accent="activeTheme().accent" :value="newSprintGoal()" @input="newSprintGoal.set($event)" @submit="void handleCreateSprint()" />
-      <AppPillButton variant="primary" height="34" :disabled="!newSprintName().trim()" label="Create" @press="handleCreateSprint()" />
+      <TextInput class="px-[10px] h-[34px] w-[210px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Sprint name" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Sprint goal" placeholder="Sprint goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <PhqPillButton variant="primary" height="34" :disabled="!newSprintName().trim()" label="Create" @press="handleCreateSprint()" />
     </View>
 
     <!-- Sprint Scope vs Backlog -->
@@ -4037,7 +4215,7 @@ onMount(() => {
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="columnNameById(card.column_id) + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
           </Pressable>
-          <AppPillButton size="xs" label="Backlog" :accessibilityLabel="'Move ' + card.card_key + ' back to backlog'" @press="setCardField(card, { sprint_id: null })" />
+          <PhqPillButton size="xs" label="Backlog" :accessibilityLabel="'Move ' + card.card_key + ' back to backlog'" @press="setCardField(card, { sprint_id: null })" />
         </View>
         <Text :if="activeSprintCards().length === 0" class="py-[12px] text-[12px]" style="color: #94a3b8" :text="'Add cards from the backlog to plan this sprint.'" />
       </View>
@@ -4049,7 +4227,7 @@ onMount(() => {
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="card.card_key + ' ' + card.title" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="priorityToneOnDark(card.priority).label + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
           </Pressable>
-          <AppPillButton
+          <PhqPillButton
             :if="activeSprint()"
             variant="success"
             size="xs"
@@ -4071,7 +4249,7 @@ onMount(() => {
         <Text class="text-[12px]" style="color: #cbd5e1" :text="teamRoster().length + ' team member' + (teamRoster().length === 1 ? '' : 's') + ' · Every member gets a dedicated Kanban board. Drag cards between lanes to reassign.'" />
       </View>
       <View class="flex-row flex-wrap gap-[8px] items-center">
-        <AppPillButton
+        <PhqPillButton
           :if="missingPersonalBoardsCount() > 0"
           testId="team-provision-all"
           variant="accent"
@@ -4082,7 +4260,16 @@ onMount(() => {
           :label="teamProvisionAllBusy() ? 'Creating Boards...' : ('Create ' + missingPersonalBoardsCount() + ' Member Board' + (missingPersonalBoardsCount() === 1 ? '' : 's'))"
           @press="handleProvisionAllMemberBoards()"
         />
-        <AppPillButton
+        <PhqPillButton
+          :if="teamNextOffset() !== null"
+          testId="team-more-btn"
+          variant="pill"
+          size="md"
+          :disabled="loadingTeamPage()"
+          :label="loadingTeamPage() ? 'Loading cards...' : 'Load more cards'"
+          @press="refreshTeamBoards(false, teamNextOffset() ?? 0)"
+        />
+        <PhqPillButton
           testId="team-refresh-btn"
           variant="pill"
           size="md"
@@ -4095,7 +4282,7 @@ onMount(() => {
 
     <!-- Member Focus Strip -->
     <View class="flex-row flex-wrap gap-[6px] items-center">
-      <AppPillButton
+      <PhqPillButton
         testId="team-focus-all"
         variant="pill"
         size="xs"
@@ -4103,7 +4290,7 @@ onMount(() => {
         :label="'All Members (' + teamLanes().length + ')'"
         @press="focusedTeamMemberId.set(null)"
       />
-      <AppPillButton
+      <PhqPillButton
         :for="lane in teamLanes()"
         :key="'tf-' + lane.member.user_id"
         variant="pill"
@@ -4117,19 +4304,7 @@ onMount(() => {
 
     <!-- Quick Assign / Create Card onto a Member's Board -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
-      <AppInput
-        testId="team-quick-input"
-        accessibilityLabel="Quick assign card to a team member"
-        symbol="person.badge.plus"
-        :flex="true"
-        height="34"
-        :clearable="true"
-        :accent="activeTheme().accent"
-        :placeholder="'Add card for ' + (teamRoster().find(m => Number(m.user_id) === Number(teamQuickTargetUserId() ?? focusedTeamMemberId()))?.name || teamRoster()[0]?.name || 'team member') + '...'"
-        :value="teamQuickTitle()"
-        @input="teamQuickTitle.set($event)"
-        @submit="void handleTeamQuickCreate()"
-      />
+      <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="team-quick-input" accessibilityLabel="Quick assign card to a team member" :placeholder="'Add card for ' + (teamRoster().find(m => Number(m.user_id) === Number(teamQuickTargetUserId() ?? focusedTeamMemberId()))?.name || teamRoster()[0]?.name || 'team member') + '...'" :value="teamQuickTitle()" @input="teamQuickTitle.set(readEventText($event))" @submit="void handleTeamQuickCreate()" />
       <View class="flex-row gap-[4px] items-center">
         <Pressable
           :for="m in teamRoster().slice(0, 5)"
@@ -4144,7 +4319,7 @@ onMount(() => {
           <Text class="pt-[1px] font-semibold text-[11px] text-center" :style="Number(teamQuickTargetUserId() ?? focusedTeamMemberId() ?? teamRoster()[0]?.user_id) === Number(m.user_id) ? 'color: #0f172a' : 'color: #f8fafc'" :text="m.name.split(' ')[0] || m.name" />
         </Pressable>
       </View>
-      <AppPillButton
+      <PhqPillButton
         testId="team-quick-submit"
         variant="accent"
         height="34"
@@ -4165,28 +4340,24 @@ onMount(() => {
         :style="teamLaneStyle('member-' + lane.member.user_id)"
         @drag-over="dragOverMemberKey.set('member-' + lane.member.user_id)"
         @dragleave="if (dragOverMemberKey() === 'member-' + lane.member.user_id) dragOverMemberKey.set(null)"
-        @drop="handleCardDropOnMember(lane.member.name, $event)"
+        @drop="handleCardDropOnMember(lane.member, $event)"
       >
         <!-- Member Header + Avatar + Personal Board CTA (stacked cleanly so long names & role badges never clip) -->
         <View class="flex-col gap-[8px] pb-[10px] border-b" style="border-color: #ffffff16">
           <View class="flex-row gap-[10px] items-center">
-            <AppAvatar
-              :src="lane.avatar"
-              :initials="lane.initials"
-              :from="lane.gradient.from"
-              :to="lane.gradient.to"
-              size="36"
-              borderColor="#ffffff40"
-            />
+            <View class="items-center justify-center h-[36px] w-[36px] rounded-full" :style="{ backgroundColor: lane.gradient.from }">
+              <Image :if="lane.avatar" class="h-[36px] w-[36px] rounded-full" :src="lane.avatar" />
+              <Text :if="!(lane.avatar)" class="font-semibold text-[11px] text-white" :text="lane.initials" />
+            </View>
             <View class="flex-1 flex-col gap-[2px] min-w-0">
               <Text class="font-bold text-[14px]" style="color: #f8fafc" :numberOfLines="1" :text="lane.member.name" />
               <Text class="text-[11px]" style="color: #94a3b8" :numberOfLines="1" :text="lane.openCount + ' open' + (lane.urgentCount > 0 ? (' · ' + lane.urgentCount + ' urgent') : '') + (lane.board ? (' · ' + lane.board.name) : '')" />
             </View>
-            <AppBadge :label="lane.member.role || 'member'" tone="glass" size="xs" />
+            <PhqBadge :label="lane.member.role || 'member'" tone="glass" size="xs" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" style="color: #64748b" :numberOfLines="1" :text="lane.board ? 'Personal board ready' : 'No personal board yet'" />
-            <AppPillButton
+            <PhqPillButton
               :testId="'member-board-btn-' + lane.member.user_id"
               :variant="lane.board ? 'primary' : 'accent'"
               size="xs"
@@ -4207,7 +4378,7 @@ onMount(() => {
             draggable
             drop-inside
             :drag-data="String(card.id)"
-            :drag-url="card.github_issue_url || ''"
+            :drag-url="card.github_url || ''"
             accessibilityRole="button"
             :accessibilityLabel="card.card_key + ', ' + card.title + ', assigned to ' + lane.member.name"
             :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
@@ -4218,11 +4389,11 @@ onMount(() => {
             @dragstart="draggingCardId.set(card.id)"
             @dragend="draggingCardId.set(null); dragOverMemberKey.set(null)"
             @drag-over="dragOverMemberKey.set('member-' + lane.member.user_id)"
-            @drop="handleCardDropOnMember(lane.member.name, $event)"
+            @drop="handleCardDropOnMember(lane.member, $event)"
           >
             <View class="flex-row gap-[6px] items-center justify-between">
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
-              <AppBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+              <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
             </View>
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="2" :text="card.title" />
             <View class="flex-row flex-wrap gap-[6px] items-center">
@@ -4252,7 +4423,7 @@ onMount(() => {
             <Text class="font-bold text-[14px]" style="color: #cbd5e1" :text="'Unassigned (' + (activeBoard()?.name || 'Board') + ')'" />
             <Text class="text-[11px]" style="color: #94a3b8" :text="'Drag onto any team member to assign'" />
           </View>
-          <AppBadge :label="String(unassignedActiveCards().length)" tone="glass" size="xs" />
+          <PhqBadge :label="String(unassignedActiveCards().length)" tone="glass" size="xs" />
         </View>
         <View class="flex-col gap-[8px]" accessibilityRole="list" accessibilityLabel="Unassigned cards">
           <Pressable
@@ -4261,7 +4432,7 @@ onMount(() => {
             draggable
             drop-inside
             :drag-data="String(card.id)"
-            :drag-url="card.github_issue_url || ''"
+            :drag-url="card.github_url || ''"
             accessibilityRole="button"
             :accessibilityLabel="card.card_key + ', ' + card.title + ', unassigned. Drag onto a team member to assign.'"
             :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
@@ -4276,7 +4447,7 @@ onMount(() => {
           >
             <View class="flex-row gap-[6px] items-center justify-between">
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
-              <AppBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+              <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
             </View>
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="2" :text="card.title" />
           </Pressable>
@@ -4290,25 +4461,21 @@ onMount(() => {
     <!-- Member Identity & Personal Board Hero -->
     <View class="flex-row flex-wrap gap-[14px] items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff0c; border-color: #ffffff1c">
       <View class="flex-1 flex-row gap-[14px] items-center min-w-[260px]">
-        <AppAvatar
-          :src="activeMemberLane()?.avatar || ''"
-          :initials="activeMemberLane()?.initials || 'TM'"
-          :from="activeMemberLane()?.gradient.from || '#4f46e5'"
-          :to="activeMemberLane()?.gradient.to || '#7c3aed'"
-          size="48"
-          borderColor="#ffffff52"
-        />
+        <View class="items-center justify-center h-[48px] w-[48px] rounded-full" :style="{ backgroundColor: activeMemberLane()?.gradient.from || '#4f46e5' }">
+              <Image :if="activeMemberLane()?.avatar || ''" class="h-[48px] w-[48px] rounded-full" :src="activeMemberLane()?.avatar || ''" />
+              <Text :if="!(activeMemberLane()?.avatar || '')" class="font-semibold text-[11px] text-white" :text="activeMemberLane()?.initials || 'TM'" />
+            </View>
         <View class="flex-1 flex-col gap-[4px] min-w-0">
           <View class="flex-row flex-wrap gap-[8px] items-center">
             <Text accessibilityRole="header" class="font-bold text-[20px]" style="color: #f8fafc" :numberOfLines="1" :text="activeMemberLane()?.member.name || 'Member'" />
-            <AppBadge :label="activeMemberLane()?.member.role || 'member'" tone="accent" size="xs" />
-            <AppBadge :if="memberBoardData()?.board?.name" :label="memberBoardData()?.board?.name || ''" tone="glass" size="xs" />
+            <PhqBadge :label="activeMemberLane()?.member.role || 'member'" tone="accent" size="xs" />
+            <PhqBadge :if="memberBoardData()?.board?.name" :label="memberBoardData()?.board?.name || ''" tone="glass" size="xs" />
           </View>
           <Text class="text-[12px]" style="color: #94a3b8" :numberOfLines="1" :text="(activeMemberLane()?.member.email || '') + ' · ' + memberStats().open + ' open · ' + memberStats().inProgress + ' in progress · ' + memberStats().done + ' done'" />
         </View>
       </View>
       <View class="flex-row flex-wrap gap-[8px] items-center">
-        <AppPillButton
+        <PhqPillButton
           testId="member-view-board-btn"
           size="sm"
           :active="memberBoardView() === 'board'"
@@ -4316,7 +4483,7 @@ onMount(() => {
           label="Board"
           @press="memberBoardView.set('board')"
         />
-        <AppPillButton
+        <PhqPillButton
           testId="member-view-list-btn"
           size="sm"
           :active="memberBoardView() === 'list'"
@@ -4324,7 +4491,7 @@ onMount(() => {
           label="List"
           @press="memberBoardView.set('list')"
         />
-        <AppPillButton
+        <PhqPillButton
           testId="member-refresh-board-btn"
           variant="pill"
           size="sm"
@@ -4333,7 +4500,7 @@ onMount(() => {
           :label="memberBoardLoading() ? 'Loading...' : 'Refresh'"
           @press="if (memberBoardData()?.board?.id) void loadMemberBoardSnapshot(memberBoardData()?.board?.id ?? 0)"
         />
-        <AppPillButton
+        <PhqPillButton
           testId="member-back-team-btn"
           variant="subtle"
           size="sm"
@@ -4346,20 +4513,8 @@ onMount(() => {
 
     <!-- Member Quick Add & Search Bar -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[14px]" style="background-color: #ffffff0c; border-color: #ffffff1a">
-      <AppInput
-        testId="member-quick-add-input"
-        :accessibilityLabel="'Add card to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'"
-        symbol="plus.circle.fill"
-        :flex="true"
-        height="34"
-        :clearable="true"
-        :accent="activeTheme().accent"
-        :placeholder="memberQuickAddPlaceholder()"
-        :value="memberQuickCardTitle()"
-        @input="memberQuickCardTitle.set($event)"
-        @submit="void handleMemberQuickCreateCard()"
-      />
-      <AppPillButton
+      <TextInput class="flex-1 px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="member-quick-add-input" :accessibilityLabel="'Add card to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'" :placeholder="memberQuickAddPlaceholder()" :value="memberQuickCardTitle()" @input="memberQuickCardTitle.set(readEventText($event))" @submit="void handleMemberQuickCreateCard()" />
+      <PhqPillButton
         testId="member-quick-add-submit"
         variant="accent"
         height="34"
@@ -4368,30 +4523,19 @@ onMount(() => {
         :label="composerBusy() ? 'Adding...' : 'Add Card'"
         @press="handleMemberQuickCreateCard()"
       />
-      <AppInput
-        testId="member-search-input"
-        accessibilityLabel="Filter cards on member board"
-        symbol="magnifyingglass"
-        width="200"
-        height="34"
-        :clearable="true"
-        placeholder="Filter cards..."
-        :accent="activeTheme().accent"
-        :value="memberSearchQuery()"
-        @input="memberSearchQuery.set($event)"
-      />
+      <TextInput class="px-[10px] h-[34px] w-[200px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="member-search-input" accessibilityLabel="Filter cards on member board" placeholder="Filter cards..." :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
     </View>
 
     <!-- Member Column Focus Strip -->
     <View :if="memberBoardView() === 'board' && memberColumns().length > 0" class="flex-row flex-wrap gap-[6px] items-center">
-      <AppPillButton
+      <PhqPillButton
         variant="pill"
         size="xs"
         :active="memberFocusedColumnId() === null"
         :label="'All Columns (' + memberFilteredCards().length + ')'"
         @press="memberFocusedColumnId.set(null)"
       />
-      <AppPillButton
+      <PhqPillButton
         :for="col in memberColumns()"
         :key="'mcf-' + col.id"
         variant="pill"
@@ -4425,7 +4569,7 @@ onMount(() => {
             <View class="shrink-0 h-[8px] w-[8px] rounded-full" :style="'background-color: ' + (col.color || '#e879f9')" aria-hidden="true" />
             <Text class="flex-1 font-bold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="col.name" />
           </View>
-          <AppBadge :label="String(memberCardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
+          <PhqBadge :label="String(memberCardsInColumn(col.id).length)" tone="glass" size="xs" :ariaHidden="true" />
         </Pressable>
 
         <View class="flex-col gap-[8px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
@@ -4435,7 +4579,7 @@ onMount(() => {
             draggable
             drop-inside
             :drag-data="String(card.id)"
-            :drag-url="card.github_issue_url || ''"
+            :drag-url="card.github_url || ''"
             accessibilityRole="button"
             :accessibilityLabel="card.card_key + ', ' + card.title"
             :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
@@ -4452,7 +4596,7 @@ onMount(() => {
             <View class="flex-row gap-[6px] items-center justify-between">
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
               <View class="flex-row gap-[4px] items-center shrink-0">
-                <AppBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+                <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
                 <Pressable
                   accessibilityRole="button"
                   :accessibilityLabel="'More actions for ' + card.card_key"
@@ -4493,8 +4637,8 @@ onMount(() => {
       >
         <Text class="w-[74px] font-mono font-semibold text-[11px]" style="color: #94a3b8" :text="card.card_key" />
         <Text class="flex-1 font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="card.title" />
-        <AppBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
-        <AppBadge :label="columnNameById(card.column_id)" tone="glass" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="columnNameById(card.column_id)" tone="glass" size="xs" :ariaHidden="true" />
       </Pressable>
       <View :if="memberFilteredCards().length === 0" class="items-center justify-center py-[28px] border rounded-[14px]" style="background-color: #ffffff08; border-color: #ffffff14">
         <Text class="text-[12px]" style="color: #94a3b8" :text="'No cards on ' + (activeMemberLane()?.member.name || 'this') + ' board yet. Use the bar above to add one.'" />
@@ -4518,7 +4662,7 @@ onMount(() => {
       >
         <Text class="w-[74px] font-mono font-semibold text-[11px]" style="color: #94a3b8" :text="card.card_key" />
         <Text class="flex-1 font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="card.title" />
-        <AppBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
+        <PhqBadge :label="priorityToneOnDark(card.priority).label" :tone="priorityBadgeTone(card.priority)" size="xs" :ariaHidden="true" />
       </Pressable>
     </View>
   </View>
@@ -4530,11 +4674,11 @@ onMount(() => {
       <Text accessibilityRole="header" class="font-bold text-[18px]" style="color: #f8fafc" :text="'Connect GitHub for Automatic Issue Sync'" />
       <Text class="text-[12px]" style="color: #cbd5e1" :text="'Paste a GitHub Personal Access Token (repo scope) to auto-discover all your personal and org repositories, pull issues into Kanban boards, and push new cards or column moves back to GitHub.'" />
       <View class="flex-row gap-[10px]">
-        <AppInput accessibilityLabel="GitHub Personal Access Token" :flex="true" height="36" :secure="true" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set($event)" @submit="void handleConnectGitHub()" />
-        <AppInput accessibilityLabel="Watched GitHub organizations" width="230" height="36" returnKeyType="go" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set($event)" @submit="void handleConnectGitHub()" />
+        <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="GitHub Personal Access Token" secureTextEntry="true" type="password" placeholder="ghp_... or github_pat_..." :value="ghPatInput()" @input="ghPatInput.set(readEventText($event))" @submit="void handleConnectGitHub()" />
+        <TextInput class="px-[10px] h-[36px] w-[230px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Watched GitHub organizations" returnKeyType="go" placeholder="Orgs (optional, comma-separated)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readEventText($event))" @submit="void handleConnectGitHub()" />
       </View>
       <View class="flex-row justify-end">
-        <AppPillButton variant="accent" size="md" :disabled="syncingGithub() || !ghPatInput().trim()" :label="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" @press="handleConnectGitHub()" />
+        <PhqPillButton variant="accent" size="md" :disabled="syncingGithub() || !ghPatInput().trim()" :label="syncingGithub() ? 'Connecting...' : 'Connect & Discover Repos'" @press="handleConnectGitHub()" />
       </View>
     </View>
 
@@ -4546,10 +4690,10 @@ onMount(() => {
           <Text class="text-[12px]" style="color: #cbd5e1" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
         </View>
         <View class="flex-row flex-wrap gap-[8px] items-center">
-          <AppPillButton variant="primary" rounded="9999" size="sm" :disabled="syncingGithub()" :label="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @press="handleSyncAllGitHub(false)" />
-          <AppPillButton variant="success" rounded="9999" size="sm" :disabled="syncingGithub()" label="Enable & Sync All" @press="handleSyncAllGitHub(true)" />
-          <AppPillButton variant="pill" size="sm" :disabled="syncingGithub()" label="Discover Repos" @press="handleDiscoverRepos()" />
-          <AppPillButton variant="danger" rounded="9999" size="sm" label="Disconnect" @press="handleDisconnectGitHub()" />
+          <PhqPillButton variant="primary" rounded="9999" size="sm" :disabled="syncingGithub()" :label="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @press="handleSyncAllGitHub(false)" />
+          <PhqPillButton variant="success" rounded="9999" size="sm" :disabled="syncingGithub()" label="Enable & Sync All" @press="handleSyncAllGitHub(true)" />
+          <PhqPillButton variant="pill" size="sm" :disabled="syncingGithub()" label="Discover Repos" @press="handleDiscoverRepos()" />
+          <PhqPillButton variant="danger" rounded="9999" size="sm" label="Disconnect" @press="handleDisconnectGitHub()" />
         </View>
       </View>
 
@@ -4564,7 +4708,7 @@ onMount(() => {
           @click="handleToggleGitHubSetting('auto_sync_enabled')"
         >
           <Text class="font-medium text-[12px]" style="color: #f8fafc" :text="'Auto-sync every 5m'" />
-          <AppBadge :label="githubInfo().auto_sync_enabled ? 'ON' : 'OFF'" :tone="githubInfo().auto_sync_enabled ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
+          <PhqBadge :label="githubInfo().auto_sync_enabled ? 'ON' : 'OFF'" :tone="githubInfo().auto_sync_enabled ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
         </Pressable>
         <Pressable
           accessibilityRole="switch"
@@ -4575,7 +4719,7 @@ onMount(() => {
           @click="handleToggleGitHubSetting('auto_push_enabled')"
         >
           <Text class="font-medium text-[12px]" style="color: #f8fafc" :text="'Push card moves to GitHub'" />
-          <AppBadge :label="githubInfo().auto_push_enabled ? 'ON' : 'OFF'" :tone="githubInfo().auto_push_enabled ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
+          <PhqBadge :label="githubInfo().auto_push_enabled ? 'ON' : 'OFF'" :tone="githubInfo().auto_push_enabled ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
         </Pressable>
         <Pressable
           accessibilityRole="switch"
@@ -4586,37 +4730,25 @@ onMount(() => {
           @click="handleToggleGitHubSetting('sync_prs')"
         >
           <Text class="font-medium text-[12px]" style="color: #f8fafc" :text="'Include Pull Requests'" />
-          <AppBadge :label="githubInfo().sync_prs ? 'ON' : 'OFF'" :tone="githubInfo().sync_prs ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
+          <PhqBadge :label="githubInfo().sync_prs ? 'ON' : 'OFF'" :tone="githubInfo().sync_prs ? 'success' : 'muted'" size="xs" :ariaHidden="true" />
         </Pressable>
       </View>
 
       <!-- Repo Filter, Quick Status Tabs & Lightweight List -->
       <View class="flex-col gap-[8px]">
         <View class="flex-row gap-[10px] items-center">
-          <AppInput
-            testId="gh-repo-search-input"
-            accessibilityLabel="Filter GitHub repositories"
-            symbol="magnifyingglass"
-            :flex="true"
-            height="36"
-            :clearable="true"
-            returnKeyType="search"
-            placeholder="Filter repositories by owner or name..."
-            :accent="activeTheme().accent"
-            :value="ghRepoSearch()"
-            @input="setGhRepoSearchInput($event)"
-          />
-          <AppPillButton
+          <TextInput class="flex-1 px-[10px] h-[36px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
+          <PhqPillButton
             testId="gh-repo-sort-btn"
             :label="ghRepoSortLabel()"
             accessibilityLabel="Cycle repository sort order"
             @press="cycleGitHubRepoSort()"
           />
-          <AppBadge :label="filteredGitHubRepos().length + ' repos'" tone="info" />
+          <PhqBadge :label="filteredGitHubRepos().length + ' repos'" tone="info" />
         </View>
 
         <View class="flex-row flex-wrap gap-[6px] items-center">
-          <AppPillButton
+          <PhqPillButton
             testId="gh-filter-all"
             variant="pill"
             size="xs"
@@ -4624,7 +4756,7 @@ onMount(() => {
             :label="'All (' + ghRepoCounts().total + ')'"
             @press="ghRepoFilter.set('all'); ghRepoLimit.set(18)"
           />
-          <AppPillButton
+          <PhqPillButton
             testId="gh-filter-issues"
             variant="pill"
             size="xs"
@@ -4632,7 +4764,7 @@ onMount(() => {
             :label="'With Issues (' + ghRepoCounts().withIssues + ')'"
             @press="ghRepoFilter.set('issues'); ghRepoLimit.set(18)"
           />
-          <AppPillButton
+          <PhqPillButton
             testId="gh-filter-syncing"
             variant="pill"
             size="xs"
@@ -4640,7 +4772,7 @@ onMount(() => {
             :label="'Syncing (' + ghRepoCounts().syncing + ')'"
             @press="ghRepoFilter.set('syncing'); ghRepoLimit.set(18)"
           />
-          <AppPillButton
+          <PhqPillButton
             testId="gh-filter-paused"
             variant="pill"
             size="xs"
@@ -4696,7 +4828,7 @@ onMount(() => {
             </Pressable>
           </View>
         </View>
-        <AppPillButton
+        <PhqPillButton
           :if="remainingGitHubRepos() > 0"
           variant="subtle"
           :fullWidth="true"
@@ -4707,38 +4839,47 @@ onMount(() => {
     </View>
   </View>
 
+  </View>
+  </ScrollView>
+  </View>
+
   <!-- CARD DETAIL INSPECTOR SIDE PANE -->
-  <template #inspector>
-    <AppInspector
-      :if="profile() && selectedCard()"
-      testId="card-inspector"
-      :title="selectedCard()?.card_key || 'Card'"
-      :badgeLabel="selectedCard()?.github_issue_number ? ('GitHub #' + selectedCard()?.github_issue_number) : ''"
-      badgeTone="success"
-      :resetKey="inspectorScrollResetKey()"
-      closeLabel="Close card inspector"
-      @close="closeCardInspector()"
-    >
+  <View :if="profile() && selectedCard()" testID="card-inspector" class="flex-col gap-[10px] p-[14px] w-[320px] bg-slate-900">
+    <View class="flex-row gap-[6px] items-center">
+      <Text class="flex-1 font-bold text-[15px] text-white" :text="selectedCard()?.card_key || 'Card'" />
+      <PhqPillButton label="Close" accessibilityLabel="Close card inspector" @press="closeCardInspector()" />
+    </View>
+    <Text :if="selectedCard()?.github_repo" class="text-[12px] text-slate-200" :text="selectedCard()?.github_repo + ' #' + selectedCard()?.github_issue_number" />
+    <ScrollView class="flex-1" :scrollPosition="{ key: inspectorScrollResetKey(), y: 0 }">
+      <Text :if="detailLoading()" class="text-[12px] text-white" text="Loading full card..." />
+      <PhqPillButton :if="!detailReady() && !detailLoading()" label="Retry loading card" @press="retryInspector(editConflict())" />
+      <View :if="detailReady()" class="flex-col gap-[8px]">
+      <View :if="editConflict()" class="flex-col gap-[5px]">
+        <Text class="text-[12px] text-white" text="This card changed. Keep your edits over the latest version or discard your draft." />
+        <PhqPillButton label="Keep edits and review" @press="retryInspector(true)" />
+        <PhqPillButton label="Discard edits and reload" @press="retryInspector(false)" />
+      </View>
       <View class="flex-col gap-[5px]">
         <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Title'" />
-        <AppInput testId="inspector-title-input" accessibilityLabel="Card title" height="34" :accent="activeTheme().accent" :value="editTitle()" @input="editTitle.set($event)" @submit="void saveInspectorCard()" />
+        <TextInput class="px-[10px] h-[34px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-title-input" accessibilityLabel="Card title" :value="editTitle()" @input="editTitle.set(readEventText($event))" @submit="void saveInspectorCard()" />
       </View>
 
       <View class="flex-col gap-[5px]">
         <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Description'" />
-        <AppInput testId="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" height="92" :accent="activeTheme().accent" placeholder="Add details..." :value="editDescription()" @input="editDescription.set($event)" />
+        <TextInput class="px-[10px] h-[92px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details..." :value="editDescription()" @input="editDescription.set(readEventText($event))" />
       </View>
 
       <View class="flex-row gap-[8px] items-end">
         <View class="flex-1 flex-col gap-[5px]">
           <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Story Points'" />
-          <AppInput testId="inspector-points-input" accessibilityLabel="Story points" height="32" inputMode="numeric" :accent="activeTheme().accent" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set($event)" @submit="void saveInspectorCard()" />
+          <TextInput class="px-[10px] h-[32px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set(readEventText($event))" @submit="void saveInspectorCard()" />
         </View>
-        <AppPillButton testId="inspector-save-btn" variant="primary" height="32" :disabled="detailBusy()" :label="detailBusy() ? 'Saving...' : 'Save Changes'" @press="saveInspectorCard()" />
+        <PhqPillButton testId="inspector-save-btn" variant="primary" height="32" :disabled="detailBusy() || editConflict() || !detailReady()" :label="detailBusy() ? 'Saving...' : 'Save Changes'" @press="saveInspectorCard()" />
       </View>
 
+      <PhqPillButton :if="selectedCard()?.github_issue_number" :label="editSkipGitHub() ? 'Skip GitHub for this edit' : 'Use workspace sync settings'" @press="editSkipGitHub.set(!editSkipGitHub())" />
       <!-- Column Switcher -->
-      <View class="flex-col gap-[6px]">
+      <View :if="inspectorColumns().length" class="flex-col gap-[6px]">
         <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Column'" />
         <View class="flex-row flex-wrap gap-[4px]">
           <Pressable
@@ -4780,7 +4921,7 @@ onMount(() => {
         <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Type'" />
         <View class="flex-row gap-[6px]">
           <Pressable
-            :for="ct in ['task', 'bug', 'feature', 'chore']"
+            :for="ct in cardTypes"
             :key="'ins-ct-' + ct"
             accessibilityRole="button"
             :accessibilityLabel="'Set card type to ' + cardTypeLabel(ct)"
@@ -4801,33 +4942,33 @@ onMount(() => {
           <Pressable
             accessibilityRole="button"
             accessibilityLabel="Unassign card"
-            :accessibilityState="{ selected: !selectedCard()?.assignee_name }"
+            :accessibilityState="{ selected: !selectedCard()?.assignee_user_id }"
             class="items-center justify-center px-[8px] h-[24px] rounded-[7px]"
-            :style="inspectorPillStyle(!selectedCard()?.assignee_name)"
+            :style="inspectorPillStyle(!selectedCard()?.assignee_user_id)"
             @click="handleAssignCardToMember(selectedCard(), null)"
           >
-            <Text class="pt-[1px] font-semibold text-[10px] text-center" :style="!selectedCard()?.assignee_name ? 'color: #0f172a' : 'color: #f8fafc'" :text="'Unassigned'" />
+            <Text class="pt-[1px] font-semibold text-[10px] text-center" :style="!selectedCard()?.assignee_user_id ? 'color: #0f172a' : 'color: #f8fafc'" :text="'Unassigned'" />
           </Pressable>
           <Pressable
             :for="m in teamRoster()"
             :key="'ins-asg-' + m.user_id"
             accessibilityRole="button"
             :accessibilityLabel="'Assign card to ' + m.name"
-            :accessibilityState="{ selected: String(selectedCard()?.assignee_name || '').toLowerCase() === m.name.toLowerCase() }"
+            :accessibilityState="{ selected: selectedCard()?.assignee_user_id === m.user_id }"
             class="items-center justify-center px-[8px] h-[24px] rounded-[7px]"
-            :style="inspectorPillStyle(String(selectedCard()?.assignee_name || '').toLowerCase() === m.name.toLowerCase())"
-            @click="handleAssignCardToMember(selectedCard(), m.name)"
+            :style="inspectorPillStyle(selectedCard()?.assignee_user_id === m.user_id)"
+            @click="handleAssignCardToMember(selectedCard(), m)"
           >
-            <Text class="pt-[1px] font-semibold text-[10px] text-center" :style="String(selectedCard()?.assignee_name || '').toLowerCase() === m.name.toLowerCase() ? 'color: #0f172a' : 'color: #f8fafc'" :text="m.name" />
+            <Text class="pt-[1px] font-semibold text-[10px] text-center" :style="selectedCard()?.assignee_user_id === m.user_id ? 'color: #0f172a' : 'color: #f8fafc'" :text="m.name" />
           </Pressable>
         </View>
       </View>
 
       <!-- Sprint Assignment -->
-      <View :if="sprints().length > 0" class="flex-col gap-[6px]">
+      <View :if="inspectorSprints().length > 0" class="flex-col gap-[6px]">
         <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Sprint'" />
         <View class="flex-row flex-wrap gap-[6px]">
-          <AppPillButton
+          <PhqPillButton
             size="xs"
             :active="!selectedCard()?.sprint_id"
             label="Backlog"
@@ -4835,7 +4976,7 @@ onMount(() => {
             @press="setCardField(selectedCard(), { sprint_id: null })"
           />
           <Pressable
-            :for="sp in sprints().slice(0, 4)"
+            :for="sp in inspectorSprints()"
             :key="'ins-sp-' + sp.id"
             accessibilityRole="button"
             :accessibilityLabel="'Assign card to sprint ' + sp.name"
@@ -4851,23 +4992,23 @@ onMount(() => {
 
       <!-- GitHub & AI Actions -->
       <View class="flex-row flex-wrap gap-[6px] pt-[2px]">
-        <AppPillButton
-          :if="githubInfo().connected"
+        <PhqPillButton
+          :if="inspectorRepo()"
           variant="success"
           symbol="arrow.up.circle.fill"
           :disabled="detailBusy()"
           :label="selectedCard()?.github_issue_number ? 'Sync to GitHub' : 'Post as GitHub Issue'"
           @press="handlePushCardToGitHub(selectedCard())"
         />
-        <AppPillButton
-          :if="selectedCard()?.github_issue_url"
+        <PhqPillButton
+          :if="selectedCard()?.github_url"
           variant="glass"
           symbol="safari"
           label="Open on GitHub"
-          @press="openExternalUrl(selectedCard()?.github_issue_url || '')"
+          @press="openExternalUrl(selectedCard()?.github_url || '')"
         />
-        <AppPillButton variant="glass" symbol="sparkles" label="Copy AI Prompt" tooltip="Copy AI implementation prompt (⌘⇧C)" @press="copySelectedAiPrompt()" />
-        <AppPillButton variant="danger" :disabled="detailBusy()" label="Delete" @press="handleDeleteCard(selectedCard())" />
+        <PhqPillButton variant="glass" symbol="sparkles" label="Copy AI Prompt" tooltip="Copy AI implementation prompt (⌘⇧C)" @press="copySelectedAiPrompt()" />
+        <PhqPillButton variant="danger" :disabled="detailBusy()" label="Delete" @press="handleDeleteCard(selectedCard())" />
       </View>
 
       <!-- Checklists -->
@@ -4885,11 +5026,11 @@ onMount(() => {
             <Icon :symbol="item.is_completed ? 'checkmark.square.fill' : 'square'" aria-hidden="true" class="h-[14px] w-[14px]" :style="item.is_completed ? 'color: #34d399' : 'color: #94a3b8'" />
             <Text class="flex-1 text-[12px]" :style="item.is_completed ? 'color: #94a3b8' : 'color: #f8fafc'" :text="item.title" />
           </Pressable>
-          <AppPillButton variant="icon" size="xs" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @press="handleRemoveChecklist(item)" />
+          <PhqPillButton variant="icon" size="xs" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @press="handleRemoveChecklist(item)" />
         </View>
         <View class="flex-row gap-[6px] items-center">
-          <AppInput testId="inspector-checklist-input" accessibilityLabel="Add checklist item" :flex="true" height="30" :accent="activeTheme().accent" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set($event)" @submit="void handleAddChecklist()" />
-          <AppPillButton height="30" :disabled="!newChecklistTitle().trim()" label="Add" accessibilityLabel="Add checklist item" @press="handleAddChecklist()" />
+          <TextInput class="flex-1 px-[10px] h-[30px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-checklist-input" accessibilityLabel="Add checklist item" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" @submit="void handleAddChecklist()" />
+          <PhqPillButton height="30" :disabled="!newChecklistTitle().trim()" label="Add" accessibilityLabel="Add checklist item" @press="handleAddChecklist()" />
         </View>
       </View>
 
@@ -4903,7 +5044,7 @@ onMount(() => {
           </View>
           <Text class="text-[12px]" style="color: #e2e8f0" :text="cm.body" />
         </View>
-        <AppInput testId="inspector-comment-input" accessibilityLabel="Write a comment" height="32" returnKeyType="send" :accent="activeTheme().accent" placeholder="Write a comment..." :value="newCommentBody()" @input="newCommentBody.set($event)" @submit="void handleAddComment()" />
+        <TextInput class="px-[10px] h-[32px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="inspector-comment-input" accessibilityLabel="Write a comment" returnKeyType="send" placeholder="Write a comment..." :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" @submit="void handleAddComment()" />
         <View class="flex-row items-center justify-between">
           <Pressable
             :if="selectedCard()?.github_issue_number"
@@ -4917,12 +5058,13 @@ onMount(() => {
             <Text class="text-[11px]" style="color: #cbd5e1" :text="'Also post to GitHub'" />
           </Pressable>
           <View :if="!selectedCard()?.github_issue_number" class="w-[10px]" />
-          <AppPillButton variant="accent" size="xs" :disabled="!newCommentBody().trim()" label="Post" accessibilityLabel="Post comment" @press="handleAddComment()" />
+          <PhqPillButton variant="accent" size="xs" :disabled="!newCommentBody().trim()" label="Post" accessibilityLabel="Post comment" @press="handleAddComment()" />
         </View>
       </View>
-    </AppInspector>
-  </template>
-</AppShell>
+      </View>
+    </ScrollView>
+  </View>
+</View>
 
 <!-- Floating Board & Workspace Switcher Overlay (hovers above sidebar + stage with zero sidebar shift) -->
 <Pressable
@@ -4948,19 +5090,7 @@ onMount(() => {
     <Text class="font-mono text-[10px]" style="color: #64748b" :text="boards().length + ' boards · Esc'" />
   </View>
 
-  <AppInput
-    testId="switcher-search-input"
-    accessibilityLabel="Filter boards"
-    symbol="magnifyingglass"
-    height="32"
-    :autoFocus="true"
-    :clearable="true"
-    returnKeyType="go"
-    placeholder="Jump to board..."
-    :value="switcherSearch()"
-    @input="switcherSearch.set($event)"
-    @submit="handleSwitcherSubmit()"
-  />
+  <TextInput class="px-[10px] h-[32px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="switcher-search-input" accessibilityLabel="Filter boards" :autoFocus="true" returnKeyType="go" placeholder="Jump to board..." :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
 
   <ScrollView :if="filteredSwitcherBoards().length > 0" :style="'height: ' + Math.min(220, Math.max(40, filteredSwitcherBoards().length * 38)) + 'px'">
     <View class="flex-col gap-[3px]" accessibilityRole="list" accessibilityLabel="Boards list">
@@ -4990,7 +5120,7 @@ onMount(() => {
   </ScrollView>
 
   <View :if="filteredSwitcherBoards().length === 0" class="px-[8px] py-[10px]">
-    <Text class="text-[11px] text-center" style="color: #94a3b8" :text="'No boards match \"' + switcherSearch() + '\"'" />
+    <Text class="text-[11px] text-center" style="color: #94a3b8" :text="emptySwitcherLabel()" />
   </View>
 
   <View :if="profiles().length > 1" class="flex-col gap-[2px] pt-[6px] border-t" style="border-color: #ffffff1a">
@@ -5027,9 +5157,9 @@ onMount(() => {
     </Pressable>
 
     <View :if="newBoardOpen()" class="flex-col gap-[6px] p-[8px] rounded-[9px]" style="background-color: #ffffff0e; border-color: #ffffff1a; border-width: 1px">
-      <AppInput testId="switcher-new-board-name" accessibilityLabel="New board name" height="28" placeholder="Board name" :value="newBoardName()" @input="newBoardName.set($event)" @submit="void handleCreateBoard()" />
-      <AppInput accessibilityLabel="Board key prefix" height="28" placeholder="Key prefix (e.g. APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set($event)" @submit="void handleCreateBoard()" />
-      <AppPillButton variant="accent" size="xs" :fullWidth="true" label="Create Board" @press="handleCreateBoard()" />
+      <TextInput class="px-[10px] h-[28px] text-[13px] text-white bg-white/10 rounded-[8px]" testID="switcher-new-board-name" accessibilityLabel="New board name" placeholder="Board name" :value="newBoardName()" @input="newBoardName.set(readEventText($event))" @submit="void handleCreateBoard()" />
+      <TextInput class="px-[10px] h-[28px] text-[13px] text-white bg-white/10 rounded-[8px]" accessibilityLabel="Board key prefix" placeholder="Key prefix (e.g. APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(readEventText($event))" @submit="void handleCreateBoard()" />
+      <PhqPillButton variant="accent" size="xs" :fullWidth="true" label="Create Board" @press="handleCreateBoard()" />
     </View>
 
     <Pressable

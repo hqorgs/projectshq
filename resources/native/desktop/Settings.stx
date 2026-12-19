@@ -62,6 +62,10 @@ const appVersion = getAppVersionLabel()
 const resetCopied = useTimeout(() => copiedToken.set(false), 1800)
 resetCopied.stop()
 
+function displayHost(url: string): string {
+  return url.replace(/^https?:\/\//, '')
+}
+
 const dashboardUrl = derived(() => `${(profile()?.url || DEFAULT_PROJECTSHQ_URL).replace(/\/+$/, '')}/dashboard`)
 
 function settingsChipStyle(isActive: boolean): Record<string, unknown> {
@@ -114,7 +118,7 @@ function chooseWorkspace(id: string): void {
 async function disconnectWorkspace(item: ProjectsProfile): Promise<void> {
   const ok = await confirmNativeAction({
     title: 'Sign Out of Workspace?',
-    message: `Remove "${item.name}" (${item.email}) from this Mac? Your data remains safely stored on ${item.url.replace(/^https?:\/\//, '')}.`,
+    message: `Remove "${item.name}" (${item.email}) from this Mac? Your data remains safely stored on ${displayHost(item.url)}.`,
     confirmLabel: 'Sign Out',
     cancelLabel: 'Cancel',
     destructive: true,
@@ -335,7 +339,7 @@ onMount(() => {
     <SettingsGroup header="Active Account">
       <SettingsRow
         :label="profile()?.name || 'No workspace connected'"
-        :description="profile() ? ((profile()?.email || '') + ' · ' + (profile()?.url || '').replace(/^https?:\/\//, '')) : 'Sign in under the Sign In pane to connect your boards.'"
+        :description="profile() ? ((profile()?.email || '') + ' · ' + displayHost(profile()?.url || '')) : 'Sign in under the Sign In pane to connect your boards.'"
         symbol="checkmark.circle.fill"
         tone="blue"
         setting="active-account"
@@ -366,19 +370,19 @@ onMount(() => {
           </Pressable>
         </View>
       </SettingsRow>
-      <SettingsRow :if="profile()" label="Session Token" :description="pingSummary() || maskToken(profile()?.token)" setting="session-token" />
+      <SettingsRow :if="profile()" label="Session Token" :description="pingSummary() || maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
     </SettingsGroup>
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + ' saved workspace(s)')">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
-        <AppPillButton testId="settings-open-signin" variant="accent" size="xs" rounded="6" label="Sign In" accessibilityLabel="Open Sign In pane" @press="currentPane.set('connect')" />
+        <PhqPillButton testId="settings-open-signin" variant="accent" size="xs" rounded="6" label="Sign In" accessibilityLabel="Open Sign In pane" @press="currentPane.set('connect')" />
       </SettingsRow>
 
       <SettingsRow
         :for="item in profiles()"
         :key="item.id"
         :label="item.name"
-        :description="item.email + ' · ' + item.url.replace(/^https?:\/\//, '')"
+        :description="item.email + ' · ' + displayHost(item.url)"
         :setting="'acc-' + item.id"
       >
         <View class="flex-row gap-[8px] items-center">
@@ -392,7 +396,7 @@ onMount(() => {
           >
             <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Use'" />
           </Pressable>
-          <AppBadge :if="isProfileActive(item)" label="Active" tone="accent" size="xs" />
+          <PhqBadge :if="isProfileActive(item)" label="Active" tone="accent" size="xs" />
           <Pressable
             accessibilityRole="button"
             :accessibilityLabel="'Sign out of ' + item.name"
@@ -433,7 +437,7 @@ onMount(() => {
           >
             <Text class="pt-[1px] font-medium text-[12px] text-center" style="color: label" :text="'Register'" />
           </Pressable>
-          <AppPillButton testId="settings-signin-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" :label="connectBusy() ? 'Signing in...' : 'Sign In'" accessibilityLabel="Sign in to ProjectsHQ" @press="signInAccount()" />
+          <PhqPillButton testId="settings-signin-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" :label="connectBusy() ? 'Signing in...' : 'Sign In'" accessibilityLabel="Sign in to ProjectsHQ" @press="signInAccount()" />
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -442,7 +446,7 @@ onMount(() => {
       <SettingsRow label="Access Token" setting="manual-token">
         <View class="flex-row gap-[6px]">
           <TextInput testID="settings-token-input" accessibilityLabel="Personal access bearer token" returnKeyType="go" class="px-[8px] h-[28px] w-[180px] text-[12px] border rounded-[6px]" style="border-color: separator" :secure="true" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void saveManualToken()" />
-          <AppPillButton testId="settings-token-connect-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" label="Connect" accessibilityLabel="Connect with bearer token" @press="saveManualToken()" />
+          <PhqPillButton testId="settings-token-connect-btn" variant="accent" height="28" rounded="6" :disabled="connectBusy()" label="Connect" accessibilityLabel="Connect with bearer token" @press="saveManualToken()" />
         </View>
       </SettingsRow>
     </SettingsGroup>
