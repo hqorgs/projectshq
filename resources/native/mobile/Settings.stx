@@ -182,14 +182,14 @@ function toggleDefaultPush(): void {
         <view class="flex-row items-center justify-between px-4 py-3">
           <view class="flex-1 pr-3">
             <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="profile()?.name || ''"></text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(profile()?.email || '') + ' · ' + maskToken(profile()?.token)"></text>
+            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(profile()?.email || '') + ' · ' + maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')"></text>
           </view>
           <a class="px-3 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="copyToken">
             <text class="font-medium text-xs" :class="copied() ? 'text-emerald-600' : 'text-neutral-800 dark:text-neutral-200'" :text="copied() ? 'Copied' : 'Copy Token'"></text>
           </a>
         </view>
         <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-          <text class="flex-1 pr-2 text-neutral-500 text-xs dark:text-neutral-400" :text="pingText() || profile()!.url"></text>
+          <text class="flex-1 pr-2 text-neutral-500 text-xs dark:text-neutral-400" :text="pingText() || profile()?.url"></text>
           <a class="px-3 py-1.5 bg-[#403D6E] rounded-lg" @click="pingActive">
             <text class="font-semibold text-white text-xs">Test</text>
           </a>

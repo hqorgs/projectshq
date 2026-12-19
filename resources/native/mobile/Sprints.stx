@@ -2,6 +2,10 @@
 import type { BoardSnapshot, ProjectsCard, ProjectsColumn, ProjectsProfile, ProjectsSprint, WorkspaceBootstrap } from '../projectshq-client'
 import {
   activeProfile,
+  profileScope,
+  sameAccount,
+  onProfileChange,
+  cancelProfileRequests,
   completeSprint,
   computeSprintProgress,
   createSprint,
@@ -15,9 +19,12 @@ import {
   startSprint,
   triggerHaptic,
   updateCard,
+  cardRevision,
+  selectSprint,
 } from '../projectshq-client'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
+let controller: AbortController | null = null
 const workspace = state<WorkspaceBootstrap | null>(null)
 const boardData = state<BoardSnapshot | null>(null)
 const loading = state(false)
@@ -31,10 +38,8 @@ const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
 const sprints = derived<ProjectsSprint[]>(() => boardData()?.sprints ?? [])
 
-const activeSprint = derived<ProjectsSprint | null>(() => {
-  const list = sprints()
-  return list.find(s => s.status === 'active') ?? list.find(s => s.status === 'planned') ?? null
-})
+const selectedSprintId = state<number | null>(null)
+const activeSprint = derived(() => selectSprint(sprints(), selectedSprintId()))
 
 const sprintStats = derived(() => computeSprintProgress(activeSprint(), cards(), columns()))
 
@@ -54,23 +59,50 @@ function columnName(colId: number): string {
 }
 
 async function refresh(): Promise<void> {
+  controller?.abort()
+  controller = new AbortController()
+  const signal = controller.signal
   const p = activeProfile()
+  const previous = profile()
+  if (!sameAccount(previous, p)) {
+    if (previous)
+      cancelProfileRequests(previous)
+    workspace.set(null)
+    notice.set('')
+    newSprintName.set('')
+    newSprintGoal.set('')
+    newSprintOpen.set(false)
+    boardData.set(null)
+    selectedSprintId.set(null)
+    loading.set(false)
+  }
   profile.set(p)
   if (!p)
     return
   loading.set(true)
   try {
-    const ws = await fetchWorkspace(p)
+    const ws = await fetchWorkspace(p, signal)
+    if (signal.aborted)
+      return
     workspace.set(ws)
-    const boardId = p.activeBoardId ?? ws.boards[0]?.id
-    if (boardId != null)
-      boardData.set(await fetchBoard(p, boardId))
+    const boardId = ws.boards.find(b => b.id === p.activeBoardId)?.id ?? ws.boards[0]?.id
+    if (boardId !== boardData()?.board.id)
+      boardData.set(null)
+    const snapshot = boardId ? await fetchBoard(p, boardId, signal) : null
+    if (signal.aborted)
+      return
+    boardData.set(snapshot)
+    selectedSprintId.set(selectSprint(snapshot?.sprints ?? [], selectedSprintId())?.id ?? null)
   }
   catch (err) {
-    notice.set(err instanceof Error ? err.message : 'Unable to load sprints.')
+    if (!signal.aborted) {
+      boardData.set(null)
+      notice.set(err instanceof Error ? err.message : 'Unable to load sprints.')
+    }
   }
   finally {
-    loading.set(false)
+    if (!signal.aborted)
+      loading.set(false)
   }
 }
 
@@ -82,7 +114,8 @@ async function handleCreateSprint(): Promise<void> {
     return
   triggerHaptic('selection')
   try {
-    await createSprint(p, boardId, { name, goal: newSprintGoal().trim() || undefined })
+    const result = await createSprint(p, boardId, { name, goal: newSprintGoal().trim() || undefined })
+    selectedSprintId.set(result.sprint.id)
     newSprintName.set('')
     newSprintGoal.set('')
     newSprintOpen.set(false)
@@ -96,28 +129,25 @@ async function handleCreateSprint(): Promise<void> {
   }
 }
 
-async function handleStartSprint(): Promise<void> {
+async function changeSprintStatus(): Promise<void> {
   const p = profile()
   const sp = activeSprint()
-  if (!p || !sp)
+  if (!p || !sp || sp.status === 'completed' || loading())
     return
-  triggerHaptic('selection')
-  await startSprint(p, sp.id)
-  await refresh()
-  notice.set(`Started ${sp.name}.`)
-  triggerHaptic('success')
-}
-
-async function handleCompleteSprint(): Promise<void> {
-  const p = profile()
-  const sp = activeSprint()
-  if (!p || !sp)
-    return
-  triggerHaptic('selection')
-  await completeSprint(p, sp.id)
-  await refresh()
-  notice.set(`Completed ${sp.name}.`)
-  triggerHaptic('success')
+  loading.set(true)
+  try {
+    const action = sp.status === 'planned' ? startSprint : completeSprint
+    await action(p, sp.id)
+    await refresh()
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Unable to change sprint status.')
+    triggerHaptic('error')
+  }
+  finally {
+    loading.set(false)
+  }
 }
 
 async function assignSprint(card: ProjectsCard, sprintId: number | null): Promise<void> {
@@ -126,27 +156,39 @@ async function assignSprint(card: ProjectsCard, sprintId: number | null): Promis
     return
   triggerHaptic('selection')
   try {
-    await updateCard(p, card.id, { sprint_id: sprintId })
+    const result = await updateCard(p, card.id, { sprint_id: sprintId, revision: cardRevision(card) })
+    if (result.githubError)
+      notice.set(`Saved locally. ${result.githubError}`)
     await refresh()
     triggerHaptic('success')
   }
-  catch {}
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Unable to move card.')
+  }
 }
 
 onMount(() => {
   const p = activeProfile()
   if (p) {
-    const cachedWs = loadCachedWorkspace(p.id)
+    const cachedWs = loadCachedWorkspace(profileScope(p))
     if (cachedWs) {
       workspace.set(cachedWs)
       const bId = p.activeBoardId ?? cachedWs.boards[0]?.id
       if (bId != null) {
-        const cachedB = loadCachedBoard(p.id, bId)
+        const cachedB = loadCachedBoard(profileScope(p), bId)
         if (cachedB)
           boardData.set(cachedB)
       }
     }
     void refresh()
+  }
+  const stop = onProfileChange(() => {
+    if (!sameAccount(profile(), activeProfile()) || profile()?.activeBoardId !== activeProfile()?.activeBoardId)
+      void refresh()
+  })
+  return () => {
+    stop()
+    controller?.abort()
   }
 })
 </script>
@@ -163,23 +205,35 @@ onMount(() => {
       </a>
     </view>
 
+    @if(sprints().length > 1)
+      <view class="flex-row flex-wrap gap-2 mt-3">
+        @foreach(sprints() as sprint)
+          <a class="px-3 py-2 rounded-xl" :class="activeSprint()?.id === sprint.id ? 'bg-white' : 'bg-black/25'" @click="selectedSprintId.set(sprint.id)">
+            <text class="font-semibold text-xs" :class="activeSprint()?.id === sprint.id ? 'text-teal-950' : 'text-white'" :text="sprint.name + ' · ' + sprint.status"></text>
+          </a>
+        @endforeach
+      </view>
+    @endif
     @if(activeSprint())
       <view class="gap-2 mt-4 p-3.5 bg-white/15 rounded-2xl">
         <view class="flex-row items-center justify-between">
           <text class="font-semibold text-white text-xs" :text="sprintStats().doneCards + ' of ' + sprintStats().totalCards + ' cards completed'"></text>
-          <text class="font-bold text-sm text-white" :text="sprintStats().pct + '%'"></text>
+          <text class="font-bold text-sm text-white" :text="sprintStats().pct + (sprintStats().totalPoints ? '% by points' : '% by cards')"></text>
         </view>
+        @if(activeSprint()?.status === 'completed')
+          <text class="text-white text-xs" :text="sprintStats().donePoints + ' of ' + sprintStats().totalPoints + ' points delivered · ' + (activeSprint()?.carried_cards ?? 0) + ' cards carried over'"></text>
+        @endif
         <view class="overflow-hidden h-2 bg-white/25 rounded-full">
           <view class="h-2 bg-emerald-300 rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
         </view>
         <view class="flex-row gap-2 mt-1">
-          @if(activeSprint()!.status === 'planned')
-            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="handleStartSprint">
+          @if(activeSprint()?.status === 'planned')
+            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="changeSprintStatus">
               <text class="font-bold text-[#115e59] text-xs">Start Sprint</text>
             </a>
           @endif
-          @if(activeSprint()!.status === 'active')
-            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="handleCompleteSprint">
+          @if(activeSprint()?.status === 'active')
+            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="changeSprintStatus">
               <text class="font-bold text-[#115e59] text-xs">Complete Sprint</text>
             </a>
           @endif
@@ -219,9 +273,11 @@ onMount(() => {
             <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
             <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
           </view>
+          @if(activeSprint()?.status !== 'completed')
           <a class="px-3 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="assignSprint(card, null)">
             <text class="font-semibold text-neutral-700 text-xs dark:text-neutral-200">Backlog</text>
           </a>
+          @endif
         </view>
       @endforeach
     </view>
@@ -234,8 +290,8 @@ onMount(() => {
             <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
             <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="priorityTone(card.priority).label"></text>
           </view>
-          @if(activeSprint())
-            <a class="px-3 py-1.5 bg-[#0d9488] rounded-lg" @click="assignSprint(card, activeSprint()!.id)">
+          @if(activeSprint() && activeSprint()?.status !== 'completed')
+            <a class="px-3 py-1.5 bg-[#0d9488] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
               <text class="font-semibold text-white text-xs">+ Sprint</text>
             </a>
           @endif

@@ -2,6 +2,10 @@
 import type { ProjectsGitHubRepo, ProjectsProfile, WorkspaceBootstrap } from '../projectshq-client'
 import {
   activeProfile,
+  profileScope,
+  sameAccount,
+  onProfileChange,
+  cancelProfileRequests,
   connectGitHub,
   discoverGitHubRepos,
   fetchWorkspace,
@@ -9,11 +13,13 @@ import {
   loadCachedWorkspace,
   readEventText,
   syncGitHub,
+  formatSyncResult,
   triggerHaptic,
   updateGitHubRepo,
 } from '../projectshq-client'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
+let controller: AbortController | null = null
 const workspace = state<WorkspaceBootstrap | null>(null)
 const busy = state(false)
 const busyRepoId = state<number | null>(null)
@@ -33,15 +39,31 @@ const filteredRepos = derived<ProjectsGitHubRepo[]>(() => {
 })
 
 async function refresh(): Promise<void> {
+  controller?.abort()
+  controller = new AbortController()
+  const signal = controller.signal
   const p = activeProfile()
+  const previous = profile()
+  if (!sameAccount(previous, p)) {
+    if (previous)
+      cancelProfileRequests(previous)
+    workspace.set(null)
+    notice.set('')
+    patInput.set('')
+    orgsInput.set('')
+    search.set('')
+  }
   profile.set(p)
   if (!p)
     return
   try {
-    workspace.set(await fetchWorkspace(p))
+    const ws = await fetchWorkspace(p, signal)
+    if (!signal.aborted)
+      workspace.set(ws)
   }
   catch (err) {
-    notice.set(err instanceof Error ? err.message : 'Unable to refresh GitHub status.')
+    if (!signal.aborted)
+      notice.set(err instanceof Error ? err.message : 'Unable to refresh GitHub status.')
   }
 }
 
@@ -100,8 +122,8 @@ async function handleSyncAll(enableAll = false): Promise<void> {
   try {
     const res = await syncGitHub(p, { enable_all: enableAll })
     await refresh()
-    notice.set(`Synced ${res.reposSynced ?? 0} repo(s), ${res.issuesSynced ?? 0} issue(s).`)
-    triggerHaptic('success')
+    notice.set(formatSyncResult(res))
+    triggerHaptic(('result' in res ? res.result : res).failed ? 'warning' : 'success')
   }
   catch (err) {
     notice.set(err instanceof Error ? err.message : 'GitHub sync failed.')
@@ -123,7 +145,9 @@ async function toggleRepo(repo: ProjectsGitHubRepo): Promise<void> {
     await refresh()
     triggerHaptic('success')
   }
-  catch {}
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not update repository.')
+  }
   finally {
     busyRepoId.set(null)
   }
@@ -136,10 +160,10 @@ async function syncOne(repo: ProjectsGitHubRepo): Promise<void> {
   triggerHaptic('selection')
   busyRepoId.set(repo.id)
   try {
-    await syncGitHub(p, { repo_id: repo.id })
+    const res = await syncGitHub(p, { repo_id: repo.id })
     await refresh()
-    notice.set(`Synced ${repo.full_name}.`)
-    triggerHaptic('success')
+    notice.set(formatSyncResult(res))
+    triggerHaptic(('result' in res ? res.result : res).failed ? 'warning' : 'success')
   }
   catch (err) {
     notice.set(err instanceof Error ? err.message : 'Repo sync failed.')
@@ -153,10 +177,18 @@ async function syncOne(repo: ProjectsGitHubRepo): Promise<void> {
 onMount(() => {
   const p = activeProfile()
   if (p) {
-    const cached = loadCachedWorkspace(p.id)
+    const cached = loadCachedWorkspace(profileScope(p))
     if (cached)
       workspace.set(cached)
     void refresh()
+  }
+  const stop = onProfileChange(() => {
+    if (!sameAccount(profile(), activeProfile()) || profile()?.activeBoardId !== activeProfile()?.activeBoardId)
+      void refresh()
+  })
+  return () => {
+    stop()
+    controller?.abort()
   }
 })
 </script>
