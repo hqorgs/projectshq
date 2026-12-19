@@ -66,3 +66,31 @@ Start with `POST /api/cli/connect` using `app` and `projectSlug`. Open the retur
 Send a write key as a Bearer token to `POST /api/v1/integrations/deployments`. Include the approved `projectSlug`, an explicit `environment` and `status`, and a stable `Idempotency-Key` header, `deliveryId` or `commitSha`. Retries of the same delivery, environment, PR and status reuse the event. Only unique active card keys found in `branch` or `commitMessage` in the approved workspace are linked. Preview URLs must use HTTPS.
 
 Either key can read `GET /api/v1/usage`. Usage counts active workspace boards and distinct deployment events since the start of the UTC month. `PROJECTSHQ_BOARD_LIMIT` and `PROJECTSHQ_DEPLOYMENT_LIMIT` default to 50 and 50,000. These are reporting thresholds.
+
+### Teams and projects
+
+A Stacks team owns one workspace. Each shared board is a project with its own
+columns, cards and sprints. Member boards stay under Team. Use the team menu
+to change the workspace, then open a project from the sidebar.
+
+To provision projects, edit `config/projects.ts` and restart the API. Use the
+numeric team ID from `GET /api/workspace` (the `teams` array). For example,
+
+```ts
+teams: {
+  42: [
+    { slug: 'website', name: 'Website', keyPrefix: 'WEB', color: '#0891b2' },
+    { slug: 'mobile', name: 'Mobile', keyPrefix: 'APP' },
+  ],
+}
+```
+
+On the next workspace load, each missing slug gets an empty five-column board.
+New configured workspaces skip the demo board. Existing boards, including
+archived ones, keep their data. Removing an entry leaves its board in place.
+Changing a slug creates a separate project. Use 1 to 8 uppercase letters or
+digits for the key prefix. Configuration never grants team membership.
+
+API clients can send `X-ProjectsHQ-Team` with an active team ID. This selection
+takes precedence over the browser's active team cookie. A stale explicit team
+is rejected so a write cannot silently land in the default workspace.

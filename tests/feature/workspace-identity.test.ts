@@ -44,3 +44,26 @@ it('creates a fresh personal workspace after leaving a team that adopted the old
   expect(personal.slug).not.toBe(original.slug)
   expect((await ensureUserWorkspace(user)).id).toBe(personal.id)
 })
+
+it('provisions configured team projects once without replacing manual or archived boards', async () => {
+  const { default: projects } = await import('../../config/projects')
+  const web = { name: 'Website', slug: 'website', keyPrefix: 'WEB' }
+  projects.teams[81] = [web, { name: 'Mobile', slug: 'mobile', keyPrefix: 'APP' }]
+  try {
+    await db.unsafe("INSERT INTO teams (id,name) VALUES (81, 'Example')")
+    await db.unsafe("INSERT INTO team_members (team_id, user_id, role) VALUES (81, 1, 'owner')")
+    const ws = await ensureUserWorkspace(user)
+    const list = () => db.unsafe('SELECT slug FROM boards WHERE workspace_id = ? AND is_archived = 0 ORDER BY position', [ws.id]).execute()
+    expect(await list()).toEqual([{ slug: 'website' }, { slug: 'mobile' }])
+    await db.unsafe("UPDATE boards SET is_archived = 1 WHERE slug = 'mobile'")
+    projects.teams[81] = [web, { name: 'API', slug: 'api', keyPrefix: 'API' }]
+    await ensureUserWorkspace(user)
+    projects.teams[81] = [{ name: 'Mobile', slug: 'mobile', keyPrefix: 'APP' }]
+    await ensureUserWorkspace(user)
+    expect(await list()).toEqual([{ slug: 'website' }, { slug: 'api' }])
+    expect(await db.unsafe('SELECT id FROM board_columns')).toHaveLength(15)
+  }
+  finally {
+    delete projects.teams[81]
+  }
+})

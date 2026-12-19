@@ -1,6 +1,7 @@
 import { Auth, findToken, selectActiveTeam } from '@stacksjs/auth'
 import { authCookieToken } from '@stacksjs/auth/cookie'
 import { db } from '@stacksjs/database'
+import { teamProjects, type TeamProject } from '../../config/projects'
 
 export interface TeamSummary {
   id: number
@@ -296,12 +297,38 @@ export async function ensureUserWorkspace(user: SessionUser, request?: any, reso
     return rows[0]
   }
   const workspace = await lookup()
-  if (workspace)
+  if (workspace) {
+    if (activeTeam) {
+      const projects = teamProjects(activeTeam.id)
+      if (projects.length) {
+        const rows = await db.unsafe('SELECT slug FROM boards WHERE workspace_id = ?', [workspace.id]) as unknown as { slug: string }[]
+        const existing = new Set(rows.map(row => row.slug))
+        const missing = projects.filter(project => !existing.has(project.slug))
+        if (missing.length)
+          await db.transaction(() => addProjects(workspace.id, missing))
+      }
+    }
     return workspace
+  }
   return db.transaction(async () => {
     const existing = await lookup()
     return existing ?? seedWorkspace(user, activeTeam)
   })
+}
+
+// Run within the same transaction as column creation. Never overwrite a
+// renamed or archived project when another process has already created it.
+async function addProjects(workspaceId: number, projects: TeamProject[]) {
+  for (const project of projects) {
+    const inserted = await db.unsafe(`INSERT INTO boards
+      (workspace_id, name, slug, key_prefix, description, icon, color, default_view, next_card_number, is_archived, position, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 'i-hugeicons-kanban', ?, 'board', 1, 0,
+        (SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE workspace_id = ?), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+      ON CONFLICT(workspace_id, slug) DO NOTHING RETURNING id`,
+    [workspaceId, project.name.trim(), project.slug, project.keyPrefix, project.description ?? null, project.color ?? '#2563eb', workspaceId]) as unknown as { id: number }[]
+    if (inserted[0])
+      await createDefaultColumns(inserted[0].id)
+  }
 }
 
 async function seedWorkspace(user: SessionUser, activeTeam: TeamContext['activeTeam']): Promise<WorkspaceRow> {
@@ -322,6 +349,12 @@ async function seedWorkspace(user: SessionUser, activeTeam: TeamContext['activeT
       [wsName, slug, 'Primary workspace for boards, sprints, and synced GitHub repositories.', '#2563eb', user.id, activeTeam?.id ?? null, '[]', now, now],
     ) as unknown as WorkspaceRow[]
     created = inserted[0]
+  }
+
+  const projects = activeTeam ? teamProjects(activeTeam.id) : []
+  if (projects.length) {
+    await addProjects(created.id, projects)
+    return created
   }
 
   // Seed starter board + columns + active sprint + starter cards
