@@ -85,6 +85,14 @@ export interface PhqLabel {
   color: string
 }
 
+export interface PhqWorkspaceLabel {
+  id: number
+  workspace_id: number
+  name: string
+  color: string
+  description?: string | null
+}
+
 export interface PhqCard extends CardIdentity {
   revision: number
   github_assignee: string | null
@@ -114,6 +122,9 @@ export interface PhqCard extends CardIdentity {
   checklist_total: number
   checklist_done: number
   comment_count: number
+  sub_issue_total?: number
+  sub_issue_done?: number
+  blocked_by_count?: number
   created_at: string
   updated_at: string | null
 }
@@ -177,6 +188,7 @@ export interface PhqSprint extends SprintHistory {
   status: 'planned' | 'active' | 'completed'
   start_date: string | null
   end_date: string | null
+  github_milestone_number?: number | null
 }
 
 export interface PhqGithubRepo {

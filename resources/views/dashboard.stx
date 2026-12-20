@@ -24,6 +24,7 @@ defineClientPayload({ authenticated })
 import type {
   PhqActivity,
   PhqBoard,
+  PhqBoardTemplate,
   PhqBurndown,
   PhqCard,
   PhqCardRelation,
@@ -34,11 +35,13 @@ import type {
   PhqGithubRepo,
   PhqGithubStatus,
   PhqInboxItem,
+  PhqLabel,
   PhqSearchResult,
   PhqSprint,
   PhqTeamMemberWorkload,
   PhqUser,
   PhqWorkspace,
+  PhqWorkspaceLabel,
   PhqWorkspacePayload,
   WorkspaceSection,
 } from '../functions/projectshq-api'
@@ -156,9 +159,46 @@ const editingColumnId = state<number | null>(null)
 const editColName = state('')
 const editColColor = state('#5e6ad2')
 const editColWip = state('')
+const editColStateCat = state<'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'>('unstarted')
 const editColGhMap = state<'open' | 'closed' | 'none'>('open')
 const editColGhLabel = state('')
 const editColBusy = state(false)
+
+// Wave J2: Workspace Labels catalog, Board Issue Templates, Sub-issues, Relations search, Activity filter/pagination, Milestone sync
+const workspaceLabels = state<PhqWorkspaceLabel[]>([])
+const labelsModalOpen = state(false)
+const newWsLabelName = state('')
+const newWsLabelColor = state<string>(PRESET_COLORS[0])
+const newWsLabelDesc = state('')
+const editingWsLabelId = state<number | null>(null)
+const editWsLabelName = state('')
+const editWsLabelColor = state<string>(PRESET_COLORS[0])
+const wsLabelBusy = state(false)
+
+const boardTemplates = state<PhqBoardTemplate[]>([])
+const createTemplateId = state('')
+const createLabels = state<PhqLabel[]>([])
+const createChecklist = state<string[]>([])
+const newTplName = state('')
+const newTplPrefix = state('')
+const newTplDesc = state('')
+const newTplPriority = state<PhqCard['priority']>('medium')
+const newTplType = state<PhqCard['card_type']>('task')
+const newTplChecklist = state('')
+const tplBusy = state(false)
+
+const newSubIssueTitle = state('')
+const addingSubIssue = state(false)
+const drawerTimelineFilter = state<'all' | 'comments' | 'history'>('all')
+const drawerHasMoreActivity = state(false)
+const drawerLoadingMoreActivity = state(false)
+const relationSearchQuery = state('')
+const relationSearchResults = state<PhqSearchResult[]>([])
+const relationSearching = state(false)
+let relationSearchTimer: ReturnType<typeof setTimeout> | null = null
+const syncingMilestoneId = state<number | null>(null)
+const bulkDeleteConfirm = state(false)
+const bulkDueInput = state('')
 
 // Persisted Display preferences
 const showEmptyColumns = useLocalStorage('phq_disp_empty', true)
@@ -1200,7 +1240,378 @@ function openCreateModal(colId?: number): void {
   createPoints.set('')
   createDueDate.set('')
   createPostGithub.set('')
+  createTemplateId.set('')
+  createLabels.set([])
+  createChecklist.set([])
   createModalOpen.set(true)
+}
+
+function applyCreateTemplate(tplIdStr: string): void {
+  createTemplateId.set(tplIdStr)
+  const tpl = boardTemplates().find(t => String(t.id) === tplIdStr)
+  if (!tpl) {
+    createLabels.set([])
+    createChecklist.set([])
+    return
+  }
+  if (tpl.title_prefix && !createTitle().trim())
+    createTitle.set(`${tpl.title_prefix} `)
+  if (tpl.description)
+    createDesc.set(tpl.description)
+  createPriority.set(tpl.default_priority || 'medium')
+  createType.set(tpl.default_card_type || 'task')
+  createLabels.set(tpl.labels ?? [])
+  createChecklist.set(tpl.checklist ?? [])
+}
+
+async function loadWorkspaceLabels(): Promise<void> {
+  try {
+    const res = await apiJson<{ labels: PhqWorkspaceLabel[] }>('/api/labels')
+    workspaceLabels.set(res.labels ?? [])
+  }
+  catch {}
+}
+
+async function createWorkspaceLabelSubmit(e: Event): Promise<void> {
+  e.preventDefault()
+  const name = newWsLabelName().trim()
+  if (!name || wsLabelBusy())
+    return
+  wsLabelBusy.set(true)
+  try {
+    const res = await apiJson<{ label: PhqWorkspaceLabel }>('/api/labels', {
+      method: 'POST',
+      body: JSON.stringify({ name, color: newWsLabelColor(), description: newWsLabelDesc().trim() || null }),
+    })
+    workspaceLabels.set([...workspaceLabels(), res.label].sort((a, b) => a.name.localeCompare(b.name)))
+    newWsLabelName.set('')
+    newWsLabelDesc.set('')
+    flashNotice(`Created label "${res.label.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create label')
+  }
+  finally {
+    wsLabelBusy.set(false)
+  }
+}
+
+async function saveEditWorkspaceLabel(lbl: PhqWorkspaceLabel, e?: Event): Promise<void> {
+  if (e)
+    e.preventDefault()
+  const name = editWsLabelName().trim()
+  if (!name || wsLabelBusy())
+    return
+  wsLabelBusy.set(true)
+  try {
+    const res = await apiJson<{ label: PhqWorkspaceLabel }>(`/api/labels/${lbl.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name, color: editWsLabelColor() }),
+    })
+    workspaceLabels.set(workspaceLabels().map(x => x.id === lbl.id ? res.label : x))
+    editingWsLabelId.set(null)
+    await loadWorkspace(true)
+    flashNotice(`Updated label "${res.label.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update label')
+  }
+  finally {
+    wsLabelBusy.set(false)
+  }
+}
+
+async function deleteWorkspaceLabelItem(lbl: PhqWorkspaceLabel): Promise<void> {
+  if (wsLabelBusy())
+    return
+  wsLabelBusy.set(true)
+  try {
+    await apiJson(`/api/labels/${lbl.id}`, { method: 'DELETE' })
+    workspaceLabels.set(workspaceLabels().filter(x => x.id !== lbl.id))
+    flashNotice(`Deleted label "${lbl.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete label')
+  }
+  finally {
+    wsLabelBusy.set(false)
+  }
+}
+
+async function loadBoardTemplates(boardId: number): Promise<void> {
+  try {
+    const res = await apiJson<{ templates: PhqBoardTemplate[] }>(`/api/boards/${boardId}/templates`)
+    if (activeBoardId() === boardId)
+      boardTemplates.set(res.templates ?? [])
+  }
+  catch {}
+}
+
+async function createBoardTemplateSubmit(e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const name = newTplName().trim()
+  if (!b || !name || tplBusy())
+    return
+  tplBusy.set(true)
+  try {
+    const checklist = newTplChecklist().split('\n').map(s => s.trim()).filter(Boolean)
+    const res = await apiJson<{ template: PhqBoardTemplate }>(`/api/boards/${b.id}/templates`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        title_prefix: newTplPrefix().trim() || null,
+        description: newTplDesc(),
+        default_priority: newTplPriority(),
+        default_card_type: newTplType(),
+        checklist,
+      }),
+    })
+    boardTemplates.set([...boardTemplates(), res.template].sort((a, b2) => a.name.localeCompare(b2.name)))
+    newTplName.set('')
+    newTplPrefix.set('')
+    newTplDesc.set('')
+    newTplChecklist.set('')
+    flashNotice(`Saved template "${res.template.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not save template')
+  }
+  finally {
+    tplBusy.set(false)
+  }
+}
+
+async function deleteBoardTemplateItem(tpl: PhqBoardTemplate): Promise<void> {
+  if (tplBusy())
+    return
+  tplBusy.set(true)
+  try {
+    await apiJson(`/api/templates/${tpl.id}`, { method: 'DELETE' })
+    boardTemplates.set(boardTemplates().filter(t => t.id !== tpl.id))
+    flashNotice(`Deleted template "${tpl.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete template')
+  }
+  finally {
+    tplBusy.set(false)
+  }
+}
+
+async function saveCardAsTemplate(): Promise<void> {
+  const card = selectedCard()
+  const b = activeBoard()
+  if (!card || !b || tplBusy())
+    return
+  tplBusy.set(true)
+  try {
+    const res = await apiJson<{ template: PhqBoardTemplate }>(`/api/boards/${b.id}/templates`, {
+      method: 'POST',
+      body: JSON.stringify({
+        name: card.title.slice(0, 80),
+        description: draftDesc(),
+        default_priority: draftPriority(),
+        default_card_type: draftType(),
+        labels: draftLabels(),
+        checklist: drawerChecklists().map(i => i.title),
+      }),
+    })
+    boardTemplates.set([...boardTemplates(), res.template].sort((a, b2) => a.name.localeCompare(b2.name)))
+    flashNotice(`Saved "${res.template.name}" as a project template.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not save template')
+  }
+  finally {
+    tplBusy.set(false)
+  }
+}
+
+async function reorderBoardColumn(colId: number, delta: -1 | 1): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  const cols = [...columns()]
+  const idx = cols.findIndex(c => c.id === colId)
+  const targetIdx = idx + delta
+  if (idx < 0 || targetIdx < 0 || targetIdx >= cols.length)
+    return
+  colMenuId.set(null)
+  const [moved] = cols.splice(idx, 1)
+  if (!moved)
+    return
+  cols.splice(targetIdx, 0, moved)
+  columns.set(cols.map((c, i) => ({ ...c, position: i })))
+  try {
+    await apiJson(`/api/boards/${b.id}/columns/reorder`, {
+      method: 'POST',
+      body: JSON.stringify({ column_ids: cols.map(c => c.id) }),
+    })
+    flashNotice(`Moved "${moved.name}" ${delta < 0 ? 'left' : 'right'}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not reorder column')
+    await refreshBoard(b.id)
+  }
+}
+
+async function syncSprintMilestone(sp: PhqSprint): Promise<void> {
+  if (syncingMilestoneId())
+    return
+  syncingMilestoneId.set(sp.id)
+  try {
+    const res = await apiJson<{ sprint: PhqSprint, milestone: { number: number, title: string } }>(`/api/sprints/${sp.id}/sync-github`, { method: 'POST' })
+    sprints.set(sprints().map(x => x.id === sp.id ? { ...x, ...res.sprint } : x))
+    flashNotice(`Synced "${sp.name}" to GitHub Milestone #${res.milestone.number}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not sync milestone to GitHub')
+  }
+  finally {
+    syncingMilestoneId.set(null)
+  }
+}
+
+async function addDrawerSubIssue(e: Event): Promise<void> {
+  e.preventDefault()
+  const card = selectedCard()
+  const b = activeBoard()
+  const title = newSubIssueTitle().trim()
+  if (!card || !b || !title || addingSubIssue())
+    return
+  addingSubIssue.set(true)
+  try {
+    const res = await apiJson<{ card: PhqCard }>(`/api/boards/${b.id}/cards`, {
+      method: 'POST',
+      body: JSON.stringify({
+        column_id: card.column_id,
+        title,
+        priority: card.priority,
+        sprint_id: card.sprint_id ?? null,
+        parent_card_id: card.id,
+        post_to_github: false,
+      }),
+    })
+    newSubIssueTitle.set('')
+    drawerSubIssues.set([...drawerSubIssues(), res.card])
+    cards.set([...cards(), res.card])
+    flashNotice(`Added sub-issue ${res.card.card_key}.`)
+    void refreshBoard(b.id)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create sub-issue')
+  }
+  finally {
+    addingSubIssue.set(false)
+  }
+}
+
+async function updateCardParent(parentIdStr: string): Promise<void> {
+  const card = selectedCard()
+  if (!card)
+    return
+  const nextParent = parentIdStr ? Number(parentIdStr) : null
+  await inlineUpdateCard(card.id, { parent_card_id: nextParent })
+  const updated = cards().find(c => c.id === card.id)
+  if (updated)
+    selectedCard.set(updated)
+}
+
+function setRelationSearchInput(q: string): void {
+  relationSearchQuery.set(q)
+  if (relationSearchTimer)
+    clearTimeout(relationSearchTimer)
+  const trimmed = q.trim()
+  if (trimmed.length < 1) {
+    relationSearchResults.set([])
+    relationSearching.set(false)
+    return
+  }
+  relationSearching.set(true)
+  relationSearchTimer = setTimeout(async () => {
+    try {
+      const res = await apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(trimmed)}&limit=10`)
+      if (relationSearchQuery().trim() === trimmed)
+        relationSearchResults.set((res.results ?? []).filter(r => r.id !== selectedCard()?.id))
+    }
+    catch {
+      relationSearchResults.set([])
+    }
+    finally {
+      relationSearching.set(false)
+    }
+  }, 180)
+}
+
+async function linkRelationTarget(target: PhqSearchResult): Promise<void> {
+  const card = selectedCard()
+  if (!card)
+    return
+  try {
+    const res = await apiJson<{ relations: PhqCardRelation[] }>(`/api/cards/${card.id}/relations`, {
+      method: 'POST',
+      body: JSON.stringify({ target_card_id: target.id, relation_type: relationTypeDraft() }),
+    })
+    drawerRelations.set(res.relations)
+    relationSearchQuery.set('')
+    relationSearchResults.set([])
+    relationTargetId.set('')
+    flashNotice(`Linked ${target.card_key}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not link issue')
+  }
+}
+
+async function openRelationTarget(rel: PhqCardRelation): Promise<void> {
+  const local = cards().find(c => c.id === rel.card_id)
+  if (local) {
+    await openCardDrawer(local)
+    return
+  }
+  try {
+    const detail = await apiJson<{ card: PhqCard }>(`/api/cards/${rel.card_id}`)
+    await openRemoteCard(detail.card.board_id, detail.card)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not open linked issue')
+  }
+}
+
+async function openParentCard(parentId: number): Promise<void> {
+  const local = cards().find(c => c.id === parentId)
+  if (local) {
+    await openCardDrawer(local)
+    return
+  }
+  try {
+    const detail = await apiJson<{ card: PhqCard }>(`/api/cards/${parentId}`)
+    await openRemoteCard(detail.card.board_id, detail.card)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not open parent issue')
+  }
+}
+
+async function loadMoreDrawerActivity(): Promise<void> {
+  const card = selectedCard()
+  const list = drawerActivities()
+  const oldestId = list.length ? Math.min(...list.map(a => Number(a.id))) : null
+  if (!card || !oldestId || drawerLoadingMoreActivity())
+    return
+  drawerLoadingMoreActivity.set(true)
+  try {
+    const res = await apiJson<{ activities: PhqActivity[], hasMore: boolean }>(`/api/cards/${card.id}/activity?limit=25&before_id=${oldestId}`)
+    const existingIds = new Set(list.map(a => a.id))
+    const merged = [...list, ...(res.activities ?? []).filter(a => !existingIds.has(a.id))]
+    drawerActivities.set(merged)
+    drawerHasMoreActivity.set(Boolean(res.hasMore))
+  }
+  catch {}
+  finally {
+    drawerLoadingMoreActivity.set(false)
+  }
 }
 
 async function submitCreateModal(e?: Event): Promise<void> {
@@ -1228,6 +1639,9 @@ async function submitCreateModal(e?: Event): Promise<void> {
         assignee_name: assigneeName,
         story_points: createPoints().trim() ? Number(createPoints().trim()) : null,
         due_date: createDueDate().trim() || null,
+        template_id: createTemplateId() ? Number(createTemplateId()) : null,
+        labels: createLabels().length ? createLabels() : undefined,
+        checklist: createChecklist().length ? createChecklist() : undefined,
         ...captureDestination(publishRepo(), github().connected, createPostGithub()),
       }),
     })
@@ -1657,6 +2071,7 @@ function openEditColumn(col: PhqColumn): void {
   editColName.set(col.name)
   editColColor.set(col.color || '#5e6ad2')
   editColWip.set(col.wip_limit ? String(col.wip_limit) : '')
+  editColStateCat.set((col.state_category || 'unstarted') as any)
   editColGhMap.set(col.github_state_mapping || 'open')
   editColGhLabel.set(col.github_label_mapping || '')
 }
@@ -1675,6 +2090,7 @@ async function submitEditColumn(colId: number, e: Event): Promise<void> {
         name,
         color: editColColor(),
         wip_limit: wipVal && !Number.isNaN(wipVal) ? wipVal : null,
+        state_category: editColStateCat(),
         github_state_mapping: editColGhMap(),
         github_label_mapping: editColGhLabel().trim() || null,
       }),
@@ -1781,6 +2197,10 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
         github.set(data.github)
       }
       installBoard(detail)
+      if (detail?.board?.id)
+        void loadBoardTemplates(detail.board.id)
+      if (data)
+        void loadWorkspaceLabels()
       if (!initialIssueHandled && typeof window !== 'undefined') {
         initialIssueHandled = true
         const requestedIssue = new URLSearchParams(window.location.search).get('issue')
@@ -2238,6 +2658,11 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
     drawerChecklists.set(detail.checklists)
     drawerComments.set(detail.comments)
     drawerActivities.set(detail.activities ?? [])
+    drawerHasMoreActivity.set((detail.activities ?? []).length >= 25)
+    drawerTimelineFilter.set('all')
+    relationSearchQuery.set('')
+    relationSearchResults.set([])
+    newSubIssueTitle.set('')
     drawerDeployments.set(detail.deployments ?? [])
     drawerRelations.set(detail.relations ?? [])
     drawerSubIssues.set(detail.sub_issues ?? [])
@@ -2284,21 +2709,22 @@ type DrawerTimelineEntry =
   | { kind: 'activity', id: string, created_at: string, activity: PhqActivity }
 
 const drawerTimeline = derived((): DrawerTimelineEntry[] => {
+  const f = drawerTimelineFilter()
   const entries: DrawerTimelineEntry[] = [
-    ...drawerComments().map(comment => ({
+    ...(f === 'history' ? [] : drawerComments().map(comment => ({
       kind: 'comment' as const,
       id: `c-${comment.id}`,
       created_at: comment.created_at,
       comment,
-    })),
-    ...drawerActivities()
+    }))),
+    ...(f === 'comments' ? [] : drawerActivities()
       .filter(a => a.action !== 'comment.created')
       .map(activity => ({
         kind: 'activity' as const,
         id: `a-${activity.id}`,
         created_at: activity.created_at,
         activity,
-      })),
+      }))),
   ]
   return entries.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
 })
@@ -2591,10 +3017,12 @@ async function convertChecklistToIssue(item: PhqChecklistItem): Promise<void> {
         description: `Promoted from sub-task on ${card.card_key}.`,
         priority: card.priority,
         sprint_id: card.sprint_id ?? null,
+        parent_card_id: card.id,
         post_to_github: false,
       }),
     })
     cards.set([...cards(), res.card])
+    drawerSubIssues.set([...drawerSubIssues(), res.card])
     if (!item.is_completed)
       void toggleChecklistItem(item)
     flashNotice(`Converted sub-task to ${res.card.card_key}.`)
@@ -2821,9 +3249,16 @@ async function runBulkAction(payload: Record<string, unknown>): Promise<void> {
     return
   if (payload.archive && archiveSelection() !== ids) {
     archiveSelection.set(ids)
+    bulkDeleteConfirm.set(false)
+    return
+  }
+  if (payload.delete && !bulkDeleteConfirm()) {
+    bulkDeleteConfirm.set(true)
+    archiveSelection.set(null)
     return
   }
   archiveSelection.set(null)
+  bulkDeleteConfirm.set(false)
   bulkBusy.set(true)
   try {
     const result = await bulkUpdate(ids, chunk => apiJson<BulkResult>('/api/cards/bulk', {
@@ -3401,6 +3836,8 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       createModalOpen.set(false)
     else if (newBoardOpen())
       newBoardOpen.set(false)
+    else if (labelsModalOpen())
+      labelsModalOpen.set(false)
     else if (projectSettingsOpen())
       projectSettingsOpen.set(false)
     else if (archivedDrawerOpen())
@@ -4959,9 +5396,17 @@ onDestroy(() => {
                     <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Column actions" aria-label="Column actions" @click="colMenuId.set(colMenuId() === col.id ? null : col.id)">
                       <i class="h-3.5 w-3.5 i-hugeicons-more-horizontal"></i>
                     </button>
-                    <div :if="colMenuId() === col.id" class="flex absolute right-0 top-7 z-30 flex-col p-1 w-40 text-xs phq-popover">
+                    <div :if="colMenuId() === col.id" class="flex absolute right-0 top-7 z-30 flex-col p-1 w-44 text-xs phq-popover">
                       <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="openEditColumn(col)">
                         <span>Edit column</span>
+                      </button>
+                      <button :if="columns().findIndex(x => x.id === col.id) > 0" type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="void reorderBoardColumn(col.id, -1)">
+                        <i class="h-3.5 w-3.5 i-hugeicons-arrow-left-01"></i>
+                        <span>Move left</span>
+                      </button>
+                      <button :if="columns().findIndex(x => x.id === col.id) < columns().length - 1" type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="void reorderBoardColumn(col.id, 1)">
+                        <i class="h-3.5 w-3.5 i-hugeicons-arrow-right-01"></i>
+                        <span>Move right</span>
                       </button>
                       <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="colMenuId.set(null); toggleBoardColumnCollapse(col.id)">
                         <span>Collapse column</span>
@@ -4978,7 +5423,17 @@ onDestroy(() => {
                 <form :if="editingColumnId() === col.id" class="flex flex-col gap-2 mb-2 p-2.5 text-xs panel" @submit="submitEditColumn(col.id, $event)">
                   <input type="text" required class="px-2 py-1 w-full text-xs phq-input" aria-label="Column name" placeholder="Column name" :value="editColName()" @input="editColName.set(readInputVal($event))">
                   <div class="flex gap-1.5 items-center">
-                    <input type="number" min="0" class="px-2 py-1 w-20 text-xs phq-input" aria-label="WIP limit" placeholder="WIP" :value="editColWip()" @input="editColWip.set(readInputVal($event))">
+                    <input type="number" min="0" class="px-2 py-1 w-16 text-xs phq-input" aria-label="WIP limit" placeholder="WIP" :value="editColWip()" @input="editColWip.set(readInputVal($event))">
+                    <select class="flex-1 px-2 py-1 text-xs phq-input" aria-label="Workflow state category" :value="editColStateCat()" @change="editColStateCat.set(readInputVal($event) as any)">
+                      <option value="triage">Triage</option>
+                      <option value="backlog">Backlog</option>
+                      <option value="unstarted">Unstarted</option>
+                      <option value="started">Started</option>
+                      <option value="completed">Completed</option>
+                      <option value="canceled">Canceled</option>
+                    </select>
+                  </div>
+                  <div class="flex gap-1.5 items-center">
                     <select class="flex-1 px-2 py-1 text-xs phq-input" aria-label="GitHub state mapping" :value="editColGhMap()" @change="editColGhMap.set(readInputVal($event) as any)">
                       <option value="open">GH: Open</option>
                       <option value="closed">GH: Closed</option>
@@ -5135,6 +5590,11 @@ onDestroy(() => {
                         <i class="h-3 w-3 i-hugeicons-github"></i>
                         <span :text="'#' + card.github_issue_number"></span>
                       </span>
+                      <span :if="showCardCounts() && (card.sub_issue_total ?? 0) > 0" class="inline-flex gap-1 items-center text-[11px] mono" title="Sub-issues">
+                        <i class="h-3 w-3 i-hugeicons-layers-01"></i>
+                        <span :text="(card.sub_issue_done ?? 0) + '/' + card.sub_issue_total"></span>
+                      </span>
+                      <span :if="(card.blocked_by_count ?? 0) > 0" class="text-[var(--danger)] border-[var(--danger)]/35 mono phq-chip" :title="'Blocked by ' + card.blocked_by_count + ' open issue(s)'" :text="'Blocked · ' + card.blocked_by_count"></span>
                       <span :if="showCardCounts() && card.checklist_total > 0" class="inline-flex gap-1 items-center text-[11px] mono">
                         <i class="h-3 w-3 i-hugeicons-check-list"></i>
                         <span :text="card.checklist_done + '/' + card.checklist_total"></span>
@@ -5394,6 +5854,11 @@ onDestroy(() => {
                   <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
                   <span :text="lbl.name"></span>
                 </button>
+                <span :if="showCardCounts() && (card.sub_issue_total ?? 0) > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Sub-issues">
+                  <i class="h-3 w-3 i-hugeicons-layers-01"></i>
+                  <span :text="(card.sub_issue_done ?? 0) + '/' + card.sub_issue_total"></span>
+                </span>
+                <span :if="(card.blocked_by_count ?? 0) > 0" class="text-[var(--danger)] border-[var(--danger)]/35 mono phq-chip" :title="'Blocked by ' + card.blocked_by_count + ' open issue(s)'" :text="'Blocked · ' + card.blocked_by_count"></span>
                 <span :if="showCardCounts() && card.checklist_total > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Checklist progress">
                   <i class="h-3 w-3 i-hugeicons-check-list"></i>
                   <span :text="card.checklist_done + '/' + card.checklist_total"></span>
@@ -5568,6 +6033,16 @@ onDestroy(() => {
               <p :if="sp.goal" class="mt-1 text-muted text-xs" :text="sp.goal || ''"></p>
             </div>
             <div class="flex gap-2 items-center">
+              <button
+                :if="activeBoard()?.github_repo_full_name && github().connected"
+                type="button"
+                class="flex gap-1 items-center px-2 h-7 text-xs btn-subtle"
+                :disabled="syncingMilestoneId() === sp.id"
+                @click="void syncSprintMilestone(sp)"
+              >
+                <i class="h-3 w-3 i-hugeicons-github"></i>
+                <span :text="syncingMilestoneId() === sp.id ? 'Syncing…' : (sp.github_milestone_number ? ('Milestone #' + sp.github_milestone_number) : 'Sync Milestone')"></span>
+              </button>
               <button :if="sp.status !== 'completed' && editingSprintId() !== sp.id" type="button" class="px-2 h-7 text-xs btn-subtle" @click="openEditSprint(sp)">Edit</button>
               <button :if="sp.status === 'planned'" type="button" class="px-2.5 h-7 text-xs btn-primary" @click="startSprint(sp.id)">Start Cycle</button>
               <button :if="sp.status === 'active'" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="completeSprint(sp.id)" :text="completingSprintId() === sp.id ? 'Confirm complete' : 'Complete Cycle'"></button>
@@ -6055,6 +6530,16 @@ onDestroy(() => {
             <span class="flex items-center justify-center shrink-0" :html="statusIconSvg(columnById().get(draftColumnId()))"></span>
             <span class="font-medium text-muted text-xs mono" :text="selectedCard()?.card_key || ''"></span>
             <button
+              :if="selectedCard()?.parent_card_id"
+              type="button"
+              class="inline-flex gap-1 items-center px-1.5 h-5 text-[11px] text-muted hover:text-ink bg-recessed border border-subtle rounded mono"
+              title="Open parent issue"
+              @click="selectedCard()?.parent_card_id && void openParentCard(Number(selectedCard()?.parent_card_id))"
+            >
+              <span>↑</span>
+              <span :text="cards().find(c => c.id === selectedCard()?.parent_card_id)?.card_key || ('#' + selectedCard()?.parent_card_id)"></span>
+            </button>
+            <button
               :if="selectedCard()"
               type="button"
               class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
@@ -6238,8 +6723,11 @@ onDestroy(() => {
                   <span :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open')"></span>
                 </a>
               </div>
-              <div :if="drawerSubIssues().length > 0" class="flex flex-col gap-1">
-                <div class="text-[11px] text-subtle">Sub-issues</div>
+              <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between text-[11px] text-subtle">
+                  <span>Sub-issues</span>
+                  <span :if="drawerSubIssues().length > 0" class="mono" :text="String(drawerSubIssues().length)"></span>
+                </div>
                 <button
                   :for="sub in drawerSubIssues()"
                   type="button"
@@ -6249,35 +6737,73 @@ onDestroy(() => {
                   <span class="text-[11px] text-subtle mono" :text="sub.card_key"></span>
                   <span class="flex-1 font-medium text-ink truncate" :text="sub.title"></span>
                 </button>
+                <form class="flex gap-1.5" @submit="addDrawerSubIssue">
+                  <input type="text" class="flex-1 px-2.5 h-7 text-xs phq-input" placeholder="+ Add sub-issue..." aria-label="New sub-issue title" :value="newSubIssueTitle()" @input="newSubIssueTitle.set(readInputVal($event))">
+                  <button type="submit" :disabled="addingSubIssue() || !newSubIssueTitle().trim()" class="px-2.5 h-7 text-xs btn-ghost">Add</button>
+                </form>
               </div>
               <div :if="drawerRelations().length > 0" class="flex flex-col gap-1">
                 <div :for="rel in drawerRelations()" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/50 border border-subtle rounded-md">
                   <div class="flex flex-1 gap-2 items-center min-w-0">
                     <span class="capitalize text-[10px] phq-chip" :text="rel.relation_type.replace('_', ' ')"></span>
                     <span class="text-[11px] text-subtle mono" :text="rel.card_key"></span>
-                    <button type="button" class="flex-1 text-ink text-left truncate hover:underline" @click="const match = cards().find(c => c.id === rel.card_id); if (match) void openCardDrawer(match)" :text="rel.title"></button>
+                    <button type="button" class="flex-1 text-ink text-left truncate hover:underline" @click="void openRelationTarget(rel)" :text="rel.title"></button>
                   </div>
                   <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Remove relation" @click="removeCardRelationItem(rel.id)">&times;</button>
                 </div>
               </div>
-              <form class="flex flex-wrap gap-1.5 items-center" @submit="addCardRelationSubmit">
-                <select class="px-2 h-7 text-xs phq-input" aria-label="Relation type" :value="relationTypeDraft()" @change="relationTypeDraft.set(readInputVal($event) as any)">
-                  <option value="relates_to">Relates to</option>
-                  <option value="blocks">Blocks</option>
-                  <option value="blocked_by">Blocked by</option>
-                  <option value="duplicate_of">Duplicate of</option>
-                </select>
-                <select class="flex-1 px-2 h-7 min-w-[140px] text-xs phq-input" aria-label="Target issue" :value="relationTargetId()" @change="relationTargetId.set(readInputVal($event))">
-                  <option value="">Link issue...</option>
-                  <option :for="c in cards().filter(x => x.id !== selectedCard()?.id)" :value="String(c.id)" :text="c.card_key + ' · ' + c.title"></option>
-                </select>
-                <button type="submit" :disabled="!relationTargetId()" class="px-2.5 h-7 text-xs btn-ghost">Link</button>
-              </form>
+              <div class="flex flex-col gap-1.5">
+                <div class="flex flex-wrap gap-1.5 items-center">
+                  <select class="px-2 h-7 text-xs phq-input" aria-label="Relation type" :value="relationTypeDraft()" @change="relationTypeDraft.set(readInputVal($event) as any)">
+                    <option value="relates_to">Relates to</option>
+                    <option value="blocks">Blocks</option>
+                    <option value="blocked_by">Blocked by</option>
+                    <option value="duplicate_of">Duplicate of</option>
+                  </select>
+                  <input
+                    type="search"
+                    class="flex-1 px-2.5 h-7 min-w-[160px] text-xs phq-input"
+                    placeholder="Search any issue to link…"
+                    aria-label="Search issue to link"
+                    :value="relationSearchQuery()"
+                    @input="setRelationSearchInput(readInputVal($event))"
+                  >
+                </div>
+                <div :if="relationSearchQuery().trim().length > 0" class="flex flex-col gap-0.5 p-1 bg-recessed/70 border border-subtle rounded-md">
+                  <div :if="relationSearching()" class="px-2 py-1 text-[11px] text-subtle">Searching workspace…</div>
+                  <div :if="!relationSearching() && relationSearchResults().length === 0" class="px-2 py-1 text-[11px] text-subtle">No matching issues.</div>
+                  <button
+                    :for="hit in relationSearchResults()"
+                    type="button"
+                    class="flex gap-2 items-center px-2 py-1 text-left text-xs hover:bg-[var(--hover)] rounded"
+                    @click="void linkRelationTarget(hit)"
+                  >
+                    <span class="text-[11px] text-subtle mono" :text="hit.card_key"></span>
+                    <span class="flex-1 text-ink truncate" :text="hit.title"></span>
+                    <span :if="hit.board_name" class="text-[10px] text-subtle truncate" :text="hit.board_name || ''"></span>
+                  </button>
+                </div>
+              </div>
             </div>
 
             <!-- Activity & Comments Timeline -->
             <div class="flex flex-col gap-3 pt-4 border-subtle border-t">
-              <h3 class="font-medium text-muted text-xs">Activity &amp; Comments</h3>
+              <div class="flex gap-2 items-center justify-between">
+                <h3 class="font-medium text-muted text-xs">Activity &amp; Comments</h3>
+                <div class="flex items-center p-0.5 text-[11px] bg-recessed border border-subtle rounded-md">
+                  <button type="button" class="px-2 py-0.5 rounded" :class="drawerTimelineFilter() === 'all' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('all')">All</button>
+                  <button type="button" class="px-2 py-0.5 rounded" :class="drawerTimelineFilter() === 'comments' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('comments')">Comments</button>
+                  <button type="button" class="px-2 py-0.5 rounded" :class="drawerTimelineFilter() === 'history' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('history')">History</button>
+                </div>
+              </div>
+              <button
+                :if="drawerHasMoreActivity() && drawerTimelineFilter() !== 'comments'"
+                type="button"
+                class="self-start px-2.5 h-6 text-[11px] btn-ghost"
+                :disabled="drawerLoadingMoreActivity()"
+                @click="void loadMoreDrawerActivity()"
+                :text="drawerLoadingMoreActivity() ? 'Loading…' : 'Load older activity'"
+              ></button>
               <div class="flex flex-col gap-3">
                 <div :for="entry in drawerTimeline()">
                   <!-- Structured Activity Diff Row -->
@@ -6424,6 +6950,14 @@ onDestroy(() => {
               </div>
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="draftParentId" class="text-subtle">Parent</label>
+                <select id="draftParentId" class="px-2 h-7 text-xs phq-input" :value="selectedCard()?.parent_card_id ? String(selectedCard()?.parent_card_id) : ''" @change="void updateCardParent(readInputVal($event))">
+                  <option value="">None</option>
+                  <option :for="cand in cards().filter(x => x.id !== selectedCard()?.id)" :value="String(cand.id)" :text="cand.card_key + ' · ' + cand.title"></option>
+                </select>
+              </div>
+
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="draftDueDate" class="text-subtle">Due date</label>
                 <input id="draftDueDate" type="date" class="px-2 h-7 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))" @change="draftDueDate.set(readInputVal($event)); void saveCardChanges()">
               </div>
@@ -6433,13 +6967,27 @@ onDestroy(() => {
 
             <!-- Labels (Hairline Dot-Pills — High Contrast in Dark & Light) -->
             <div class="flex flex-col gap-2 pt-3 border-subtle border-t">
-              <div class="font-medium text-[11px] text-subtle">Labels</div>
+              <div class="flex items-center justify-between">
+                <span class="font-medium text-[11px] text-subtle">Labels</span>
+                <button type="button" class="text-[11px] text-[var(--accent)] hover:underline" @click="labelsModalOpen.set(true)">Manage</button>
+              </div>
               <div class="flex flex-wrap gap-1.5 items-center">
                 <span :for="lbl in draftLabels()" class="phq-chip">
                   <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
                   <span :text="lbl.name"></span>
                   <button type="button" class="ml-0.5 text-subtle hover:text-ink" :aria-label="'Remove label ' + lbl.name" @click="removeLabelFromSelected(lbl.name)">&times;</button>
                 </span>
+              </div>
+              <div :if="workspaceLabels().length > 0" class="flex flex-wrap gap-1">
+                <button
+                  :for="wl in workspaceLabels().filter(w => !draftLabels().some(d => d.name.toLowerCase() === w.name.toLowerCase())).slice(0, 8)"
+                  type="button"
+                  class="opacity-75 hover:opacity-100 phq-chip"
+                  @click="draftLabels.set([...draftLabels(), { name: wl.name, color: wl.color }]); void saveCardChanges()"
+                >
+                  <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + wl.color"></span>
+                  <span :text="'+ ' + wl.name"></span>
+                </button>
               </div>
               <form class="flex gap-1.5 items-center" @submit="addLabelToSelected">
                 <input type="text" class="px-2.5 h-7 w-full text-xs phq-input" placeholder="+ Add label" aria-label="Add label" :value="draftLabelInput()" @input="draftLabelInput.set(readInputVal($event))">
@@ -6483,6 +7031,7 @@ onDestroy(() => {
             <!-- Metadata Footer & Danger -->
             <div class="flex flex-col gap-2 mt-auto pt-3 border-subtle border-t">
               <span class="text-[11px] text-subtle mono" :text="'Created ' + formatRelativeDate(selectedCard()?.created_at)"></span>
+              <button type="button" class="px-2.5 h-7 w-full text-xs btn-ghost" :disabled="tplBusy()" @click="void saveCardAsTemplate()">Save as Template</button>
               <button
                 type="button"
                 class="px-2.5 h-7 w-full text-xs border rounded-md transition-colors"
@@ -6510,6 +7059,16 @@ onDestroy(() => {
             <span :text="activeBoard()?.key_prefix || 'ISSUE'" class="px-1.5 py-0.5 text-[10px] bg-recessed border border-subtle rounded mono"></span>
             <span class="text-subtle">›</span>
             <span class="font-medium text-ink">New issue</span>
+            <select
+              :if="boardTemplates().length > 0"
+              class="ml-2 px-2 h-6 text-[11px] phq-input"
+              aria-label="Apply issue template"
+              :value="createTemplateId()"
+              @change="applyCreateTemplate(readInputVal($event))"
+            >
+              <option value="">Template…</option>
+              <option :for="tpl in boardTemplates()" :value="String(tpl.id)" :text="tpl.name"></option>
+            </select>
           </div>
           <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="createModalOpen.set(false)">&times;</button>
         </div>
@@ -6756,9 +7315,19 @@ onDestroy(() => {
         <option value="none">Remove from cycle</option>
         <option :for="sp in openCycles()" :value="String(sp.id)" :text="sp.name"></option>
       </select>
+      <select :if="workspaceLabels().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Add label to selected" @change="const v = readInputVal($event); if (v) { const wl = workspaceLabels().find(x => x.name === v); void runBulkAction({ add_labels: [{ name: v, color: wl?.color || '#5e6ad2' }] }); ($event.target as HTMLSelectElement).value = '' }">
+        <option value="">+ Label...</option>
+        <option :for="wl in workspaceLabels()" :value="wl.name" :text="wl.name"></option>
+      </select>
+      <select :if="workspaceLabels().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Remove label from selected" @change="const v = readInputVal($event); if (v) { void runBulkAction({ remove_labels: [v] }); ($event.target as HTMLSelectElement).value = '' }">
+        <option value="">− Label...</option>
+        <option :for="wl in workspaceLabels()" :value="wl.name" :text="wl.name"></option>
+      </select>
+      <input type="date" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set due date for selected" :value="bulkDueInput()" @change="const v = readInputVal($event); bulkDueInput.set(''); if (v) void runBulkAction({ due_date: v })">
       <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ archive: true })" :text="archiveSelection() === selectedCardIds() ? ('Confirm archive of ' + selectedCardIds().length) : 'Archive'"></button>
-      <button :if="archiveSelection()" type="button" class="px-2 h-7 text-xs btn-ghost" @click="archiveSelection.set(null)">Cancel</button>
-      <button type="button" class="px-2 h-7 text-xs btn-subtle" :disabled="bulkBusy()" @click="archiveSelection.set(null); selectedCardIds.set([])">Clear</button>
+      <button :if="canManageGithub()" type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ delete: true })" :text="bulkDeleteConfirm() ? ('Confirm delete ' + selectedCardIds().length) : 'Delete'"></button>
+      <button :if="archiveSelection() || bulkDeleteConfirm()" type="button" class="px-2 h-7 text-xs btn-ghost" @click="archiveSelection.set(null); bulkDeleteConfirm.set(false)">Cancel</button>
+      <button type="button" class="px-2 h-7 text-xs btn-subtle" :disabled="bulkBusy()" @click="archiveSelection.set(null); bulkDeleteConfirm.set(false); selectedCardIds.set([])">Clear</button>
     </div>
 
     <!-- Single-Key Quick-Edit Picker (P / S / A / L / D / E) -->
@@ -6971,6 +7540,40 @@ onDestroy(() => {
             <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
           </select>
         </div>
+        <div class="flex flex-col gap-2 pt-2 border-subtle border-t">
+          <div class="flex items-center justify-between">
+            <span class="font-medium text-[11px] text-subtle">Issue Templates</span>
+            <button type="button" class="text-[11px] text-[var(--accent)] hover:underline" @click="projectSettingsOpen.set(false); labelsModalOpen.set(true)">Manage Workspace Labels</button>
+          </div>
+          <div :if="boardTemplates().length > 0" class="flex overflow-y-auto flex-col gap-1 max-h-28 phq-scroll">
+            <div :for="tpl in boardTemplates()" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/60 border border-subtle rounded">
+              <span class="font-medium text-ink truncate" :text="tpl.name"></span>
+              <span class="text-[10px] text-subtle mono" :text="tpl.default_priority + ' · ' + tpl.default_card_type"></span>
+              <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete template" @click="void deleteBoardTemplateItem(tpl)">&times;</button>
+            </div>
+          </div>
+          <div class="grid gap-1.5 grid-cols-2">
+            <input type="text" class="px-2 h-7 text-xs phq-input" placeholder="New template name" :value="newTplName()" @input="newTplName.set(readInputVal($event))">
+            <input type="text" class="px-2 h-7 text-xs phq-input" placeholder="Title prefix (e.g. [Bug])" :value="newTplPrefix()" @input="newTplPrefix.set(readInputVal($event))">
+          </div>
+          <textarea rows="2" class="px-2 py-1 text-xs phq-input" placeholder="Default description…" :value="newTplDesc()" @input="newTplDesc.set(readInputVal($event))"></textarea>
+          <div class="flex gap-1.5 items-center">
+            <select class="px-2 h-7 text-xs phq-input" :value="newTplPriority()" @change="newTplPriority.set(readInputVal($event) as any)">
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <select class="px-2 h-7 text-xs phq-input" :value="newTplType()" @change="newTplType.set(readInputVal($event) as any)">
+              <option value="task">Task</option>
+              <option value="bug">Bug</option>
+              <option value="feature">Feature</option>
+              <option value="epic">Epic</option>
+              <option value="issue">Issue</option>
+            </select>
+            <button type="button" :disabled="tplBusy() || !newTplName().trim()" class="ml-auto px-2.5 h-7 text-xs btn-ghost" @click="void createBoardTemplateSubmit($event)">+ Add Template</button>
+          </div>
+        </div>
         <div class="flex gap-2 items-center justify-between pt-2 border-subtle border-t">
           <button
             :if="canManageGithub()"
@@ -6987,6 +7590,48 @@ onDestroy(() => {
           </div>
         </div>
       </form>
+    </div>
+
+    <!-- Workspace Labels Manager Modal -->
+    <div :if="labelsModalOpen()" role="dialog" aria-modal="true" aria-label="Manage workspace labels" id="labels-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="labelsModalOpen.set(false)">
+      <div class="flex flex-col gap-3.5 p-5 max-h-[80vh] max-w-md w-full phq-popover">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-ink text-sm">Workspace Labels</h2>
+          <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="labelsModalOpen.set(false)">&times;</button>
+        </div>
+        <form class="flex flex-col gap-2" @submit="createWorkspaceLabelSubmit">
+          <div class="flex gap-1.5">
+            <input type="text" required class="flex-1 px-2.5 h-8 text-xs phq-input" placeholder="New label name…" :value="newWsLabelName()" @input="newWsLabelName.set(readInputVal($event))">
+            <button type="submit" :disabled="wsLabelBusy() || !newWsLabelName().trim()" class="px-3 h-8 text-xs btn-primary">Add</button>
+          </div>
+          <div class="flex gap-1.5 items-center">
+            <button
+              :for="swatch in PRESET_COLORS"
+              type="button"
+              class="h-4 w-4 rounded-full"
+              :style="'background: ' + swatch + (newWsLabelColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px ' + swatch : '')"
+              @click="newWsLabelColor.set(swatch)"
+            ></button>
+          </div>
+        </form>
+        <div class="flex overflow-y-auto flex-col gap-1.5 pr-1 max-h-64 phq-scroll">
+          <div :if="workspaceLabels().length === 0" class="py-6 text-center text-subtle text-xs">No workspace labels yet. Create one above to standardize tags across projects.</div>
+          <div :for="lbl in workspaceLabels()" class="flex gap-2 items-center justify-between px-2.5 py-1.5 text-xs bg-recessed/50 border border-subtle rounded-md">
+            <div :if="editingWsLabelId() !== lbl.id" class="flex flex-1 gap-2 items-center min-w-0">
+              <span class="shrink-0 h-2.5 w-2.5 rounded-full" :style="'background: ' + lbl.color"></span>
+              <span class="font-medium text-ink truncate" :text="lbl.name"></span>
+            </div>
+            <form :if="editingWsLabelId() === lbl.id" class="flex flex-1 gap-1.5 items-center" @submit="saveEditWorkspaceLabel(lbl, $event)">
+              <input type="text" class="flex-1 px-2 h-6 text-xs phq-input" :value="editWsLabelName()" @input="editWsLabelName.set(readInputVal($event))">
+              <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
+            </form>
+            <div class="flex gap-1.5 items-center shrink-0">
+              <button :if="editingWsLabelId() !== lbl.id" type="button" class="text-[11px] text-subtle hover:text-ink" @click="editingWsLabelId.set(lbl.id); editWsLabelName.set(lbl.name); editWsLabelColor.set(lbl.color)">Edit</button>
+              <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete label" @click="void deleteWorkspaceLabelItem(lbl)">&times;</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Archived Issues Drawer / Modal -->
