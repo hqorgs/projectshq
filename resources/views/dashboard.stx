@@ -96,6 +96,19 @@ function toggleTheme(): void {
 const activeSection = state<WorkspaceSection>('board')
 const sidebarOpen = state(false)
 const sidebarCollapsed = useLocalStorage('phq_sidebar_collapsed', false)
+const sidebarViewsCollapsed = useLocalStorage('phq_sidebar_views_collapsed', false)
+const sidebarProjectsCollapsed = useLocalStorage('phq_sidebar_projects_collapsed', false)
+const pinnedBoardIds = useLocalStorage<number[]>('phq_pinned_boards', [])
+
+function togglePinBoard(boardId: number): void {
+  const cur = pinnedBoardIds()
+  pinnedBoardIds.set(cur.includes(boardId) ? cur.filter(id => id !== boardId) : [...cur, boardId])
+}
+
+const orderedBoards = derived(() => {
+  const pins = new Set(pinnedBoardIds())
+  return [...boards()].sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)))
+})
 const switcherOpen = state(false)
 const commandOpen = state(false)
 const commandQuery = state('')
@@ -3824,9 +3837,12 @@ onDestroy(() => {
         <!-- Saved Custom Views -->
         <div :if="savedViews().length > 0" class="mb-2">
           <div class="flex items-center justify-between mb-1 px-2">
-            <span class="font-medium text-[11px] text-subtle">Views</span>
+            <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink" @click="sidebarViewsCollapsed.set(!sidebarViewsCollapsed())">
+              <i class="h-3 w-3" :class="sidebarViewsCollapsed() ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
+              <span>Views</span>
+            </button>
           </div>
-          <div class="flex flex-col gap-0.5">
+          <div :if="!sidebarViewsCollapsed()" class="flex flex-col gap-0.5">
             <div :for="sv in savedViews()" class="flex gap-1 items-center group">
               <button
                 type="button"
@@ -3847,9 +3863,12 @@ onDestroy(() => {
           <div class="mx-1 my-2 h-px bg-[var(--border-2)]"></div>
         </div>
 
-        <!-- Projects List -->
+        <!-- Projects List (Collapsible + Pinned Favorites) -->
         <div class="flex items-center justify-between mb-1 px-2">
-          <span class="font-medium text-[11px] text-subtle">Projects</span>
+          <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink" @click="sidebarProjectsCollapsed.set(!sidebarProjectsCollapsed())">
+            <i class="h-3 w-3" :class="sidebarProjectsCollapsed() ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
+            <span>Projects</span>
+          </button>
           <button
             type="button"
             class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
@@ -3861,19 +3880,29 @@ onDestroy(() => {
           </button>
         </div>
 
-        <div class="flex flex-col gap-0.5">
-          <button
-            :for="b in boards()"
-            type="button"
-            class="w-full text-left phq-nav-item"
-            :class="activeBoard()?.id === b.id ? 'phq-nav-item-active' : ''"
-            @click="selectBoard(b.id, true)"
-          >
-            <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
-            <span class="flex-1 text-[13px] truncate" :text="b.name"></span>
-            <i :if="b.github_repo_full_name" class="h-3 w-3 text-subtle i-hugeicons-github" title="Linked to GitHub"></i>
-            <span class="text-[11px] text-subtle mono" :text="String(b.open_count ?? b.card_count ?? 0)"></span>
-          </button>
+        <div :if="!sidebarProjectsCollapsed()" class="flex flex-col gap-0.5">
+          <div :for="b in orderedBoards()" class="flex gap-0.5 items-center group">
+            <button
+              type="button"
+              class="flex-1 min-w-0 text-left phq-nav-item"
+              :class="activeBoard()?.id === b.id ? 'phq-nav-item-active' : ''"
+              @click="selectBoard(b.id, true)"
+            >
+              <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+              <span class="flex-1 text-[13px] truncate" :text="b.name"></span>
+              <i :if="b.github_repo_full_name" class="h-3 w-3 text-subtle i-hugeicons-github" title="Linked to GitHub"></i>
+              <span class="text-[11px] text-subtle mono" :text="String(b.open_count ?? b.card_count ?? 0)"></span>
+            </button>
+            <button
+              type="button"
+              class="flex items-center justify-center shrink-0 h-6 w-5 text-[11px] rounded transition-opacity"
+              :class="pinnedBoardIds().includes(b.id) ? 'text-[#f59e0b] opacity-100' : 'text-subtle hover:text-ink opacity-0 group-hover:opacity-100 focus:opacity-100'"
+              :title="pinnedBoardIds().includes(b.id) ? 'Unpin project' : 'Pin favorite project'"
+              :aria-label="(pinnedBoardIds().includes(b.id) ? 'Unpin ' : 'Pin ') + b.name"
+              @click.stop="togglePinBoard(b.id)"
+              :text="pinnedBoardIds().includes(b.id) ? '★' : '☆'"
+            ></button>
+          </div>
         </div>
       </div>
 
@@ -4816,7 +4845,7 @@ onDestroy(() => {
                     <h2 class="font-medium text-[13px] text-ink truncate" :text="col.name"></h2>
                     <span
                       class="text-[12px] mono"
-                      :class="col.wip_limit && occupancy(col.id) > col.wip_limit ? 'px-1.5 py-0.5 font-medium text-white bg-[#dc2626] rounded' : 'text-subtle'"
+                      :class="col.wip_limit && occupancy(col.id) > col.wip_limit ? 'px-1.5 py-0.5 font-medium text-white bg-[#dc2626] rounded' : (col.wip_limit && occupancy(col.id) === col.wip_limit ? 'px-1.5 py-0.5 font-medium text-[#d97706] bg-[#f59e0b]/15 rounded' : 'text-subtle')"
                       :text="col.wip_limit ? (occupancy(col.id) + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)"
                     ></span>
                   </div>
@@ -4912,16 +4941,16 @@ onDestroy(() => {
                       </div>
                       <div class="flex gap-1 items-center shrink-0">
                         <div class="flex gap-0.5 items-center opacity-0 focus-within:opacity-100 group-hover:opacity-100 transition-opacity">
-                          <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" aria-label="Move left" title="Move left" @click.stop="nudgeCardColumn(card, -1)">
+                          <button type="button" tabindex="-1" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" aria-label="Move left" title="Move left" @click.stop="nudgeCardColumn(card, -1)">
                             <i class="h-3 w-3 i-hugeicons-arrow-left-01"></i>
                           </button>
-                          <button type="button" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" aria-label="Move right" title="Move right" @click.stop="nudgeCardColumn(card, 1)">
+                          <button type="button" tabindex="-1" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" aria-label="Move right" title="Move right" @click.stop="nudgeCardColumn(card, 1)">
                             <i class="h-3 w-3 i-hugeicons-arrow-right-01"></i>
                           </button>
-                          <button type="button" aria-label="Move up" title="Move up" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" @click.stop="nudgePosition(card, -1)">
+                          <button type="button" tabindex="-1" aria-label="Move up" title="Move up" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" @click.stop="nudgePosition(card, -1)">
                             <i class="h-3 w-3 i-hugeicons-arrow-up-01"></i>
                           </button>
-                          <button type="button" aria-label="Move down" title="Move down" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" @click.stop="nudgePosition(card, 1)">
+                          <button type="button" tabindex="-1" aria-label="Move down" title="Move down" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" @click.stop="nudgePosition(card, 1)">
                             <i class="h-3 w-3 i-hugeicons-arrow-down-01"></i>
                           </button>
                         </div>
@@ -5078,7 +5107,7 @@ onDestroy(() => {
           <div :for="group in visibleGroups()">
             <!-- Sticky-Feel Dynamic Group Header (supports Drop when grouped by Status) -->
             <div
-              class="flex items-center justify-between px-4 h-9 bg-recessed border-b border-subtle transition-colors"
+              class="flex sticky top-0 z-10 items-center justify-between px-4 h-9 bg-recessed/95 border-b border-subtle backdrop-blur-sm transition-colors"
               :class="group.numericColId && dragOverColumnId() === group.numericColId ? 'bg-[var(--selected)]' : ''"
               @dragover="if (group.numericColId) onColumnDragOver(group.numericColId, $event)"
               @dragleave="if (group.numericColId) onColumnDragLeave(group.numericColId)"

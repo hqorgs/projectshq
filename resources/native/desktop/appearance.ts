@@ -68,7 +68,7 @@ export function desktopAppearance(dark: boolean) {
     error: surface(color('#fef2f2', '#2c1619'), color('#fecaca', '#7f1d1d')),
     priorities: {
       urgent: { label: 'Urgent', bg: color('#fee2e2', '#3a1a1f'), fg: color('#dc2626', '#f87171'), icon: 'exclamationmark.square.fill' },
-      high: { label: 'High', bg: color('#ffedd5', '#342416'), fg: color('#d97706', '#fb923c'), icon: 'cellularbars' },
+      high: { label: 'High', bg: color('#ffedd5', '#342416'), fg: color('#d97706', '#fb923c'), icon: 'chart.bar.fill' },
       medium: { label: 'Medium', bg: color('#f3f4f6', '#22242c'), fg: color('#555866', '#a1a6b3'), icon: 'chart.bar.fill' },
       low: { label: 'Low', bg: color('#f3f4f6', '#1c1d23'), fg: color('#878b99', '#686d7b'), icon: 'minus' },
     },

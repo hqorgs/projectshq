@@ -29,11 +29,13 @@ import {
   getLaunchAtLogin,
   getRefreshIntervalSec,
   onDesktopMessage,
+  readCraftStorage,
   setDefaultCardPriority,
   setDefaultPostToGitHub,
   setDockBadgeEnabled,
   setLaunchAtLogin,
   setRefreshIntervalSec,
+  writeCraftStorage,
 } from '../desktop-sync'
 
 const currentPane = state(getInitialWindowParam('pane') || 'workspaces')
@@ -61,6 +63,7 @@ const refreshIntervalSec = state(getRefreshIntervalSec())
 const defaultPostGitHub = state(getDefaultPostToGitHub())
 const defaultPriority = state<CardPriority>(getDefaultCardPriority())
 const dockBadgeEnabled = state(getDockBadgeEnabled())
+const hapticsEnabled = state(readCraftStorage('projectshq.desktop.haptics') !== '0')
 const appearance = state<DesktopAppearance | null>(null)
 const appearanceBusy = state(false)
 const appearanceError = state('')
@@ -246,6 +249,11 @@ function toggleDockBadge(val: boolean): void {
   setDockBadgeEnabled(val)
 }
 
+function toggleHaptics(val: boolean): void {
+  hapticsEnabled.set(val)
+  writeCraftStorage('projectshq.desktop.haptics', val ? '1' : '0')
+}
+
 async function toggleLaunchAtLogin(nextVal: boolean): Promise<void> {
   launchAtLogin.set(nextVal)
   const confirmed = await setLaunchAtLogin(nextVal)
@@ -294,7 +302,8 @@ onMount(() => {
       <SettingsSidebarItem id="sync" label="Sync & Defaults" symbol="arrow.triangle.2.circlepath" tone="green" keywords="refresh interval github push priority cache" />
     </SettingsSidebarGroup>
     <SettingsSidebarGroup>
-      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="appearance system light dark shortcuts startup dock badge version about" />
+      <SettingsSidebarItem id="shortcuts" label="Shortcuts" symbol="command" tone="orange" keywords="keyboard shortcuts hotkeys keys" />
+      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="appearance system light dark startup dock badge haptics version about" />
     </SettingsSidebarGroup>
   </template>
 
@@ -329,7 +338,8 @@ onMount(() => {
           />
         </View>
       </SettingsRow>
-      <SettingsRow :if="profile()" label="Session Token" :description="pingSummary() || maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
+      <SettingsRow :if="profile() && pingSummary()" label="Connection Health" :description="pingSummary()" setting="connection-health" />
+      <SettingsRow :if="profile()" label="Session Token" :description="maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
     </SettingsGroup>
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">
@@ -361,7 +371,11 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="connect" title="Sign In" keywords="login register token host">
-    <SettingsGroup header="Connect an account" :footer="connectNotice() || 'Use projectshq.org or enter your own server URL.'">
+    <View :if="connectNotice()" testID="settings-connect-error" accessibilityRole="alert" class="flex-row gap-[8px] items-center mb-[10px] p-[10px] border rounded-[8px]" :style="theme().error">
+      <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[15px] w-[15px]" :style="theme().danger" />
+      <Text class="flex-1 text-[12px]" style="color: label" :text="connectNotice()" />
+    </View>
+    <SettingsGroup header="Connect an account" footer="Use projectshq.org or enter your own server URL.">
       <SettingsRow label="Method" setting="connect-method">
         <NativeSegmentedControl testID="settings-auth-mode" accessibilityLabel="Authentication mode" class="h-[28px] w-[326px] text-[12px]" :items="authOptions" :value="connectMode()" :disabled="connectBusy()" @change="chooseMode($event.value)" />
       </SettingsRow>
@@ -424,15 +438,30 @@ onMount(() => {
       <SettingsRow label="Show urgent count on Dock icon" description="Display the number of open urgent cards as a Dock badge." setting="dock-badge">
         <Switch variant="mac" accessibilityLabel="Show urgent count on Dock icon" :checked="dockBadgeEnabled()" @change="toggleDockBadge($event)" />
       </SettingsRow>
+      <SettingsRow label="Force Touch haptic feedback" description="Provide subtle trackpad haptics when moving cards, completing steps, and undoing." setting="haptics">
+        <Switch variant="mac" accessibilityLabel="Force Touch haptic feedback" :checked="hapticsEnabled()" @change="toggleHaptics($event)" />
+      </SettingsRow>
     </SettingsGroup>
 
-    <SettingsGroup header="Keyboard Shortcuts">
-      <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Cycles, Team, GitHub Sync, and Roadmap." setting="sc-sections">
+    <SettingsGroup header="About">
+      <SettingsRow label="Version" :description="appVersion" setting="version" />
+      <SettingsRow label="ProjectsHQ Web Dashboard" description="Open your boards in your default browser." setting="open-web">
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Open Web"
+          accessibilityLabel="Open ProjectsHQ Web Dashboard in browser"
+          @click="openExternalUrl(dashboardUrl())"
+        />
+      </SettingsRow>
+    </SettingsGroup>
+  </SettingsPane>
+
+  <SettingsPane id="shortcuts" title="Keyboard Shortcuts" keywords="keyboard shortcuts hotkeys command keys">
+    <SettingsGroup header="Navigation & Views">
+      <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Cycles, Team, GitHub, Roadmap, Inbox, and My Issues." setting="sc-sections">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘1 – ⌘7" />
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘1 – ⌘9" />
         </View>
       </SettingsRow>
-      <SettingsRow label="Command menu" description="Jump to commands, projects, teams, and issues from anywhere." setting="sc-command-menu">
+      <SettingsRow label="Command menu" description="Jump to commands, projects, teams, and workspace-wide issues." setting="sc-command-menu">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘K" />
         </View>
@@ -442,19 +471,9 @@ onMount(() => {
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘T" />
         </View>
       </SettingsRow>
-      <SettingsRow label="Undo last change" description="Revert the most recent status, priority, or assignment change." setting="sc-undo">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘Z" />
-        </View>
-      </SettingsRow>
       <SettingsRow label="Show or hide sidebar" setting="sc-sidebar">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌃⌘S" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Save issue changes" setting="sc-save">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘S" />
         </View>
       </SettingsRow>
       <SettingsRow label="Focus search" description="Jump straight to the issue or repository search field." setting="sc-search">
@@ -462,9 +481,37 @@ onMount(() => {
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘F" />
         </View>
       </SettingsRow>
+      <SettingsRow label="Close inspector or clear selection" setting="sc-close">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="Esc" />
+        </View>
+      </SettingsRow>
+    </SettingsGroup>
+
+    <SettingsGroup header="Issue Editing & Triage">
       <SettingsRow label="Create new issue" description="Start an issue in the current project." setting="sc-new-card">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘N" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Save issue changes" setting="sc-save">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘S" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Assign issue to me" description="Immediately assign the inspected issue to yourself." setting="sc-assign-me">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘M" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Archive selected issue" description="Archive the inspected issue (undoable with ⇧⌘Z)." setting="sc-archive">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘⌫" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Undo last change" description="Revert the most recent status, priority, assignment, or archive action." setting="sc-undo">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘Z" />
         </View>
       </SettingsRow>
       <SettingsRow label="Navigate issues" description="Move selection to the previous or next issue." setting="sc-nav-cards">
@@ -477,24 +524,17 @@ onMount(() => {
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘[ / ⌘]" />
         </View>
       </SettingsRow>
-      <SettingsRow label="Close inspector or clear selection" setting="sc-close">
+      <SettingsRow label="Multi-select cards on Board" description="Hold ⌘ or ⇧ while clicking cards to select for bulk actions." setting="sc-multi">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="Esc" />
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘+Click" />
         </View>
       </SettingsRow>
+    </SettingsGroup>
+
+    <SettingsGroup header="Sharing & GitHub Sync">
       <SettingsRow label="Copy shareable issue link" setting="sc-link">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘L" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Open in browser" setting="sc-web">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘O" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Sync all GitHub repositories" description="Pull latest GitHub issues across all enabled repositories." setting="sc-github-sync">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘G" />
         </View>
       </SettingsRow>
       <SettingsRow label="Copy AI implementation prompt" description="Copy a structured Markdown engineering prompt for the selected issue." setting="sc-ai-prompt">
@@ -507,20 +547,20 @@ onMount(() => {
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘D" />
         </View>
       </SettingsRow>
+      <SettingsRow label="Sync all GitHub repositories" description="Pull latest GitHub issues across all enabled repositories." setting="sc-github-sync">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘G" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Open in browser" setting="sc-web">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘O" />
+        </View>
+      </SettingsRow>
       <SettingsRow label="Refresh workspace" description="Fetch latest boards, cycles, and GitHub sync status." setting="sc-refresh">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
           <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘R" />
         </View>
-      </SettingsRow>
-    </SettingsGroup>
-
-    <SettingsGroup header="About">
-      <SettingsRow label="Version" :description="appVersion" setting="version" />
-      <SettingsRow label="ProjectsHQ Web Dashboard" description="Open your boards in your default browser." setting="open-web">
-        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Open Web"
-          accessibilityLabel="Open ProjectsHQ Web Dashboard in browser"
-          @click="openExternalUrl(dashboardUrl())"
-        />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
