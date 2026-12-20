@@ -792,6 +792,8 @@ const filterCount = derived(() => Number(priorityFilter() !== 'all') + Number(ty
 const destinationOptions = derived(() => columns().map(col => ({ label: col.name, value: String(col.id) })))
 
 function openComposer(columnId?: number): void {
+  if (activeSection() !== 'board' && activeSection() !== 'list')
+    selectSection('board')
   composerColumnId.set(columnId ?? focusedColumnId() ?? columns()[0]?.id ?? null)
   composerOpen.set(true)
   setTimeout(() => focusNativeControl('composer-title-input'), 30)
@@ -1877,7 +1879,7 @@ async function openInlineStatusMenu(card: ProjectsCard): Promise<void> {
 }
 
 async function openInlineAssigneeMenu(card: ProjectsCard): Promise<void> {
-  const members = workspace()?.team?.members ?? []
+  const members = teamRoster()
   const choice = await openNativeContextMenu([
     { id: 'unassigned', title: 'Unassigned', icon: 'person.crop.circle.dashed', checked: !card.assignee_user_id },
     ...members.map(m => ({
@@ -2112,8 +2114,10 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
   }
   catch (err) {
     if (!signal.aborted) {
-      resetBoard()
-      setError(formatSyncError(err, 'Unable to load board.'))
+      const authOrMissing = err instanceof RequestError && [401, 403, 404].includes(err.status)
+      if (!cached || authOrMissing)
+        resetBoard()
+      setError(formatSyncError(err, cached ? 'Offline — showing cached board.' : 'Unable to load board.'))
     }
   }
   finally {
@@ -2792,10 +2796,9 @@ async function handlePushCardToGitHub(card: ProjectsCard | null): Promise<void> 
     const res = await pushCardToGitHub(p, card.id, inspectorRepo(), cardRevision(card))
     if (!sameAccount(p, profile()))
       return
-    if (res.card.revision !== card.revision && selectedCardId() === card.id)
-      editConflict.set(true)
-    else
-      patchCardLocally(card.id, res.card)
+    patchCardLocally(card.id, res.card)
+    if (selectedCardId() === card.id)
+      detailBase.set(res.card)
     flashNotice(`Synced ${card.card_key} to GitHub (#${res.card.github_issue_number || ''}).`)
   }
   catch (err) {
@@ -2840,6 +2843,26 @@ async function handleDeleteCard(card: ProjectsCard | null): Promise<void> {
         cards: mSnap.cards.filter(c => Number(c.id) !== Number(card.id)),
       }
       memberBoardData.set(nextMemberSnap)
+    }
+    const ws = workspace()
+    if (ws) {
+      const col = columns().find(c => Number(c.id) === Number(card.column_id))
+      const isClosed = col?.github_state_mapping === 'closed'
+      const isUrgentOpen = !isClosed && card.priority === 'urgent'
+      workspace.set({
+        ...ws,
+        stats: {
+          ...ws.stats,
+          totalCards: Math.max(0, ws.stats.totalCards - 1),
+          openCards: isClosed ? ws.stats.openCards : Math.max(0, ws.stats.openCards - 1),
+          doneCards: isClosed ? Math.max(0, ws.stats.doneCards - 1) : ws.stats.doneCards,
+          urgentOpen: isUrgentOpen ? Math.max(0, ws.stats.urgentOpen - 1) : ws.stats.urgentOpen,
+        },
+        boards: ws.boards.map(b => Number(b.id) === Number(card.board_id)
+          ? { ...b, card_count: Math.max(0, Number(b.card_count || 0) - 1), open_count: isClosed ? b.open_count : Math.max(0, Number(b.open_count || 0) - 1) }
+          : b),
+      })
+      syncDockBadge()
     }
     flashNotice(`Deleted ${card.card_key}.`)
   }
@@ -2968,6 +2991,15 @@ async function handleDeleteComment(comment: ProjectsComment): Promise<void> {
   const card = selectedCard()
   if (!p || !card)
     return
+  const ok = await confirmNativeAction({
+    title: 'Delete comment?',
+    message: 'This comment will be permanently removed.',
+    confirmLabel: 'Delete',
+    cancelLabel: 'Cancel',
+    destructive: true,
+  })
+  if (!ok)
+    return
   const prev = detailComments()
   const next = prev.filter(c => c.id !== comment.id)
   detailComments.set(next)
@@ -3035,6 +3067,8 @@ async function handleBulkPriority(priority: CardPriority): Promise<void> {
       })
     }
     selectedBulkIds.set(res.skippedIds)
+    if (!res.ok)
+      setError([`${res.updated} updated, ${res.skippedIds.length} remaining.`, ...res.errors].join(' '))
     if (res.ok)
       void refresh(true)
     flashNotice(`Set priority to ${priorityTone(priority).label} on ${res.updated} issue${res.updated === 1 ? '' : 's'}.`)
@@ -3066,6 +3100,8 @@ async function handleBulkSprint(sprintId: number | null): Promise<void> {
       })
     }
     selectedBulkIds.set(res.skippedIds)
+    if (!res.ok)
+      setError([`${res.updated} updated, ${res.skippedIds.length} remaining.`, ...res.errors].join(' '))
     if (res.ok)
       void refresh(true)
     flashNotice(`Updated cycle on ${res.updated} issue${res.updated === 1 ? '' : 's'}.`)
@@ -3784,7 +3820,7 @@ const navigation = derived(() => {
 function chooseNavigation(id: string): void {
   if (id.startsWith('project-'))
     openProject(Number(id.slice(8)))
-  else if (id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'team' || id === 'github')
+  else if (id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'roadmap' || id === 'team' || id === 'github')
     selectSection(id)
 }
 
@@ -3837,7 +3873,7 @@ function handleDeepLinks(urls: string[]): void {
       return
     }
     if (link.kind === 'section' && link.section) {
-      selectSection(link.section)
+      chooseNavigation(link.section)
       return
     }
     if (link.kind === 'member' && link.memberUserId) {
@@ -3979,9 +4015,12 @@ onMount(() => {
 
   const stopCommands = onDesktopCommand((id) => {
     if (id === 'command-menu' || id === 'command-menu-alt') {
-      commandMenuOpen.set(!commandMenuOpen())
+      const opening = !commandMenuOpen()
+      commandMenuOpen.set(opening)
       commandMenuQuery.set('')
       commandMenuIndex.set(0)
+      if (opening)
+        setTimeout(() => focusNativeControl('command-menu-input'), 30)
       return
     }
     if (id === 'undo-action') {
@@ -4154,8 +4193,8 @@ onMount(() => {
   <View testID="sidebar-pane" initialSize="218" minSize="192" maxSize="300" collapsible :collapsed="sidebarHidden()" class="flex-col w-[218px]">
     <View :if="profile()" class="flex-1 flex-col gap-[8px] pb-[12px] pt-[40px] px-[8px]">
     <View class="flex-row gap-[4px] items-center">
-      <Button testID="team-switcher" accessibilityRole="button" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" class="flex-1 h-[28px] font-semibold text-[13px]" style="color: label" symbol="person.2.fill" :title="teamName()" tooltip="Switch team (⌘K)" @click="toggleSwitcher()" />
-      <Button testID="sidebar-command-menu" variant="toolbar" iconOnly symbol="magnifyingglass" title="Command Menu" accessibilityLabel="Open Command Menu" tooltip="Command Menu (⇧⌘P)" class="h-[28px] w-[26px] text-[13px]" style="color: secondaryLabel" @click="commandMenuOpen.set(!commandMenuOpen()); commandMenuQuery.set('')" />
+      <Button testID="team-switcher" accessibilityRole="button" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" class="flex-1 h-[28px] font-semibold text-[13px]" style="color: label" symbol="person.2.fill" :title="teamName()" tooltip="Switch team (⇧⌘T)" @click="toggleSwitcher()" />
+      <Button testID="sidebar-command-menu" variant="toolbar" iconOnly symbol="magnifyingglass" title="Command Menu" accessibilityLabel="Open Command Menu" tooltip="Command Menu (⌘K)" class="h-[28px] w-[26px] text-[13px]" style="color: secondaryLabel" @click="const next = !commandMenuOpen(); commandMenuOpen.set(next); commandMenuQuery.set(''); commandMenuIndex.set(0); if (next) setTimeout(() => focusNativeControl('command-menu-input'), 30)" />
       <Button testID="sidebar-new-card" variant="toolbar" iconOnly symbol="square.and.pencil" title="New Card" accessibilityLabel="Create new card" tooltip="New Card (⌘N)" class="h-[28px] w-[26px] text-[13px]" style="color: secondaryLabel" @click="openComposer()" />
     </View>
     <View :if="switcherOpen()" testID="team-switcher-panel" class="flex-col gap-[8px] shrink-0 mb-[8px] p-[8px] border rounded-[8px]" :style="theme().form">
@@ -4246,7 +4285,7 @@ onMount(() => {
         <TextInput testID="command-menu-input" :autoFocus="true" class="flex-1 h-[26px] text-[13px]" type="search" accessibilityLabel="Command menu search" placeholder="Type a command, team, project, or issue key…" :value="commandMenuQuery()" @input="commandMenuQuery.set(readEventText($event)); commandMenuIndex.set(0)" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
         <Button variant="ghost" symbol="xmark" iconOnly title="Close command menu" class="h-[24px] w-[24px] text-[12px]" style="color: secondaryLabel" @click="commandMenuOpen.set(false); commandMenuQuery.set(''); commandMenuIndex.set(0)" />
       </View>
-      <ScrollView :if="desktopCommandItems().length" :style="'height: ' + Math.min(260, desktopCommandItems().length * 32) + 'px'">
+      <ScrollView :if="desktopCommandItems().length" :scrollTarget="desktopCommandItems()[commandMenuIndex()] ? 'cmd-item-' + desktopCommandItems()[commandMenuIndex()]?.id : null" :style="'height: ' + Math.min(260, desktopCommandItems().length * 32) + 'px'">
         <View class="flex-col gap-[2px]">
           <View :for="(item, idx) in desktopCommandItems()" :key="item.id" class="flex-col">
             <Text :if="idx === 0 || desktopCommandItems()[idx - 1]?.group !== item.group" class="pb-[2px] pt-[6px] px-[8px] font-medium text-[10px] uppercase" :style="theme().metadata" :text="item.group" />
@@ -5029,7 +5068,7 @@ onMount(() => {
             <Text class="font-medium text-[13px]" :numberOfLines="1" :text="sp.name" />
             <PhqBadge :label="String(sp.status || 'planned')" :tone="sp.status === 'active' ? 'accent' : 'glass'" size="xs" />
           </View>
-          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="(sp.starts_at ? sp.starts_at.slice(0, 10) : 'No start') + ' → ' + (sp.ends_at ? sp.ends_at.slice(0, 10) : 'No end')" />
+          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="((sp.start_date || sp.starts_at) ? String(sp.start_date || sp.starts_at).slice(0, 10) : 'No start') + ' → ' + ((sp.end_date || sp.ends_at) ? String(sp.end_date || sp.ends_at).slice(0, 10) : 'No end')" />
         </View>
         <View class="flex-row gap-[10px] items-center">
           <View class="overflow-hidden flex-1 h-[5px] rounded-full" :style="theme().track">

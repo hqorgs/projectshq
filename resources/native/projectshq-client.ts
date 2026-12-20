@@ -83,6 +83,8 @@ export interface ProjectsSprint extends SprintHistory {
   name: string
   goal?: string | null
   status: 'planned' | 'active' | 'completed' | string
+  start_date?: string | null
+  end_date?: string | null
   starts_at?: string | null
   ends_at?: string | null
   completed_at?: string | null
@@ -388,8 +390,9 @@ export interface ParsedDeepLink {
   kind: 'board' | 'card' | 'section' | 'settings' | 'member'
   boardId?: number
   cardId?: number
+  cardKey?: string
   memberUserId?: number
-  section?: 'overview' | 'board' | 'list' | 'sprints' | 'team' | 'github'
+  section?: 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'inbox' | 'my-issues' | 'team' | 'github'
   pane?: string
 }
 
@@ -399,6 +402,15 @@ export function parseDeepLink(rawUrl: string): ParsedDeepLink | null {
     return null
   try {
     const parsed = new URL(clean)
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      const issueParam = parsed.searchParams.get('issue')?.trim()
+      if (issueParam) {
+        const numeric = Number(issueParam)
+        if (Number.isFinite(numeric) && numeric > 0)
+          return { kind: 'card', cardId: numeric }
+        return { kind: 'card', cardKey: issueParam }
+      }
+    }
     const host = parsed.hostname.toLowerCase()
     const segments = parsed.pathname.split('/').filter(Boolean)
     const target = host || segments[0]?.toLowerCase() || ''
@@ -412,15 +424,16 @@ export function parseDeepLink(rawUrl: string): ParsedDeepLink | null {
       const cardId = Number(arg)
       if (Number.isFinite(cardId) && cardId > 0)
         return { kind: 'card', cardId }
+      return { kind: 'card', cardKey: arg }
     }
     if (target === 'team' && arg) {
       const memberUserId = Number(arg)
       if (Number.isFinite(memberUserId) && memberUserId > 0)
         return { kind: 'member', memberUserId }
     }
-    if (target === 'section' || target === 'overview' || target === 'list' || target === 'sprints' || target === 'team' || target === 'github') {
+    if (target === 'section' || target === 'overview' || target === 'list' || target === 'sprints' || target === 'roadmap' || target === 'inbox' || target === 'my-issues' || target === 'team' || target === 'github') {
       const sec = (target === 'section' ? arg : target).toLowerCase()
-      if (sec === 'overview' || sec === 'board' || sec === 'list' || sec === 'sprints' || sec === 'team' || sec === 'github')
+      if (sec === 'overview' || sec === 'board' || sec === 'list' || sec === 'sprints' || sec === 'roadmap' || sec === 'inbox' || sec === 'my-issues' || sec === 'team' || sec === 'github')
         return { kind: 'section', section: sec }
     }
     if (target === 'settings')
@@ -1711,6 +1724,8 @@ export async function createCard(profile: ProjectsProfile, boardId: number, payl
   priority?: CardPriority | string
   card_type?: CardType | string
   story_points?: number | null
+  due_date?: string | null
+  labels?: Array<{ name: string, color: string }>
   sprint_id?: number | null
   assignee_name?: string | null
   assignee_user_id?: number | null
@@ -1820,6 +1835,8 @@ export async function bulkUpdateCards(profile: ProjectsProfile, payload: {
   column_id?: number
   priority?: string
   sprint_id?: number | null
+  assignee_user_id?: number | null
+  assignee_name?: string | null
   archive?: boolean
 }): Promise<BulkResult> {
   const { card_ids, ...patch } = payload

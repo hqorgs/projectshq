@@ -19,14 +19,17 @@ const minWidthProp = useReactiveProp('minWidth', '', { parse: asText })
 const a11yLabelProp = useReactiveProp('accessibilityLabel', '', { parse: asText })
 const a11yHiddenProp = useReactiveProp('ariaHidden', false)
 
+const darkMode = useMediaQuery('(prefers-color-scheme: dark)')
+
 const palette = derived(() => {
+  const dark = darkMode()
   switch (tone()) {
     case 'danger':
     case 'urgent':
-      return { bg: '#dc26261a', fg: '#dc2626', border: '#dc262640' }
+      return { bg: dark ? '#f8717122' : '#dc26261a', fg: dark ? '#f87171' : '#dc2626', border: dark ? '#f8717148' : '#dc262640' }
     case 'accent':
     case 'info':
-      return { bg: '#5e6ad21e', fg: '#5e6ad2', border: '#5e6ad244' }
+      return { bg: dark ? '#818cf824' : '#5e6ad21e', fg: dark ? '#818cf8' : '#5e6ad2', border: dark ? '#818cf84c' : '#5e6ad244' }
     case 'glass':
     case 'subtle':
       return { bg: '#85858f14', fg: 'secondaryLabel', border: '#85858f28' }

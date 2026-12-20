@@ -40,6 +40,7 @@ const cacheBusy = state(false)
 const appVersion = getAppVersionLabel()
 
 const busy = state(false)
+const pingBusy = state(false)
 const pingText = state('')
 const notice = state('')
 const copied = state(false)
@@ -132,18 +133,24 @@ async function connectToken(): Promise<void> {
 
 async function pingActive(): Promise<void> {
   const p = profile()
-  if (!p)
+  if (!p || pingBusy())
     return
+  pingBusy.set(true)
   triggerHaptic('selection')
   pingText.set('Testing...')
-  const res = await testConnection(p)
-  if (res.ok) {
-    pingText.set(`Connected (${res.latencyMs}ms · ${res.boardCount ?? 0} boards)`)
-    triggerHaptic('success')
+  try {
+    const res = await testConnection(p)
+    if (res.ok) {
+      pingText.set(`Connected (${res.latencyMs}ms · ${res.boardCount ?? 0} boards)`)
+      triggerHaptic('success')
+    }
+    else {
+      pingText.set(`Failed: ${res.error || 'Error'}`)
+      triggerHaptic('error')
+    }
   }
-  else {
-    pingText.set(`Failed: ${res.error || 'Error'}`)
-    triggerHaptic('error')
+  finally {
+    pingBusy.set(false)
   }
 }
 
@@ -213,6 +220,12 @@ onMount(() => {
 
 <div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
   <scroll-view class="flex-1 px-4">
+    @if(notice())
+      <view class="mt-4 p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
+        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      </view>
+    @endif
+
     @if(profile())
       <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Active Workspace</text>
       <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
@@ -292,12 +305,6 @@ onMount(() => {
         </view>
       </view>
     </view>
-
-    @if(notice())
-      <view class="mt-3 p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
-        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
-      </view>
-    @endif
 
     @if(profiles().length > 0)
       <text class="pb-2 pt-5 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Saved Accounts</text>

@@ -16,6 +16,7 @@ import {
   loadCachedWorkspace,
   priorityTone,
   readEventText,
+  RequestError,
   sortCards,
   startSprint,
   triggerHaptic,
@@ -116,8 +117,9 @@ async function refresh(): Promise<void> {
   }
   catch (err) {
     if (!signal.aborted) {
-      boardData.set(null)
-      notice.set(err instanceof Error ? err.message : 'Unable to load sprints.')
+      if (err instanceof RequestError && [401, 403, 404].includes(err.status))
+        boardData.set(null)
+      notice.set(err instanceof Error ? err.message : (boardData() ? 'Offline — showing cached cycle.' : 'Unable to load cycles.'))
     }
   }
   finally {

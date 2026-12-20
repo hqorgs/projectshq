@@ -45,6 +45,7 @@ import {
   pushCardToGitHub,
   readEventText,
   RequestError,
+  searchWorkspaceCards,
   sortCards,
   toggleChecklistItem,
   triggerHaptic,
@@ -101,6 +102,7 @@ const newChecklistText = state('')
 const newCommentText = state('')
 const commentPostGitHub = state(false)
 const detailError = state('')
+const detailActionError = state('')
 const failedCheck = state<ProjectsChecklistItem | null>(null)
 const checklistBusy = state(false)
 const addingChecklist = state(false)
@@ -174,6 +176,7 @@ function clearDetail(): void {
   commentPostGitHub.set(false)
   detailLoading.set(false)
   detailError.set('')
+  detailActionError.set('')
   checklistBusy.set(false)
   failedCheck.set(null)
   addingChecklist.set(false)
@@ -395,8 +398,10 @@ async function selectBoard(boardId: number): Promise<void> {
   }
   catch (err) {
     if (!signal.aborted) {
-      clearBoard()
-      errorText.set(err instanceof Error ? err.message : 'Unable to load board.')
+      const authOrMissing = err instanceof RequestError && [401, 403, 404].includes(err.status)
+      if (!cached || authOrMissing)
+        clearBoard()
+      errorText.set(err instanceof Error ? err.message : (cached ? 'Offline — showing cached board.' : 'Unable to load board.'))
     }
   }
   finally {
@@ -448,10 +453,12 @@ async function refresh(): Promise<void> {
   }
   catch (err) {
     if (!signal.aborted) {
-      clearBoard()
-      if (err instanceof RequestError && [401, 403, 404].includes(err.status))
+      const authOrMissing = err instanceof RequestError && [401, 403, 404].includes(err.status)
+      if (authOrMissing) {
+        clearBoard()
         workspace.set(null)
-      errorText.set(err instanceof Error ? err.message : 'Unable to load workspace.')
+      }
+      errorText.set(err instanceof Error ? err.message : (boardData() ? 'Offline — showing cached board.' : 'Unable to load workspace.'))
       triggerHaptic('error')
     }
   }
@@ -517,12 +524,10 @@ async function createMobileCard(): Promise<void> {
       column_id: composerColumnId() ?? columnFilter() ?? columns()[0]?.id,
       priority: composerPriority(),
       card_type: 'task',
+      due_date: composerDueDate().trim() || null,
       post_to_github: composerPostGitHub() && !!publishDestination(),
       github_repo: composerPostGitHub() ? publishDestination() || undefined : undefined,
     })
-    if (composerDueDate().trim()) {
-      await updateCard(p, res.card.id, { due_date: composerDueDate().trim(), revision: cardRevision(res.card) }).catch(() => {})
-    }
     composerTitle.set('')
     composerDescription.set('')
     composerDueDate.set('')
@@ -547,6 +552,7 @@ async function saveMobileCardEdits(card: ProjectsCard): Promise<void> {
   if (!p || !title || savingDetail())
     return
   triggerHaptic('selection')
+  detailActionError.set('')
   savingDetail.set(true)
   try {
     const rawPts = editPoints().trim()
@@ -563,7 +569,7 @@ async function saveMobileCardEdits(card: ProjectsCard): Promise<void> {
     triggerHaptic('success')
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Could not save issue.')
+    detailActionError.set(err instanceof Error ? err.message : 'Could not save issue.')
     triggerHaptic('error')
   }
   finally {
@@ -576,6 +582,7 @@ async function updateMobileField(card: ProjectsCard, patch: { assignee_user_id?:
   if (!p)
     return
   triggerHaptic('selection')
+  detailActionError.set('')
   try {
     const res = await updateCard(p, card.id, { ...patch, revision: cardRevision(card) })
     mergeCard(res.card)
@@ -583,7 +590,7 @@ async function updateMobileField(card: ProjectsCard, patch: { assignee_user_id?:
     triggerHaptic('success')
   }
   catch (err) {
-    errorText.set(err instanceof Error ? err.message : 'Update failed.')
+    detailActionError.set(err instanceof Error ? err.message : 'Update failed.')
     triggerHaptic('error')
   }
 }
@@ -864,18 +871,38 @@ onMount(() => {
       void refresh()
   })
   const stopUrls = onNativeOpenUrl((urls) => {
-    for (const raw of urls) {
-      const link = parseDeepLink(raw)
-      if (!link)
-        continue
-      if (link.boardId && link.boardId !== activeBoardId())
-        void selectBoard(link.boardId)
-      if (link.cardId) {
-        const hit = cards().find(c => c.id === link.cardId)
-        if (hit)
-          void toggleCardDetail(hit)
+    void (async () => {
+      for (const raw of urls) {
+        const link = parseDeepLink(raw)
+        if (!link)
+          continue
+        if (link.boardId && link.boardId !== activeBoardId())
+          await selectBoard(link.boardId)
+        if (link.cardId) {
+          const hit = cards().find(c => c.id === link.cardId)
+          if (hit)
+            await toggleCardDetail(hit)
+        }
+        else if (link.cardKey) {
+          const local = cards().find(c => c.card_key.toLowerCase() === link.cardKey?.toLowerCase())
+          if (local) {
+            await toggleCardDetail(local)
+            continue
+          }
+          const cur = profile()
+          if (cur) {
+            const res = await searchWorkspaceCards(cur, link.cardKey, 5).catch(() => null)
+            const remote = res?.results.find(c => c.card_key.toLowerCase() === link.cardKey?.toLowerCase())
+            if (remote) {
+              if (remote.board_id !== activeBoardId())
+                await selectBoard(remote.board_id)
+              const loaded = cards().find(c => c.id === remote.id) ?? remote
+              await toggleCardDetail(loaded)
+            }
+          }
+        }
       }
-    }
+    })()
   })
   return () => {
     boardController?.abort()
@@ -1135,6 +1162,11 @@ onMount(() => {
                   <a class="py-1.5" @click="toggleCardDetail(card, true)"><text class="font-medium text-[#5e6ad2] text-xs">Retry loading issue</text></a>
                 @endif
                 @if(!detailLoading() && !detailError())
+                @if(detailActionError())
+                  <view class="p-2 bg-red-50 dark:bg-red-950/60 border border-red-200 rounded-lg dark:border-red-800/60">
+                    <text class="text-red-600 text-xs dark:text-red-200" :text="detailActionError()"></text>
+                  </view>
+                @endif
                 <view class="gap-2">
                   <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Details</text>
                   <text-input class="px-3 py-2 font-medium text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Issue title" :value="editTitle()" @input="editTitle.set(readEventText($event))"></text-input>

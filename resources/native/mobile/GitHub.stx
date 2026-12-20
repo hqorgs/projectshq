@@ -142,7 +142,7 @@ async function handleSyncAll(enableAll = false): Promise<void> {
 
 async function toggleRepo(repo: ProjectsGitHubRepo): Promise<void> {
   const p = profile()
-  if (!p)
+  if (!p || busyRepoId() === repo.id)
     return
   triggerHaptic('selection')
   busyRepoId.set(repo.id)
@@ -161,7 +161,7 @@ async function toggleRepo(repo: ProjectsGitHubRepo): Promise<void> {
 
 async function syncOne(repo: ProjectsGitHubRepo): Promise<void> {
   const p = profile()
-  if (!p)
+  if (!p || busyRepoId() === repo.id)
     return
   triggerHaptic('selection')
   busyRepoId.set(repo.id)
