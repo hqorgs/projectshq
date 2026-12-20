@@ -850,6 +850,12 @@ const backlogCards = derived<ProjectsCard[]>(() => {
   return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id), 'priority')
 })
 
+const backlogLimit = state(60)
+const sprintGroups = derived(() => [
+  { id: 'scope', label: 'Sprint Scope', cards: activeSprintCards(), count: activeSprintCards().length },
+  { id: 'backlog', label: 'Backlog', cards: backlogCards().slice(0, backlogLimit()), count: backlogCards().length },
+])
+
 const wipOverages = derived(() => {
   let count = 0
   const counts = columnRawCountMap()
@@ -1485,6 +1491,7 @@ function resetBoard(): void {
   newSprintOpen.set(false)
   newSprintName.set('')
   newSprintGoal.set('')
+  backlogLimit.set(60)
   columnCardLimit.set(40)
   listCardLimit.set(80)
   resetMainScroll()
@@ -3773,12 +3780,12 @@ onMount(() => {
             <View class="overflow-hidden h-[6px] w-full rounded-full" :style="theme().track">
               <View
                 class="h-[6px] rounded-full"
-                :style="{ width: Math.max(activeSprintStats().pct > 0 ? 6 : 0, activeSprintStats().pct) + '%', backgroundColor: '#34d399' }"
+                :style="{ width: activeSprintStats().pct + '%', backgroundColor: '#34d399' }"
               />
             </View>
             <View class="flex-row items-center justify-between">
               <Text class="font-medium text-[11px]" :text="sprintCompletion() + ' completed'" />
-              <Text class="font-mono font-semibold text-[11px]" :style="theme().success" :text="activeSprintStats().pct + '% · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts'" />
+              <Text class="font-mono font-semibold text-[11px]" :style="theme().success" :text="activeSprintStats().pct + '%' + (activeSprintStats().totalPoints ? ' · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts' : '')" />
             </View>
           </View>
 
@@ -4141,7 +4148,7 @@ onMount(() => {
     <View class="flex-row items-center justify-between p-[18px] border rounded-[12px]" :style="theme().panel">
       <View class="flex-1 flex-col gap-[4px] pr-[12px]">
         <Text accessibilityRole="header" class="font-bold text-[20px]" :text="activeSprint()?.name || 'No active sprint yet'" />
-        <Text class="text-[12px]" style="color: secondaryLabel" :text="activeSprint()?.goal || 'Create a sprint to organize upcoming work and track story point velocity.'" />
+        <Text :if="!activeSprint() || activeSprint()?.goal" class="text-[13px]" style="color: secondaryLabel" :text="activeSprint()?.goal || 'Create a sprint, then add cards from the backlog.'" />
         <View
           :if="activeSprint()"
           accessibilityRole="progressbar"
@@ -4149,7 +4156,7 @@ onMount(() => {
           :accessibilityValue="sprintCompletion() + ', ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')"
           class="flex-row gap-[12px] items-center pt-[6px]"
         >
-          <View class="overflow-hidden h-[7px] w-[220px] rounded-full" :style="theme().track">
+          <View class="overflow-hidden flex-1 h-[7px] rounded-full" :style="theme().track">
             <View class="h-[7px] rounded-full" :style="'background-color: #34d399; width: ' + activeSprintStats().pct + '%'" />
           </View>
           <Text class="font-semibold text-[12px]" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
@@ -4183,32 +4190,30 @@ onMount(() => {
 
     <!-- Sprint Scope vs Backlog -->
     <View :class="compactDetail() ? 'flex-col gap-[12px]' : 'flex-row gap-[14px] items-start'">
-      <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[12px]" :style="theme().panel">
-        <Text accessibilityRole="header" class="font-bold text-[14px]" :text="'Sprint Scope (' + activeSprintCards().length + ')'" />
-        <View :for="card in activeSprintCards()" :key="'sp-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" :style="kanbanCardStyle(card.id)">
-          <Pressable accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 pr-[8px]" @click="openCardInspector(card)">
-            <Text class="font-semibold text-[12px]" :numberOfLines="3" :text="card.card_key + ' ' + card.title" />
-            <Text class="text-[10px]" style="color: secondaryLabel" :text="columnNameById(card.column_id) + (card.story_points ? (' · ' + card.story_points + (card.story_points === 1 ? ' pt' : ' pts')) : '')" />
-          </Pressable>
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Backlog" :accessibilityLabel="'Move ' + card.card_key + ' back to backlog'" @click="setCardField(card, { sprint_id: null })" />
+      <View :for="group in sprintGroups()" :key="group.id" class="flex-1 flex-col gap-[9px] p-[14px] rounded-[12px]" :style="theme().panel">
+        <View class="flex-row gap-[7px] items-center">
+          <Icon :symbol="group.id === 'scope' ? 'flag.checkered' : 'tray'" class="h-[16px] w-[16px]" :style="theme().metadata" />
+          <Text accessibilityRole="header" class="font-semibold text-[15px]" :text="group.label" />
+          <PhqBadge :label="String(group.count)" tone="neutral" size="xs" />
         </View>
-        <Text :if="activeSprintCards().length === 0" class="py-[12px] text-[12px]" style="color: secondaryLabel" :text="'Add cards from the backlog to plan this sprint.'" />
-      </View>
-
-      <View class="flex-1 flex-col gap-[8px] p-[16px] border rounded-[12px]" :style="theme().panel">
-        <Text accessibilityRole="header" class="font-bold text-[14px]" :text="'Backlog (' + backlogCards().length + ')'" />
-        <View :for="card in backlogCards().slice(0, 60)" :key="'bk-c-' + card.id" class="flex-row items-center justify-between p-[10px] rounded-[10px]" :style="kanbanCardStyle(card.id)">
-          <Pressable accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 pr-[8px]" @click="openCardInspector(card)">
-            <Text class="font-semibold text-[12px]" :numberOfLines="3" :text="card.card_key + ' ' + card.title" />
-            <Text class="text-[10px]" style="color: secondaryLabel" :text="priorityTone(card.priority).label + (card.story_points ? (' · ' + card.story_points + (card.story_points === 1 ? ' pt' : ' pts')) : '')" />
+        <View :for="card in group.cards" :key="'sprint-' + card.id" class="flex-row gap-[8px] items-center p-[11px] rounded-[10px]" :style="kanbanCardStyle(card.id)">
+          <Pressable :testID="'sprint-card-' + card.id" accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 flex-col gap-[5px]" @click="openCardInspector(card)" @contextmenu="void openCardActionsMenu(card)">
+            <View class="flex-row gap-[6px] items-center">
+              <Icon :symbol="hasCardDraft(card.id) ? 'pencil' : cardKind(card.card_type).symbol" :style="hasCardDraft(card.id) ? theme().warning : cardKind(card.card_type).tone" class="h-[13px] w-[13px]" :tooltip="cardTypeLabel(card.card_type)" />
+              <Text class="flex-1 font-semibold text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+              <PhqBadge :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" />
+            </View>
+            <Text class="font-semibold text-[14px]" :numberOfLines="3" :text="card.title" />
+            <Text class="text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="columnNameById(card.column_id) + (card.story_points != null ? ' · ' + card.story_points + (card.story_points === 1 ? ' pt' : ' pts') : '') + (card.assignee_name ? ' · ' + card.assignee_name : '')" />
           </Pressable>
-          <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
-            :if="activeSprint()"
-            title="+ Add to Sprint"
-            :accessibilityLabel="'Add ' + card.card_key + ' to ' + (activeSprint()?.name || 'sprint')"
-            @click="setCardField(card, { sprint_id: activeSprint()?.id ?? null })"
-          />
+          <Button :if="activeSprint()" variant="toolbar" iconOnly :symbol="group.id === 'scope' ? 'minus.circle' : 'plus.circle'" class="h-[28px] w-[28px] text-[17px]" :style="group.id === 'scope' ? theme().metadata : theme().link"
+            :title="group.id === 'scope' ? 'Move to backlog' : 'Add to sprint'"
+            :tooltip="group.id === 'scope' ? 'Move to backlog' : 'Add to ' + activeSprint()?.name"
+            :accessibilityLabel="group.id === 'scope' ? 'Move ' + card.card_key + ' to backlog' : 'Add ' + card.card_key + ' to ' + activeSprint()?.name"
+            @click="setCardField(card, { sprint_id: group.id === 'scope' ? null : activeSprint()?.id ?? null })" />
         </View>
+        <Text :if="!group.count" class="py-[12px] text-[13px]" :style="theme().metadata" :text="group.id === 'backlog' ? 'No cards in the backlog.' : activeSprint() ? 'Use + to add cards from the backlog.' : 'Create a sprint to start planning.'" />
+        <Button :if="group.id === 'backlog' && group.count > backlogLimit()" testID="more-backlog" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - backlogLimit()) + ' remaining)'" @click="backlogLimit.set(backlogLimit() + 60)" />
       </View>
     </View>
   </View>

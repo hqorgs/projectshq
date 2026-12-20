@@ -680,3 +680,35 @@ it('keeps sign-in errors inside the form and clears them on dismissal or mode ch
     screen.unmount()
   }
 }, 30000)
+
+it('keeps the whole sprint backlog reachable and separates cards in scope', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const backlog = Array.from({ length: 61 }, (_, i) => ({
+    ...cards[0]!, id: i + 100, position: i, card_key: `APP-${i + 100}`,
+  }))
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      return { board, columns, cards: [...backlog, { ...cards[0], sprint_id: 8 }], sprints: [{ id: 8, name: 'Beta', status: 'active' }] }
+    },
+  })
+  try {
+    await screen.waitFor(() => !!screen.byTestID('workspace-navigation'), 'workspace')
+    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'sprints' })
+    await screen.waitFor(() => !!screen.byTestID('more-backlog'), 'backlog pagination')
+    expect(screen.byTestID('sprint-card-10')).toBeDefined()
+    expect(backlog.filter(card => screen.byTestID(`sprint-card-${card.id}`))).toHaveLength(60)
+    screen.press(screen.byTestID('more-backlog')!)
+    await screen.settle()
+    expect(backlog.every(card => screen.byTestID(`sprint-card-${card.id}`))).toBe(true)
+    expect(screen.byTestID('more-backlog')).toBeUndefined()
+  }
+  finally {
+    screen.unmount()
+  }
+}, 30000)
