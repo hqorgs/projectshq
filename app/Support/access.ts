@@ -62,6 +62,10 @@ export interface BoardRow {
   updated_at: string | null
 }
 
+export type StateCategory = 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'
+
+export const STATE_CATEGORIES: readonly StateCategory[] = ['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled']
+
 export interface ColumnRow {
   id: number
   board_id: number
@@ -70,8 +74,26 @@ export interface ColumnRow {
   color: string
   position: number
   wip_limit: number | null
+  state_category?: StateCategory | null
   github_state_mapping: string
   github_label_mapping: string | null
+}
+
+export function inferStateCategory(name: string, ghState?: string | null, explicit?: string | null): StateCategory {
+  if (explicit && STATE_CATEGORIES.includes(explicit as StateCategory))
+    return explicit as StateCategory
+  const lower = String(name || '').toLowerCase()
+  if (/cancel|wont|won't|duplicate|archive/.test(lower))
+    return 'canceled'
+  if (ghState === 'closed' || /done|complete|shipped|closed|resolved/.test(lower))
+    return 'completed'
+  if (/triage|inbox/.test(lower))
+    return 'triage'
+  if (/backlog|icebox/.test(lower))
+    return 'backlog'
+  if (/progress|review|doing|qa|testing|active|working/.test(lower))
+    return 'started'
+  return 'unstarted'
 }
 
 export function slugify(input: string): string {
@@ -185,20 +207,29 @@ async function authenticatedUser(request: any): Promise<SessionUser | null> {
 
 /** Create default 5 Kanban columns for a board (compatible with Trello/Jira workflows and GitHub sync). */
 export async function createDefaultColumns(boardId: number): Promise<ColumnRow[]> {
-  const defs = [
-    { name: 'Backlog', slug: 'backlog', color: '#64748b', position: 0, wip_limit: null, github_state_mapping: 'open', github_label_mapping: 'backlog' },
-    { name: 'To Do', slug: 'to-do', color: '#3b82f6', position: 1, wip_limit: null, github_state_mapping: 'open', github_label_mapping: null },
-    { name: 'In Progress', slug: 'in-progress', color: '#f59e0b', position: 2, wip_limit: 5, github_state_mapping: 'open', github_label_mapping: 'in-progress' },
-    { name: 'In Review', slug: 'in-review', color: '#8b5cf6', position: 3, wip_limit: 4, github_state_mapping: 'open', github_label_mapping: 'in-review' },
-    { name: 'Done', slug: 'done', color: '#10b981', position: 4, wip_limit: null, github_state_mapping: 'closed', github_label_mapping: null },
+  const defs: Array<{
+    name: string
+    slug: string
+    color: string
+    position: number
+    wip_limit: number | null
+    state_category: StateCategory
+    github_state_mapping: string
+    github_label_mapping: string | null
+  }> = [
+    { name: 'Backlog', slug: 'backlog', color: '#64748b', position: 0, wip_limit: null, state_category: 'backlog', github_state_mapping: 'open', github_label_mapping: 'backlog' },
+    { name: 'To Do', slug: 'to-do', color: '#3b82f6', position: 1, wip_limit: null, state_category: 'unstarted', github_state_mapping: 'open', github_label_mapping: null },
+    { name: 'In Progress', slug: 'in-progress', color: '#f59e0b', position: 2, wip_limit: 5, state_category: 'started', github_state_mapping: 'open', github_label_mapping: 'in-progress' },
+    { name: 'In Review', slug: 'in-review', color: '#8b5cf6', position: 3, wip_limit: 4, state_category: 'started', github_state_mapping: 'open', github_label_mapping: 'in-review' },
+    { name: 'Done', slug: 'done', color: '#10b981', position: 4, wip_limit: null, state_category: 'completed', github_state_mapping: 'closed', github_label_mapping: null },
   ]
 
   const now = new Date().toISOString()
   for (const col of defs) {
     await db.unsafe(
-      `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, github_state_mapping, github_label_mapping, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [boardId, col.name, col.slug, col.color, col.position, col.wip_limit, col.github_state_mapping, col.github_label_mapping, now, now],
+      `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, state_category, github_state_mapping, github_label_mapping, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [boardId, col.name, col.slug, col.color, col.position, col.wip_limit, col.state_category, col.github_state_mapping, col.github_label_mapping, now, now],
     )
   }
 

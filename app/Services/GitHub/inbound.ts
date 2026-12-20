@@ -172,17 +172,25 @@ async function handlePullRequestWebhook(
   pr: Record<string, any>,
 ): Promise<number> {
   const merged = action === 'closed' && Boolean(pr.merged)
-  const opened = action === 'opened' || action === 'reopened' || action === 'ready_for_review'
-  if (!merged && !opened)
+  const closedWithoutMerge = action === 'closed' && !pr.merged
+  const convertedToDraft = action === 'converted_to_draft'
+  const isDraftOpen = (action === 'opened' || action === 'reopened') && Boolean(pr.draft)
+  const readyForReview = action === 'ready_for_review' || ((action === 'opened' || action === 'reopened') && !pr.draft)
+  const synced = action === 'synchronize'
+  if (!merged && !closedWithoutMerge && !convertedToDraft && !isDraftOpen && !readyForReview && !synced)
     return 0
   const searchText = `${pr.title || ''} ${pr.body || ''} ${pr.head?.ref || ''}`
   const keys = extractCardKeysFromText(searchText)
   if (!keys.length)
     return 0
-  let movedCount = 0
+  const prNumber = Number(pr.number) || null
+  const prUrl = typeof pr.html_url === 'string' && pr.html_url.trim() ? pr.html_url.trim() : null
+  const prBranch = typeof pr.head?.ref === 'string' && pr.head.ref.trim() ? pr.head.ref.trim().slice(0, 180) : null
+  const prState = merged ? 'merged' : closedWithoutMerge ? 'closed' : pr.draft ? 'draft' : 'open'
+  let touchedCount = 0
   for (const key of keys) {
-    const [card] = await rows<{ id: number, board_id: number, column_id: number, card_key: string }>(
-      `SELECT c.id, c.board_id, c.column_id, c.card_key
+    const [card] = await rows<{ id: number, board_id: number, column_id: number, card_key: string, completed_at?: string | null }>(
+      `SELECT c.id, c.board_id, c.column_id, c.card_key, c.completed_at
        FROM cards c
        JOIN boards b ON b.id = c.board_id
        WHERE b.workspace_id = ? AND UPPER(c.card_key) = ? AND c.is_archived = 0
@@ -193,11 +201,22 @@ async function handlePullRequestWebhook(
       continue
     const cols = await boardColumns(card.board_id)
     const target = merged
-      ? (cols.find(c => c.github_state_mapping === 'closed') ?? cols.find(c => /done|closed|complete/i.test(c.name)))
-      : (cols.find(c => /review/i.test(c.name)) ?? cols.find(c => /progress|doing/i.test(c.name)))
-    if (target && Number(target.id) !== Number(card.column_id)) {
-      const now = new Date().toISOString()
-      await db.unsafe('UPDATE cards SET column_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?', [target.id, now, card.id])
+      ? (cols.find(c => c.state_category === 'completed') ?? cols.find(c => c.github_state_mapping === 'closed') ?? cols.find(c => /done|closed|complete/i.test(c.name)))
+      : (isDraftOpen || convertedToDraft)
+          ? (cols.find(c => /progress|doing/i.test(c.name)) ?? cols.find(c => c.state_category === 'started'))
+          : readyForReview
+              ? (cols.find(c => /review/i.test(c.name)) ?? cols.find(c => /progress|doing/i.test(c.name)) ?? cols.find(c => c.state_category === 'started'))
+              : null
+    const now = new Date().toISOString()
+    const moving = Boolean(target && Number(target.id) !== Number(card.column_id))
+    const nextColId = moving && target ? target.id : card.column_id
+    const nextCompletedAt = merged ? (card.completed_at || now) : card.completed_at ?? null
+    await db.unsafe(
+      `UPDATE cards SET column_id = ?, github_pr_number = ?, github_pr_url = ?, github_pr_state = ?, github_branch = ?,
+       completed_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
+      [nextColId, prNumber, prUrl, prState, prBranch, nextCompletedAt, now, card.id],
+    )
+    if (moving && target) {
       await db.unsafe(
         `INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, metadata_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -209,16 +228,23 @@ async function handlePullRequestWebhook(
           'github.pr_linked',
           merged
             ? `PR #${pr.number} merged — moved ${card.card_key} to ${target.name}.`
-            : `PR #${pr.number} opened — moved ${card.card_key} to ${target.name}.`,
-          JSON.stringify({ pr_number: pr.number, pr_url: pr.html_url || null, merged }),
+            : (isDraftOpen || convertedToDraft)
+                ? `Draft PR #${pr.number} linked — moved ${card.card_key} to ${target.name}.`
+                : action === 'ready_for_review'
+                  ? `PR #${pr.number} ready for review — moved ${card.card_key} to ${target.name}.`
+                  : `PR #${pr.number} opened — moved ${card.card_key} to ${target.name}.`,
+          JSON.stringify({ pr_number: prNumber, pr_url: prUrl, pr_state: prState, branch: prBranch, merged }),
           now,
         ],
       )
       publishWorkspaceEvent({ type: 'card.moved', workspaceId, boardId: card.board_id, cardId: card.id, actorName: String(pr.user?.login || 'github') })
-      movedCount++
     }
+    else {
+      publishWorkspaceEvent({ type: 'card.updated', workspaceId, boardId: card.board_id, cardId: card.id, actorName: String(pr.user?.login || 'github') })
+    }
+    touchedCount++
   }
-  return movedCount
+  return touchedCount
 }
 
 /** HTTP callers pass the verified connection IDs. An empty set never matches. */

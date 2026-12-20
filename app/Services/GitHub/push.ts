@@ -13,6 +13,7 @@ interface Card extends CardIdentity {
   board_github_repo: string | null
   description: string | null
   labels_json: string
+  column_color?: string | null
   github_state_mapping: string
   github_label_mapping: string | null
   github_workspace_id: number | null
@@ -37,7 +38,7 @@ interface Comment {
 async function cardForPush(id: number): Promise<Card> {
   const [card] = await rows<Card>(
     `SELECT c.*, b.workspace_id, b.github_repo_full_name AS board_github_repo,
-            col.github_state_mapping, col.github_label_mapping
+            col.color AS column_color, col.github_state_mapping, col.github_label_mapping
        FROM cards c JOIN boards b ON b.id = c.board_id
        JOIN board_columns col ON col.id = c.column_id AND col.board_id = b.id
       WHERE c.id = ? AND b.is_archived = 0 AND c.is_archived = 0`,
@@ -113,7 +114,7 @@ export async function pushCardToGitHub(
     const workflow = new Set((await boardColumns(card.board_id)).map(col => col.github_label_mapping?.toLowerCase()))
     const labels = normalizeLabels(JSON.parse(card.labels_json || '[]')).filter(label => !workflow.has(label.name.toLowerCase()))
     if (card.github_label_mapping)
-      labels.push({ name: card.github_label_mapping, color: '#64748b' })
+      labels.push({ name: card.github_label_mapping, color: card.column_color || '#64748b' })
     const payload = { title: card.title, body: card.description || '', labels: labels.map(label => label.name) }
     const state = card.github_state_mapping === 'open' || card.github_state_mapping === 'closed' ? card.github_state_mapping : undefined
     const creating = !card.github_issue_number

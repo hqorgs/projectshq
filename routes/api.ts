@@ -30,11 +30,13 @@ import {
   findOwnedCard,
   findOwnedChecklistItem,
   findOwnedColumn,
+  inferStateCategory,
   jsonResponse,
   readJsonBody,
   recordActivity,
   resolveUserTeamContext,
   slugify,
+  STATE_CATEGORIES,
 } from '../app/Support/access'
 import { assertGitHubKey, decryptSecret, encryptSecret, maskSecret } from '../app/Support/crypto'
 
@@ -48,10 +50,67 @@ function publicRepo(row: object) {
   return repo
 }
 
-function publicComment(row: object) {
+function publicComment(row: object, reactions?: Array<{ emoji: string, count: number, reacted: boolean }>) {
   const comment: Record<string, unknown> = { ...row }
   delete comment.github_push_id
-  return { ...comment, posted_to_github: Boolean(comment.posted_to_github) }
+  return { ...comment, posted_to_github: Boolean(comment.posted_to_github), ...(reactions ? { reactions } : {}) }
+}
+
+const RELATION_INVERSE: Record<string, string> = {
+  blocks: 'blocked_by',
+  blocked_by: 'blocks',
+  relates_to: 'relates_to',
+  duplicate_of: 'duplicated_by',
+}
+
+async function hydrateCommentReactions(commentIds: number[], userId: number): Promise<Map<number, Array<{ emoji: string, count: number, reacted: boolean }>>> {
+  const map = new Map<number, Array<{ emoji: string, count: number, reacted: boolean }>>()
+  if (!commentIds.length)
+    return map
+  const placeholders = commentIds.map(() => '?').join(',')
+  const reactionRows = await rows<{ comment_id: number, user_id: number, emoji: string }>(
+    `SELECT comment_id, user_id, emoji FROM card_comment_reactions WHERE comment_id IN (${placeholders}) ORDER BY id ASC`,
+    commentIds,
+  )
+  const grouped = new Map<number, Map<string, { count: number, reacted: boolean }>>()
+  for (const r of reactionRows) {
+    let byEmoji = grouped.get(r.comment_id)
+    if (!byEmoji) {
+      byEmoji = new Map()
+      grouped.set(r.comment_id, byEmoji)
+    }
+    const cur = byEmoji.get(r.emoji) ?? { count: 0, reacted: false }
+    cur.count++
+    if (Number(r.user_id) === Number(userId))
+      cur.reacted = true
+    byEmoji.set(r.emoji, cur)
+  }
+  for (const [cid, byEmoji] of grouped)
+    map.set(cid, [...byEmoji.entries()].map(([emoji, info]) => ({ emoji, count: info.count, reacted: info.reacted })))
+  return map
+}
+
+async function hydrateCardRelations(cardId: number) {
+  const outgoing = await rows<any>(
+    `SELECT r.id, r.relation_type, c.id AS card_id, c.board_id, c.card_key, c.title, c.priority, c.column_id
+     FROM card_relations r
+     JOIN cards c ON c.id = r.target_card_id AND c.is_archived = 0
+     WHERE r.source_card_id = ?
+     ORDER BY r.id ASC`,
+    [cardId],
+  )
+  const incoming = await rows<any>(
+    `SELECT r.id, r.relation_type, c.id AS card_id, c.board_id, c.card_key, c.title, c.priority, c.column_id
+     FROM card_relations r
+     JOIN cards c ON c.id = r.source_card_id AND c.is_archived = 0
+     WHERE r.target_card_id = ?
+     ORDER BY r.id ASC`,
+    [cardId],
+  )
+  return [
+    ...outgoing.map(r => ({ ...r, direction: 'outgoing' as const })),
+    ...incoming.map(r => ({ ...r, relation_type: RELATION_INVERSE[r.relation_type] ?? r.relation_type, direction: 'incoming' as const })),
+  ]
 }
 
 function safeJsonArray(value: unknown): any[] {
@@ -480,14 +539,38 @@ route.post('/boards/:boardId/columns', async (request: any) => {
   const wipLimit = body.wip_limit !== undefined && body.wip_limit !== null && body.wip_limit !== '' ? Math.max(0, Number(body.wip_limit)) : null
   const ghState = body.github_state_mapping === 'closed' || body.github_state_mapping === 'none' ? body.github_state_mapping : 'open'
   const ghLabel = body.github_label_mapping ? String(body.github_label_mapping).trim().slice(0, 80) : null
+  const stateCategory = inferStateCategory(name, ghState, typeof body.state_category === 'string' ? body.state_category : null)
   const now = new Date().toISOString()
 
   const column = await first(
-    `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, github_state_mapping, github_label_mapping, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-    [board.id, name, slugify(name), color, Number(posRow?.pos ?? 0), wipLimit, ghState, ghLabel, now, now],
+    `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, state_category, github_state_mapping, github_label_mapping, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+    [board.id, name, slugify(name), color, Number(posRow?.pos ?? 0), wipLimit, stateCategory, ghState, ghLabel, now, now],
   )
+  publishWorkspaceEvent({ type: 'column.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ column }, 201)
+})
+
+route.post('/boards/:boardId/columns/reorder', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
+  if (!board)
+    return jsonResponse({ error: 'Board not found' }, 404)
+  const body = await readJsonBody(request)
+  const columnIds = Array.isArray(body.column_ids) ? body.column_ids.map(Number).filter(n => Number.isSafeInteger(n) && n > 0) : []
+  if (!columnIds.length)
+    return invalid('column_ids', 'Provide an ordered list of column IDs.')
+  const now = new Date().toISOString()
+  await db.transaction(async () => {
+    for (let i = 0; i < columnIds.length; i++) {
+      await db.unsafe('UPDATE board_columns SET position = ?, updated_at = ? WHERE id = ? AND board_id = ?', [i, now, columnIds[i], board.id])
+    }
+  })
+  const columns = await rows('SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC', [board.id])
+  publishWorkspaceEvent({ type: 'column.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ ok: true, columns })
 })
 
 route.patch('/columns/:columnId', async (request: any) => {
@@ -509,12 +592,18 @@ route.patch('/columns/:columnId', async (request: any) => {
     ? body.github_state_mapping
     : col.github_state_mapping
   const ghLabel = body.github_label_mapping !== undefined ? (body.github_label_mapping ? String(body.github_label_mapping).trim().slice(0, 80) : null) : col.github_label_mapping
+  const stateCategory = typeof body.state_category === 'string' && STATE_CATEGORIES.includes(body.state_category as any)
+    ? body.state_category
+    : (col.state_category || inferStateCategory(name, ghState))
 
   await db.unsafe(
-    'UPDATE board_columns SET name = ?, slug = ?, color = ?, wip_limit = ?, github_state_mapping = ?, github_label_mapping = ?, updated_at = ? WHERE id = ?',
-    [name, slugify(name), color, wipLimit, ghState, ghLabel, new Date().toISOString(), col.id],
+    'UPDATE board_columns SET name = ?, slug = ?, color = ?, wip_limit = ?, state_category = ?, github_state_mapping = ?, github_label_mapping = ?, updated_at = ? WHERE id = ?',
+    [name, slugify(name), color, wipLimit, stateCategory, ghState, ghLabel, new Date().toISOString(), col.id],
   )
   const updated = ((await db.unsafe('SELECT * FROM board_columns WHERE id = ? LIMIT 1', [col.id])) as unknown as any[])[0]
+  const board = await first('SELECT workspace_id FROM boards WHERE id = ?', [col.board_id])
+  if (board)
+    publishWorkspaceEvent({ type: 'column.updated', workspaceId: board.workspace_id, boardId: col.board_id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ column: updated })
 })
 
@@ -589,17 +678,30 @@ route.post('/boards/:boardId/cards', async (request: any) => {
     const dueDate = typeof body.due_date === 'string' && body.due_date.trim() ? body.due_date.trim().slice(0, 40) : null
     const assignee = typeof body.assignee_name === 'string' && body.assignee_name.trim() ? body.assignee_name.trim().slice(0, 120) : null
     const now = new Date().toISOString()
+    const targetCol = columns.find(c => Number(c.id) === columnId)
+    const initialCompletedAt = targetCol && (targetCol.state_category === 'completed' || targetCol.github_state_mapping === 'closed') ? now : null
+    let parentCardId: number | null = null
+    if (body.parent_card_id != null && body.parent_card_id !== '') {
+      const pid = Number(body.parent_card_id)
+      if (!Number.isSafeInteger(pid) || pid <= 0)
+        return invalid('parent_card_id', 'Invalid parent issue.')
+      const parent = await findOwnedCard(user, pid)
+      if (!parent || parent.workspace_id !== board.workspace_id)
+        return invalid('parent_card_id', 'Parent issue not found in workspace.')
+      parentCardId = pid
+    }
 
     const card = await first(
       `INSERT INTO cards (
-         board_id, column_id, sprint_id, card_key, title, description, priority, card_type, position,
-         story_points, due_date, assignee_name, assignee_user_id, labels_json, is_archived, github_is_pr,
+         board_id, column_id, sprint_id, parent_card_id, card_key, title, description, priority, card_type, position,
+         story_points, due_date, assignee_name, assignee_user_id, labels_json, completed_at, is_archived, github_is_pr,
          github_sync_status, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'local', ?, ?) RETURNING *`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'local', ?, ?) RETURNING *`,
       [
         board.id,
         columnId,
         sprintId,
+        parentCardId,
         cardKey,
         title,
         typeof body.description === 'string' ? body.description : '',
@@ -611,6 +713,7 @@ route.post('/boards/:boardId/cards', async (request: any) => {
         assignee,
         body.assignee_user_id ?? null,
         JSON.stringify(labels),
+        initialCompletedAt,
         now,
         now,
       ],
@@ -657,14 +760,74 @@ route.get('/cards/:cardId', async (request: any) => {
   const checklists = ((await db.unsafe('SELECT * FROM card_checklists WHERE card_id = ? ORDER BY position ASC, id ASC', [card.id])) as unknown as any[]) ?? []
   const comments = ((await db.unsafe('SELECT * FROM card_comments WHERE card_id = ? ORDER BY id ASC', [card.id])) as unknown as any[]) ?? []
   const activities = ((await db.unsafe('SELECT * FROM activity_logs WHERE card_id = ? ORDER BY id DESC LIMIT 20', [card.id])) as unknown as any[]) ?? []
+  const reactionMap = await hydrateCommentReactions(comments.map(c => Number(c.id)), user.id)
+  const relations = await hydrateCardRelations(card.id)
+  const subIssues = await rows(
+    'SELECT id, board_id, column_id, card_key, title, priority, assignee_name, is_archived FROM cards WHERE parent_card_id = ? AND is_archived = 0 ORDER BY position ASC, id ASC',
+    [card.id],
+  )
 
   return jsonResponse({
     card: formatCard(card, { total: checklists.length, done: checklists.filter(i => Boolean(i.is_completed)).length }, comments.length),
     checklists: checklists.map(i => ({ ...i, is_completed: Boolean(i.is_completed) })),
-    comments: comments.map(publicComment),
+    comments: comments.map(c => publicComment(c, reactionMap.get(Number(c.id)) ?? [])),
     activities,
+    relations,
+    sub_issues: subIssues,
     deployments: await deployments(card.id),
   })
+})
+
+route.post('/cards/:cardId/relations', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
+  if (!card || card.is_archived)
+    return jsonResponse({ error: 'Card not found' }, 404)
+  const body = await readJsonBody(request)
+  const targetId = Number(body.target_card_id)
+  const relationType = String(body.relation_type || '').trim()
+  if (!Number.isSafeInteger(targetId) || targetId <= 0 || targetId === card.id)
+    return invalid('target_card_id', 'Choose another issue to link.')
+  if (!['blocks', 'blocked_by', 'relates_to', 'duplicate_of'].includes(relationType))
+    return invalid('relation_type', 'Choose blocks, blocked_by, relates_to, or duplicate_of.')
+  const target = await findOwnedCard(user, targetId)
+  if (!target || target.workspace_id !== card.workspace_id)
+    return jsonResponse({ error: 'Target card not found' }, 404)
+  const now = new Date().toISOString()
+  await db.unsafe(
+    `INSERT OR IGNORE INTO card_relations (source_card_id, target_card_id, relation_type, created_by, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [card.id, target.id, relationType, user.id, now],
+  )
+  await recordActivity({
+    workspaceId: card.workspace_id,
+    boardId: card.board_id,
+    cardId: card.id,
+    actorName: user.name,
+    action: 'card.relation_added',
+    summary: `Linked ${card.card_key} (${relationType.replace('_', ' ')}) ${target.card_key}.`,
+    metadata: { target_card_id: target.id, relation_type: relationType },
+  })
+  publishWorkspaceEvent({ type: 'card.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ relations: await hydrateCardRelations(card.id) }, 201)
+})
+
+route.delete('/cards/:cardId/relations/:relationId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const card = await findOwnedCard(user, Number(request.params?.cardId))
+  if (!card)
+    return jsonResponse({ error: 'Card not found' }, 404)
+  const relId = Number(request.params?.relationId)
+  await db.unsafe(
+    'DELETE FROM card_relations WHERE id = ? AND (source_card_id = ? OR target_card_id = ?)',
+    [relId, card.id, card.id],
+  )
+  publishWorkspaceEvent({ type: 'card.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ ok: true, relations: await hydrateCardRelations(card.id) })
 })
 
 async function editCard(request: any, move: boolean) {
@@ -694,8 +857,27 @@ async function editCard(request: any, move: boolean) {
       && (!move || changedLane) && (await getWorkspaceConnection(card.workspace_id))?.auto_push_enabled)
     const assigneeId = body.assignee_user_id !== undefined ? body.assignee_user_id : body.assignee_name !== undefined && body.assignee_name !== card.assignee_name ? null : card.assignee_user_id
     const assignee = body.assignee_name !== undefined ? String(body.assignee_name ?? '').trim().slice(0, 120) || null : body.assignee_user_id === null ? null : card.assignee_name
+    const now = new Date().toISOString()
+    const destCol = await first('SELECT name, state_category, github_state_mapping FROM board_columns WHERE id = ?', [col])
+    const destCompleted = destCol && (destCol.state_category === 'completed' || destCol.github_state_mapping === 'closed')
+    const nextCompletedAt = changedLane ? (destCompleted ? (card.completed_at || now) : null) : (card.completed_at ?? null)
+    let nextParentId = card.parent_card_id ?? null
+    if (body.parent_card_id !== undefined) {
+      if (body.parent_card_id === null || body.parent_card_id === '') {
+        nextParentId = null
+      }
+      else {
+        const pid = Number(body.parent_card_id)
+        if (!Number.isSafeInteger(pid) || pid <= 0 || pid === card.id)
+          return invalid('parent_card_id', 'Choose another issue as parent.')
+        const parent = await findOwnedCard(user, pid)
+        if (!parent || parent.workspace_id !== card.workspace_id)
+          return invalid('parent_card_id', 'Parent issue not found in workspace.')
+        nextParentId = pid
+      }
+    }
     const updated = await first(`UPDATE cards SET title = ?, description = ?, priority = ?, card_type = ?, sprint_id = ?,
-      story_points = ?, due_date = ?, assignee_name = ?, assignee_user_id = ?, labels_json = ?, updated_at = ?,
+      story_points = ?, due_date = ?, assignee_name = ?, assignee_user_id = ?, labels_json = ?, parent_card_id = ?, completed_at = ?, updated_at = ?,
       github_sync_status = ?, revision = revision + 1 WHERE id = ? AND revision = ? RETURNING *`, [
       typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 255) : card.title,
       body.description === undefined ? card.description : String(body.description ?? ''),
@@ -705,7 +887,7 @@ async function editCard(request: any, move: boolean) {
       body.story_points === undefined ? card.story_points : body.story_points === '' ? null : body.story_points,
       body.due_date === undefined ? card.due_date : body.due_date || null,
       assignee, assigneeId, body.labels === undefined ? card.labels_json : JSON.stringify(body.labels),
-      new Date().toISOString(), push ? 'pending_push' : card.github_sync_status, card.id, card.revision,
+      nextParentId, nextCompletedAt, now, push ? 'pending_push' : card.github_sync_status, card.id, card.revision,
     ])
     if (!updated)
       throw new Error('Concurrent card update')
@@ -782,10 +964,21 @@ route.get('/cards/:cardId/activities', async (request: any) => {
   const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
-  const rawLimit = Number(new URL(request.url, 'http://localhost').searchParams.get('limit'))
+  const url = new URL(request.url, 'http://localhost')
+  const rawLimit = Number(url.searchParams.get('limit'))
   const limit = Math.max(1, Math.min(100, Number.isFinite(rawLimit) && rawLimit > 0 ? Math.trunc(rawLimit) : 30))
-  const activities = ((await db.unsafe('SELECT * FROM activity_logs WHERE card_id = ? ORDER BY id DESC LIMIT ?', [card.id, limit])) as unknown as any[]) ?? []
-  return jsonResponse({ activities })
+  const rawBefore = Number(url.searchParams.get('before_id'))
+  const hasBefore = Number.isSafeInteger(rawBefore) && rawBefore > 0
+  const activities = ((await db.unsafe(
+    hasBefore
+      ? 'SELECT * FROM activity_logs WHERE card_id = ? AND id < ? ORDER BY id DESC LIMIT ?'
+      : 'SELECT * FROM activity_logs WHERE card_id = ? ORDER BY id DESC LIMIT ?',
+    hasBefore ? [card.id, rawBefore, limit + 1] : [card.id, limit + 1],
+  )) as unknown as any[]) ?? []
+  const hasMore = activities.length > limit
+  const page = hasMore ? activities.slice(0, limit) : activities
+  const nextBeforeId = hasMore && page.length ? Number(page[page.length - 1].id) : null
+  return jsonResponse({ activities: page, nextBeforeId })
 })
 
 route.post('/cards/:cardId/archive', async (request: any) => {
@@ -884,7 +1077,30 @@ route.post('/cards/bulk', async (request: any) => {
     }
     const now = new Date().toISOString()
     const lanes = new Set<number>()
+    const addLabels: Array<{ name: string, color: string }> = Array.isArray(body.add_labels)
+      ? body.add_labels
+          .filter((l: any) => typeof l?.name === 'string' && l.name.trim())
+          .map((l: any) => ({ name: String(l.name).trim().slice(0, 80), color: typeof l.color === 'string' && /^#[a-f\d]{6}$/i.test(l.color) ? l.color.toLowerCase() : '#5e6ad2' }))
+      : []
+    const removeLabelSet = new Set<string>(
+      Array.isArray(body.remove_labels) ? body.remove_labels.map((s: any) => String(s || '').trim().toLowerCase()).filter(Boolean) : [],
+    )
+    const destColCache = new Map<number, any>()
     for (const card of batch) {
+      if (body.delete === true) {
+        if (!await canManageWorkspace(user.id, card.workspace_id)) {
+          skippedIds.push(card.id)
+          continue
+        }
+        lanes.add(card.column_id)
+        await db.unsafe('DELETE FROM card_checklists WHERE card_id = ?', [card.id])
+        await db.unsafe('DELETE FROM card_comments WHERE card_id = ?', [card.id])
+        await db.unsafe('DELETE FROM card_relations WHERE source_card_id = ? OR target_card_id = ?', [card.id, card.id])
+        await db.unsafe('DELETE FROM cards WHERE id = ?', [card.id])
+        touchedWorkspaces.set(card.workspace_id, card.board_id)
+        changedIds.push(card.id)
+        continue
+      }
       const col = Number(body.column_id ?? card.column_id)
       const archive = body.archive === true ? true : body.archive === false ? false : Boolean(card.is_archived)
       const moved = !archive && col !== card.column_id
@@ -895,15 +1111,34 @@ route.post('/cards/bulk', async (request: any) => {
         await placeCard(card, col, 0)
       if (archive)
         lanes.add(card.column_id)
+      if (!destColCache.has(col))
+        destColCache.set(col, await first('SELECT state_category, github_state_mapping FROM board_columns WHERE id = ?', [col]))
+      const destCol = destColCache.get(col)
+      const destCompleted = destCol && (destCol.state_category === 'completed' || destCol.github_state_mapping === 'closed')
+      const nextCompletedAt = moved ? (destCompleted ? (card.completed_at || now) : null) : (card.completed_at ?? null)
       const nextAssigneeId = body.assignee_user_id !== undefined ? body.assignee_user_id : card.assignee_user_id
       const nextAssigneeName = body.assignee_name !== undefined
         ? (String(body.assignee_name ?? '').trim().slice(0, 120) || null)
         : (body.assignee_user_id === null ? null : card.assignee_name)
-      await db.unsafe(`UPDATE cards SET is_archived = ?, priority = ?, sprint_id = ?, assignee_user_id = ?, assignee_name = ?, github_sync_status = ?,
+      let nextLabelsJson = card.labels_json || '[]'
+      if (addLabels.length || removeLabelSet.size) {
+        const curLabels = safeJsonArray(card.labels_json).filter((l: any) => !removeLabelSet.has(String(l?.name || '').toLowerCase()))
+        const curNames = new Set(curLabels.map((l: any) => String(l?.name || '').toLowerCase()))
+        for (const al of addLabels) {
+          if (!curNames.has(al.name.toLowerCase())) {
+            curLabels.push(al)
+            curNames.add(al.name.toLowerCase())
+          }
+        }
+        nextLabelsJson = JSON.stringify(curLabels)
+      }
+      const nextDueDate = body.due_date === undefined ? card.due_date : (body.due_date || null)
+      await db.unsafe(`UPDATE cards SET is_archived = ?, priority = ?, sprint_id = ?, assignee_user_id = ?, assignee_name = ?,
+        due_date = ?, labels_json = ?, completed_at = ?, github_sync_status = ?,
         revision = revision + 1, updated_at = ? WHERE id = ?`, [
         archive ? 1 : 0, ['urgent', 'high', 'medium', 'low'].includes(body.priority) ? body.priority : card.priority,
         body.sprint_id === undefined ? card.sprint_id : body.sprint_id || null,
-        nextAssigneeId, nextAssigneeName,
+        nextAssigneeId, nextAssigneeName, nextDueDate, nextLabelsJson, nextCompletedAt,
         push ? 'pending_push' : card.github_sync_status, now, card.id,
       ])
       if (push)
@@ -1009,8 +1244,9 @@ route.get('/cards/:cardId/comments', async (request: any) => {
   const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
-  const rows = ((await db.unsafe('SELECT * FROM card_comments WHERE card_id = ? ORDER BY id ASC', [card.id])) as unknown as any[]) ?? []
-  return jsonResponse({ comments: rows.map(publicComment) })
+  const commentRows = ((await db.unsafe('SELECT * FROM card_comments WHERE card_id = ? ORDER BY id ASC', [card.id])) as unknown as any[]) ?? []
+  const reactionMap = await hydrateCommentReactions(commentRows.map(c => Number(c.id)), user.id)
+  return jsonResponse({ comments: commentRows.map(c => publicComment(c, reactionMap.get(Number(c.id)) ?? [])) })
 })
 
 route.post('/cards/:cardId/comments', async (request: any) => {
@@ -1112,6 +1348,216 @@ route.delete('/comments/:commentId', async (request: any) => {
   return jsonResponse({ ok: true, deleted: true, id: comment.id })
 })
 
+route.post('/comments/:commentId/reactions', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const comment = await first('SELECT * FROM card_comments WHERE id = ?', [Number(request.params?.commentId)])
+  if (!comment)
+    return jsonResponse({ error: 'Comment not found' }, 404)
+  const card = await findOwnedCard(user, comment.card_id)
+  if (!card)
+    return jsonResponse({ error: 'Comment not found' }, 404)
+  const body = await readJsonBody(request)
+  const emoji = String(body.emoji || '').trim().slice(0, 16)
+  if (!emoji)
+    return invalid('emoji', 'Choose an emoji reaction.')
+  const existing = await first('SELECT id FROM card_comment_reactions WHERE comment_id = ? AND user_id = ? AND emoji = ?', [comment.id, user.id, emoji])
+  if (existing) {
+    await db.unsafe('DELETE FROM card_comment_reactions WHERE id = ?', [existing.id])
+  }
+  else {
+    await db.unsafe(
+      'INSERT OR IGNORE INTO card_comment_reactions (comment_id, user_id, emoji, created_at) VALUES (?, ?, ?, ?)',
+      [comment.id, user.id, emoji, new Date().toISOString()],
+    )
+  }
+  const map = await hydrateCommentReactions([comment.id], user.id)
+  publishWorkspaceEvent({ type: 'comment.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ ok: true, comment_id: comment.id, reactions: map.get(comment.id) ?? [] })
+})
+
+route.delete('/comments/:commentId/reactions/:emoji', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const comment = await first('SELECT * FROM card_comments WHERE id = ?', [Number(request.params?.commentId)])
+  if (!comment)
+    return jsonResponse({ error: 'Comment not found' }, 404)
+  const card = await findOwnedCard(user, comment.card_id)
+  if (!card)
+    return jsonResponse({ error: 'Comment not found' }, 404)
+  const emoji = decodeURIComponent(String(request.params?.emoji || '')).trim().slice(0, 16)
+  await db.unsafe('DELETE FROM card_comment_reactions WHERE comment_id = ? AND user_id = ? AND emoji = ?', [comment.id, user.id, emoji])
+  const map = await hydrateCommentReactions([comment.id], user.id)
+  return jsonResponse({ ok: true, comment_id: comment.id, reactions: map.get(comment.id) ?? [] })
+})
+
+// Workspace Labels Catalog
+route.get('/labels', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const workspace = await ensureUserWorkspace(user, request)
+  const catalog = await rows<any>('SELECT * FROM workspace_labels WHERE workspace_id = ? ORDER BY name COLLATE NOCASE ASC', [workspace.id])
+  const cardRows = await rows<{ labels_json: string }>(
+    'SELECT c.labels_json FROM cards c JOIN boards b ON b.id = c.board_id WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0',
+    [workspace.id],
+  )
+  const usage = new Map<string, { name: string, color: string, count: number }>()
+  for (const row of cardRows) {
+    for (const l of safeJsonArray(row.labels_json)) {
+      const name = String(l?.name || '').trim()
+      if (!name)
+        continue
+      const key = name.toLowerCase()
+      const cur = usage.get(key) ?? { name, color: String(l?.color || '#5e6ad2'), count: 0 }
+      cur.count++
+      usage.set(key, cur)
+    }
+  }
+  const byKey = new Map<string, any>()
+  for (const item of catalog) {
+    const key = String(item.name).toLowerCase()
+    byKey.set(key, { ...item, usage_count: usage.get(key)?.count ?? 0 })
+  }
+  for (const [key, info] of usage) {
+    if (!byKey.has(key))
+      byKey.set(key, { id: null, workspace_id: workspace.id, name: info.name, color: info.color, description: null, usage_count: info.count })
+  }
+  return jsonResponse({ labels: [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name)) })
+})
+
+route.post('/labels', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const workspace = await ensureUserWorkspace(user, request)
+  const body = await readJsonBody(request)
+  const name = String(body.name || '').trim().slice(0, 80)
+  if (!name)
+    return invalid('name', 'Label name is required.')
+  const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color.toLowerCase() : '#5e6ad2'
+  const description = typeof body.description === 'string' ? body.description.trim().slice(0, 200) || null : null
+  const now = new Date().toISOString()
+  const label = await first(
+    `INSERT INTO workspace_labels (workspace_id, name, color, description, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(workspace_id, name) DO UPDATE SET color = excluded.color, description = excluded.description, updated_at = excluded.updated_at
+     RETURNING *`,
+    [workspace.id, name, color, description, now, now],
+  )
+  return jsonResponse({ label }, 201)
+})
+
+route.patch('/labels/:labelId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const workspace = await ensureUserWorkspace(user, request)
+  const existing = await first('SELECT * FROM workspace_labels WHERE id = ? AND workspace_id = ?', [Number(request.params?.labelId), workspace.id])
+  if (!existing)
+    return jsonResponse({ error: 'Label not found' }, 404)
+  const body = await readJsonBody(request)
+  const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name
+  const nextColor = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color.toLowerCase() : existing.color
+  const nextDesc = body.description !== undefined ? (String(body.description || '').trim().slice(0, 200) || null) : existing.description
+  const now = new Date().toISOString()
+  const label = await db.transaction(async () => {
+    const updated = await first(
+      'UPDATE workspace_labels SET name = ?, color = ?, description = ?, updated_at = ? WHERE id = ? RETURNING *',
+      [nextName, nextColor, nextDesc, now, existing.id],
+    )
+    const oldLower = String(existing.name).toLowerCase()
+    const affected = await rows<{ id: number, labels_json: string }>(
+      'SELECT c.id, c.labels_json FROM cards c JOIN boards b ON b.id = c.board_id WHERE b.workspace_id = ? AND c.labels_json LIKE ?',
+      [workspace.id, `%${existing.name}%`],
+    )
+    for (const c of affected) {
+      const parsed = safeJsonArray(c.labels_json)
+      let changed = false
+      const rewritten = parsed.map((l: any) => {
+        if (String(l?.name || '').toLowerCase() === oldLower) {
+          changed = true
+          return { name: nextName, color: nextColor }
+        }
+        return l
+      })
+      if (changed)
+        await db.unsafe('UPDATE cards SET labels_json = ?, updated_at = ? WHERE id = ?', [JSON.stringify(rewritten), now, c.id])
+    }
+    return updated
+  })
+  return jsonResponse({ label })
+})
+
+route.delete('/labels/:labelId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const workspace = await ensureUserWorkspace(user, request)
+  const existing = await first('SELECT * FROM workspace_labels WHERE id = ? AND workspace_id = ?', [Number(request.params?.labelId), workspace.id])
+  if (!existing)
+    return jsonResponse({ error: 'Label not found' }, 404)
+  await db.unsafe('DELETE FROM workspace_labels WHERE id = ?', [existing.id])
+  return jsonResponse({ ok: true, id: existing.id })
+})
+
+// Reusable Board Issue Templates
+route.get('/boards/:boardId/templates', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
+  if (!board)
+    return jsonResponse({ error: 'Board not found' }, 404)
+  const list = await rows<any>('SELECT * FROM board_templates WHERE board_id = ? ORDER BY name COLLATE NOCASE ASC', [board.id])
+  return jsonResponse({
+    templates: list.map(t => ({
+      ...t,
+      labels: safeJsonArray(t.labels_json),
+      checklist: safeJsonArray(t.checklist_json),
+    })),
+  })
+})
+
+route.post('/boards/:boardId/templates', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const board = await findOwnedBoard(user, Number(request.params?.boardId))
+  if (!board)
+    return jsonResponse({ error: 'Board not found' }, 404)
+  const body = await readJsonBody(request)
+  const name = String(body.name || '').trim().slice(0, 120)
+  if (!name)
+    return invalid('name', 'Template name is required.')
+  const titlePrefix = typeof body.title_prefix === 'string' ? body.title_prefix.trim().slice(0, 80) || null : null
+  const description = typeof body.description === 'string' ? body.description : ''
+  const defaultPriority = ['urgent', 'high', 'medium', 'low'].includes(body.default_priority) ? body.default_priority : 'medium'
+  const defaultCardType = ['task', 'bug', 'feature', 'epic', 'issue'].includes(body.default_card_type) ? body.default_card_type : 'task'
+  const labels = Array.isArray(body.labels) ? body.labels : []
+  const checklist = Array.isArray(body.checklist) ? body.checklist.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 25) : []
+  const now = new Date().toISOString()
+  const template = await first(
+    `INSERT INTO board_templates (board_id, name, title_prefix, description, default_priority, default_card_type, labels_json, checklist_json, created_by, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+    [board.id, name, titlePrefix, description, defaultPriority, defaultCardType, JSON.stringify(labels), JSON.stringify(checklist), user.id, now, now],
+  )
+  return jsonResponse({ template: { ...template, labels, checklist } }, 201)
+})
+
+route.delete('/templates/:templateId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const tpl = await first('SELECT * FROM board_templates WHERE id = ?', [Number(request.params?.templateId)])
+  if (!tpl || !await findOwnedBoard(user, tpl.board_id))
+    return jsonResponse({ error: 'Template not found' }, 404)
+  await db.unsafe('DELETE FROM board_templates WHERE id = ?', [tpl.id])
+  return jsonResponse({ ok: true, id: tpl.id })
+})
+
 route.post('/comments/:commentId/push-github', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
@@ -1175,9 +1621,9 @@ route.get('/sprints/:sprintId/burndown', async (request: any) => {
   const sprint = await first('SELECT * FROM sprints WHERE id = ?', [Number(request.params?.sprintId)])
   if (!sprint || !await findOwnedBoard(user, sprint.board_id))
     return jsonResponse({ error: 'Sprint not found' }, 404)
-  const cols = ((await db.unsafe('SELECT id, github_state_mapping FROM board_columns WHERE board_id = ?', [sprint.board_id])) as unknown as any[]) ?? []
-  const closedColIds = new Set(cols.filter(c => c.github_state_mapping === 'closed').map(c => Number(c.id)))
-  const sprintCards = ((await db.unsafe('SELECT id, column_id, story_points, created_at, updated_at FROM cards WHERE sprint_id = ? AND is_archived = 0', [sprint.id])) as unknown as any[]) ?? []
+  const cols = ((await db.unsafe('SELECT id, state_category, github_state_mapping FROM board_columns WHERE board_id = ?', [sprint.board_id])) as unknown as any[]) ?? []
+  const closedColIds = new Set(cols.filter(c => c.state_category === 'completed' || c.github_state_mapping === 'closed').map(c => Number(c.id)))
+  const sprintCards = ((await db.unsafe('SELECT id, column_id, story_points, completed_at, created_at, updated_at FROM cards WHERE sprint_id = ? AND is_archived = 0', [sprint.id])) as unknown as any[]) ?? []
   const fallbackStart = new Date().toISOString().slice(0, 10)
   const rawStartStr = String(sprint.start_date || sprint.created_at || fallbackStart).slice(0, 10)
   const parsedStart = Date.parse(`${rawStartStr}T00:00:00Z`)
@@ -1199,7 +1645,7 @@ route.get('/sprints/:sprintId/burndown', async (request: any) => {
     if (!isFuture) {
       for (const c of sprintCards) {
         if (closedColIds.has(Number(c.column_id))) {
-          const doneDay = String(c.updated_at || c.created_at || date).slice(0, 10)
+          const doneDay = String(c.completed_at || c.updated_at || c.created_at || date).slice(0, 10)
           if (doneDay <= date)
             done += weightOf(c)
         }

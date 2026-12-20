@@ -258,7 +258,7 @@ export async function updateGitHubIssue(
   token: string,
   fullName: string,
   issueNumber: number,
-  payload: { title?: string, body?: string | null, state?: 'open' | 'closed', labels?: string[] },
+  payload: { title?: string, body?: string | null, state?: 'open' | 'closed', labels?: string[], milestone?: number | null },
   fetcher?: FetchLike,
 ): Promise<GitHubIssue> {
   const res = await githubRequest<GitHubIssue>(`/repos/${fullName}/issues/${issueNumber}`, token, {
@@ -268,6 +268,32 @@ export async function updateGitHubIssue(
   })
   if (!res.data?.number || !res.data.id)
     throw new Error(`GitHub did not return updated issue #${issueNumber} for ${fullName}`)
+  return res.data
+}
+
+/** Create or update a GitHub repository milestone (used for Cycle ↔ Milestone sync). */
+export async function syncGitHubMilestone(
+  token: string,
+  fullName: string,
+  payload: { number?: number | null, title: string, description?: string | null, due_on?: string | null, state?: 'open' | 'closed' },
+  fetcher?: FetchLike,
+): Promise<{ number: number, title: string, state: string }> {
+  const path = payload.number
+    ? `/repos/${fullName}/milestones/${payload.number}`
+    : `/repos/${fullName}/milestones`
+  const method = payload.number ? 'PATCH' : 'POST'
+  const res = await githubRequest<{ number: number, title: string, state: string }>(path, token, {
+    method,
+    body: {
+      title: payload.title,
+      ...(payload.description != null ? { description: payload.description } : {}),
+      ...(payload.due_on ? { due_on: `${payload.due_on.slice(0, 10)}T23:59:59Z` } : {}),
+      ...(payload.state ? { state: payload.state } : {}),
+    },
+    fetcher,
+  })
+  if (!res.data?.number)
+    throw new Error(`GitHub did not return milestone number for ${fullName}`)
   return res.data
 }
 
