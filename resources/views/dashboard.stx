@@ -172,21 +172,39 @@ const overviewCaptureTitle = state('')
 const overviewCapturePriority = state<'urgent' | 'high' | 'medium' | 'low'>('medium')
 const overviewCaptureBusy = state(false)
 
+// Quick-Create Issue modal (Linear C shortcut)
+const createModalOpen = state(false)
+const createTitle = state('')
+const createDesc = state('')
+const createColumnId = state<number>(0)
+const createPriority = state<'urgent' | 'high' | 'medium' | 'low'>('medium')
+const createType = state<'task' | 'bug' | 'feature' | 'epic' | 'issue'>('task')
+const createSprintId = state('')
+const createAssignee = state('')
+const createPoints = state('')
+const createDueDate = state('')
+const createPostGithub = state('')
+const createMore = state(false)
+const createBusy = state(false)
+
 // New project modal
 const newBoardOpen = state(false)
 const newBoardName = state('')
 const newBoardPrefix = state('')
 const newBoardDesc = state('')
-const newBoardColor = state('#403D6E')
+const newBoardColor = state('#5e6ad2')
 const newBoardRepo = state('')
 const newBoardBusy = state(false)
 
 // New column inline form
 const newColOpen = state(false)
 const newColName = state('')
-const newColColor = state('#826897')
+const newColColor = state('#5e6ad2')
 const newColWip = state('')
 const newColBusy = state(false)
+
+// Description Markdown preview toggle
+const descPreview = state(false)
 
 // New sprint form
 const newSprintOpen = state(false)
@@ -444,16 +462,199 @@ const filteredRepos = derived(() => {
   })
 })
 
-const commandMatches = derived(() => {
+interface CommandItem {
+  id: string
+  group: 'Issue' | 'Commands' | 'Projects' | 'Issues'
+  label: string
+  meta?: string
+  shortcut?: string
+  color?: string
+  icon?: string
+  priority?: string
+  column?: PhqColumn
+  run: () => void
+}
+
+const commandItems = derived((): CommandItem[] => {
   const q = commandQuery().trim().toLowerCase()
-  const boardItems = boards()
-    .filter(b => !q || `${b.name} ${b.key_prefix} ${b.github_repo_full_name || ''}`.toLowerCase().includes(q))
-    .slice(0, 6)
-  const cardItems = cards()
-    .filter(c => !q || `${c.card_key} ${c.title} ${c.github_repo || ''}`.toLowerCase().includes(q))
-    .slice(0, 8)
-  return { boardItems, cardItems }
+  const list: CommandItem[] = []
+  const active = selectedCard()
+
+  if (active) {
+    const issueActions: CommandItem[] = [
+      { id: 'ctx-id', group: 'Issue', label: `Copy ID (${active.card_key})`, shortcut: '⌘.', icon: 'i-hugeicons-copy-01', run: () => { void copyText(active.card_key, 'issue ID') } },
+      { id: 'ctx-branch', group: 'Issue', label: 'Copy git branch name', shortcut: '⌘⇧.', icon: 'i-hugeicons-git-branch', run: () => { void copyText(cardBranchName(active), 'branch name') } },
+      ...(['urgent', 'high', 'medium', 'low'] as const).map(p => ({
+        id: `ctx-prio-${p}`,
+        group: 'Issue' as const,
+        label: `Set priority to ${priorityLabel(p)}`,
+        priority: p,
+        run: () => {
+          draftPriority.set(p)
+          void inlineUpdateCard(active.id, { priority: p })
+        },
+      })),
+    ]
+    for (const item of issueActions) {
+      if (!q || `${item.label} ${item.group}`.toLowerCase().includes(q))
+        list.push(item)
+    }
+  }
+
+  const actions: CommandItem[] = [
+    ...(activeBoard() && columns().length > 0
+      ? [{ id: 'cmd-new', group: 'Commands' as const, label: 'Create new issue', shortcut: 'C', icon: 'i-hugeicons-plus-sign', run: () => openCreateModal() }]
+      : []),
+    { id: 'cmd-board', group: 'Commands', label: 'Go to Board', shortcut: 'G B', icon: 'i-hugeicons-kanban', run: () => activeSection.set('board') },
+    { id: 'cmd-list', group: 'Commands', label: 'Go to List', shortcut: 'G L', icon: 'i-hugeicons-list-view', run: () => activeSection.set('list') },
+    { id: 'cmd-cycles', group: 'Commands', label: 'Go to Cycles', shortcut: 'G S', icon: 'i-hugeicons-timer-02', run: () => activeSection.set('sprints') },
+    { id: 'cmd-roadmap', group: 'Commands', label: 'Go to Roadmap', shortcut: 'G R', icon: 'i-hugeicons-calendar-03', run: () => activeSection.set('roadmap') },
+    { id: 'cmd-overview', group: 'Commands', label: 'Go to Overview', shortcut: 'G O', icon: 'i-hugeicons-sparkles', run: () => activeSection.set('overview') },
+    { id: 'cmd-github', group: 'Commands', label: 'Go to GitHub Sync', shortcut: 'G G', icon: 'i-hugeicons-github', run: () => activeSection.set('github') },
+    { id: 'cmd-mine', group: 'Commands', label: myIssuesOnly() ? 'Show all issues' : 'Filter: Assigned to me', icon: 'i-hugeicons-user', run: () => { myIssuesOnly.set(!myIssuesOnly()); if (activeSection() !== 'list' && activeSection() !== 'board') activeSection.set('list') } },
+    { id: 'cmd-theme', group: 'Commands', label: isDark() ? 'Switch to Light theme' : 'Switch to Dark theme', icon: isDark() ? 'i-hugeicons-sun-03' : 'i-hugeicons-moon-02', run: () => toggleTheme() },
+    { id: 'cmd-sidebar', group: 'Commands', label: sidebarCollapsed() ? 'Expand sidebar' : 'Collapse sidebar', shortcut: '[', icon: 'i-hugeicons-sidebar-left', run: () => sidebarCollapsed.set(!sidebarCollapsed()) },
+    ...(activeFilterChips().length > 0
+      ? [{ id: 'cmd-clear-filters', group: 'Commands' as const, label: 'Clear active filters', icon: 'i-hugeicons-cancel-01', run: () => clearFilters() }]
+      : []),
+    { id: 'cmd-project', group: 'Commands', label: 'Create new project', icon: 'i-hugeicons-folder-02', run: () => newBoardOpen.set(true) },
+    ...(github().connected && canManageGithub()
+      ? [{ id: 'cmd-sync', group: 'Commands' as const, label: 'Sync GitHub repositories', icon: 'i-hugeicons-refresh', run: () => { void syncAllRepos(false) } }]
+      : []),
+    { id: 'cmd-shortcuts', group: 'Commands', label: 'View keyboard shortcuts', shortcut: '?', icon: 'i-hugeicons-keyboard', run: () => shortcutsOpen.set(true) },
+  ]
+  for (const item of actions) {
+    if (!q || `${item.label} ${item.group}`.toLowerCase().includes(q))
+      list.push(item)
+  }
+
+  for (const b of boards()) {
+    if (!q || `${b.name} ${b.key_prefix} ${b.github_repo_full_name || ''}`.toLowerCase().includes(q)) {
+      list.push({
+        id: `board-${b.id}`,
+        group: 'Projects',
+        label: b.name,
+        meta: b.key_prefix,
+        color: b.color || undefined,
+        run: () => { selectBoard(b.id, true); activeSection.set('board') },
+      })
+    }
+  }
+
+  let matchedCards = 0
+  for (const c of cards()) {
+    if (matchedCards >= 10)
+      break
+    if (!q || `${c.card_key} ${c.title} ${c.github_repo || ''}`.toLowerCase().includes(q)) {
+      matchedCards++
+      list.push({
+        id: `card-${c.id}`,
+        group: 'Issues',
+        label: c.title,
+        meta: c.card_key,
+        priority: c.priority,
+        column: columnById().get(c.column_id),
+        run: () => { void openCardDrawer(c) },
+      })
+    }
+  }
+
+  return list
 })
+
+function runCommandItem(item: CommandItem): void {
+  commandOpen.set(false)
+  commandQuery.set('')
+  commandIndex.set(0)
+  item.run()
+}
+
+function onCommandKeydown(e: KeyboardEvent): void {
+  const items = commandItems()
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    if (items.length)
+      commandIndex.set((commandIndex() + 1) % items.length)
+    return
+  }
+  if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    if (items.length)
+      commandIndex.set((commandIndex() - 1 + items.length) % items.length)
+    return
+  }
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    const picked = items[commandIndex()] ?? items[0]
+    if (picked)
+      runCommandItem(picked)
+  }
+}
+
+function openCreateModal(colId?: number): void {
+  const targetCol = colId ?? columns()[0]?.id ?? 0
+  createColumnId.set(targetCol)
+  createTitle.set('')
+  createDesc.set('')
+  createPriority.set('medium')
+  createType.set('task')
+  createSprintId.set(activeSprint()?.id ? String(activeSprint()?.id) : '')
+  createAssignee.set('')
+  createPoints.set('')
+  createDueDate.set('')
+  createPostGithub.set('')
+  createModalOpen.set(true)
+}
+
+async function submitCreateModal(e?: Event): Promise<void> {
+  if (e)
+    e.preventDefault()
+  const b = activeBoard()
+  const colId = createColumnId() || columns()[0]?.id
+  const title = createTitle().trim()
+  if (!b || !colId || !title || createBusy())
+    return
+  createBusy.set(true)
+  try {
+    const assigneeId = Number(createAssignee()) || null
+    const assigneeName = assigneeId ? (members().find(m => m.user_id === assigneeId)?.name ?? null) : null
+    const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/boards/${b.id}/cards`, {
+      method: 'POST',
+      body: JSON.stringify({
+        column_id: colId,
+        title,
+        description: createDesc().trim() || null,
+        priority: createPriority(),
+        card_type: createType(),
+        sprint_id: createSprintId() ? Number(createSprintId()) : null,
+        assignee_user_id: assigneeId,
+        assignee_name: assigneeName,
+        story_points: createPoints().trim() ? Number(createPoints().trim()) : null,
+        due_date: createDueDate().trim() || null,
+        ...captureDestination(publishRepo(), github().connected, createPostGithub()),
+      }),
+    })
+    createTitle.set('')
+    createDesc.set('')
+    createPoints.set('')
+    createDueDate.set('')
+    if (!createMore())
+      createModalOpen.set(false)
+    await loadWorkspace(true)
+    if (res.githubError)
+      errorBanner.set(`Issue saved locally, but GitHub post failed: ${res.githubError}`)
+    else if (res.card.github_issue_number)
+      flashNotice(`Created ${res.card.card_key} and posted to GitHub #${res.card.github_issue_number}.`)
+    else
+      flashNotice(`Created ${res.card.card_key}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create issue')
+  }
+  finally {
+    createBusy.set(false)
+  }
+}
 
 const scheduledCards = derived(() => {
   return [...cards()]
@@ -963,6 +1164,13 @@ function draftChanges(card: PhqCard) {
     labels: draftLabels(),
   })
 }
+
+const hasUnsavedDraft = derived(() => {
+  const card = selectedCard()
+  if (!card)
+    return false
+  return Object.keys(draftChanges(card)).length > 1
+})
 
 function resolveConflict(keepDraft: boolean): void {
   const card = selectedCard()
@@ -1610,30 +1818,130 @@ async function confirmTransfer(): Promise<void> {
 }
 
 const dialogs = dashboardFocus()
-const dialogId = derived(() => commandOpen() ? 'commands' : newBoardOpen() ? 'create-board' : selectedCard() || drawerLoading() ? 'card-editor' : '')
+const dialogId = derived(() => shortcutsOpen() ? 'shortcuts-dialog' : commandOpen() ? 'commands' : createModalOpen() ? 'create-issue' : newBoardOpen() ? 'create-board' : selectedCard() || drawerLoading() ? 'card-editor' : '')
 effect(() => {
   const id = dialogId()
   void nextTick(() => id ? dialogs.activate(id) : dialogs.reset())
 })
 
+let lastChordKey = ''
+let lastChordAt = 0
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement))
+    return false
+  const tag = target.tagName
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
+}
+
 function onWorkspaceKeydown(e: KeyboardEvent): void {
-  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+  const key = e.key.toLowerCase()
+  if ((e.metaKey || e.ctrlKey) && key === 'k') {
     e.preventDefault()
-    if (newBoardOpen() || selectedCard() || drawerLoading())
-      return
     commandOpen.set(!commandOpen())
     commandQuery.set('')
+    commandIndex.set(0)
+    return
+  }
+  if ((e.metaKey || e.ctrlKey) && key === 's' && selectedCard() && !drawerLoading()) {
+    e.preventDefault()
+    void saveCardChanges()
+    return
+  }
+  if ((e.metaKey || e.ctrlKey) && e.key === '.' && selectedCard()) {
+    e.preventDefault()
+    const card = selectedCard()!
+    if (e.shiftKey)
+      void copyText(cardBranchName(card), 'branch name')
+    else
+      void copyText(card.card_key, 'issue ID')
     return
   }
   if (e.key === 'Escape') {
-    if (commandOpen())
+    if (shortcutsOpen())
+      shortcutsOpen.set(false)
+    else if (commandOpen())
       commandOpen.set(false)
+    else if (createModalOpen())
+      createModalOpen.set(false)
     else if (newBoardOpen())
       newBoardOpen.set(false)
+    else if (inlineMenu())
+      inlineMenu.set(null)
+    else if (displayMenuOpen() || filterMenuOpen() || colMenuId() !== null || switcherOpen()) {
+      displayMenuOpen.set(false)
+      filterMenuOpen.set(false)
+      colMenuId.set(null)
+      switcherOpen.set(false)
+    }
+    else if (quickAddColumnId() !== null)
+      quickAddColumnId.set(null)
+    else if (newColOpen())
+      newColOpen.set(false)
+    else if (newSprintOpen())
+      newSprintOpen.set(false)
     else if (selectedCard() || drawerLoading())
       closeCardDrawer()
+    else if (selectedCardIds().length > 0) {
+      archiveSelection.set(null)
+      selectedCardIds.set([])
+    }
+    return
+  }
+
+  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || commandOpen() || createModalOpen() || newBoardOpen() || shortcutsOpen())
+    return
+
+  const now = Date.now()
+  if (lastChordKey === 'g' && now - lastChordAt < 900) {
+    lastChordKey = ''
+    if (key === 'o') { activeSection.set('overview'); return }
+    if (key === 'b') { activeSection.set('board'); return }
+    if (key === 'l') { activeSection.set('list'); return }
+    if (key === 's') { activeSection.set('sprints'); return }
+    if (key === 'r') { activeSection.set('roadmap'); return }
+    if (key === 'g') { activeSection.set('github'); return }
+  }
+  if (key === 'g') {
+    lastChordKey = 'g'
+    lastChordAt = now
+    return
+  }
+  if (key === 'c' && activeBoard() && columns().length > 0 && !selectedCard()) {
+    e.preventDefault()
+    openCreateModal()
+    return
+  }
+  if (key === '/' && (activeSection() === 'board' || activeSection() === 'list') && !selectedCard()) {
+    e.preventDefault()
+    document.querySelector<HTMLInputElement>('[data-view-search]')?.focus()
+    return
+  }
+  if (key === 'f' && (activeSection() === 'board' || activeSection() === 'list') && !selectedCard()) {
+    e.preventDefault()
+    filterMenuOpen.set(!filterMenuOpen())
+    return
+  }
+  if (key === 'v' && (activeSection() === 'board' || activeSection() === 'list') && !selectedCard()) {
+    e.preventDefault()
+    activeSection.set(activeSection() === 'board' ? 'list' : 'board')
+    return
+  }
+  if (e.key === '[' && !selectedCard()) {
+    e.preventDefault()
+    sidebarCollapsed.set(!sidebarCollapsed())
+    return
+  }
+  if (e.key === '?') {
+    e.preventDefault()
+    shortcutsOpen.set(!shortcutsOpen())
   }
 }
+
+useEventListener('keydown', (e: Event) => {
+  if (e instanceof KeyboardEvent)
+    onWorkspaceKeydown(e)
+})
 
 onMount(() => {
   if (authenticated) {
@@ -1658,7 +1966,7 @@ onMount(() => {
     </div>
   </div>
 @else
-  <div class="flex min-h-[100dvh] text-ink bg-canvas" @keydown="onWorkspaceKeydown">
+  <div class="flex min-h-[100dvh] text-ink bg-canvas">
     <!-- Mobile backdrop -->
     <div :if="sidebarOpen()" class="lg:hidden fixed inset-0 z-30 bg-black/50" @click="sidebarOpen.set(false)"></div>
 
@@ -1697,7 +2005,7 @@ onMount(() => {
               class="flex items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink bg-surface hover:bg-[var(--hover)] border border-line rounded-md transition-colors"
               title="New issue (C)"
               aria-label="Create new issue"
-              @click="activeSection.set('board'); openQuickAdd(columns()[0].id)"
+              @click="openCreateModal()"
             >
               <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
             </button>
@@ -1956,7 +2264,7 @@ onMount(() => {
             :if="activeBoard() && columns().length > 0"
             type="button"
             class="flex gap-1.5 items-center px-2.5 h-7 text-xs btn-primary"
-            @click="activeSection.set('board'); openQuickAdd(columns()[0].id)"
+            @click="openCreateModal()"
           >
             <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
             <span>New Card</span>
@@ -3217,325 +3525,549 @@ onMount(() => {
     </div>
 
     <!-- ================================================================ -->
-    <!-- SLIDE-OVER CARD DETAIL DRAWER                                    -->
+    <!-- LINEAR 2-COLUMN SLIDE-OVER ISSUE DETAIL DRAWER                   -->
     <!-- ================================================================ -->
-    <div :if="selectedCard() || drawerLoading()" role="dialog" aria-modal="true" aria-label="Card details" id="card-editor" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 justify-end bg-black/45 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
-      <div class="flex overflow-hidden flex-col h-[100dvh] max-w-2xl w-full bg-surface border-l border-line shadow-2xl">
-        <!-- Drawer Header -->
-        <div class="flex gap-3 items-center justify-between px-6 py-4 border-b border-line">
-          <div class="flex gap-2.5 items-center min-w-0">
-            <span class="shrink-0 h-3 w-3 rounded-full" :style="'background: ' + priorityColor(draftPriority())"></span>
-            <span class="font-semibold text-subtle text-xs mono" :text="selectedCard()?.card_key || ''"></span>
-            <a :if="selectedCard()?.github_url" :href="selectedCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="inline-flex gap-1 items-center px-2 py-0.5 text-[#826897] text-[11px] bg-[#826897]/15 rounded-full mono">
+    <div :if="selectedCard() || drawerLoading()" role="dialog" aria-modal="true" aria-label="Card details" id="card-editor" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 justify-end bg-black/50 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
+      <div class="flex overflow-hidden flex-col h-[100dvh] max-w-4xl w-full bg-surface border-l border-line shadow-2xl phq-drawer-in">
+        <!-- Drawer Top Breadcrumb & Actions Header -->
+        <div class="flex gap-2 items-center justify-between shrink-0 px-5 h-12 border-b border-line">
+          <div class="flex gap-2 items-center min-w-0">
+            <span class="flex items-center justify-center shrink-0" :html="statusIconSvg(columnById().get(draftColumnId()))"></span>
+            <span class="font-medium text-muted text-xs mono" :text="selectedCard()?.card_key || ''"></span>
+            <button
+              :if="selectedCard()"
+              type="button"
+              class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+              title="Copy issue ID (⌘.)"
+              aria-label="Copy issue ID"
+              @click="copyText(selectedCard()?.card_key || '', 'issue ID')"
+            >
+              <i class="h-3.5 w-3.5 i-hugeicons-copy-01"></i>
+            </button>
+            <button
+              :if="selectedCard()"
+              type="button"
+              class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+              title="Copy git branch name (⌘⇧.)"
+              aria-label="Copy git branch name"
+              @click="copyText(cardBranchName(selectedCard()!), 'branch name')"
+            >
+              <i class="h-3.5 w-3.5 i-hugeicons-git-branch"></i>
+            </button>
+            <a :if="selectedCard()?.github_url" :href="selectedCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="hidden sm:inline-flex hover:text-ink mono phq-chip">
               <i class="h-3 w-3 i-hugeicons-github"></i>
               <span :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
             </a>
           </div>
-          <div class="flex gap-2 items-center">
-            <button type="button" :disabled="drawerSaving() || drawerLoading() || pushGithubBusy() || Boolean(conflict())" class="px-3.5 py-1.5 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
-            <button type="button" class="flex items-center justify-center h-8 w-8 btn-ghost" data-initial-focus="true" @click="closeCardDrawer()" aria-label="Close">
+          <div class="flex gap-2 items-center shrink-0">
+            <span :if="selectedCard() && hasUnsavedDraft()" class="text-[#f59e0b] text-[11px]">Unsaved · ⌘S</span>
+            <span :if="selectedCard() && !hasUnsavedDraft() && !drawerSaving()" class="text-[11px] text-subtle">Saved</span>
+            <button type="button" :disabled="drawerSaving() || drawerLoading() || pushGithubBusy() || Boolean(conflict())" class="px-3 h-7 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
+            <button type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" data-initial-focus="true" @click="closeCardDrawer()" aria-label="Close">
               <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
             </button>
           </div>
         </div>
 
-        <p :if="drawerLoading()" role="status" class="p-6">Loading card...</p>
-        <div :if="errorBanner()" role="alert" class="flex gap-2 items-center justify-between px-6 py-3 text-[#e11d48] text-sm">
+        <!-- Drawer Skeleton Loading -->
+        <div :if="drawerLoading()" role="status" class="flex flex-1 gap-6 p-6">
+          <div class="flex flex-1 flex-col gap-3">
+            <div class="h-7 w-3/4 phq-skeleton"></div>
+            <div class="h-24 w-full phq-skeleton"></div>
+            <div class="h-16 w-2/3 phq-skeleton"></div>
+          </div>
+          <div class="hidden md:flex flex-col gap-3 shrink-0 w-56">
+            <div class="h-7 w-full phq-skeleton"></div>
+            <div class="h-7 w-full phq-skeleton"></div>
+            <div class="h-7 w-full phq-skeleton"></div>
+          </div>
+          <span class="sr-only">Loading card...</span>
+        </div>
+
+        <div :if="errorBanner()" role="alert" class="flex gap-2 items-center justify-between px-5 py-2.5 text-[#f87171] text-xs bg-[#dc2626]/10 border-[#dc2626]/30 border-b">
           <span :text="errorBanner()"></span>
           <button type="button" aria-label="Dismiss error" @click="errorBanner.set('')">&times;</button>
         </div>
-        <div :if="conflict()" role="alert" class="flex flex-wrap gap-2 p-4 text-sm bg-recessed">
-          <span>Someone else edited this card. Your draft is still here.</span>
-          <p class="w-full" :text="'Latest title · ' + conflict()?.title"></p>
-          <button type="button" class="px-3 py-2 btn-primary" @click="resolveConflict(true)">Review my changes on latest version</button>
-          <button type="button" class="px-3 py-2 btn-ghost" @click="resolveConflict(false)">Discard draft and reload</button>
+
+        <div :if="conflict()" role="alert" class="flex flex-wrap gap-2 items-center justify-between px-5 py-3 text-xs bg-[#f59e0b]/10 border-[#f59e0b]/30 border-b">
+          <div class="flex flex-col gap-0.5">
+            <span class="font-medium text-ink">Someone else edited this card. Your draft is still here.</span>
+            <p class="text-muted" :text="'Latest title · ' + conflict()?.title"></p>
+          </div>
+          <div class="flex gap-2 items-center">
+            <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="resolveConflict(true)">Review my changes on latest version</button>
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="resolveConflict(false)">Discard draft and reload</button>
+          </div>
         </div>
-        <!-- Drawer Body -->
-        <fieldset :if="selectedCard()" :disabled="drawerSaving()" class="flex overflow-y-auto flex-1 flex-col gap-6 p-6 min-w-0 phq-scroll">
-          <div class="flex flex-col gap-3">
-            <input type="text" class="px-3.5 py-2.5 w-full font-bold text-lg phq-input" aria-label="Card title" :value="draftTitle()" @input="draftTitle.set(readInputVal($event))">
-            <textarea rows="5" class="px-3.5 py-2.5 w-full leading-relaxed text-sm phq-input" placeholder="Write description, acceptance criteria, or notes (Markdown supported)..." aria-label="Description" :value="draftDesc()" @input="draftDesc.set(readInputVal($event))"></textarea>
-          </div>
 
-          <!-- Properties Grid -->
-          <div class="grid gap-3 grid-cols-2 sm:grid-cols-3 p-4 panel-subtle">
-            <div class="flex flex-col gap-1">
-              <label for="draftColumnId" class="text-[11px] text-subtle">Column</label>
-              <select id="draftColumnId" class="px-2.5 py-1.5 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event)))">
-                <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
-              </select>
-            </div>
-            <div class="flex flex-col gap-1">
-              <label for="draftPriority" class="text-[11px] text-subtle">Priority</label>
-              <select id="draftPriority" class="px-2.5 py-1.5 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any)">
-                <option value="urgent">Urgent</option>
-                <option value="high">High</option>
-                <option value="medium">Medium</option>
-                <option value="low">Low</option>
-              </select>
-            </div>
-            <div class="flex flex-col gap-1">
-              <label for="draftType" class="text-[11px] text-subtle">Type</label>
-              <select id="draftType" class="px-2.5 py-1.5 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any)">
-                <option value="task">Task</option>
-                <option value="bug">Bug</option>
-                <option value="feature">Feature</option>
-                <option value="epic">Epic</option>
-                <option value="issue">GitHub Issue</option>
-              </select>
-            </div>
-            <div class="flex flex-col gap-1">
-              <label for="draftSprintId" class="text-[11px] text-subtle">Sprint</label>
-              <select id="draftSprintId" class="px-2.5 py-1.5 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event))">
-                <option value="">Backlog</option>
-                <option :for="sp in assignableSprints()" :disabled="sp.status === 'completed'" :value="String(sp.id)" :text="sp.name"></option>
-              </select>
-            </div>
-            <div class="flex flex-col gap-1">
-              <label for="draftPoints" class="text-[11px] text-subtle">Story Points</label>
-              <input id="draftPoints" type="number" min="0" class="px-2.5 py-1.5 text-xs phq-input" placeholder="e.g. 3" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))">
-            </div>
-            <div class="flex flex-col gap-1">
-              <label for="draftDueDate" class="text-[11px] text-subtle">Due Date</label>
-              <input id="draftDueDate" type="date" class="px-2.5 py-1.5 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))">
-            </div>
-          </div>
-
-          <div class="flex flex-col gap-1 text-xs">
-            <label for="card-assignee">Workspace assignee</label>
-            <select id="card-assignee" class="px-3 py-2 phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event))">
-              <option value="">Unassigned</option>
-              <option :for="member in members()" :value="String(member.user_id)" :text="member.name + ' (' + member.email + ')'"></option>
-            </select>
-            <span :if="selectedCard()?.github_assignee" :text="'GitHub assignee · @' + selectedCard()?.github_assignee"></span>
-          </div>
-          <!-- Labels -->
-          <div class="flex flex-col gap-2">
-            <div class="font-semibold text-muted text-xs">Labels</div>
-            <div class="flex flex-wrap gap-1.5 items-center">
-              <span
-                :for="lbl in draftLabels()"
-                class="inline-flex gap-1.5 items-center px-2 py-0.5 font-medium text-xs rounded-full"
-                :style="'background: ' + lbl.color + '20; color: ' + lbl.color"
+        <!-- 2-Column Issue Document & Sticky Properties Sidebar -->
+        <fieldset :if="selectedCard()" :disabled="drawerSaving()" class="flex overflow-hidden flex-1 flex-col md:flex-row min-h-0 min-w-0">
+          <!-- Left Main Content Column -->
+          <div class="flex overflow-y-auto flex-1 flex-col gap-6 p-6 min-w-0 phq-scroll">
+            <!-- Frameless Editable Title & Markdown Description -->
+            <div class="flex flex-col gap-2.5">
+              <input
+                type="text"
+                class="-mx-2 px-2 py-1 w-full font-semibold text-ink text-xl tracking-tight bg-transparent focus:bg-[var(--panel-2)] hover:bg-[var(--hover)] border border-transparent outline-none rounded-md focus:border-[var(--border)] transition-colors"
+                aria-label="Card title"
+                :value="draftTitle()"
+                @input="draftTitle.set(readInputVal($event))"
               >
-                <span :text="lbl.name"></span>
-                <button type="button" class="opacity-70 hover:opacity-100" :aria-label="'Remove label ' + lbl.name" @click="removeLabelFromSelected(lbl.name)">&times;</button>
-              </span>
-              <form class="flex gap-1.5 items-center" @submit="addLabelToSelected">
-                <input type="text" class="px-2.5 py-1 w-32 text-xs phq-input" placeholder="+ Add label" aria-label="Add label" :value="draftLabelInput()" @input="draftLabelInput.set(readInputVal($event))">
+
+              <div class="flex flex-col gap-1.5">
+                <div class="flex items-center justify-between">
+                  <span class="font-medium text-[11px] text-subtle">Description</span>
+                  <div class="flex gap-1 items-center p-0.5 bg-recessed border border-subtle rounded">
+                    <button type="button" class="px-2 py-0.5 text-[11px] rounded" :class="!descPreview() ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="descPreview.set(false)">Write</button>
+                    <button type="button" class="px-2 py-0.5 text-[11px] rounded" :class="descPreview() ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="descPreview.set(true)">Preview</button>
+                  </div>
+                </div>
+                <textarea
+                  :if="!descPreview()"
+                  rows="5"
+                  class="px-3 py-2 w-full leading-relaxed text-[13px] phq-input"
+                  placeholder="Add description, acceptance criteria, or notes (Markdown supported)..."
+                  aria-label="Description"
+                  :value="draftDesc()"
+                  @input="draftDesc.set(readInputVal($event))"
+                ></textarea>
+                <div
+                  :if="descPreview()"
+                  class="px-3 py-2.5 min-h-[116px] text-[13px] text-ink bg-recessed/50 border border-subtle rounded-md phq-md"
+                  :html="renderMarkdownSafe(draftDesc()) || '<p class=&quot;text-subtle&quot;>No description yet.</p>'"
+                ></div>
+              </div>
+            </div>
+
+            <!-- Deployments Strip -->
+            <section :if="drawerDeployments().length" class="flex flex-col gap-2 pt-4 border-subtle border-t">
+              <h3 class="font-medium text-muted text-xs">Deployments</h3>
+              <div :for="deployment in drawerDeployments()" class="flex flex-wrap gap-2 items-center px-3 py-2 text-xs bg-recessed border border-subtle rounded-md">
+                <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
+                <strong class="font-medium text-ink" :text="deployment.environment"></strong>
+                <span class="text-muted" :text="deployment.status"></span>
+                <code class="text-[11px] text-subtle mono" :text="deployment.commit_sha.slice(0, 8)"></code>
+                <time class="text-subtle" :text="formatRelativeDate(deployment.synced_at)"></time>
+                <a :if="deployment.preview_url?.startsWith('https://')" :href="deployment.preview_url || '#'" target="_blank" rel="noopener noreferrer" class="ml-auto text-[var(--accent)] hover:underline">Open preview</a>
+              </div>
+            </section>
+
+            <!-- Sub-issues / Checklists with Progress Bar -->
+            <div class="flex flex-col gap-2.5 pt-4 border-subtle border-t">
+              <div class="flex items-center justify-between">
+                <h3 class="font-medium text-muted text-xs">Sub-tasks</h3>
+                <span class="text-[11px] text-subtle mono" :text="drawerChecklists().filter(i => i.is_completed).length + '/' + drawerChecklists().length"></span>
+              </div>
+              <div :if="drawerChecklists().length > 0" class="overflow-hidden h-1 bg-recessed rounded-full">
+                <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + Math.round((drawerChecklists().filter(i => i.is_completed).length / Math.max(1, drawerChecklists().length)) * 100) + '%'"></div>
+              </div>
+              <div class="flex flex-col">
+                <div :for="item in drawerChecklists()" class="flex gap-2.5 items-center justify-between px-1 py-1.5 phq-row">
+                  <label class="flex flex-1 gap-2.5 items-center text-[13px] cursor-pointer">
+                    <input type="checkbox" :checked="item.is_completed" @change="toggleChecklistItem(item)">
+                    <span :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" :text="item.title"></span>
+                  </label>
+                  <button type="button" class="text-subtle hover:text-[#f87171]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
+                </div>
+              </div>
+              <form class="flex gap-2" @submit="addChecklistItem">
+                <input type="text" class="flex-1 px-2.5 h-7 text-xs phq-input" placeholder="Add sub-task..." aria-label="Subtask title" :value="draftChecklistTitle()" @input="draftChecklistTitle.set(readInputVal($event))">
+                <button type="submit" class="px-2.5 h-7 text-xs btn-ghost">Add</button>
+              </form>
+            </div>
+
+            <!-- Activity & Comments Timeline -->
+            <div class="flex flex-col gap-3 pt-4 border-subtle border-t">
+              <h3 class="font-medium text-muted text-xs">Activity &amp; Comments</h3>
+              <div class="flex flex-col gap-3">
+                <div :for="cm in drawerComments()" class="flex gap-2.5 items-start">
+                  <span class="flex overflow-hidden items-center justify-center shrink-0 mt-0.5 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(cm.author_name)">
+                    <img :if="cm.author_avatar" :src="cm.author_avatar || ''" :alt="cm.author_name" class="object-cover h-full w-full" />
+                    <span :if="!cm.author_avatar" :text="userInitials(cm.author_name)"></span>
+                  </span>
+                  <div class="flex-1 p-3 min-w-0 bg-recessed/60 border border-subtle rounded-lg">
+                    <div class="flex gap-2 items-center justify-between text-[11px] text-subtle">
+                      <span class="font-medium text-ink" :text="cm.author_name"></span>
+                      <div class="flex gap-2 items-center">
+                        <button type="button" :if="!cm.posted_to_github && selectedCard()?.github_issue_number && cm.user_id === user()?.id" :disabled="Boolean(retryingComment())" class="px-2 py-0.5 text-[11px] btn-ghost" @click="publishComment(cm)">Post to GitHub</button>
+                        <span :if="cm.posted_to_github" class="mono phq-chip">GitHub</span>
+                        <span class="mono" :text="formatRelativeDate(cm.created_at)"></span>
+                      </div>
+                    </div>
+                    <div class="mt-1.5 leading-relaxed text-[13px] text-ink phq-md" :html="renderMarkdownSafe(cm.body)"></div>
+                  </div>
+                </div>
+                <div :if="!drawerLoading() && drawerComments().length === 0" class="text-subtle text-xs">No comments yet.</div>
+              </div>
+
+              <form class="flex flex-col gap-2" @submit="submitComment">
+                <textarea
+                  rows="2"
+                  class="px-3 py-2 w-full text-xs phq-input"
+                  placeholder="Leave a comment... (⌘↵ to post)"
+                  aria-label="Comment"
+                  :value="draftCommentBody()"
+                  @input="draftCommentBody.set(readInputVal($event))"
+                  @keydown="if (($event.metaKey || $event.ctrlKey) && $event.key === 'Enter') { $event.preventDefault(); void submitComment($event) }"
+                ></textarea>
+                <div class="flex gap-2 items-center justify-between">
+                  <label :if="selectedCard()?.github_issue_number" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
+                    <input type="checkbox" :checked="draftCommentPostGh()" @change="draftCommentPostGh.set(readCheckboxVal($event))">
+                    <span>Also post to GitHub Issue</span>
+                  </label>
+                  <span :if="!selectedCard()?.github_issue_number" class="text-[11px] text-subtle">Markdown supported</span>
+                  <button type="submit" class="px-3 h-7 text-xs btn-primary">Post Comment</button>
+                </div>
               </form>
             </div>
           </div>
 
-          <!-- Two-Way GitHub Push Box -->
-          <div class="flex flex-col gap-2.5 p-4 panel-subtle">
-            <div class="flex gap-2 items-center justify-between">
-              <div class="flex gap-2 items-center font-semibold text-xs">
-                <i class="h-4 w-4 i-hugeicons-github"></i>
-                <span>GitHub Two-Way Sync</span>
+          <!-- Right Sticky Properties Sidebar -->
+          <div class="flex overflow-y-auto flex-col gap-4 shrink-0 p-4 w-full md:w-[264px] bg-recessed/35 border-line border-t md:border-l md:border-t-0 phq-scroll">
+            <div class="flex flex-col gap-2.5 text-xs">
+              <div class="font-medium text-[11px] text-subtle">Properties</div>
+
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="draftColumnId" class="text-subtle">Status</label>
+                <select id="draftColumnId" class="px-2 h-7 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event)))">
+                  <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
+                </select>
               </div>
-              <span class="text-[11px] text-subtle mono" :text="selectedCard()?.github_sync_status || 'local'"></span>
-            </div>
 
-            <div :if="selectedCard()?.github_issue_number" class="flex flex-wrap gap-2 items-center justify-between">
-              <div class="text-muted text-xs">
-                Linked to <span class="font-semibold mono" :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
-                (<span :text="selectedCard()?.github_state || 'open'"></span>)
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="draftPriority" class="text-subtle">Priority</label>
+                <select id="draftPriority" class="px-2 h-7 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any)">
+                  <option value="urgent">Urgent</option>
+                  <option value="high">High</option>
+                  <option value="medium">Medium</option>
+                  <option value="low">Low</option>
+                </select>
               </div>
-              <button type="button" :disabled="pushGithubBusy() || Boolean(conflict())" class="px-3 py-1.5 text-xs btn-ghost" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Pushing...' : 'Push Updates to GitHub'"></button>
-            </div>
 
-            <div :if="!selectedCard()?.github_issue_number" class="flex flex-wrap gap-2 items-center">
-              <select class="flex-1 px-2.5 py-1.5 text-xs phq-input" aria-label="Target repository" :value="draftPushRepo()" @change="draftPushRepo.set(readInputVal($event))">
-                <option value="">Select repository...</option>
-                <option :for="r in publishTargets()" :value="r.full_name" :text="r.full_name"></option>
-              </select>
-              <span :if="!publishTargets().length" class="text-xs">Enable a repository in GitHub settings to publish.</span>
-              <button type="button" :disabled="pushGithubBusy() || Boolean(conflict()) || !github().connected || !draftPushRepo()" class="px-3.5 py-1.5 text-xs btn-primary" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Posting...' : 'Post as GitHub Issue'"></button>
-            </div>
-          </div>
-
-          <section :if="drawerDeployments().length" class="flex flex-col gap-2">
-            <h3 class="font-semibold text-sm">Deployments</h3>
-            <div :for="deployment in drawerDeployments()" class="flex flex-wrap gap-2 items-center p-3 text-xs panel-subtle">
-              <strong :text="deployment.environment"></strong>
-              <span :text="deployment.status"></span>
-              <code :text="deployment.commit_sha.slice(0, 8)"></code>
-              <time :text="formatRelativeDate(deployment.synced_at)"></time>
-              <a :if="deployment.preview_url?.startsWith('https://')" :href="deployment.preview_url || '#'" target="_blank" rel="noopener noreferrer" class="underline">Open preview</a>
-            </div>
-          </section>
-          <!-- Checklists / Subtasks -->
-          <div class="flex flex-col gap-2.5">
-            <div class="flex items-center justify-between">
-              <h3 class="font-semibold text-muted text-xs tracking-wider uppercase">Checklists</h3>
-              <span class="text-subtle text-xs mono" :text="drawerChecklists().filter(i => i.is_completed).length + '/' + drawerChecklists().length"></span>
-            </div>
-            <div class="flex flex-col gap-1.5">
-              <div :for="item in drawerChecklists()" class="flex gap-2.5 items-center justify-between px-3 py-2 panel-subtle">
-                <label class="flex flex-1 gap-2.5 items-center text-xs cursor-pointer">
-                  <input type="checkbox" :checked="item.is_completed" @change="toggleChecklistItem(item)">
-                  <span :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" :text="item.title"></span>
-                </label>
-                <button type="button" class="text-subtle hover:text-[#e11d48]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="card-assignee" class="text-subtle">Assignee</label>
+                <select id="card-assignee" class="px-2 h-7 text-xs phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event))">
+                  <option value="">Unassigned</option>
+                  <option :for="member in members()" :value="String(member.user_id)" :text="member.name"></option>
+                </select>
               </div>
-            </div>
-            <form class="flex gap-2" @submit="addChecklistItem">
-              <input type="text" class="flex-1 px-3 py-1.5 text-xs phq-input" placeholder="Add subtask..." aria-label="Subtask title" :value="draftChecklistTitle()" @input="draftChecklistTitle.set(readInputVal($event))">
-              <button type="submit" class="px-3 py-1.5 text-xs btn-ghost">Add</button>
-            </form>
-          </div>
 
-          <!-- Comments -->
-          <div class="flex flex-col gap-3">
-            <h3 class="font-semibold text-muted text-xs tracking-wider uppercase">Comments</h3>
-            <div class="flex flex-col gap-2.5">
-              <div :for="cm in drawerComments()" class="p-3 panel-subtle">
-                <div class="flex gap-2 items-center justify-between text-[11px] text-subtle">
-                  <span class="font-semibold text-ink" :text="cm.author_name"></span>
-                  <div class="flex gap-2 items-center">
-                    <button type="button" :if="!cm.posted_to_github && selectedCard()?.github_issue_number && cm.user_id === user()?.id" :disabled="Boolean(retryingComment())" class="px-2 py-1 btn-ghost" @click="publishComment(cm)">Post to GitHub</button>
-                    <span :if="cm.posted_to_github" class="px-1.5 py-0.5 text-[#0d9488] text-[10px] bg-[#0d9488]/15 rounded mono">GitHub</span>
-                    <span class="mono" :text="formatRelativeDate(cm.created_at)"></span>
-                  </div>
-                </div>
-                <p class="mt-1.5 text-ink text-xs whitespace-pre-wrap" :text="cm.body"></p>
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="draftType" class="text-subtle">Type</label>
+                <select id="draftType" class="px-2 h-7 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any)">
+                  <option value="task">Task</option>
+                  <option value="bug">Bug</option>
+                  <option value="feature">Feature</option>
+                  <option value="epic">Epic</option>
+                  <option value="issue">GitHub Issue</option>
+                </select>
               </div>
-              <div :if="!drawerLoading() && drawerComments().length === 0" class="text-subtle text-xs">No comments yet.</div>
+
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="draftSprintId" class="text-subtle">Cycle</label>
+                <select id="draftSprintId" class="px-2 h-7 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event))">
+                  <option value="">Backlog</option>
+                  <option :for="sp in assignableSprints()" :disabled="sp.status === 'completed'" :value="String(sp.id)" :text="sp.name"></option>
+                </select>
+              </div>
+
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="draftPoints" class="text-subtle">Estimate</label>
+                <input id="draftPoints" type="number" min="0" class="px-2 h-7 text-xs phq-input" placeholder="Points" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))">
+              </div>
+
+              <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+                <label for="draftDueDate" class="text-subtle">Due date</label>
+                <input id="draftDueDate" type="date" class="px-2 h-7 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))">
+              </div>
+
+              <span :if="selectedCard()?.github_assignee" class="text-[11px] text-subtle" :text="'GitHub assignee · @' + selectedCard()?.github_assignee"></span>
             </div>
 
-            <form class="flex flex-col gap-2" @submit="submitComment">
-              <textarea rows="2" class="px-3 py-2 w-full text-xs phq-input" placeholder="Write a comment..." aria-label="Comment" :value="draftCommentBody()" @input="draftCommentBody.set(readInputVal($event))"></textarea>
+            <!-- Labels (Hairline Dot-Pills — High Contrast in Dark & Light) -->
+            <div class="flex flex-col gap-2 pt-3 border-subtle border-t">
+              <div class="font-medium text-[11px] text-subtle">Labels</div>
+              <div class="flex flex-wrap gap-1.5 items-center">
+                <span :for="lbl in draftLabels()" class="phq-chip">
+                  <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
+                  <span :text="lbl.name"></span>
+                  <button type="button" class="ml-0.5 text-subtle hover:text-ink" :aria-label="'Remove label ' + lbl.name" @click="removeLabelFromSelected(lbl.name)">&times;</button>
+                </span>
+              </div>
+              <form class="flex gap-1.5 items-center" @submit="addLabelToSelected">
+                <input type="text" class="px-2.5 h-7 w-full text-xs phq-input" placeholder="+ Add label" aria-label="Add label" :value="draftLabelInput()" @input="draftLabelInput.set(readInputVal($event))">
+              </form>
+            </div>
+
+            <!-- Two-Way GitHub Sync -->
+            <div class="flex flex-col gap-2 pt-3 text-xs border-subtle border-t">
               <div class="flex gap-2 items-center justify-between">
-                <label :if="selectedCard()?.github_issue_number" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
-                  <input type="checkbox" :checked="draftCommentPostGh()" @change="draftCommentPostGh.set(readCheckboxVal($event))">
-                  <span>Also post to GitHub Issue</span>
-                </label>
-                <span :if="!selectedCard()?.github_issue_number"></span>
-                <button type="submit" class="px-3.5 py-1.5 text-xs btn-primary">Post Comment</button>
+                <span class="flex gap-1.5 items-center font-medium text-[11px] text-subtle">
+                  <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
+                  <span>GitHub Sync</span>
+                </span>
+                <span
+                  class="text-[10px] mono"
+                  :style="'color: ' + (selectedCard()?.github_sync_status === 'error' ? '#f87171' : selectedCard()?.github_sync_status === 'synced' ? '#10b981' : 'var(--text-3)')"
+                  :text="selectedCard()?.github_sync_status || 'local'"
+                ></span>
               </div>
-            </form>
-          </div>
 
-          <!-- Danger Footer -->
-          <div class="flex items-center justify-between pt-4 border-line border-t">
-            <span class="text-[11px] text-subtle mono" :text="'Created ' + formatRelativeDate(selectedCard()?.created_at)"></span>
-            <button
-              type="button"
-              class="px-3 py-1.5 text-xs border rounded-lg"
-              :style="deleteCardConfirm() ? 'background: #e11d48; color: #fff; border-color: #e11d48' : 'color: #e11d48; border-color: var(--border)'"
-              @click="deleteSelectedCard()"
-              :text="deleteCardConfirm() ? 'Click again to delete' : 'Delete Card'"
-            ></button>
+              <div :if="selectedCard()?.github_sync_error" class="p-2 text-[#f87171] text-[11px] bg-[#dc2626]/10 border border-[#dc2626]/30 rounded" :text="selectedCard()?.github_sync_error || ''"></div>
+
+              <div :if="selectedCard()?.github_issue_number" class="flex flex-col gap-2">
+                <div class="text-[11px] text-muted">
+                  Linked <span class="font-medium text-ink mono" :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
+                  (<span :text="selectedCard()?.github_state || 'open'"></span>)
+                </div>
+                <button type="button" :disabled="pushGithubBusy() || Boolean(conflict())" class="px-2.5 h-7 w-full text-xs btn-ghost" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Pushing...' : 'Push Updates to GitHub'"></button>
+              </div>
+
+              <div :if="!selectedCard()?.github_issue_number" class="flex flex-col gap-2">
+                <select class="px-2 h-7 w-full text-xs phq-input" aria-label="Target repository" :value="draftPushRepo()" @change="draftPushRepo.set(readInputVal($event))">
+                  <option value="">Select repository...</option>
+                  <option :for="r in publishTargets()" :value="r.full_name" :text="r.full_name"></option>
+                </select>
+                <span :if="!publishTargets().length" class="text-[11px] text-subtle">Enable a repository in GitHub settings to publish.</span>
+                <button type="button" :disabled="pushGithubBusy() || Boolean(conflict()) || !github().connected || !draftPushRepo()" class="px-2.5 h-7 w-full text-xs btn-primary" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Posting...' : 'Post as GitHub Issue'"></button>
+              </div>
+            </div>
+
+            <!-- Metadata Footer & Danger -->
+            <div class="flex flex-col gap-2 mt-auto pt-3 border-subtle border-t">
+              <span class="text-[11px] text-subtle mono" :text="'Created ' + formatRelativeDate(selectedCard()?.created_at)"></span>
+              <button
+                type="button"
+                class="px-2.5 h-7 w-full text-xs border rounded-md transition-colors"
+                :style="deleteCardConfirm() ? 'background: #dc2626; color: #fff; border-color: #dc2626' : 'color: #f87171; border-color: var(--border)'"
+                @click="deleteSelectedCard()"
+                :text="deleteCardConfirm() ? 'Click again to delete' : 'Delete Card'"
+              ></button>
+            </div>
           </div>
         </fieldset>
       </div>
     </div>
 
     <!-- ================================================================ -->
-    <!-- NEW BOARD MODAL                                                  -->
+    <!-- FLOATING LINEAR QUICK-CREATE ISSUE MODAL (C)                     -->
     <!-- ================================================================ -->
-    <div :if="newBoardOpen()" role="dialog" aria-modal="true" aria-label="Create project" id="create-board" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
-      <form class="flex flex-col gap-4 p-6 max-w-md w-full shadow-2xl panel" @submit="submitNewBoard">
-        <div class="flex items-center justify-between">
-          <h2 class="font-bold text-lg">Create Project</h2>
-          <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newBoardOpen.set(false)">&times;</button>
-        </div>
-
-        <div class="flex flex-col gap-1">
-          <label for="newBoardName" class="font-medium text-muted text-xs">Project Name</label>
-          <input id="newBoardName" type="text" required class="px-3 py-2 text-sm phq-input" placeholder="e.g. Stacks Core, Mobile App" data-initial-focus="true" :value="newBoardName()" @input="newBoardName.set(readInputVal($event))">
-        </div>
-
-        <div class="grid gap-3 grid-cols-2">
-          <div class="flex flex-col gap-1">
-            <label for="newBoardPrefix" class="font-medium text-muted text-xs">Key Prefix</label>
-            <input id="newBoardPrefix" type="text" maxlength="8" class="px-3 py-2 text-sm uppercase mono phq-input" placeholder="PHQ" :value="newBoardPrefix()" @input="newBoardPrefix.set(readInputVal($event))">
+    <div :if="createModalOpen()" role="dialog" aria-modal="true" aria-label="Create issue" id="create-issue" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="createModalOpen.set(false)">
+      <form
+        class="flex overflow-hidden flex-col max-w-xl w-full phq-popover"
+        @submit="submitCreateModal"
+        @keydown="if (($event.metaKey || $event.ctrlKey) && $event.key === 'Enter') { $event.preventDefault(); void submitCreateModal() }"
+      >
+        <div class="flex items-center justify-between px-4 py-2.5 text-xs border-b border-subtle">
+          <div class="flex gap-1.5 items-center text-muted">
+            <span :text="activeBoard()?.key_prefix || 'ISSUE'" class="px-1.5 py-0.5 text-[10px] bg-recessed border border-subtle rounded mono"></span>
+            <span class="text-subtle">›</span>
+            <span class="font-medium text-ink">New issue</span>
           </div>
-          <div class="flex flex-col gap-1">
-            <label for="newBoardColor" class="font-medium text-muted text-xs">Accent Color</label>
-            <input id="newBoardColor" type="color" class="h-10 w-full border border-line rounded-lg cursor-pointer" :value="newBoardColor()" @input="newBoardColor.set(readInputVal($event))">
-          </div>
+          <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="createModalOpen.set(false)">&times;</button>
         </div>
 
-        <div class="flex flex-col gap-1">
-          <label for="newBoardDesc" class="font-medium text-muted text-xs">Description</label>
-          <input id="newBoardDesc" type="text" class="px-3 py-2 text-xs phq-input" placeholder="Short goal or scope" :value="newBoardDesc()" @input="newBoardDesc.set(readInputVal($event))">
+        <div class="flex flex-col gap-2 px-4 py-3">
+          <input
+            type="text"
+            required
+            data-initial-focus="true"
+            class="w-full font-semibold text-base text-ink placeholder:text-subtle bg-transparent outline-none"
+            placeholder="Issue title"
+            aria-label="New issue title"
+            :value="createTitle()"
+            @input="createTitle.set(readInputVal($event))"
+          >
+          <textarea
+            rows="4"
+            class="w-full leading-relaxed text-[13px] text-ink placeholder:text-subtle bg-transparent outline-none resize-none"
+            placeholder="Add description (Markdown supported)..."
+            aria-label="New issue description"
+            :value="createDesc()"
+            @input="createDesc.set(readInputVal($event))"
+          ></textarea>
         </div>
 
-        <div class="flex flex-col gap-1">
-          <label for="newBoardRepo" class="font-medium text-muted text-xs">Link GitHub Repository (optional)</label>
-          <select id="newBoardRepo" :if="github().repos.length > 0" class="px-3 py-2 text-xs phq-input" :value="newBoardRepo()" @change="newBoardRepo.set(readInputVal($event))">
-            <option value="">None (local board)</option>
-            <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
+        <div class="flex flex-wrap gap-1.5 items-center px-4 py-2.5 border-subtle border-t">
+          <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial status" :value="String(createColumnId())" @change="createColumnId.set(Number(readInputVal($event)))">
+            <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
           </select>
-          <input id="newBoardRepo" :if="github().repos.length === 0" type="text" class="px-3 py-2 text-xs phq-input" placeholder="owner/repo" :value="newBoardRepo()" @input="newBoardRepo.set(readInputVal($event))">
+          <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial priority" :value="createPriority()" @change="createPriority.set(readInputVal($event) as any)">
+            <option value="urgent">Urgent</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+          <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial type" :value="createType()" @change="createType.set(readInputVal($event) as any)">
+            <option value="task">Task</option>
+            <option value="bug">Bug</option>
+            <option value="feature">Feature</option>
+            <option value="epic">Epic</option>
+            <option value="issue">Issue</option>
+          </select>
+          <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial assignee" :value="createAssignee()" @change="createAssignee.set(readInputVal($event))">
+            <option value="">Assignee</option>
+            <option :for="m in members()" :value="String(m.user_id)" :text="m.name"></option>
+          </select>
+          <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial cycle" :value="createSprintId()" @change="createSprintId.set(readInputVal($event))">
+            <option value="">Backlog</option>
+            <option :for="sp in assignableSprints()" :value="String(sp.id)" :text="sp.name"></option>
+          </select>
+          <input type="number" min="0" class="px-2 h-6 w-16 text-[11px] phq-input" placeholder="Pts" aria-label="Story points" :value="createPoints()" @input="createPoints.set(readInputVal($event))">
+          <input type="date" class="px-2 h-6 text-[11px] phq-input" aria-label="Due date" :value="createDueDate()" @input="createDueDate.set(readInputVal($event))">
         </div>
 
-        <div class="flex gap-2 justify-end pt-2">
-          <button type="button" class="px-3.5 py-2 text-xs btn-ghost" @click="newBoardOpen.set(false)">Cancel</button>
-          <button type="submit" :disabled="newBoardBusy()" class="px-4 py-2 text-xs btn-primary" :text="newBoardBusy() ? 'Creating...' : 'Create Project'"></button>
+        <div class="flex flex-wrap gap-3 items-center justify-between px-4 py-2.5 bg-recessed/50 border-subtle border-t">
+          <div class="flex gap-3 items-center">
+            <label class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+              <input type="checkbox" :checked="createMore()" @change="createMore.set(readCheckboxVal($event))">
+              <span>Create more</span>
+            </label>
+            <label :if="publishRepo()" class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+              <input type="checkbox" :checked="createPostGithub() === activeBoard()?.github_repo_full_name" @change="createPostGithub.set(readCheckboxVal($event) ? activeBoard()?.github_repo_full_name || '' : '')">
+              <span :text="'Post to ' + activeBoard()?.github_repo_full_name"></span>
+            </label>
+          </div>
+          <div class="flex gap-2 items-center">
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="createModalOpen.set(false)">Cancel</button>
+            <button type="submit" :disabled="createBusy() || !createTitle().trim()" class="flex gap-1.5 items-center px-3 h-7 text-xs btn-primary">
+              <span :text="createBusy() ? 'Creating...' : 'Create issue'"></span>
+              <span class="text-[10px] opacity-75 mono">⌘↵</span>
+            </button>
+          </div>
         </div>
       </form>
     </div>
 
     <!-- ================================================================ -->
-    <!-- COMMAND PALETTE (CMD+K)                                          -->
+    <!-- NEW BOARD MODAL                                                  -->
     <!-- ================================================================ -->
-    <div :if="commandOpen()" role="dialog" aria-modal="true" aria-label="Search commands" id="commands" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="commandOpen.set(false)">
-      <div class="overflow-hidden max-w-lg w-full shadow-2xl panel">
-        <div class="flex gap-2.5 items-center px-4 py-3 border-b border-line">
+    <div :if="newBoardOpen()" role="dialog" aria-modal="true" aria-label="Create project" id="create-board" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
+      <form class="flex flex-col gap-4 p-5 max-w-md w-full phq-popover" @submit="submitNewBoard">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-base">Create Project</h2>
+          <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newBoardOpen.set(false)">&times;</button>
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label for="newBoardName" class="font-medium text-muted text-xs">Project Name</label>
+          <input id="newBoardName" type="text" required class="px-3 py-1.5 text-sm phq-input" placeholder="e.g. Stacks Core, Mobile App" data-initial-focus="true" :value="newBoardName()" @input="newBoardName.set(readInputVal($event))">
+        </div>
+
+        <div class="grid gap-3 grid-cols-2">
+          <div class="flex flex-col gap-1">
+            <label for="newBoardPrefix" class="font-medium text-muted text-xs">Key Prefix</label>
+            <input id="newBoardPrefix" type="text" maxlength="8" class="px-3 py-1.5 text-sm uppercase mono phq-input" placeholder="PHQ" :value="newBoardPrefix()" @input="newBoardPrefix.set(readInputVal($event))">
+          </div>
+          <div class="flex flex-col gap-1">
+            <span class="font-medium text-muted text-xs">Accent Color</span>
+            <div class="flex flex-wrap gap-1.5 items-center pt-1">
+              <button
+                :for="swatch in PRESET_COLORS"
+                type="button"
+                class="h-5 w-5 rounded-full transition-transform"
+                :style="'background: ' + swatch + (newBoardColor() === swatch ? '; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px ' + swatch : '')"
+                :aria-label="'Project color ' + swatch"
+                @click="newBoardColor.set(swatch)"
+              ></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label for="newBoardDesc" class="font-medium text-muted text-xs">Description</label>
+          <input id="newBoardDesc" type="text" class="px-3 py-1.5 text-xs phq-input" placeholder="Short goal or scope" :value="newBoardDesc()" @input="newBoardDesc.set(readInputVal($event))">
+        </div>
+
+        <div class="flex flex-col gap-1">
+          <label for="newBoardRepo" class="font-medium text-muted text-xs">Link GitHub Repository (optional)</label>
+          <select id="newBoardRepo" :if="github().repos.length > 0" class="px-3 py-1.5 text-xs phq-input" :value="newBoardRepo()" @change="newBoardRepo.set(readInputVal($event))">
+            <option value="">None (local board)</option>
+            <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
+          </select>
+          <input id="newBoardRepo" :if="github().repos.length === 0" type="text" class="px-3 py-1.5 text-xs phq-input" placeholder="owner/repo" :value="newBoardRepo()" @input="newBoardRepo.set(readInputVal($event))">
+        </div>
+
+        <div class="flex gap-2 justify-end pt-1">
+          <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="newBoardOpen.set(false)">Cancel</button>
+          <button type="submit" :disabled="newBoardBusy()" class="px-3.5 h-7 text-xs btn-primary" :text="newBoardBusy() ? 'Creating...' : 'Create Project'"></button>
+        </div>
+      </form>
+    </div>
+
+    <!-- ================================================================ -->
+    <!-- KEYBOARD-FIRST LINEAR COMMAND MENU (CMD+K)                       -->
+    <!-- ================================================================ -->
+    <div :if="commandOpen()" role="dialog" aria-modal="true" aria-label="Search commands" id="commands" tabindex="-1" @keydown="dialogs.trap($event); onCommandKeydown($event)" class="flex fixed inset-0 z-[55] items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="commandOpen.set(false)">
+      <div class="overflow-hidden max-w-xl w-full phq-popover">
+        <div class="flex gap-2.5 items-center px-4 h-11 border-b border-line">
           <i class="h-4 w-4 text-subtle i-hugeicons-search-01"></i>
           <input
             type="search"
-            class="flex-1 text-ink text-sm bg-transparent outline-none"
-            placeholder="Jump to project, card, or action..."
-            aria-label="Search projects, cards and commands" data-initial-focus="true" :value="commandQuery()"
-            @input="commandQuery.set(readInputVal($event))"
+            class="flex-1 text-[13px] text-ink bg-transparent outline-none"
+            placeholder="Type a command or search projects and issues..."
+            aria-label="Search projects, cards and commands"
+            data-initial-focus="true"
+            :value="commandQuery()"
+            @input="commandQuery.set(readInputVal($event)); commandIndex.set(0)"
           >
-          <span class="text-[10px] text-subtle mono">ESC</span>
+          <span class="phq-kbd">ESC</span>
         </div>
 
-        <div class="flex overflow-y-auto flex-col gap-2 p-2 max-h-80 phq-scroll">
-          <div>
-            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Projects</div>
-            <button
-              :for="b in commandMatches().boardItems"
-              type="button"
-              class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg"
-              @click="selectBoard(b.id, true); activeSection.set('board')"
-            >
-              <span class="h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
-              <span class="flex-1 font-medium" :text="b.name"></span>
-              <span class="text-subtle mono" :text="b.key_prefix"></span>
-            </button>
-          </div>
+        <div class="flex overflow-y-auto flex-col gap-0.5 p-1.5 max-h-80 phq-scroll">
+          <button
+            :for="(item, idx) in commandItems()"
+            type="button"
+            class="flex gap-2.5 items-center px-2.5 h-8 w-full text-[13px] text-left rounded-md transition-colors"
+            :class="commandIndex() === idx ? 'bg-[var(--selected)] text-ink' : 'text-muted hover:bg-[var(--hover)] hover:text-ink'"
+            @mouseenter="commandIndex.set(idx)"
+            @click="runCommandItem(item)"
+          >
+            <span :if="item.color" class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + item.color"></span>
+            <span :if="item.column" class="flex items-center shrink-0" :html="statusIconSvg(item.column)"></span>
+            <span :if="!item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+            <i :if="item.icon" class="shrink-0 h-3.5 w-3.5 text-subtle" :class="item.icon"></i>
+            <span :if="item.meta" class="shrink-0 text-[11px] text-subtle mono" :text="item.meta"></span>
+            <span class="flex-1 truncate" :text="item.label"></span>
+            <span :if="item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+            <span :if="item.shortcut" class="phq-kbd" :text="item.shortcut"></span>
+            <span :if="!item.shortcut" class="text-[10px] text-subtle" :text="item.group"></span>
+          </button>
 
-          <div :if="commandMatches().cardItems.length > 0">
-            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Cards</div>
-            <button
-              :for="c in commandMatches().cardItems"
-              type="button"
-              class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg"
-              @click="commandOpen.set(false); openCardDrawer(c)"
-            >
-              <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + priorityColor(c.priority)"></span>
-              <span class="shrink-0 text-subtle mono" :text="c.card_key"></span>
-              <span class="flex-1 truncate" :text="c.title"></span>
-            </button>
+          <div :if="commandItems().length === 0" class="py-10 text-center text-subtle text-xs">
+            No matching commands, projects, or issues.
           </div>
+        </div>
 
-          <div>
-            <div class="px-2 py-1 font-semibold text-[10px] text-subtle tracking-wider uppercase">Quick Actions</div>
-            <button type="button" class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg" @click="commandOpen.set(false); newBoardOpen.set(true)">
-              <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
-              <span>Create new project</span>
-            </button>
-            <button type="button" class="flex gap-2 items-center px-2.5 py-2 w-full text-left text-xs hover:bg-recessed rounded-lg" @click="commandOpen.set(false); activeSection.set('github')">
-              <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
-              <span>Open GitHub Sync Hub</span>
-            </button>
+        <div class="flex gap-4 items-center justify-between px-3.5 h-8 text-[11px] text-subtle bg-recessed/50 border-subtle border-t">
+          <div class="flex gap-3 items-center">
+            <span class="flex gap-1 items-center"><span class="phq-kbd">↑↓</span> Navigate</span>
+            <span class="flex gap-1 items-center"><span class="phq-kbd">↵</span> Select</span>
           </div>
+          <span class="flex gap-1 items-center"><span class="phq-kbd">ESC</span> Close</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ================================================================ -->
+    <!-- KEYBOARD SHORTCUTS CHEATSHEET (?)                                -->
+    <!-- ================================================================ -->
+    <div :if="shortcutsOpen()" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" id="shortcuts-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[55] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="shortcutsOpen.set(false)">
+      <div class="flex flex-col gap-3 p-5 max-w-md w-full phq-popover">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-ink text-sm">Keyboard Shortcuts</h2>
+          <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="shortcutsOpen.set(false)">&times;</button>
+        </div>
+        <div class="flex flex-col text-xs divide-[var(--border-2)] divide-y">
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Command menu</span><span class="phq-kbd">⌘K</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Create new issue</span><span class="phq-kbd">C</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Filter issues</span><span class="phq-kbd">F</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Focus search</span><span class="phq-kbd">/</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Toggle Board / List</span><span class="phq-kbd">V</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Collapse sidebar</span><span class="phq-kbd">[</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Go to Board / List / Cycles / Roadmap / GitHub</span><span class="phq-kbd">G B/L/S/R/G</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Save issue changes</span><span class="phq-kbd">⌘S</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Copy issue ID / git branch</span><span class="phq-kbd">⌘. / ⌘⇧.</span></div>
         </div>
       </div>
     </div>
