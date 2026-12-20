@@ -91,6 +91,16 @@ const shortcutsOpen = state(false)
 const displayMenuOpen = state(false)
 const filterMenuOpen = state(false)
 const inlineMenu = state<{ cardId: number, kind: 'status' | 'priority' | 'assignee' } | null>(null)
+const quickPicker = state<{ cardId: number, kind: 'priority' | 'status' | 'assignee' | 'labels' | 'due' | 'estimate' } | null>(null)
+const quickPickerInput = state('')
+const contextMenu = state<{ cardId: number, x: number, y: number } | null>(null)
+const focusedCardId = state<number | null>(null)
+const hoveredCardId = state<number | null>(null)
+const peekCardId = state<number | null>(null)
+const lastSelectedCardId = state<number | null>(null)
+const undoAction = state<{ label: string, run: () => Promise<void> } | null>(null)
+const undoBusy = state(false)
+let initialIssueHandled = false
 const colMenuId = state<number | null>(null)
 const collapsedBoardCols = state<number[]>([])
 const loading = state(true)
@@ -502,21 +512,31 @@ interface CommandItem {
 const commandItems = derived((): CommandItem[] => {
   const q = commandQuery().trim().toLowerCase()
   const list: CommandItem[] = []
-  const active = selectedCard()
+  const active = activeTargetCard()
 
   if (active) {
     const issueActions: CommandItem[] = [
       { id: 'ctx-id', group: 'Issue', label: `Copy ID (${active.card_key})`, shortcut: '⌘.', icon: 'i-hugeicons-copy-01', run: () => { void copyText(active.card_key, 'issue ID') } },
+      { id: 'ctx-link', group: 'Issue', label: `Copy issue link (${active.card_key})`, shortcut: '⌘⇧L', icon: 'i-hugeicons-link-01', run: () => { void copyText(cardPermalink(active), 'issue link') } },
       { id: 'ctx-branch', group: 'Issue', label: 'Copy git branch name', shortcut: '⌘⇧.', icon: 'i-hugeicons-git-branch', run: () => { void copyText(cardBranchName(active), 'branch name') } },
+      { id: 'ctx-dup', group: 'Issue', label: `Duplicate ${active.card_key}`, icon: 'i-hugeicons-copy-01', run: () => { void duplicateCard(active) } },
       ...(['urgent', 'high', 'medium', 'low'] as const).map(p => ({
         id: `ctx-prio-${p}`,
         group: 'Issue' as const,
         label: `Set priority to ${priorityLabel(p)}`,
         priority: p,
         run: () => {
-          draftPriority.set(p)
+          if (selectedCard()?.id === active.id)
+            draftPriority.set(p)
           void inlineUpdateCard(active.id, { priority: p })
         },
+      })),
+      ...columns().map(col => ({
+        id: `ctx-status-${col.id}`,
+        group: 'Issue' as const,
+        label: `Move ${active.card_key} to ${col.name}`,
+        column: col,
+        run: () => { void moveCardToColumn(active.id, col.id) },
       })),
     ]
     for (const item of issueActions) {
@@ -689,12 +709,248 @@ const scheduledCards = derived(() => {
 const timeline = derived(() => roadmapAxis(sprints(), scheduledCards()))
 const unscheduledCards = derived(() => cards().filter(c => !c.due_date))
 
-function flashNotice(msg: string): void {
+function flashNotice(msg: string, undo?: { label: string, run: () => Promise<void> }): void {
   notice.set(msg)
+  undoAction.set(undo ?? null)
+  const timeout = undo ? 6000 : 3500
   setTimeout(() => {
-    if (notice() === msg)
+    if (notice() === msg) {
       notice.set('')
-  }, 3500)
+      if (undo && undoAction() === undo)
+        undoAction.set(null)
+    }
+  }, timeout)
+}
+
+async function runUndo(): Promise<void> {
+  const act = undoAction()
+  if (!act || undoBusy())
+    return
+  undoBusy.set(true)
+  undoAction.set(null)
+  notice.set('')
+  try {
+    await act.run()
+    flashNotice(`Undid: ${act.label}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Undo failed')
+  }
+  finally {
+    undoBusy.set(false)
+  }
+}
+
+const activeTargetCard = derived(() => {
+  const open = selectedCard()
+  if (open)
+    return open
+  const targetId = focusedCardId() ?? hoveredCardId()
+  if (targetId === null)
+    return null
+  return cards().find(c => c.id === targetId) ?? null
+})
+
+const peekCard = derived(() => {
+  const id = peekCardId()
+  return id === null ? null : cards().find(c => c.id === id) ?? null
+})
+
+const quickPickerCard = derived(() => {
+  const qp = quickPicker()
+  return qp ? cards().find(c => c.id === qp.cardId) ?? null : null
+})
+
+const contextMenuCard = derived(() => {
+  const cm = contextMenu()
+  return cm ? cards().find(c => c.id === cm.cardId) ?? null : null
+})
+
+function cardPermalink(card: PhqCard): string {
+  if (typeof window === 'undefined')
+    return `/dashboard?issue=${encodeURIComponent(card.card_key)}`
+  const url = new URL('/dashboard', window.location.origin)
+  if (requestedTeam)
+    url.searchParams.set('team', requestedTeam)
+  url.searchParams.set('issue', card.card_key)
+  return url.toString()
+}
+
+function syncIssueUrl(cardKey: string | null): void {
+  if (typeof window === 'undefined')
+    return
+  const url = new URL(window.location.href)
+  if (cardKey)
+    url.searchParams.set('issue', cardKey)
+  else
+    url.searchParams.delete('issue')
+  window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
+}
+
+function visibleOrderedCards(): PhqCard[] {
+  const list: PhqCard[] = []
+  const cols = activeSection() === 'board' ? visibleBoardColumns() : visibleGroups()
+  for (const col of cols) {
+    if (activeSection() === 'board' && collapsedBoardCols().includes(col.id))
+      continue
+    if (activeSection() === 'list' && collapsed().includes(col.id))
+      continue
+    list.push(...cardsInColumn(col.id))
+  }
+  return list
+}
+
+function moveFocusCursor(delta: -1 | 1): void {
+  const ordered = visibleOrderedCards()
+  if (!ordered.length)
+    return
+  const curId = focusedCardId()
+  const idx = curId === null ? -1 : ordered.findIndex(c => c.id === curId)
+  const nextIdx = idx === -1 ? (delta > 0 ? 0 : ordered.length - 1) : Math.max(0, Math.min(ordered.length - 1, idx + delta))
+  const next = ordered[nextIdx]
+  if (!next)
+    return
+  focusedCardId.set(next.id)
+  if (typeof document !== 'undefined')
+    document.querySelector<HTMLElement>(`[data-card-row="${next.id}"]`)?.scrollIntoView({ block: 'nearest' })
+}
+
+function hopBoardColumnFocus(delta: -1 | 1): void {
+  const cols = visibleBoardColumns().filter(col => !collapsedBoardCols().includes(col.id) && cardsInColumn(col.id).length > 0)
+  if (!cols.length)
+    return
+  const curCard = cards().find(c => c.id === focusedCardId())
+  const curColIdx = curCard ? cols.findIndex(col => col.id === curCard.column_id) : -1
+  const nextColIdx = curColIdx === -1 ? 0 : Math.max(0, Math.min(cols.length - 1, curColIdx + delta))
+  const targetCol = cols[nextColIdx]
+  const first = targetCol ? cardsInColumn(targetCol.id)[0] : null
+  if (first) {
+    focusedCardId.set(first.id)
+    if (typeof document !== 'undefined')
+      document.querySelector<HTMLElement>(`[data-card-row="${first.id}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }
+}
+
+function openQuickPicker(kind: 'priority' | 'status' | 'assignee' | 'labels' | 'due' | 'estimate', explicitCardId?: number): void {
+  const targetId = explicitCardId ?? activeTargetCard()?.id ?? null
+  if (targetId === null)
+    return
+  const card = cards().find(c => c.id === targetId)
+  if (!card)
+    return
+  closeAllPopovers()
+  quickPickerInput.set(kind === 'due' ? (card.due_date ? card.due_date.slice(0, 10) : '') : kind === 'estimate' ? (card.story_points != null ? String(card.story_points) : '') : '')
+  quickPicker.set({ cardId: card.id, kind })
+}
+
+function openContextMenu(card: PhqCard, e: MouseEvent): void {
+  e.preventDefault()
+  e.stopPropagation()
+  closeAllPopovers()
+  focusedCardId.set(card.id)
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+  contextMenu.set({
+    cardId: card.id,
+    x: Math.max(8, Math.min(e.clientX, vw - 224)),
+    y: Math.max(8, Math.min(e.clientY, vh - 330)),
+  })
+}
+
+async function duplicateCard(card: PhqCard): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  contextMenu.set(null)
+  try {
+    const res = await apiJson<{ card: PhqCard }>(`/api/boards/${b.id}/cards`, {
+      method: 'POST',
+      body: JSON.stringify({
+        column_id: card.column_id,
+        title: `${card.title} (copy)`,
+        description: card.description || null,
+        priority: card.priority,
+        card_type: card.card_type,
+        sprint_id: card.sprint_id ?? null,
+        story_points: card.story_points ?? null,
+        due_date: card.due_date ?? null,
+        labels: card.labels ?? [],
+        post_to_github: false,
+      }),
+    })
+    await loadWorkspace(true)
+    flashNotice(`Duplicated as ${res.card.card_key}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not duplicate issue')
+  }
+}
+
+function applyQuickPriority(p: PhqCard['priority']): void {
+  const id = quickPicker()?.cardId
+  if (id != null)
+    void inlineUpdateCard(id, { priority: p })
+}
+
+function applyQuickStatus(colId: number): void {
+  const id = quickPicker()?.cardId
+  quickPicker.set(null)
+  if (id != null)
+    void moveCardToColumn(id, colId)
+}
+
+function applyQuickAssignee(userId: number | null, name: string | null): void {
+  const id = quickPicker()?.cardId
+  if (id != null)
+    void inlineUpdateCard(id, { assignee_user_id: userId, assignee_name: name })
+}
+
+function runContextAction(action: 'copy-id' | 'copy-branch' | 'copy-link' | 'duplicate'): void {
+  const c = contextMenuCard()
+  contextMenu.set(null)
+  if (!c)
+    return
+  if (action === 'copy-id')
+    void copyText(c.card_key, 'issue ID')
+  else if (action === 'copy-branch')
+    void copyText(cardBranchName(c), 'branch name')
+  else if (action === 'copy-link')
+    void copyText(cardPermalink(c), 'issue link')
+  else if (action === 'duplicate')
+    void duplicateCard(c)
+}
+
+function openPeekInDrawer(): void {
+  const c = peekCard()
+  peekCardId.set(null)
+  if (c)
+    void openCardDrawer(c)
+}
+
+async function submitQuickPickerValue(e: Event): Promise<void> {
+  e.preventDefault()
+  const qp = quickPicker()
+  const card = quickPickerCard()
+  if (!qp || !card)
+    return
+  const raw = quickPickerInput().trim()
+  quickPicker.set(null)
+  if (qp.kind === 'due') {
+    await inlineUpdateCard(card.id, { due_date: raw || null })
+  }
+  else if (qp.kind === 'estimate') {
+    const parsed = raw ? Number(raw) : null
+    if (raw && (Number.isNaN(parsed) || parsed === null))
+      return
+    await inlineUpdateCard(card.id, { story_points: parsed })
+  }
+  else if (qp.kind === 'labels' && raw) {
+    const existing = card.labels ?? []
+    if (existing.some(l => l.name.toLowerCase() === raw.toLowerCase()))
+      return
+    const color = PRESET_COLORS[existing.length % PRESET_COLORS.length] || '#5e6ad2'
+    await inlineUpdateCard(card.id, { labels: [...existing, { name: raw, color }] })
+  }
 }
 
 const columnById = derived(() => new Map(columns().map(col => [col.id, col])))
@@ -793,6 +1049,15 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
         github.set(data.github)
       }
       installBoard(detail)
+      if (!initialIssueHandled && detail?.cards?.length && typeof window !== 'undefined') {
+        initialIssueHandled = true
+        const requestedIssue = new URLSearchParams(window.location.search).get('issue')
+        if (requestedIssue) {
+          const match = detail.cards.find(c => c.card_key.toLowerCase() === requestedIssue.toLowerCase() || String(c.id) === requestedIssue)
+          if (match)
+            void openCardDrawer(match)
+        }
+      }
     })
   }
   catch (err: any) {
@@ -1087,9 +1352,18 @@ async function moveCardToColumn(cardId: number, colId: number, position = occupa
       body: JSON.stringify({ column_id: colId, position, revision: card.revision }),
     })
     if (res.githubError)
-      errorBanner.set(`Moved card, but GitHub sync failed: ${res.githubError}`)
-    else if (res.pushed)
-      flashNotice(`Moved ${res.card.card_key} and synced GitHub.`)
+      errorBanner.set(`Moved issue, but GitHub sync failed: ${res.githubError}`)
+    else {
+      const prevColId = card.column_id
+      const prevPos = card.position
+      const msg = res.pushed
+        ? `Moved ${res.card.card_key} and synced GitHub.`
+        : `Moved ${res.card.card_key} to ${columnNameById(colId)}.`
+      flashNotice(msg, {
+        label: `move ${res.card.card_key}`,
+        run: async () => { await moveCardToColumn(cardId, prevColId, prevPos) },
+      })
+    }
     await loadWorkspace(true)
     if (activeBoardId() === card.board_id && !selectedCard() && !commandOpen())
       void nextTick(() => focusCard(cardId))
@@ -1154,6 +1428,8 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
     drawerComments.set(detail.comments)
     drawerDeployments.set(detail.deployments ?? [])
     selectedCard.set(detail.card)
+    focusedCardId.set(detail.card.id)
+    syncIssueUrl(detail.card.card_key)
   }
   catch (err) {
     if (drawerRequest.current(signal))
@@ -1171,6 +1447,7 @@ function closeCardDrawer(): void {
   selectedCard.set(null)
   conflict.set(null)
   deleteCardConfirm.set(false)
+  syncIssueUrl(null)
 }
 
 function draftChanges(card: PhqCard) {
@@ -1441,12 +1718,26 @@ async function deleteSelectedCard(): Promise<void> {
   }
 }
 
-// List bulk actions
-function toggleSelectCard(cardId: number): void {
+// Bulk selection (with Shift+Click range select across List & Board)
+function toggleSelectCard(cardId: number, shiftKey = false): void {
   if (bulkBusy())
     return
   archiveSelection.set(null)
   const cur = selectedCardIds()
+  const anchor = lastSelectedCardId()
+  if (shiftKey && anchor !== null && anchor !== cardId) {
+    const orderedIds = visibleOrderedCards().map(c => c.id)
+    const start = orderedIds.indexOf(anchor)
+    const end = orderedIds.indexOf(cardId)
+    if (start !== -1 && end !== -1) {
+      const slice = orderedIds.slice(Math.min(start, end), Math.max(start, end) + 1)
+      const merged = Array.from(new Set([...cur, ...slice]))
+      selectedCardIds.set(merged)
+      lastSelectedCardId.set(cardId)
+      return
+    }
+  }
+  lastSelectedCardId.set(cardId)
   if (cur.includes(cardId))
     selectedCardIds.set(cur.filter(id => id !== cardId))
   else
@@ -1482,12 +1773,17 @@ async function runBulkAction(payload: Record<string, unknown>): Promise<void> {
   }
 }
 
-async function inlineUpdateCard(cardId: number, patch: Partial<PhqCard>): Promise<void> {
+async function inlineUpdateCard(cardId: number, patch: Partial<PhqCard>, recordUndo = true): Promise<void> {
   const card = cards().find(c => c.id === cardId)
   if (!card)
     return
   inlineMenu.set(null)
+  quickPicker.set(null)
+  contextMenu.set(null)
   const previous = cards()
+  const revertPatch: Partial<PhqCard> = {}
+  for (const k of Object.keys(patch) as Array<keyof PhqCard>)
+    (revertPatch as Record<string, unknown>)[k] = card[k]
   cards.set(previous.map(c => c.id === cardId ? { ...c, ...patch } : c))
   try {
     const res = await apiJson<{ card: PhqCard, githubError?: string | null }>(`/api/cards/${cardId}`, {
@@ -1495,8 +1791,16 @@ async function inlineUpdateCard(cardId: number, patch: Partial<PhqCard>): Promis
       body: JSON.stringify({ ...patch, revision: card.revision }),
     })
     cards.set(cards().map(c => c.id === cardId ? { ...c, ...res.card } : c))
+    if (selectedCard()?.id === cardId)
+      writeDraft(res.card)
     if (res.githubError)
       errorBanner.set(`Saved locally, but GitHub push failed: ${res.githubError}`)
+    else if (recordUndo) {
+      flashNotice(`Updated ${res.card.card_key}.`, {
+        label: `update ${res.card.card_key}`,
+        run: async () => { await inlineUpdateCard(cardId, revertPatch, false) },
+      })
+    }
   }
   catch (err) {
     cards.set(previous)
@@ -1864,6 +2168,8 @@ function closeAllPopovers(): void {
   if (filterMenuOpen()) filterMenuOpen.set(false)
   if (colMenuId() !== null) colMenuId.set(null)
   if (inlineMenu()) inlineMenu.set(null)
+  if (quickPicker()) quickPicker.set(null)
+  if (contextMenu()) contextMenu.set(null)
 }
 
 useEventListener('mousedown', (e: MouseEvent) => {
@@ -1877,6 +2183,7 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
   const key = e.key.toLowerCase()
   if ((e.metaKey || e.ctrlKey) && key === 'k') {
     e.preventDefault()
+    closeAllPopovers()
     commandOpen.set(!commandOpen())
     commandQuery.set('')
     commandIndex.set(0)
@@ -1887,8 +2194,26 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     void saveCardChanges()
     return
   }
+  if ((e.metaKey || e.ctrlKey) && key === 'z' && !e.shiftKey && !isTypingTarget(e.target) && undoAction()) {
+    e.preventDefault()
+    void runUndo()
+    return
+  }
+  if ((e.metaKey || e.ctrlKey) && key === 'a' && !isTypingTarget(e.target) && (activeSection() === 'list' || activeSection() === 'board') && !selectedCard() && !commandOpen()) {
+    e.preventDefault()
+    selectedCardIds.set(visibleOrderedCards().map(c => c.id))
+    return
+  }
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && key === 'l') {
+    const card = activeTargetCard()
+    if (!card)
+      return
+    e.preventDefault()
+    void copyText(cardPermalink(card), 'issue link')
+    return
+  }
   if ((e.metaKey || e.ctrlKey) && e.key === '.') {
-    const card = selectedCard()
+    const card = activeTargetCard()
     if (!card)
       return
     e.preventDefault()
@@ -1903,6 +2228,12 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       shortcutsOpen.set(false)
     else if (commandOpen())
       commandOpen.set(false)
+    else if (quickPicker())
+      quickPicker.set(null)
+    else if (contextMenu())
+      contextMenu.set(null)
+    else if (peekCardId() !== null)
+      peekCardId.set(null)
     else if (createModalOpen())
       createModalOpen.set(false)
     else if (newBoardOpen())
@@ -1927,10 +2258,12 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       archiveSelection.set(null)
       selectedCardIds.set([])
     }
+    else if (focusedCardId() !== null)
+      focusedCardId.set(null)
     return
   }
 
-  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || commandOpen() || createModalOpen() || newBoardOpen() || shortcutsOpen())
+  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || commandOpen() || createModalOpen() || newBoardOpen() || shortcutsOpen() || quickPicker())
     return
 
   const now = Date.now()
@@ -1947,6 +2280,68 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     lastChordKey = 'g'
     lastChordAt = now
     return
+  }
+  if (key === 'z' && undoAction() && !selectedCard()) {
+    e.preventDefault()
+    void runUndo()
+    return
+  }
+  if ((activeSection() === 'board' || activeSection() === 'list') && !selectedCard()) {
+    if (key === 'j' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      moveFocusCursor(1)
+      return
+    }
+    if (key === 'k' || e.key === 'ArrowUp') {
+      e.preventDefault()
+      moveFocusCursor(-1)
+      return
+    }
+    if (activeSection() === 'board' && (key === 'h' || e.key === 'ArrowLeft')) {
+      e.preventDefault()
+      hopBoardColumnFocus(-1)
+      return
+    }
+    if (activeSection() === 'board' && (key === 'l' || e.key === 'ArrowRight') && !e.shiftKey && !activeTargetCard()) {
+      e.preventDefault()
+      hopBoardColumnFocus(1)
+      return
+    }
+    if (e.key === 'ArrowRight' && activeSection() === 'board') {
+      e.preventDefault()
+      hopBoardColumnFocus(1)
+      return
+    }
+    if (key === 'x') {
+      const target = activeTargetCard()
+      if (target) {
+        e.preventDefault()
+        toggleSelectCard(target.id, e.shiftKey)
+        return
+      }
+    }
+    if (e.key === 'Enter' && focusedCardId() !== null && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement)) {
+      const target = cards().find(c => c.id === focusedCardId())
+      if (target) {
+        e.preventDefault()
+        void openCardDrawer(target)
+        return
+      }
+    }
+    if (e.key === ' ' && focusedCardId() !== null && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement)) {
+      e.preventDefault()
+      peekCardId.set(peekCardId() === focusedCardId() ? null : focusedCardId())
+      return
+    }
+  }
+  // Direct single-key quick-edit pickers for focused/hovered/open issue
+  if (activeTargetCard() && !e.shiftKey) {
+    if (key === 'p') { e.preventDefault(); openQuickPicker('priority'); return }
+    if (key === 's') { e.preventDefault(); openQuickPicker('status'); return }
+    if (key === 'a') { e.preventDefault(); openQuickPicker('assignee'); return }
+    if (key === 'l') { e.preventDefault(); openQuickPicker('labels'); return }
+    if (key === 'd') { e.preventDefault(); openQuickPicker('due'); return }
+    if (key === 'e') { e.preventDefault(); openQuickPicker('estimate'); return }
   }
   if (key === 'c' && activeBoard() && columns().length > 0 && !selectedCard()) {
     e.preventDefault()
@@ -2006,8 +2401,8 @@ onMount(() => {
       </div>
     </div>
   </div>
-@else
-  <div class="flex min-h-[100dvh] text-ink bg-canvas">
+@endif
+  <div :if="authenticated" class="flex min-h-[100dvh] text-ink bg-canvas">
     <!-- Mobile backdrop -->
     <div :if="sidebarOpen()" class="lg:hidden fixed inset-0 z-30 bg-black/50" @click="sidebarOpen.set(false)"></div>
 
@@ -2833,18 +3228,31 @@ onMount(() => {
                 <div class="flex flex-col gap-2 min-h-[72px]">
                   <div
                     :for="card in cardsInColumn(col.id)"
+                    :data-card-row="card.id"
                     draggable="true"
                     class="flex flex-col gap-2 p-2.5 cursor-grab active:cursor-grabbing group phq-card"
+                    @mouseenter="hoveredCardId.set(card.id)"
+                    @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
+                    @contextmenu="openContextMenu(card, $event)"
                     @dragstart="onCardDragStart(card.id, $event)"
                     @dragend="stopDragging()"
                     @dragover="onInsertionDrag(card, $event)"
                     @drop="onColumnDrop(col.id, $event, card.id)"
-                    :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'border-t-2 border-[var(--accent)] ' : '') + (selectedCard()?.id === card.id ? 'phq-card-selected' : '')"
-                    @click="openCardDrawer(card)"
+                    :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'border-t-2 border-[var(--accent)] ' : '') + (selectedCard()?.id === card.id || selectedCardIds().includes(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
+                    @click="focusedCardId.set(card.id); openCardDrawer(card)"
                   >
-                    <!-- Row 1: Quiet Mono ID + Hover-Revealed Reorder + Assignee Avatar -->
+                    <!-- Row 1: Bulk Checkbox + Quiet Mono ID + Hover-Revealed Reorder + Assignee Avatar -->
                     <div class="flex gap-2 items-center justify-between">
                       <div class="flex gap-1.5 items-center min-w-0 text-[11px] text-subtle mono">
+                        <input
+                          type="checkbox"
+                          class="shrink-0 transition-opacity cursor-pointer"
+                          :class="selectedCardIds().includes(card.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
+                          :disabled="bulkBusy()"
+                          :aria-label="'Select ' + card.card_key"
+                          :checked="selectedCardIds().includes(card.id)"
+                          @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
+                        >
                         <span class="truncate" :text="card.card_key"></span>
                         <span :if="card.github_sync_status === 'error'" class="h-1.5 w-1.5 bg-[#ef4444] rounded-full" :title="'GitHub sync error: ' + (card.github_sync_error || 'Failed')"></span>
                         <span :if="card.github_sync_status === 'pending_push'" class="h-1.5 w-1.5 bg-[#f59e0b] rounded-full" title="Pending GitHub push"></span>
@@ -3036,8 +3444,12 @@ onMount(() => {
             <!-- Locked Single-Line 38px Linear Issue Rows -->
             <div
               :for="card in (collapsed().includes(group.id) ? [] : cardsInColumn(group.id))"
+              :data-card-row="card.id"
               class="flex gap-2.5 items-center px-4 h-[38px] group phq-row"
-              :class="selectedCardIds().includes(card.id) ? 'phq-row-selected' : ''"
+              :class="(selectedCardIds().includes(card.id) ? 'phq-row-selected ' : '') + (focusedCardId() === card.id ? 'phq-row-focused' : '')"
+              @mouseenter="hoveredCardId.set(card.id)"
+              @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
+              @contextmenu="openContextMenu(card, $event)"
             >
               <!-- Hover-Revealed Bulk Select Checkbox -->
               <input
@@ -3047,7 +3459,7 @@ onMount(() => {
                 :disabled="bulkBusy()"
                 :aria-label="'Select ' + card.card_key"
                 :checked="selectedCardIds().includes(card.id)"
-                @change="toggleSelectCard(card.id)"
+                @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
               >
 
               <!-- Inline Clickable Priority Glyph -->
@@ -3073,8 +3485,14 @@ onMount(() => {
                 </div>
               </div>
 
-              <!-- Muted Tabular Mono Key -->
-              <span class="shrink-0 w-[68px] text-[12px] text-subtle truncate mono" :text="card.card_key"></span>
+              <!-- Muted Tabular Mono Key (Click to Copy ID) -->
+              <button
+                type="button"
+                class="shrink-0 w-[68px] text-[12px] text-left text-subtle truncate hover:text-ink transition-colors mono"
+                :title="'Copy ' + card.card_key"
+                @click.stop="copyText(card.card_key, 'issue ID')"
+                :text="card.card_key"
+              ></button>
 
               <!-- Inline Clickable Status Ring -->
               <div class="relative shrink-0" data-phq-popover>
@@ -3183,28 +3601,9 @@ onMount(() => {
               <i class="h-4 w-4 i-hugeicons-list-view"></i>
             </div>
             <p class="font-medium text-ink text-xs">No issues match your current filters</p>
+            <p class="flex gap-1.5 items-center text-[11px] text-subtle">Press <span class="phq-kbd">C</span> to create an issue or <span class="phq-kbd">⌘K</span> to search</p>
             <button :if="activeFilterChips().length > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="clearFilters()">Clear filters</button>
           </div>
-        </div>
-
-        <!-- Floating Bottom-Center Linear Bulk Command Pill -->
-        <div :if="selectedCardIds().length > 0" class="flex bottom-5 fixed left-1/2 z-30 flex-wrap gap-2 items-center px-3 py-2 text-xs -translate-x-1/2 phq-popover">
-          <span class="px-1.5 font-semibold text-ink mono" :text="selectedCardIds().length + ' selected'"></span>
-          <span class="h-4 w-px bg-[var(--border)]"></span>
-          <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Move selected cards" @change="runBulkAction({ column_id: Number(readInputVal($event)) })">
-            <option value="">Status...</option>
-            <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
-          </select>
-          <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set selected priority" @change="runBulkAction({ priority: readInputVal($event) })">
-            <option value="">Priority...</option>
-            <option value="urgent">Urgent</option>
-            <option value="high">High</option>
-            <option value="medium">Medium</option>
-            <option value="low">Low</option>
-          </select>
-          <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ archive: true })" :text="archiveSelection() === selectedCardIds() ? ('Confirm archive of ' + selectedCardIds().length) : 'Archive'"></button>
-          <button :if="archiveSelection()" type="button" class="px-2 h-7 text-xs btn-ghost" @click="archiveSelection.set(null)">Cancel</button>
-          <button type="button" class="px-2 h-7 text-xs btn-subtle" :disabled="bulkBusy()" @click="archiveSelection.set(null); selectedCardIds.set([])">Clear</button>
         </div>
       </section>
 
@@ -4148,24 +4547,29 @@ onMount(() => {
         </div>
 
         <div class="flex overflow-y-auto flex-col gap-0.5 p-1.5 max-h-80 phq-scroll">
-          <button
-            :for="(item, idx) in commandItems()"
-            type="button"
-            class="flex gap-2.5 items-center px-2.5 h-8 w-full text-[13px] text-left rounded-md transition-colors"
-            :class="commandIndex() === idx ? 'bg-[var(--selected)] text-ink' : 'text-muted hover:bg-[var(--hover)] hover:text-ink'"
-            @mouseenter="commandIndex.set(idx)"
-            @click="runCommandItem(item)"
-          >
-            <span :if="item.color" class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + item.color"></span>
-            <span :if="item.column" class="flex items-center shrink-0" :html="statusIconSvg(item.column)"></span>
-            <span :if="!item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
-            <i :if="item.icon" class="shrink-0 h-3.5 w-3.5 text-subtle" :class="item.icon"></i>
-            <span :if="item.meta" class="shrink-0 text-[11px] text-subtle mono" :text="item.meta"></span>
-            <span class="flex-1 truncate" :text="item.label"></span>
-            <span :if="item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
-            <span :if="item.shortcut" class="phq-kbd" :text="item.shortcut"></span>
-            <span :if="!item.shortcut" class="text-[10px] text-subtle" :text="item.group"></span>
-          </button>
+          <div :for="(item, idx) in commandItems()" class="flex flex-col">
+            <div
+              :if="idx === 0 || commandItems()[idx - 1]?.group !== item.group"
+              class="pb-1 pt-2 px-2.5 font-medium text-[10px] text-subtle tracking-wider uppercase"
+              :text="item.group"
+            ></div>
+            <button
+              type="button"
+              class="flex gap-2.5 items-center px-2.5 h-8 w-full text-[13px] text-left rounded-md transition-colors"
+              :class="commandIndex() === idx ? 'bg-[var(--selected)] text-ink' : 'text-muted hover:bg-[var(--hover)] hover:text-ink'"
+              @mouseenter="commandIndex.set(idx)"
+              @click="runCommandItem(item)"
+            >
+              <span :if="item.color" class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + item.color"></span>
+              <span :if="item.column" class="flex items-center shrink-0" :html="statusIconSvg(item.column)"></span>
+              <span :if="!item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+              <i :if="item.icon" class="shrink-0 h-3.5 w-3.5 text-subtle" :class="item.icon"></i>
+              <span :if="item.meta" class="shrink-0 text-[11px] text-subtle mono" :text="item.meta"></span>
+              <span class="flex-1 truncate" :text="item.label"></span>
+              <span :if="item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+              <span :if="item.shortcut" class="phq-kbd" :text="item.shortcut"></span>
+            </button>
+          </div>
 
           <div :if="commandItems().length === 0" class="py-10 text-center text-subtle text-xs">
             No matching commands, projects, or issues.
@@ -4186,33 +4590,226 @@ onMount(() => {
     <!-- KEYBOARD SHORTCUTS CHEATSHEET (?)                                -->
     <!-- ================================================================ -->
     <div :if="shortcutsOpen()" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" id="shortcuts-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[55] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="shortcutsOpen.set(false)">
-      <div class="flex flex-col gap-3 p-5 max-w-md w-full phq-popover">
+      <div class="flex flex-col gap-3 p-5 max-w-xl w-full phq-popover">
         <div class="flex items-center justify-between">
           <h2 class="font-semibold text-ink text-sm">Keyboard Shortcuts</h2>
           <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="shortcutsOpen.set(false)">&times;</button>
         </div>
-        <div class="flex flex-col text-xs divide-[var(--border-2)] divide-y">
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Command menu</span><span class="phq-kbd">⌘K</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Create new issue</span><span class="phq-kbd">C</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Filter issues</span><span class="phq-kbd">F</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Focus search</span><span class="phq-kbd">/</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Toggle Board / List</span><span class="phq-kbd">V</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Collapse sidebar</span><span class="phq-kbd">[</span></div>
+        <div class="grid gap-x-6 grid-cols-1 sm:grid-cols-2 text-xs">
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Command menu</span><span class="phq-kbd">⌘K</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Create new issue</span><span class="phq-kbd">C</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Navigate issues</span><span class="phq-kbd">J / K</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Hop columns (Board)</span><span class="phq-kbd">H / L</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Open / Quick-peek issue</span><span class="phq-kbd">↵ / Space</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Select / Select all</span><span class="phq-kbd">X / ⌘A</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Set Priority / Status</span><span class="phq-kbd">P / S</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Assign / Labels</span><span class="phq-kbd">A / L</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Due date / Estimate</span><span class="phq-kbd">D / E</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Undo last change</span><span class="phq-kbd">Z / ⌘Z</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Filter / Search</span><span class="phq-kbd">F / /</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Toggle Board / List</span><span class="phq-kbd">V</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Collapse sidebar</span><span class="phq-kbd">[</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Copy ID / Branch / Link</span><span class="phq-kbd">⌘. / ⌘⇧. / ⌘⇧L</span></div>
           <div class="flex items-center justify-between py-2"><span class="text-muted">Go to Board / List / Cycles / Roadmap / GitHub</span><span class="phq-kbd">G B/L/S/R/G</span></div>
           <div class="flex items-center justify-between py-2"><span class="text-muted">Save issue changes</span><span class="phq-kbd">⌘S</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Copy issue ID / git branch</span><span class="phq-kbd">⌘. / ⌘⇧.</span></div>
         </div>
       </div>
     </div>
 
-    <!-- Bottom-Right Floating Linear Toast Stack (Zero Layout Shift) -->
+    <!-- Floating Bottom-Center Linear Bulk Command Pill (Board & List) -->
+    <div :if="selectedCardIds().length > 0 && (activeSection() === 'board' || activeSection() === 'list')" class="flex bottom-5 fixed left-1/2 z-40 flex-wrap gap-2 items-center px-3 py-2 text-xs -translate-x-1/2 phq-popover">
+      <span class="px-1.5 font-semibold text-ink mono" :text="selectedCardIds().length + ' selected'"></span>
+      <span class="h-4 w-px bg-[var(--border)]"></span>
+      <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Move selected cards" @change="runBulkAction({ column_id: Number(readInputVal($event)) })">
+        <option value="">Status...</option>
+        <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
+      </select>
+      <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set selected priority" @change="runBulkAction({ priority: readInputVal($event) })">
+        <option value="">Priority...</option>
+        <option value="urgent">Urgent</option>
+        <option value="high">High</option>
+        <option value="medium">Medium</option>
+        <option value="low">Low</option>
+      </select>
+      <select :if="openCycles().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Assign selected to cycle" @change="runBulkAction({ sprint_id: readInputVal($event) === 'none' ? null : Number(readInputVal($event)) })">
+        <option value="">Cycle...</option>
+        <option value="none">Remove from cycle</option>
+        <option :for="sp in openCycles()" :value="String(sp.id)" :text="sp.name"></option>
+      </select>
+      <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ archive: true })" :text="archiveSelection() === selectedCardIds() ? ('Confirm archive of ' + selectedCardIds().length) : 'Archive'"></button>
+      <button :if="archiveSelection()" type="button" class="px-2 h-7 text-xs btn-ghost" @click="archiveSelection.set(null)">Cancel</button>
+      <button type="button" class="px-2 h-7 text-xs btn-subtle" :disabled="bulkBusy()" @click="archiveSelection.set(null); selectedCardIds.set([])">Clear</button>
+    </div>
+
+    <!-- Single-Key Quick-Edit Picker (P / S / A / L / D / E) -->
+    <div :if="quickPicker() && quickPickerCard()" role="dialog" aria-modal="true" aria-label="Quick edit issue" class="flex fixed inset-0 z-[56] items-start justify-center p-4 pt-24 bg-black/35 backdrop-blur-[1px]" @click.self="quickPicker.set(null)">
+      <div class="overflow-hidden max-w-sm w-full phq-popover" data-phq-popover>
+        <div class="flex gap-2 items-center justify-between px-3.5 h-10 border-b border-line">
+          <div class="flex gap-2 items-center min-w-0 text-xs">
+            <span class="text-subtle mono" :text="quickPickerCard()?.card_key || ''"></span>
+            <span class="capitalize font-medium text-ink" :text="'Set ' + (quickPicker()?.kind || '')"></span>
+          </div>
+          <span class="phq-kbd">ESC</span>
+        </div>
+
+        <div :if="quickPicker()?.kind === 'priority'" class="flex flex-col p-1.5 text-xs">
+          <button
+            :for="p in (['urgent', 'high', 'medium', 'low'] as const)"
+            type="button"
+            class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink hover:bg-[var(--hover)] rounded-md"
+            @click="applyQuickPriority(p)"
+          >
+            <span class="flex gap-2 items-center">
+              <span class="flex items-center" :html="priorityIconSvg(p)"></span>
+              <span :text="priorityLabel(p)"></span>
+            </span>
+            <i :if="quickPickerCard()?.priority === p" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+          </button>
+        </div>
+
+        <div :if="quickPicker()?.kind === 'status'" class="flex flex-col p-1.5 text-xs">
+          <button
+            :for="col in columns()"
+            type="button"
+            class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink hover:bg-[var(--hover)] rounded-md"
+            @click="applyQuickStatus(col.id)"
+          >
+            <span class="flex gap-2 items-center min-w-0">
+              <span class="flex items-center" :html="statusIconSvg(col)"></span>
+              <span class="truncate" :text="col.name"></span>
+            </span>
+            <i :if="quickPickerCard()?.column_id === col.id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+          </button>
+        </div>
+
+        <div :if="quickPicker()?.kind === 'assignee'" class="flex overflow-y-auto flex-col p-1.5 max-h-64 text-xs phq-scroll">
+          <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md" @click="applyQuickAssignee(null, null)">
+            <span>Unassigned</span>
+            <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+          </button>
+          <button
+            :for="m in members()"
+            type="button"
+            class="flex gap-2 items-center justify-between px-2.5 h-8 text-ink hover:bg-[var(--hover)] rounded-md"
+            @click="applyQuickAssignee(m.user_id, m.name)"
+          >
+            <span class="flex gap-2 items-center min-w-0">
+              <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(m.name)" :text="userInitials(m.name)"></span>
+              <span class="truncate" :text="m.name"></span>
+            </span>
+            <i :if="quickPickerCard()?.assignee_user_id === m.user_id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+          </button>
+        </div>
+
+        <form :if="quickPicker()?.kind === 'due' || quickPicker()?.kind === 'estimate' || quickPicker()?.kind === 'labels'" class="flex flex-col gap-2.5 p-3 text-xs" @submit="submitQuickPickerValue($event)">
+          <input
+            :type="quickPicker()?.kind === 'due' ? 'date' : quickPicker()?.kind === 'estimate' ? 'number' : 'text'"
+            class="px-2.5 h-8 w-full text-xs phq-input"
+            data-initial-focus="true"
+            :placeholder="quickPicker()?.kind === 'labels' ? 'Label name (press Enter)...' : quickPicker()?.kind === 'estimate' ? 'Story points (empty to clear)' : ''"
+            :value="quickPickerInput()"
+            @input="quickPickerInput.set(readInputVal($event))"
+          >
+          <div class="flex gap-1.5 items-center justify-end">
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="quickPicker.set(null)">Cancel</button>
+            <button type="submit" class="px-3 h-7 text-xs btn-primary">Apply</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- Right-Click Custom Context Menu -->
+    <div
+      :if="contextMenu() && contextMenuCard()"
+      role="menu"
+      aria-label="Issue actions"
+      data-phq-popover
+      class="flex fixed z-[58] flex-col p-1.5 w-52 text-xs phq-popover"
+      :style="'left: ' + (contextMenu()?.x || 0) + 'px; top: ' + (contextMenu()?.y || 0) + 'px'"
+      @click.stop
+    >
+      <div class="flex gap-2 items-center justify-between mb-1 px-2 py-1 text-[11px] text-subtle border-b border-subtle">
+        <span class="mono" :text="contextMenuCard()?.card_key || ''"></span>
+        <span class="truncate" :text="columnNameById(contextMenuCard()?.column_id || 0)"></span>
+      </div>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('status', contextMenu()?.cardId)">
+        <span>Status...</span><span class="phq-kbd">S</span>
+      </button>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('priority', contextMenu()?.cardId)">
+        <span>Priority...</span><span class="phq-kbd">P</span>
+      </button>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('assignee', contextMenu()?.cardId)">
+        <span>Assignee...</span><span class="phq-kbd">A</span>
+      </button>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('labels', contextMenu()?.cardId)">
+        <span>Add label...</span><span class="phq-kbd">L</span>
+      </button>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('due', contextMenu()?.cardId)">
+        <span>Due date...</span><span class="phq-kbd">D</span>
+      </button>
+      <div class="my-1 h-px bg-[var(--border-2)]"></div>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('copy-id')">
+        <span>Copy ID</span><span class="phq-kbd">⌘.</span>
+      </button>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('copy-branch')">
+        <span>Copy branch</span><span class="phq-kbd">⌘⇧.</span>
+      </button>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('copy-link')">
+        <span>Copy link</span><span class="phq-kbd">⌘⇧L</span>
+      </button>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('duplicate')">
+        <span>Duplicate issue</span>
+      </button>
+      <a :if="contextMenuCard()?.github_url" :href="contextMenuCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="contextMenu.set(null)">
+        <span>Open on GitHub</span><i class="h-3 w-3 i-hugeicons-arrow-up-right-01"></i>
+      </a>
+    </div>
+
+    <!-- Space Quick-Peek Preview Overlay -->
+    <div :if="peekCard()" role="dialog" aria-modal="true" aria-label="Quick peek issue" class="flex fixed inset-0 z-[54] items-center justify-center p-4 bg-black/40 backdrop-blur-[1px]" @click.self="peekCardId.set(null)">
+      <div class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover">
+        <div class="flex gap-2 items-center justify-between">
+          <div class="flex gap-2 items-center text-xs">
+            <span class="flex items-center" :html="statusIconSvg(columnById().get(peekCard()?.column_id || 0))"></span>
+            <span class="text-subtle mono" :text="peekCard()?.card_key || ''"></span>
+            <span class="flex items-center" :html="priorityIconSvg(peekCard()?.priority || 'medium')"></span>
+          </div>
+          <div class="flex gap-1.5 items-center">
+            <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="openPeekInDrawer()">Open Full Issue</button>
+            <button type="button" class="px-1 text-subtle hover:text-ink" aria-label="Close peek" @click="peekCardId.set(null)">&times;</button>
+          </div>
+        </div>
+        <h3 class="font-semibold text-base text-ink" :text="peekCard()?.title || ''"></h3>
+        <div :if="peekCard()?.description" class="overflow-y-auto max-h-60 text-muted text-xs phq-md phq-scroll" :html="renderMarkdownSafe(peekCard()?.description || '')"></div>
+        <p :if="!peekCard()?.description" class="text-subtle text-xs">No description yet.</p>
+        <div class="flex flex-wrap gap-2 items-center pt-2 text-[11px] text-subtle border-subtle border-t">
+          <span :text="columnNameById(peekCard()?.column_id || 0)"></span>
+          <span :if="peekCard()?.assignee_name" :text="'· ' + (peekCard()?.assignee_name || '')"></span>
+          <span :if="peekCard()?.due_date" class="mono" :text="'· Due ' + formatShortDate(peekCard()?.due_date)"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom-Right Floating Linear Toast Stack (Zero Layout Shift + Undo) -->
     <div :if="notice() || errorBanner()" class="flex bottom-4 fixed right-4 z-[60] flex-col gap-2 max-w-sm">
       <div :if="notice()" role="status" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs phq-popover phq-toast-in">
         <span class="flex gap-2 items-center min-w-0">
           <span class="shrink-0 h-2 w-2 bg-[#10b981] rounded-full"></span>
           <span class="font-medium text-ink" :text="notice()"></span>
         </span>
-        <button type="button" class="text-subtle hover:text-ink" aria-label="Dismiss notice" @click="notice.set('')">&times;</button>
+        <div class="flex gap-1.5 items-center shrink-0">
+          <button
+            :if="undoAction()"
+            type="button"
+            class="flex gap-1 items-center px-2 h-6 font-medium text-[11px] text-ink bg-recessed hover:bg-[var(--hover)] border border-line rounded"
+            :disabled="undoBusy()"
+            @click="void runUndo()"
+          >
+            <span>Undo</span>
+            <span class="phq-kbd">Z</span>
+          </button>
+          <button type="button" class="text-subtle hover:text-ink" aria-label="Dismiss notice" @click="notice.set(''); undoAction.set(null)">&times;</button>
+        </div>
       </div>
       <div :if="errorBanner() && !selectedCard()" role="alert" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs border-[#dc2626]/40 phq-popover phq-toast-in">
         <span class="flex gap-2 items-center min-w-0">
@@ -4223,5 +4820,4 @@ onMount(() => {
       </div>
     </div>
   </div>
-@endif
 @endsection
