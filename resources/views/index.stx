@@ -110,6 +110,7 @@ function toggleTheme(): void {
 </script>
 
 <div class="min-h-[100dvh] text-ink bg-canvas">
+  <a href="#main-content" class="phq-skip-link">Skip to content</a>
   <!-- Top Navigation -->
   <header class="sticky top-0 z-30 bg-canvas/90 border-b border-line backdrop-blur">
     <div class="flex items-center justify-between mx-auto px-6 h-16 max-w-6xl">
@@ -125,7 +126,7 @@ function toggleTheme(): void {
       </nav>
 
       <div class="flex gap-2.5 items-center">
-        <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-9 w-9 btn-ghost" aria-label="Toggle theme" title="Toggle theme">
+        <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-9 w-9 btn-ghost" aria-label="Toggle theme" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'">
           <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
           <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
         </button>
@@ -151,7 +152,7 @@ function toggleTheme(): void {
   </header>
 
   <!-- Asymmetric Hero -->
-  <section class="mx-auto pb-14 pt-16 px-6 md:pt-24 max-w-6xl">
+  <section id="main-content" class="mx-auto pb-14 pt-16 px-6 md:pt-24 max-w-6xl">
     <div class="grid gap-10 grid-cols-1 items-center lg:grid-cols-12">
       <div class="lg:col-span-5">
         <div class="inline-flex gap-2 items-center mb-5 px-3 py-1 font-medium text-muted text-xs bg-surface border border-line mono pill">
@@ -188,7 +189,7 @@ function toggleTheme(): void {
       </div>
 
       <!-- Authentic Product Board + Sidebar Preview -->
-      <div class="lg:col-span-7">
+      <div class="lg:col-span-7" aria-hidden="true">
         <div class="overflow-hidden shadow-sm panel">
           <div class="flex items-center justify-between px-4 py-2.5 bg-recessed border-b border-line">
             <div class="flex gap-2 items-center">

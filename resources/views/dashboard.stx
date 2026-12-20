@@ -234,13 +234,32 @@ const newHookEvents = state('*')
 const newHookSecret = state('')
 const lastCreatedHookSecret = state('')
 const hookTestingId = state<number | null>(null)
+const expandedWebhookId = state<number | null>(null)
+const webhookDeliveries = state<Array<{ id: number, event_type: string, status: string, http_status: number | null, error: string | null, delivered_at: string }>>([])
+const webhookDeliveriesLoading = state(false)
 const ghDeliveries = state<PhqGithubWebhookDelivery[]>([])
 const ghDeliveriesOpen = state(false)
 const ghDeliveriesLoading = state(false)
 const profileModalOpen = state(false)
+const profileTab = state<'profile' | 'tokens'>('profile')
 const profileNameDraft = state('')
 const profileGhLoginDraft = state('')
+const profileAvatarDraft = state('')
 const profileSaving = state(false)
+const myTokens = state<Array<{ id: number, name: string, scopes: string, expires_at: string | null, created_at: string }>>([])
+const myTokensLoading = state(false)
+const newTokenName = state('')
+const newTokenDays = state('90')
+const lastMintedToken = state('')
+const tokenBusy = state(false)
+const teamInvitations = state<Array<{ id: number, email: string, role: string, status: string, expires_at: string | null, created_at: string }>>([])
+const teamInvitationsLoading = state(false)
+const inviteEmailDraft = state('')
+const inviteRoleDraft = state<'member' | 'admin'>('member')
+const inviteBusy = state(false)
+const lastCreatedInviteUrl = state('')
+const removeMemberConfirmId = state<number | null>(null)
+const commentPreview = state(false)
 
 // Persisted Display preferences
 const showEmptyColumns = useLocalStorage('phq_disp_empty', true)
@@ -924,7 +943,8 @@ const commandItems = derived((): CommandItem[] => {
     }
   }
 
-  if (q.length >= 2) {
+  const hasCmdFacets = Boolean(cmdFacetPriority() || cmdFacetState() || cmdFacetHasPr() || cmdFacetArchived())
+  if (q.length >= 2 || hasCmdFacets) {
     for (const remote of globalSearchResults()) {
       if (localCardIds.has(remote.id))
         continue
@@ -1424,6 +1444,88 @@ function openTeamSection(): void {
   activeSection.set('team')
   sidebarOpen.set(false)
   void loadTeamWorkload()
+  if (team() && canManageGithub())
+    void loadTeamInvitations()
+}
+
+async function loadTeamInvitations(): Promise<void> {
+  if (!team() || !canManageGithub())
+    return
+  teamInvitationsLoading.set(true)
+  try {
+    const res = await apiJson<{ invitations: Array<{ id: number, email: string, role: string, status: string, expires_at: string | null, created_at: string }> }>('/api/team/invitations')
+    teamInvitations.set(res.invitations ?? [])
+  }
+  catch {}
+  finally {
+    teamInvitationsLoading.set(false)
+  }
+}
+
+async function sendTeamInvitation(e: Event): Promise<void> {
+  e.preventDefault()
+  const email = inviteEmailDraft().trim().toLowerCase()
+  if (!email || inviteBusy())
+    return
+  inviteBusy.set(true)
+  try {
+    const res = await apiJson<{ invitation: any, invite_url: string }>('/api/team/invitations', {
+      method: 'POST',
+      body: JSON.stringify({ email, role: inviteRoleDraft() }),
+    })
+    inviteEmailDraft.set('')
+    lastCreatedInviteUrl.set(res.invite_url || '')
+    teamInvitations.set([res.invitation, ...teamInvitations()])
+    flashNotice(`Invitation created for ${email}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not send invitation')
+  }
+  finally {
+    inviteBusy.set(false)
+  }
+}
+
+async function revokeTeamInvitationItem(invId: number): Promise<void> {
+  try {
+    await apiJson(`/api/team/invitations/${invId}`, { method: 'DELETE' })
+    teamInvitations.set(teamInvitations().map(i => i.id === invId ? { ...i, status: 'revoked' } : i))
+    flashNotice('Invitation revoked.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not revoke invitation')
+  }
+}
+
+async function changeTeamMemberRole(memberUserId: number, role: string): Promise<void> {
+  try {
+    await apiJson(`/api/team/members/${memberUserId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
+    })
+    teamMembersWorkload.set(teamMembersWorkload().map(m => m.user_id === memberUserId ? { ...m, role } : m))
+    flashNotice(`Updated role to ${role}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update role')
+    void loadTeamWorkload()
+  }
+}
+
+async function removeTeamMemberItem(memberUserId: number, memberName: string): Promise<void> {
+  if (removeMemberConfirmId() !== memberUserId) {
+    removeMemberConfirmId.set(memberUserId)
+    return
+  }
+  removeMemberConfirmId.set(null)
+  try {
+    await apiJson(`/api/team/members/${memberUserId}`, { method: 'DELETE' })
+    teamMembersWorkload.set(teamMembersWorkload().filter(m => m.user_id !== memberUserId))
+    flashNotice(`Removed ${memberName} from team.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not remove team member')
+  }
 }
 
 async function provisionMemberBoard(memberUserId: number, memberName: string): Promise<void> {
@@ -1492,7 +1594,16 @@ async function archiveCurrentBoard(): Promise<void> {
     await apiJson(`/api/boards/${b.id}`, { method: 'DELETE' })
     projectSettingsOpen.set(false)
     await loadWorkspace(false)
-    flashNotice(`Archived project "${b.name}".`)
+    const archivedBoardId = b.id
+    const archivedBoardName = b.name
+    flashNotice(`Archived project "${archivedBoardName}".`, {
+      label: 'Undo',
+      run: async () => {
+        await apiJson(`/api/boards/${archivedBoardId}/unarchive`, { method: 'POST' })
+        await loadWorkspace(false)
+        flashNotice(`Restored project "${archivedBoardName}".`)
+      },
+    })
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not archive project')
@@ -1714,10 +1825,46 @@ async function testWorkspaceWebhook(hook: PhqWorkspaceWebhook): Promise<void> {
   }
 }
 
+async function rotateWorkspaceWebhookSecret(hook: PhqWorkspaceWebhook): Promise<void> {
+  try {
+    const res = await apiJson<{ webhook: PhqWorkspaceWebhook & { secret?: string } }>(`/api/webhooks/${hook.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ rotate_secret: true }),
+    })
+    if (res.webhook.secret)
+      lastCreatedHookSecret.set(res.webhook.secret)
+    flashNotice(`Rotated signing secret for "${hook.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not rotate secret')
+  }
+}
+
+async function toggleWebhookDeliveries(hookId: number): Promise<void> {
+  if (expandedWebhookId() === hookId) {
+    expandedWebhookId.set(null)
+    return
+  }
+  expandedWebhookId.set(hookId)
+  webhookDeliveriesLoading.set(true)
+  try {
+    const res = await apiJson<{ deliveries: Array<{ id: number, event_type: string, status: string, http_status: number | null, error: string | null, delivered_at: string }> }>(`/api/webhooks/${hookId}/deliveries`)
+    webhookDeliveries.set(res.deliveries ?? [])
+  }
+  catch {
+    webhookDeliveries.set([])
+  }
+  finally {
+    webhookDeliveriesLoading.set(false)
+  }
+}
+
 async function deleteWorkspaceWebhook(hook: PhqWorkspaceWebhook): Promise<void> {
   try {
     await apiJson(`/api/webhooks/${hook.id}`, { method: 'DELETE' })
     workspaceWebhooks.set(workspaceWebhooks().filter(h => h.id !== hook.id))
+    if (expandedWebhookId() === hook.id)
+      expandedWebhookId.set(null)
     flashNotice(`Deleted webhook "${hook.name}".`)
   }
   catch (err) {
@@ -1737,10 +1884,61 @@ async function loadGhDeliveries(): Promise<void> {
   }
 }
 
-function openProfileModal(): void {
+async function loadMyTokens(): Promise<void> {
+  myTokensLoading.set(true)
+  try {
+    const res = await apiJson<{ tokens: Array<{ id: number, name: string, scopes: string, expires_at: string | null, created_at: string }> }>('/api/me/tokens')
+    myTokens.set(res.tokens ?? [])
+  }
+  catch {}
+  finally {
+    myTokensLoading.set(false)
+  }
+}
+
+async function createMyTokenSubmit(e: Event): Promise<void> {
+  e.preventDefault()
+  const name = newTokenName().trim()
+  if (!name || tokenBusy())
+    return
+  tokenBusy.set(true)
+  try {
+    const res = await apiJson<{ token: { id: number, name: string, access_token: string, scopes: string[], expires_at: string | null } }>('/api/me/tokens', {
+      method: 'POST',
+      body: JSON.stringify({ name, expires_in_days: Number(newTokenDays()) || 90 }),
+    })
+    newTokenName.set('')
+    lastMintedToken.set(res.token.access_token || '')
+    void loadMyTokens()
+    flashNotice(`Created API token "${res.token.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create API token')
+  }
+  finally {
+    tokenBusy.set(false)
+  }
+}
+
+async function revokeMyTokenItem(tokenId: number): Promise<void> {
+  try {
+    await apiJson(`/api/me/tokens/${tokenId}`, { method: 'DELETE' })
+    myTokens.set(myTokens().filter(t => t.id !== tokenId))
+    flashNotice('Revoked API token.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not revoke API token')
+  }
+}
+
+function openProfileModal(tab: 'profile' | 'tokens' = 'profile'): void {
+  profileTab.set(tab)
   profileNameDraft.set(user()?.name || '')
   profileGhLoginDraft.set(user()?.github_login || '')
+  profileAvatarDraft.set(user()?.avatar || '')
+  lastMintedToken.set('')
   profileModalOpen.set(true)
+  void loadMyTokens()
 }
 
 async function saveUserProfile(e: Event): Promise<void> {
@@ -1754,6 +1952,7 @@ async function saveUserProfile(e: Event): Promise<void> {
       body: JSON.stringify({
         name: profileNameDraft().trim() || undefined,
         github_login: profileGhLoginDraft().trim().replace(/^@/, '') || null,
+        avatar: profileAvatarDraft().trim() || null,
       }),
     })
     user.set({ ...(user() || res.user), ...res.user })
@@ -2599,31 +2798,20 @@ function openContextMenu(card: PhqCard, e: MouseEvent): void {
 }
 
 async function duplicateCard(card: PhqCard): Promise<void> {
-  const b = activeBoard()
-  if (!b)
-    return
   contextMenu.set(null)
   try {
-    const res = await apiJson<{ card: PhqCard }>(`/api/boards/${b.id}/cards`, {
+    const res = await apiJson<{ card: PhqCard }>(`/api/cards/${card.id}/clone`, {
       method: 'POST',
-      body: JSON.stringify({
-        column_id: card.column_id,
-        title: `${card.title} (copy)`,
-        description: card.description || null,
-        priority: card.priority,
-        card_type: card.card_type,
-        sprint_id: card.sprint_id ?? null,
-        story_points: card.story_points ?? null,
-        due_date: card.due_date ?? null,
-        labels: card.labels ?? [],
-        post_to_github: false,
-      }),
+      body: JSON.stringify({ include_checklists: true }),
     })
-    await loadWorkspace(true)
-    flashNotice(`Duplicated as ${res.card.card_key}.`)
+    if (res.card && activeBoard()?.id === res.card.board_id)
+      cards.set([...cards(), res.card])
+    else
+      await loadWorkspace(true)
+    flashNotice(`Cloned ${card.card_key} → ${res.card.card_key}.`)
   }
   catch (err) {
-    errorBanner.set(err instanceof Error ? err.message : 'Could not duplicate issue')
+    errorBanner.set(err instanceof Error ? err.message : 'Could not clone issue')
   }
 }
 
@@ -4502,11 +4690,21 @@ function closeAllPopovers(): void {
   if (switcherOpen()) switcherOpen.set(false)
   if (displayMenuOpen()) displayMenuOpen.set(false)
   if (exportMenuOpen()) exportMenuOpen.set(false)
+  if (mobileHeaderMenuOpen()) mobileHeaderMenuOpen.set(false)
+  if (mentionMenuOpen() !== null) mentionMenuOpen.set(null)
   if (filterMenuOpen()) filterMenuOpen.set(false)
   if (colMenuId() !== null) colMenuId.set(null)
   if (inlineMenu()) inlineMenu.set(null)
   if (quickPicker()) quickPicker.set(null)
   if (contextMenu()) contextMenu.set(null)
+}
+
+function resetCommandFacets(): void {
+  cmdFacetPriority.set('')
+  cmdFacetState.set('')
+  cmdFacetHasPr.set(false)
+  cmdFacetArchived.set(false)
+  globalSearchResults.set([])
 }
 
 useEventListener('mousedown', (e: MouseEvent) => {
@@ -4524,6 +4722,7 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     commandOpen.set(!commandOpen())
     commandQuery.set('')
     commandIndex.set(0)
+    resetCommandFacets()
     return
   }
   if ((e.metaKey || e.ctrlKey) && key === 's' && selectedCard() && !drawerLoading()) {
@@ -4587,8 +4786,11 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       archivedDrawerOpen.set(false)
     else if (inlineMenu())
       inlineMenu.set(null)
-    else if (displayMenuOpen() || filterMenuOpen() || colMenuId() !== null || switcherOpen()) {
+    else if (displayMenuOpen() || exportMenuOpen() || mobileHeaderMenuOpen() || mentionMenuOpen() !== null || filterMenuOpen() || colMenuId() !== null || switcherOpen()) {
       displayMenuOpen.set(false)
+      exportMenuOpen.set(false)
+      mobileHeaderMenuOpen.set(false)
+      mentionMenuOpen.set(null)
       filterMenuOpen.set(false)
       colMenuId.set(null)
       switcherOpen.set(false)
@@ -4621,6 +4823,7 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
   if (lastChordKey === 'g' && now - lastChordAt < 900) {
     lastChordKey = ''
     if (key === 'i') { openInboxSection(); return }
+    if (key === 'q') { openTriageSection(); return }
     if (key === 'm') { openMyIssuesSection(); return }
     if (key === 't') { openTeamSection(); return }
     if (key === 'c') {
@@ -4875,8 +5078,13 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
 }
 
 effect(() => {
-  if (activeSection() === 'sprints' && activeSprint()?.id)
+  if (activeSection() === 'sprints' && activeBoard()?.id)
     void loadActiveBurndown()
+})
+
+effect(() => {
+  if (activeSection() === 'github' && canManageGithub())
+    void loadWorkspaceWebhooks()
 })
 
 effect(() => {
@@ -4925,6 +5133,23 @@ onMount(() => {
     void describeCli()
     void loadWorkspace(false)
     void loadInbox()
+    void loadTriage()
+    if (typeof sessionStorage !== 'undefined') {
+      try {
+        const pendingInvite = sessionStorage.getItem('projectshq_pending_invite')
+        if (pendingInvite) {
+          sessionStorage.removeItem('projectshq_pending_invite')
+          void apiJson<{ ok: boolean, team_id: number }>('/api/team/invitations/accept', {
+            method: 'POST',
+            body: JSON.stringify({ token: pendingInvite }),
+          }).then(() => {
+            flashNotice('Joined team workspace via invitation.')
+            void loadWorkspace(false)
+          }).catch(() => {})
+        }
+      }
+      catch {}
+    }
     if (typeof EventSource !== 'undefined') {
       try {
         const teamSuffix = requestedTeam ? `?team=${encodeURIComponent(requestedTeam)}` : ''
@@ -5275,8 +5500,9 @@ onDestroy(() => {
         </button>
 
         <div class="flex gap-1 items-center justify-between px-1">
-          <button type="button" class="flex flex-1 gap-1.5 items-center px-1 py-0.5 min-w-0 text-left hover:bg-[var(--hover)] rounded transition-colors" title="Edit profile & GitHub handle" @click="openProfileModal()">
-            <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(user()?.name || 'U')" :text="userInitials(user()?.name || 'U')"></span>
+          <button type="button" class="flex flex-1 gap-1.5 items-center px-1 py-0.5 min-w-0 text-left hover:bg-[var(--hover)] rounded transition-colors" title="Edit profile & API tokens" @click="openProfileModal('profile')">
+            <img :if="user()?.avatar" :src="user()?.avatar || ''" :alt="user()?.name || 'Avatar'" class="object-cover shrink-0 h-5 w-5 rounded-full">
+            <span :if="!user()?.avatar" class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(user()?.name || 'U')" :text="userInitials(user()?.name || 'U')"></span>
             <span class="text-[12px] text-muted truncate" :text="user()?.name || ''"></span>
             <span :if="user()?.github_login" class="hidden xl:inline text-[10px] text-subtle truncate mono" :text="'@' + user()?.github_login"></span>
           </button>
@@ -5846,9 +6072,15 @@ onDestroy(() => {
           <div class="h-36 phq-skeleton"></div>
         </div>
 
-        <div :if="!teamWorkloadLoading()" class="grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+        <div :if="!teamWorkloadLoading() && teamMembersWorkload().length === 0" class="flex flex-col gap-2 items-center py-10 text-center panel">
+          <i class="h-6 w-6 text-subtle i-hugeicons-user-group"></i>
+          <p class="font-medium text-ink text-xs">No team members found yet</p>
+          <p class="text-[11px] text-subtle">Invite teammates below to collaborate on shared boards and cycles.</p>
+        </div>
+
+        <div :if="!teamWorkloadLoading() && teamMembersWorkload().length > 0" class="grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
           <div :for="member in teamMembersWorkload()" class="flex flex-col gap-3 p-4 panel">
-            <div class="flex gap-2.5 items-center justify-between">
+            <div class="flex gap-2 items-center justify-between">
               <div class="flex gap-2.5 items-center min-w-0">
                 <span class="flex items-center justify-center shrink-0 h-8 w-8 font-semibold text-white text-xs rounded-full" :style="'background: ' + avatarColor(member.name)" :text="userInitials(member.name)"></span>
                 <div class="min-w-0">
@@ -5856,7 +6088,15 @@ onDestroy(() => {
                   <div class="text-[11px] text-subtle truncate" :text="member.role + ' · ' + member.email"></div>
                 </div>
               </div>
-              <button :if="!member.board" type="button" class="shrink-0 px-2 h-6 text-[11px] btn-ghost" @click="provisionMemberBoard(member.user_id, member.name)">+ Board</button>
+              <div class="flex gap-1 items-center shrink-0">
+                <button :if="!member.board" type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="provisionMemberBoard(member.user_id, member.name)">+ Board</button>
+                <select :if="team() && canManageGithub() && member.user_id !== user()?.id" class="px-1.5 h-6 text-[11px] phq-input" aria-label="Member role" :value="member.role" @change="void changeTeamMemberRole(member.user_id, readInputVal($event))">
+                  <option value="owner">owner</option>
+                  <option value="admin">admin</option>
+                  <option value="member">member</option>
+                </select>
+                <button :if="team() && canManageGithub() && member.user_id !== user()?.id" type="button" class="px-1.5 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void removeTeamMemberItem(member.user_id, member.name)" :text="removeMemberConfirmId() === member.user_id ? 'Confirm' : 'Remove'"></button>
+              </div>
             </div>
             <div class="grid gap-2 grid-cols-4 text-[11px] text-center">
               <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-ink mono" :text="String(member.open_count)"></div><div class="text-subtle">Open</div></div>
@@ -5879,6 +6119,44 @@ onDestroy(() => {
             </div>
           </div>
         </div>
+
+        <!-- Team Invitations (Admin/Owner) -->
+        <section :if="team() && canManageGithub()" class="flex flex-col gap-3 p-4 text-xs panel">
+          <div class="flex flex-wrap gap-2 items-center justify-between">
+            <div>
+              <h3 class="font-semibold text-[13px] text-ink">Team Invitations</h3>
+              <p class="text-muted">Invite teammates to this shared workspace with member or admin permissions.</p>
+            </div>
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadTeamInvitations()">Refresh</button>
+          </div>
+          <div :if="lastCreatedInviteUrl()" class="flex flex-wrap gap-2 items-center justify-between p-2.5 bg-[#10b981]/10 border border-[#10b981]/30 rounded-md">
+            <span class="text-ink truncate">Invite link: <code class="mono" :text="lastCreatedInviteUrl()"></code></span>
+            <div class="flex gap-1.5 shrink-0">
+              <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="copyText(lastCreatedInviteUrl(), 'invite link')">Copy Link</button>
+              <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="lastCreatedInviteUrl.set('')">Dismiss</button>
+            </div>
+          </div>
+          <form class="flex flex-wrap gap-2 items-center" @submit="sendTeamInvitation">
+            <input type="email" required class="flex-1 px-2.5 h-8 min-w-[200px] text-xs phq-input" placeholder="teammate@company.com" :value="inviteEmailDraft()" @input="inviteEmailDraft.set(readInputVal($event))">
+            <select class="px-2 h-8 text-xs phq-input" aria-label="Invitation role" :value="inviteRoleDraft()" @change="inviteRoleDraft.set(readInputVal($event) as any)">
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+            </select>
+            <button type="submit" :disabled="inviteBusy() || !inviteEmailDraft().trim()" class="px-3 h-8 text-xs btn-primary" :text="inviteBusy() ? 'Creating…' : 'Create Invite Link'"></button>
+          </form>
+          <div class="flex flex-col gap-1.5">
+            <p :if="teamInvitationsLoading()" class="text-[11px] text-subtle">Loading invitations…</p>
+            <p :if="!teamInvitationsLoading() && teamInvitations().length === 0" class="text-[11px] text-subtle">No invitations sent yet.</p>
+            <div :for="inv in teamInvitations()" class="flex flex-wrap gap-2 items-center justify-between px-3 py-2 bg-recessed/50 border border-subtle rounded-md">
+              <div class="flex flex-wrap gap-2 items-center min-w-0">
+                <span class="font-medium text-ink truncate" :text="inv.email"></span>
+                <span class="text-[10px] mono phq-chip" :text="inv.role"></span>
+                <span class="text-[10px] mono phq-chip" :text="inv.status"></span>
+              </div>
+              <button :if="inv.status === 'pending'" type="button" class="px-2 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void revokeTeamInvitationItem(inv.id)">Revoke</button>
+            </div>
+          </div>
+        </section>
       </section>
 
       <!-- ================================================================ -->
@@ -7564,19 +7842,32 @@ onDestroy(() => {
           <div class="flex flex-col gap-1.5">
             <p :if="webhooksLoading()" class="text-[11px] text-subtle">Loading webhooks…</p>
             <p :if="!webhooksLoading() && workspaceWebhooks().length === 0" class="text-[11px] text-subtle">No outbound webhooks configured yet.</p>
-            <div :for="hook in workspaceWebhooks()" class="flex flex-wrap gap-2 items-center justify-between px-3 py-2 bg-recessed/50 border border-subtle rounded-md">
-              <div class="flex flex-col gap-0.5 min-w-0">
-                <div class="flex gap-2 items-center">
-                  <span class="font-medium text-ink" :text="hook.name"></span>
-                  <span class="text-[10px] mono phq-chip" :text="hook.is_enabled ? 'Enabled' : 'Paused'"></span>
-                  <span :if="hook.last_delivery_status" class="text-[10px] text-subtle mono" :text="'Last: ' + hook.last_delivery_status"></span>
+            <div :for="hook in workspaceWebhooks()" class="flex flex-col gap-2 px-3 py-2 bg-recessed/50 border border-subtle rounded-md">
+              <div class="flex flex-wrap gap-2 items-center justify-between">
+                <div class="flex flex-col gap-0.5 min-w-0">
+                  <div class="flex flex-wrap gap-2 items-center">
+                    <span class="font-medium text-ink" :text="hook.name"></span>
+                    <span class="text-[10px] mono phq-chip" :text="hook.is_enabled ? 'Enabled' : 'Paused'"></span>
+                    <span :if="hook.last_delivery_status" class="text-[10px] text-subtle mono" :text="'Last: ' + hook.last_delivery_status + (hook.last_delivered_at ? ' · ' + formatRelativeDate(hook.last_delivered_at) : '')"></span>
+                  </div>
+                  <span class="text-[11px] text-muted truncate mono" :text="hook.url + ' · ' + (hook.events || ['*']).join(', ')"></span>
                 </div>
-                <span class="text-[11px] text-muted truncate mono" :text="hook.url + ' · ' + (hook.events || ['*']).join(', ')"></span>
+                <div class="flex flex-wrap gap-1.5 items-center shrink-0">
+                  <button type="button" class="px-2 h-6 text-[11px] btn-ghost" :disabled="hookTestingId() === hook.id" @click="void testWorkspaceWebhook(hook)" :text="hookTestingId() === hook.id ? 'Sending…' : 'Send Test'"></button>
+                  <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void toggleWebhookDeliveries(hook.id)" :text="expandedWebhookId() === hook.id ? 'Hide Log' : 'Deliveries'"></button>
+                  <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void rotateWorkspaceWebhookSecret(hook)">Rotate Secret</button>
+                  <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void toggleWorkspaceWebhook(hook)" :text="hook.is_enabled ? 'Pause' : 'Enable'"></button>
+                  <button type="button" class="px-2 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void deleteWorkspaceWebhook(hook)">Delete</button>
+                </div>
               </div>
-              <div class="flex gap-1.5 items-center shrink-0">
-                <button type="button" class="px-2 h-6 text-[11px] btn-ghost" :disabled="hookTestingId() === hook.id" @click="void testWorkspaceWebhook(hook)" :text="hookTestingId() === hook.id ? 'Sending…' : 'Send Test'"></button>
-                <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void toggleWorkspaceWebhook(hook)" :text="hook.is_enabled ? 'Pause' : 'Enable'"></button>
-                <button type="button" class="px-2 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void deleteWorkspaceWebhook(hook)">Delete</button>
+              <div :if="expandedWebhookId() === hook.id" class="flex flex-col gap-1 pt-2 border-subtle border-t">
+                <span :if="webhookDeliveriesLoading()" class="text-[11px] text-subtle">Loading delivery history…</span>
+                <span :if="!webhookDeliveriesLoading() && webhookDeliveries().length === 0" class="text-[11px] text-subtle">No deliveries recorded yet. Click Send Test to verify this endpoint.</span>
+                <div :for="del in webhookDeliveries().slice(0, 12)" class="flex flex-wrap gap-2 items-center justify-between text-[11px] mono">
+                  <span class="text-ink" :text="del.event_type"></span>
+                  <span :class="del.status.startsWith('http_2') ? 'text-[#10b981]' : 'text-[var(--danger)]'" :text="del.status + (del.error ? ' · ' + del.error : '')"></span>
+                  <span class="text-subtle" :text="formatRelativeDate(del.delivered_at)"></span>
+                </div>
               </div>
             </div>
           </div>
@@ -7993,7 +8284,22 @@ onDestroy(() => {
               </div>
 
               <form class="flex flex-col gap-2" @submit="submitComment">
+                <div class="flex gap-2 items-center justify-between text-[11px]">
+                  <div class="flex gap-1 items-center">
+                    <button type="button" class="px-2 h-5 rounded" :class="!commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" @click="commentPreview.set(false)">Write</button>
+                    <button type="button" class="px-2 h-5 rounded" :class="commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" @click="commentPreview.set(true)">Preview</button>
+                  </div>
+                  <div :if="members().length > 0" class="relative" data-phq-popover>
+                    <button type="button" class="px-1.5 h-5 text-subtle hover:text-ink rounded" title="Mention teammate" @click="mentionMenuOpen.set(mentionMenuOpen() === 'comment' ? null : 'comment')">@ Mention</button>
+                    <div :if="mentionMenuOpen() === 'comment'" class="flex absolute right-0 top-6 z-30 flex-col gap-0.5 p-1 w-44 phq-popover">
+                      <button :for="tm in members()" type="button" class="flex gap-1.5 items-center px-2 h-7 text-left text-xs hover:bg-[var(--hover)] rounded" @click="insertMentionInto('comment', tm.name)">
+                        <span class="truncate" :text="tm.name"></span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
                 <textarea
+                  :if="!commentPreview()"
                   rows="2"
                   class="px-3 py-2 w-full text-xs phq-input"
                   placeholder="Leave a comment... (⌘↵ to post)"
@@ -8002,12 +8308,13 @@ onDestroy(() => {
                   @input="draftCommentBody.set(readInputVal($event))"
                   @keydown="if (($event.metaKey || $event.ctrlKey) && $event.key === 'Enter') { $event.preventDefault(); void submitComment($event) }"
                 ></textarea>
+                <div :if="commentPreview()" class="p-3 min-h-[60px] text-xs bg-recessed/40 border border-line rounded-md phq-md" :html="draftCommentBody().trim() ? renderMarkdownSafe(draftCommentBody()) : '<span class=&quot;text-subtle&quot;>Nothing to preview yet.</span>'"></div>
                 <div class="flex gap-2 items-center justify-between">
                   <label :if="selectedCard()?.github_issue_number" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
                     <input type="checkbox" :checked="draftCommentPostGh()" @change="draftCommentPostGh.set(readCheckboxVal($event))">
                     <span>Also post to GitHub Issue</span>
                   </label>
-                  <span :if="!selectedCard()?.github_issue_number" class="text-[11px] text-subtle">Markdown supported</span>
+                  <span :if="!selectedCard()?.github_issue_number" class="text-[11px] text-subtle">Markdown &amp; @mentions supported</span>
                   <button type="submit" :disabled="commentBusy() || !draftCommentBody().trim()" class="px-3 h-7 text-xs btn-primary" :text="commentBusy() ? 'Posting...' : 'Post Comment'"></button>
                 </div>
               </form>
@@ -8147,11 +8454,16 @@ onDestroy(() => {
               </div>
             </div>
 
-            <!-- Metadata Footer & Danger -->
+            <!-- Metadata Footer & Actions -->
             <div class="flex flex-col gap-2 mt-auto pt-3 border-subtle border-t">
               <span class="text-[11px] text-subtle mono" :text="'Created ' + formatRelativeDate(selectedCard()?.created_at)"></span>
+              <div class="grid gap-1.5 grid-cols-2">
+                <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedCard() && void duplicateCard(selectedCard()!)">Clone Issue</button>
+                <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedCard() && void archiveSingleCard(selectedCard()!)">Archive</button>
+              </div>
               <button type="button" class="px-2.5 h-7 w-full text-xs btn-ghost" :disabled="tplBusy()" @click="void saveCardAsTemplate()">Save as Template</button>
               <button
+                :if="canManageGithub()"
                 type="button"
                 class="px-2.5 h-7 w-full text-xs border rounded-md transition-colors"
                 :style="deleteCardConfirm() ? 'background: #dc2626; color: #fff; border-color: #dc2626' : 'color: var(--danger); border-color: var(--border)'"
@@ -8358,6 +8670,7 @@ onDestroy(() => {
           </select>
           <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetHasPr() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetHasPr.set(!cmdFacetHasPr()); runCommandFacetSearch()">Has PR</button>
           <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetArchived() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetArchived.set(!cmdFacetArchived()); runCommandFacetSearch()">Archived</button>
+          <button :if="cmdFacetPriority() || cmdFacetState() || cmdFacetHasPr() || cmdFacetArchived()" type="button" class="ml-auto px-2 h-6 text-[11px] text-subtle hover:text-ink" @click="resetCommandFacets()">Clear facets</button>
         </div>
 
         <div class="flex overflow-y-auto flex-col gap-0.5 p-1.5 max-h-80 phq-scroll">
@@ -8773,9 +9086,21 @@ onDestroy(() => {
               <span class="shrink-0 h-2.5 w-2.5 rounded-full" :style="'background: ' + lbl.color"></span>
               <span class="font-medium text-ink truncate" :text="lbl.name"></span>
             </div>
-            <form :if="editingWsLabelId() === lbl.id" class="flex flex-1 gap-1.5 items-center" @submit="saveEditWorkspaceLabel(lbl, $event)">
-              <input type="text" class="flex-1 px-2 h-6 text-xs phq-input" :value="editWsLabelName()" @input="editWsLabelName.set(readInputVal($event))">
-              <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
+            <form :if="editingWsLabelId() === lbl.id" class="flex flex-1 flex-col gap-1.5" @submit="saveEditWorkspaceLabel(lbl, $event)">
+              <div class="flex gap-1.5 items-center">
+                <input type="text" class="flex-1 px-2 h-6 text-xs phq-input" :value="editWsLabelName()" @input="editWsLabelName.set(readInputVal($event))">
+                <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
+                <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="editingWsLabelId.set(null)">Cancel</button>
+              </div>
+              <div class="flex gap-1 items-center">
+                <button
+                  :for="swatch in PRESET_COLORS"
+                  type="button"
+                  class="h-3.5 w-3.5 rounded-full"
+                  :style="'background: ' + swatch + (editWsLabelColor() === swatch ? '; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px ' + swatch : '')"
+                  @click="editWsLabelColor.set(swatch)"
+                ></button>
+              </div>
             </form>
             <div class="flex gap-1.5 items-center shrink-0">
               <button :if="editingWsLabelId() !== lbl.id" type="button" class="text-[11px] text-subtle hover:text-ink" @click="editingWsLabelId.set(lbl.id); editWsLabelName.set(lbl.name); editWsLabelColor.set(lbl.color)">Edit</button>
@@ -8811,26 +9136,77 @@ onDestroy(() => {
       </div>
     </div>
 
-    <!-- User Profile & GitHub Handle Modal -->
+    <!-- User Profile, GitHub Handle & Personal Access Tokens Modal -->
     <div :if="profileModalOpen()" role="dialog" aria-modal="true" aria-label="Profile settings" id="profile-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="profileModalOpen.set(false)">
-      <form class="flex flex-col gap-3 p-5 max-w-md w-full phq-popover" @submit="saveUserProfile">
+      <div class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover">
         <div class="flex items-center justify-between">
-          <h2 class="font-semibold text-ink text-sm">Profile &amp; GitHub Handle</h2>
+          <div class="flex gap-1 items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+            <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'profile' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('profile')">Profile</button>
+            <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'tokens' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('tokens'); void loadMyTokens()">API Tokens</button>
+          </div>
           <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="profileModalOpen.set(false)">&times;</button>
         </div>
-        <div class="flex flex-col gap-1">
-          <label for="profileNameInput" class="text-[11px] text-subtle">Display name</label>
-          <input id="profileNameInput" type="text" required data-initial-focus="true" class="px-2.5 h-8 text-xs phq-input" :value="profileNameDraft()" @input="profileNameDraft.set(readInputVal($event))">
+
+        <form :if="profileTab() === 'profile'" class="flex flex-col gap-3" @submit="saveUserProfile">
+          <div class="flex gap-3 items-center">
+            <img :if="profileAvatarDraft()" :src="profileAvatarDraft()" alt="Avatar preview" class="object-cover shrink-0 h-10 w-10 border border-line rounded-full">
+            <span :if="!profileAvatarDraft()" class="flex items-center justify-center shrink-0 h-10 w-10 font-semibold text-white text-xs rounded-full" :style="'background: ' + avatarColor(profileNameDraft() || user()?.name || 'U')" :text="userInitials(profileNameDraft() || user()?.name || 'U')"></span>
+            <div class="flex-1 min-w-0">
+              <div class="font-medium text-ink text-xs truncate" :text="user()?.email || ''"></div>
+              <div class="text-[11px] text-subtle">Syncs across boards, comments, and GitHub assignments.</div>
+            </div>
+          </div>
+          <div class="flex flex-col gap-1">
+            <label for="profileNameInput" class="text-[11px] text-subtle">Display name</label>
+            <input id="profileNameInput" type="text" required data-initial-focus="true" class="px-2.5 h-8 text-xs phq-input" :value="profileNameDraft()" @input="profileNameDraft.set(readInputVal($event))">
+          </div>
+          <div class="flex flex-col gap-1">
+            <label for="profileGhInput" class="text-[11px] text-subtle">GitHub username (for automatic assignee &amp; @mention sync)</label>
+            <input id="profileGhInput" type="text" class="px-2.5 h-8 text-xs mono phq-input" placeholder="octocat" :value="profileGhLoginDraft()" @input="profileGhLoginDraft.set(readInputVal($event))">
+          </div>
+          <div class="flex flex-col gap-1">
+            <label for="profileAvatarInput" class="text-[11px] text-subtle">Avatar URL (optional https:// image)</label>
+            <input id="profileAvatarInput" type="url" class="px-2.5 h-8 text-xs mono phq-input" placeholder="https://avatars.githubusercontent.com/..." :value="profileAvatarDraft()" @input="profileAvatarDraft.set(readInputVal($event))">
+          </div>
+          <div class="flex gap-2 justify-end pt-1">
+            <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="profileModalOpen.set(false)">Cancel</button>
+            <button type="submit" :disabled="profileSaving()" class="px-3 h-7 text-xs btn-primary" :text="profileSaving() ? 'Saving…' : 'Save Profile'"></button>
+          </div>
+        </form>
+
+        <div :if="profileTab() === 'tokens'" class="flex flex-col gap-3 text-xs">
+          <p class="text-muted">Personal Access Tokens authenticate native macOS/iOS apps, CLI tools, and API scripts.</p>
+          <div :if="lastMintedToken()" class="flex flex-col gap-2 p-2.5 bg-[#10b981]/10 border border-[#10b981]/30 rounded-md">
+            <span class="font-medium text-ink">Token created (copied once — store it securely):</span>
+            <div class="flex gap-1.5 items-center">
+              <code class="flex-1 text-[11px] text-ink truncate mono" :text="lastMintedToken()"></code>
+              <button type="button" class="shrink-0 px-2 h-6 text-[11px] btn-ghost" @click="copyText(lastMintedToken(), 'API token')">Copy</button>
+              <button type="button" class="shrink-0 px-2 h-6 text-[11px] btn-subtle" @click="lastMintedToken.set('')">Dismiss</button>
+            </div>
+          </div>
+          <form class="flex flex-wrap gap-2 items-center" @submit="createMyTokenSubmit">
+            <input type="text" required class="flex-1 px-2.5 h-8 min-w-[160px] text-xs phq-input" placeholder="Token name (e.g. MacBook Pro)" :value="newTokenName()" @input="newTokenName.set(readInputVal($event))">
+            <select class="px-2 h-8 text-xs phq-input" aria-label="Token expiry" :value="newTokenDays()" @change="newTokenDays.set(readInputVal($event))">
+              <option value="30">30 days</option>
+              <option value="90">90 days</option>
+              <option value="180">180 days</option>
+              <option value="365">365 days</option>
+            </select>
+            <button type="submit" :disabled="tokenBusy() || !newTokenName().trim()" class="px-3 h-8 text-xs btn-primary" :text="tokenBusy() ? 'Minting…' : 'Create Token'"></button>
+          </form>
+          <div class="flex overflow-y-auto flex-col gap-1.5 max-h-56 phq-scroll">
+            <span :if="myTokensLoading()" class="text-[11px] text-subtle">Loading tokens…</span>
+            <span :if="!myTokensLoading() && myTokens().length === 0" class="py-4 text-[11px] text-center text-subtle">No active API tokens.</span>
+            <div :for="tok in myTokens()" class="flex gap-2 items-center justify-between px-2.5 py-1.5 bg-recessed/50 border border-subtle rounded-md">
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <span class="font-medium text-ink truncate" :text="tok.name || ('Token #' + tok.id)"></span>
+                <span class="text-[10px] text-subtle mono" :text="'Created ' + formatRelativeDate(tok.created_at) + (tok.expires_at ? ' · Expires ' + String(tok.expires_at).slice(0, 10) : '')"></span>
+              </div>
+              <button type="button" class="shrink-0 px-2 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void revokeMyTokenItem(tok.id)">Revoke</button>
+            </div>
+          </div>
         </div>
-        <div class="flex flex-col gap-1">
-          <label for="profileGhInput" class="text-[11px] text-subtle">GitHub username (for automatic assignee &amp; @mention sync)</label>
-          <input id="profileGhInput" type="text" class="px-2.5 h-8 text-xs mono phq-input" placeholder="octocat" :value="profileGhLoginDraft()" @input="profileGhLoginDraft.set(readInputVal($event))">
-        </div>
-        <div class="flex gap-2 justify-end pt-1">
-          <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="profileModalOpen.set(false)">Cancel</button>
-          <button type="submit" :disabled="profileSaving()" class="px-3 h-7 text-xs btn-primary" :text="profileSaving() ? 'Saving…' : 'Save Profile'"></button>
-        </div>
-      </form>
+      </div>
     </div>
 
     <!-- Import CSV / JSON Modal -->

@@ -32,6 +32,10 @@ function toggleAuthTheme(): void {
 }
 </script>
 
+<a href="/" class="inline-flex fixed left-4 top-4 z-20 gap-1.5 items-center px-2.5 h-8 text-muted text-xs hover:text-ink bg-surface border border-line rounded-md shadow-sm">
+  <i class="h-3.5 w-3.5 i-hugeicons-arrow-left-01"></i>
+  <span>projectshq</span>
+</a>
 <button type="button" @click="toggleAuthTheme()" class="flex fixed right-4 top-4 z-20 items-center justify-center h-8 w-8 text-subtle hover:text-ink bg-surface border border-line rounded-md shadow-sm" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Toggle theme">
   <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
   <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
