@@ -34,6 +34,7 @@ import type {
   PhqInboxItem,
   PhqSearchResult,
   PhqSprint,
+  PhqTeamMemberWorkload,
   PhqUser,
   PhqWorkspace,
   PhqWorkspacePayload,
@@ -135,6 +136,7 @@ const editColName = state('')
 const editColColor = state('#5e6ad2')
 const editColWip = state('')
 const editColGhMap = state<'open' | 'closed' | 'none'>('open')
+const editColGhLabel = state('')
 const editColBusy = state(false)
 
 // Persisted Display preferences
@@ -314,10 +316,30 @@ const draftPushRepo = state('')
 const pushGithubBusy = state(false)
 const deleteCardConfirm = state(false)
 
-// Inbox, cross-board search, cycle burndown & roadmap controls
+// Inbox, My Issues, Team Workload, Project Settings, Archived Recovery, Burndown & Roadmap
 const inboxItems = state<PhqInboxItem[]>([])
 const inboxLoading = state(false)
 const inboxReadAt = useLocalStorage('phq_inbox_read_at', '')
+const inboxReadIds = useLocalStorage<number[]>('phq_inbox_read_ids', [])
+const inboxFilter = state<'all' | 'unread' | 'mentions' | 'assigned'>('all')
+const inboxFocusedIndex = state(0)
+const myIssuesTab = state<'assigned' | 'completed' | 'unassigned'>('assigned')
+const myIssuesList = state<PhqSearchResult[]>([])
+const myIssuesLoading = state(false)
+const teamMembersWorkload = state<PhqTeamMemberWorkload[]>([])
+const teamWorkloadLoading = state(false)
+const projectSettingsOpen = state(false)
+const editBoardName = state('')
+const editBoardDesc = state('')
+const editBoardColor = state('#5e6ad2')
+const editBoardRepo = state('')
+const editBoardBusy = state(false)
+const archiveBoardConfirm = state(false)
+const archivedDrawerOpen = state(false)
+const archivedCards = state<PhqCard[]>([])
+const archivedLoading = state(false)
+const inlineEditTitleCardId = state<number | null>(null)
+const inlineEditTitleVal = state('')
 const globalSearchResults = state<PhqSearchResult[]>([])
 const activeBurndown = state<PhqBurndown | null>(null)
 const editingSprintId = state<number | null>(null)
@@ -699,12 +721,20 @@ const commandItems = derived((): CommandItem[] => {
       ? [{ id: 'cmd-new', group: 'Commands' as const, label: 'Create new issue', shortcut: 'C', icon: 'i-hugeicons-plus-sign', run: () => openCreateModal() }]
       : []),
     { id: 'cmd-inbox', group: 'Commands', label: 'Go to Inbox', shortcut: 'G I', icon: 'i-hugeicons-inbox', run: () => openInboxSection() },
+    { id: 'cmd-my-issues', group: 'Commands', label: 'Go to My Issues (All Projects)', shortcut: 'G M', icon: 'i-hugeicons-user', run: () => openMyIssuesSection() },
     { id: 'cmd-board', group: 'Commands', label: 'Go to Board', shortcut: 'G B', icon: 'i-hugeicons-kanban', run: () => activeSection.set('board') },
     { id: 'cmd-list', group: 'Commands', label: 'Go to List', shortcut: 'G L', icon: 'i-hugeicons-list-view', run: () => activeSection.set('list') },
     { id: 'cmd-cycles', group: 'Commands', label: 'Go to Cycles', shortcut: 'G S', icon: 'i-hugeicons-timer-02', run: () => activeSection.set('sprints') },
     { id: 'cmd-roadmap', group: 'Commands', label: 'Go to Roadmap', shortcut: 'G R', icon: 'i-hugeicons-calendar-03', run: () => activeSection.set('roadmap') },
+    { id: 'cmd-team', group: 'Commands', label: 'Go to Team Workload', shortcut: 'G T', icon: 'i-hugeicons-user-group', run: () => openTeamSection() },
     { id: 'cmd-overview', group: 'Commands', label: 'Go to Overview', shortcut: 'G O', icon: 'i-hugeicons-sparkles', run: () => activeSection.set('overview') },
     { id: 'cmd-github', group: 'Commands', label: 'Go to GitHub Sync', shortcut: 'G G', icon: 'i-hugeicons-github', run: () => activeSection.set('github') },
+    ...(activeBoard()
+      ? [
+          { id: 'cmd-project-settings', group: 'Commands' as const, label: `Project settings (${activeBoard()?.name || ''})`, icon: 'i-hugeicons-settings-02', run: () => openProjectSettings() },
+          { id: 'cmd-archived', group: 'Commands' as const, label: 'View archived issues', icon: 'i-hugeicons-archive', run: () => { void openArchivedDrawer() } },
+        ]
+      : []),
     { id: 'cmd-mine', group: 'Commands', label: myIssuesOnly() ? 'Show all issues' : 'Filter: Assigned to me', icon: 'i-hugeicons-user', run: () => { myIssuesOnly.set(!myIssuesOnly()); if (activeSection() !== 'list' && activeSection() !== 'board') activeSection.set('list') } },
     { id: 'cmd-theme', group: 'Commands', label: isDark() ? 'Switch to Light theme' : 'Switch to Dark theme', icon: isDark() ? 'i-hugeicons-sun-03' : 'i-hugeicons-moon-02', run: () => toggleTheme() },
     { id: 'cmd-sidebar', group: 'Commands', label: sidebarCollapsed() ? 'Expand sidebar' : 'Collapse sidebar', shortcut: '[', icon: 'i-hugeicons-sidebar-left', run: () => sidebarCollapsed.set(!sidebarCollapsed()) },
@@ -821,14 +851,38 @@ function openInboxSection(): void {
   void loadInbox()
 }
 
-const unreadInboxCount = derived(() => {
+function isInboxItemUnread(item: PhqInboxItem): boolean {
+  if (inboxReadIds().includes(item.id))
+    return false
   const cutoff = inboxReadAt()
   if (!cutoff)
-    return inboxItems().length
-  return inboxItems().filter(item => String(item.created_at || '') > cutoff).length
+    return true
+  return String(item.created_at || '') > cutoff
+}
+
+function markInboxItemRead(itemId: number): void {
+  if (!inboxReadIds().includes(itemId))
+    inboxReadIds.set([...inboxReadIds().slice(-200), itemId])
+}
+
+const unreadInboxCount = derived(() => inboxItems().filter(isInboxItemUnread).length)
+
+const visibleInboxItems = derived(() => {
+  const f = inboxFilter()
+  const myFirst = String(user()?.name || '').trim().toLowerCase().split(/\s+/)[0] || ''
+  return inboxItems().filter((item) => {
+    if (f === 'unread')
+      return isInboxItemUnread(item)
+    if (f === 'mentions')
+      return Boolean(myFirst) && String(item.summary || '').toLowerCase().includes(`@${myFirst}`)
+    if (f === 'assigned')
+      return item.action === 'card.assigned'
+    return true
+  })
 })
 
 async function openInboxItem(item: PhqInboxItem): Promise<void> {
+  markInboxItemRead(item.id)
   const boardId = item.card_board_id ?? item.board_id ?? null
   if (boardId && activeBoardId() !== boardId)
     await loadBoard(boardId)
@@ -841,6 +895,207 @@ async function openInboxItem(item: PhqInboxItem): Promise<void> {
   }
   activeSection.set('board')
 }
+
+async function loadMyIssues(tab = myIssuesTab()): Promise<void> {
+  myIssuesTab.set(tab)
+  myIssuesLoading.set(true)
+  try {
+    const res = await apiJson<{ issues: PhqSearchResult[] }>(`/api/me/issues?tab=${encodeURIComponent(tab)}`)
+    myIssuesList.set(res.issues ?? [])
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not load your issues')
+  }
+  finally {
+    myIssuesLoading.set(false)
+  }
+}
+
+function openMyIssuesSection(): void {
+  myIssuesOnly.set(false)
+  activeSection.set('my-issues')
+  sidebarOpen.set(false)
+  void loadMyIssues(myIssuesTab())
+}
+
+async function loadTeamWorkload(): Promise<void> {
+  teamWorkloadLoading.set(true)
+  try {
+    const res = await apiJson<{ members: PhqTeamMemberWorkload[] }>('/api/team/boards')
+    teamMembersWorkload.set(res.members ?? [])
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not load team workload')
+  }
+  finally {
+    teamWorkloadLoading.set(false)
+  }
+}
+
+function openTeamSection(): void {
+  activeSection.set('team')
+  sidebarOpen.set(false)
+  void loadTeamWorkload()
+}
+
+async function provisionMemberBoard(memberUserId: number, memberName: string): Promise<void> {
+  try {
+    await apiJson(`/api/team/members/${memberUserId}/board`, { method: 'POST' })
+    flashNotice(`Provisioned member board for ${memberName}.`)
+    await loadTeamWorkload()
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not provision member board')
+  }
+}
+
+function openProjectSettings(): void {
+  const b = activeBoard()
+  if (!b)
+    return
+  editBoardName.set(b.name)
+  editBoardDesc.set(b.description || '')
+  editBoardColor.set(b.color || '#5e6ad2')
+  editBoardRepo.set(b.github_repo_full_name || '')
+  archiveBoardConfirm.set(false)
+  projectSettingsOpen.set(true)
+}
+
+async function submitProjectSettings(e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const name = editBoardName().trim()
+  if (!b || !name || editBoardBusy())
+    return
+  editBoardBusy.set(true)
+  try {
+    await apiJson(`/api/boards/${b.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name,
+        description: editBoardDesc().trim(),
+        color: editBoardColor(),
+        ...(canManageGithub() ? { github_repo_full_name: editBoardRepo().trim() || null } : {}),
+      }),
+    })
+    projectSettingsOpen.set(false)
+    await loadWorkspace(true)
+    flashNotice(`Updated project "${name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update project')
+  }
+  finally {
+    editBoardBusy.set(false)
+  }
+}
+
+async function archiveCurrentBoard(): Promise<void> {
+  const b = activeBoard()
+  if (!b || editBoardBusy())
+    return
+  if (!archiveBoardConfirm()) {
+    archiveBoardConfirm.set(true)
+    return
+  }
+  archiveBoardConfirm.set(false)
+  editBoardBusy.set(true)
+  try {
+    await apiJson(`/api/boards/${b.id}`, { method: 'DELETE' })
+    projectSettingsOpen.set(false)
+    await loadWorkspace(false)
+    flashNotice(`Archived project "${b.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not archive project')
+  }
+  finally {
+    editBoardBusy.set(false)
+  }
+}
+
+async function openArchivedDrawer(): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  archivedDrawerOpen.set(true)
+  archivedLoading.set(true)
+  try {
+    const res = await apiJson<{ cards: PhqCard[] }>(`/api/boards/${b.id}/cards?archived=1`)
+    archivedCards.set(res.cards ?? [])
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not load archived issues')
+  }
+  finally {
+    archivedLoading.set(false)
+  }
+}
+
+async function restoreArchivedCard(card: PhqCard): Promise<void> {
+  try {
+    await apiJson(`/api/cards/${card.id}/unarchive`, { method: 'POST' })
+    archivedCards.set(archivedCards().filter(c => c.id !== card.id))
+    await refreshBoard(card.board_id)
+    flashNotice(`Restored ${card.card_key}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not restore issue')
+  }
+}
+
+async function archiveSingleCard(card: PhqCard): Promise<void> {
+  try {
+    await apiJson(`/api/cards/${card.id}/archive`, { method: 'POST' })
+    cards.set(cards().filter(c => c.id !== card.id))
+    if (selectedCard()?.id === card.id)
+      closeCardDrawer()
+    flashNotice(`Archived ${card.card_key}.`, {
+      label: `archive ${card.card_key}`,
+      run: async () => {
+        await apiJson(`/api/cards/${card.id}/unarchive`, { method: 'POST' })
+        await refreshBoard(card.board_id)
+      },
+    })
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not archive issue')
+  }
+}
+
+function startInlineTitleEdit(card: PhqCard): void {
+  inlineEditTitleCardId.set(card.id)
+  inlineEditTitleVal.set(card.title)
+}
+
+async function saveInlineTitleEdit(card: PhqCard, e?: Event): Promise<void> {
+  if (e)
+    e.preventDefault()
+  const nextTitle = inlineEditTitleVal().trim()
+  inlineEditTitleCardId.set(null)
+  if (!nextTitle || nextTitle === card.title)
+    return
+  await inlineUpdateCard(card.id, { title: nextTitle })
+}
+
+async function toggleQuickLabel(labelName: string): Promise<void> {
+  const card = quickPickerCard()
+  if (!card)
+    return
+  const existing = card.labels ?? []
+  const has = existing.some(l => l.name.toLowerCase() === labelName.toLowerCase())
+  const next = has
+    ? existing.filter(l => l.name.toLowerCase() !== labelName.toLowerCase())
+    : [...existing, { name: labelName, color: PRESET_COLORS[existing.length % PRESET_COLORS.length] || '#5e6ad2' }]
+  await inlineUpdateCard(card.id, { labels: next })
+}
+
+const completedVelocityCycles = derived(() =>
+  sprints()
+    .filter(sp => sp.status === 'completed' && sp.committed_cards != null)
+    .slice(0, 6)
+    .reverse(),
+)
 
 async function loadActiveBurndown(): Promise<void> {
   const sp = activeSprint()
@@ -1249,7 +1504,7 @@ function applyQuickAssignee(userId: number | null, name: string | null): void {
     void inlineUpdateCard(id, { assignee_user_id: userId, assignee_name: name })
 }
 
-function runContextAction(action: 'copy-id' | 'copy-branch' | 'copy-link' | 'duplicate'): void {
+function runContextAction(action: 'copy-id' | 'copy-branch' | 'copy-link' | 'duplicate' | 'archive'): void {
   const c = contextMenuCard()
   contextMenu.set(null)
   if (!c)
@@ -1262,6 +1517,8 @@ function runContextAction(action: 'copy-id' | 'copy-branch' | 'copy-link' | 'dup
     void copyText(cardPermalink(c), 'issue link')
   else if (action === 'duplicate')
     void duplicateCard(c)
+  else if (action === 'archive')
+    void archiveSingleCard(c)
 }
 
 function openPeekInDrawer(): void {
@@ -1362,6 +1619,7 @@ function openEditColumn(col: PhqColumn): void {
   editColColor.set(col.color || '#5e6ad2')
   editColWip.set(col.wip_limit ? String(col.wip_limit) : '')
   editColGhMap.set(col.github_state_mapping || 'open')
+  editColGhLabel.set(col.github_label_mapping || '')
 }
 
 async function submitEditColumn(colId: number, e: Event): Promise<void> {
@@ -1379,6 +1637,7 @@ async function submitEditColumn(colId: number, e: Event): Promise<void> {
         color: editColColor(),
         wip_limit: wipVal && !Number.isNaN(wipVal) ? wipVal : null,
         github_state_mapping: editColGhMap(),
+        github_label_mapping: editColGhLabel().trim() || null,
       }),
     })
     editingColumnId.set(null)
@@ -2442,8 +2701,19 @@ async function runBulkAction(payload: Record<string, unknown>): Promise<void> {
     await refreshBoard(b.id)
     if (result.remaining.length || result.errors.length)
       errorBanner.set(`Updated ${result.updated}. ${result.remaining.length} unchanged. ${result.errors.join(' ')}`)
+    else if (payload.archive === true && result.updated > 0) {
+      const archivedIds = [...ids]
+      const boardId = b.id
+      flashNotice(`Archived ${result.updated} issue(s).`, {
+        label: `archive ${result.updated} issue(s)`,
+        run: async () => {
+          await apiJson('/api/cards/bulk', { method: 'POST', body: JSON.stringify({ ids: archivedIds, archive: false }) })
+          await refreshBoard(boardId)
+        },
+      })
+    }
     else
-      flashNotice(`Updated ${result.updated} card(s).`)
+      flashNotice(`Updated ${result.updated} issue(s).`)
   }
   finally {
     bulkBusy.set(false)
@@ -2894,13 +3164,17 @@ const dialogId = derived(() =>
         ? 'quick-picker-dialog'
         : peekCard()
           ? 'peek-dialog'
-          : createModalOpen()
-            ? 'create-issue'
-            : newBoardOpen()
-              ? 'create-board'
-              : selectedCard() || drawerLoading()
-                ? 'card-editor'
-                : '',
+          : projectSettingsOpen()
+            ? 'project-settings-dialog'
+            : archivedDrawerOpen()
+              ? 'archived-dialog'
+              : createModalOpen()
+                ? 'create-issue'
+                : newBoardOpen()
+                  ? 'create-board'
+                  : selectedCard() || drawerLoading()
+                    ? 'card-editor'
+                    : '',
 )
 effect(() => {
   const id = dialogId()
@@ -2993,6 +3267,10 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       createModalOpen.set(false)
     else if (newBoardOpen())
       newBoardOpen.set(false)
+    else if (projectSettingsOpen())
+      projectSettingsOpen.set(false)
+    else if (archivedDrawerOpen())
+      archivedDrawerOpen.set(false)
     else if (inlineMenu())
       inlineMenu.set(null)
     else if (displayMenuOpen() || filterMenuOpen() || colMenuId() !== null || switcherOpen()) {
@@ -3025,6 +3303,15 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
   if (lastChordKey === 'g' && now - lastChordAt < 900) {
     lastChordKey = ''
     if (key === 'i') { openInboxSection(); return }
+    if (key === 'm') { openMyIssuesSection(); return }
+    if (key === 't') { openTeamSection(); return }
+    if (key === 'c') {
+      const sp = activeSprint()
+      if (sp)
+        sprintFilter.set(String(sp.id))
+      activeSection.set('board')
+      return
+    }
     if (key === 'o') { activeSection.set('overview'); return }
     if (key === 'b') { activeSection.set('board'); return }
     if (key === 'l') { activeSection.set('list'); return }
@@ -3041,6 +3328,33 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     e.preventDefault()
     void runUndo()
     return
+  }
+  if (selectedCard() && !drawerLoading()) {
+    if (key === 'j') { e.preventDefault(); stepDrawerIssue(1); return }
+    if (key === 'k') { e.preventDefault(); stepDrawerIssue(-1); return }
+  }
+  if (activeSection() === 'inbox' && !selectedCard()) {
+    const items = visibleInboxItems()
+    if ((key === 'j' || e.key === 'ArrowDown') && items.length) {
+      e.preventDefault()
+      inboxFocusedIndex.set(Math.min(items.length - 1, inboxFocusedIndex() + 1))
+      return
+    }
+    if ((key === 'k' || e.key === 'ArrowUp') && items.length) {
+      e.preventDefault()
+      inboxFocusedIndex.set(Math.max(0, inboxFocusedIndex() - 1))
+      return
+    }
+    if (e.key === 'Enter' && items[inboxFocusedIndex()]) {
+      e.preventDefault()
+      void openInboxItem(items[inboxFocusedIndex()]!)
+      return
+    }
+    if (key === 'e' && items[inboxFocusedIndex()]) {
+      e.preventDefault()
+      markInboxItemRead(items[inboxFocusedIndex()]!.id)
+      return
+    }
   }
   if ((activeSection() === 'board' || activeSection() === 'list') && !selectedCard()) {
     if (key === 'j' || e.key === 'ArrowDown') {
@@ -3086,13 +3400,40 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     }
   }
   // Direct single-key quick-edit pickers for focused/hovered/open issue
-  if (activeTargetCard() && !e.shiftKey) {
-    if (key === 'p') { e.preventDefault(); openQuickPicker('priority'); return }
-    if (key === 's') { e.preventDefault(); openQuickPicker('status'); return }
-    if (key === 'a') { e.preventDefault(); openQuickPicker('assignee'); return }
-    if (key === 'l') { e.preventDefault(); openQuickPicker('labels'); return }
-    if (key === 'd') { e.preventDefault(); openQuickPicker('due'); return }
-    if (key === 'e') { e.preventDefault(); openQuickPicker('estimate'); return }
+  if (activeTargetCard()) {
+    if (e.shiftKey && key === 'c') {
+      const target = activeTargetCard()
+      if (target) {
+        e.preventDefault()
+        void copyText(`${target.card_key} ${target.title}`, 'issue title')
+      }
+      return
+    }
+    if (!e.shiftKey && key === 'm') {
+      const target = activeTargetCard()
+      const me = user()
+      if (target && me) {
+        e.preventDefault()
+        void inlineUpdateCard(target.id, { assignee_user_id: me.id, assignee_name: me.name })
+      }
+      return
+    }
+    if (!e.shiftKey && e.key === 'Backspace' && !selectedCard()) {
+      const target = activeTargetCard()
+      if (target) {
+        e.preventDefault()
+        void archiveSingleCard(target)
+      }
+      return
+    }
+    if (!e.shiftKey) {
+      if (key === 'p') { e.preventDefault(); openQuickPicker('priority'); return }
+      if (key === 's') { e.preventDefault(); openQuickPicker('status'); return }
+      if (key === 'a') { e.preventDefault(); openQuickPicker('assignee'); return }
+      if (key === 'l') { e.preventDefault(); openQuickPicker('labels'); return }
+      if (key === 'd') { e.preventDefault(); openQuickPicker('due'); return }
+      if (key === 'e') { e.preventDefault(); openQuickPicker('estimate'); return }
+    }
   }
   if (key === 'c' && activeBoard() && columns().length > 0 && !selectedCard()) {
     e.preventDefault()
@@ -3152,6 +3493,37 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
 effect(() => {
   if (activeSection() === 'sprints' && activeSprint()?.id)
     void loadActiveBurndown()
+})
+
+effect(() => {
+  if (typeof document === 'undefined' || !authenticated)
+    return
+  const open = selectedCard()
+  const b = activeBoard()
+  const sec = activeSection()
+  if (open)
+    document.title = `${open.card_key} · ${open.title} — ProjectsHQ`
+  else if (sec === 'inbox')
+    document.title = unreadInboxCount() > 0 ? `(${unreadInboxCount()}) Inbox — ProjectsHQ` : 'Inbox — ProjectsHQ'
+  else if (sec === 'my-issues')
+    document.title = 'My Issues — ProjectsHQ'
+  else if (sec === 'team')
+    document.title = 'Team Workload — ProjectsHQ'
+  else if (b)
+    document.title = `${b.name} — ProjectsHQ`
+  else
+    document.title = 'Workspace — ProjectsHQ'
+})
+
+effect(() => {
+  if (typeof window === 'undefined' || !authenticated || !initialIssueHandled)
+    return
+  const b = activeBoard()
+  const url = new URL(window.location.href)
+  if (b?.key_prefix)
+    url.searchParams.set('board', b.key_prefix)
+  url.searchParams.set('view', activeSection())
+  window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`)
 })
 
 onMount(() => {
@@ -3282,8 +3654,8 @@ onDestroy(() => {
           <button
             type="button"
             class="w-full text-left phq-nav-item"
-            :class="myIssuesOnly() && (activeSection() === 'list' || activeSection() === 'board') ? 'phq-nav-item-active' : ''"
-            @click="myIssuesOnly.set(!myIssuesOnly()); if (activeSection() !== 'list' && activeSection() !== 'board') activeSection.set('list'); sidebarOpen.set(false)"
+            :class="activeSection() === 'my-issues' ? 'phq-nav-item-active' : ''"
+            @click="openMyIssuesSection()"
           >
             <i class="h-3.5 w-3.5 text-subtle i-hugeicons-user"></i>
             <span class="flex-1 truncate">My Issues</span>
@@ -3341,6 +3713,17 @@ onDestroy(() => {
           >
             <i class="h-3.5 w-3.5 text-subtle i-hugeicons-calendar-03"></i>
             <span class="flex-1 truncate">Roadmap</span>
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left phq-nav-item"
+            :class="activeSection() === 'team' ? 'phq-nav-item-active' : ''"
+            @click="openTeamSection()"
+          >
+            <i class="h-3.5 w-3.5 text-subtle i-hugeicons-user-group"></i>
+            <span class="flex-1 truncate">Team</span>
+            <span :if="members().length > 1" class="text-[11px] text-subtle mono" :text="String(members().length)"></span>
           </button>
 
           <button
@@ -3464,16 +3847,36 @@ onDestroy(() => {
           <div class="flex gap-1.5 items-center min-w-0 text-[13px]">
             <span class="hidden sm:inline max-w-[140px] text-subtle truncate" :text="team()?.name || workspace()?.name || 'Workspace'"></span>
             <span class="hidden sm:inline text-subtle">/</span>
-            <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'inbox' ? 'Inbox' : (activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board')))"></h1>
-            <span :if="activeBoard() && activeSection() !== 'inbox' && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
-            <span :if="activeBoard()?.github_repo_full_name && activeSection() !== 'inbox' && activeSection() !== 'overview' && activeSection() !== 'github'" class="hidden md:inline-flex gap-1 items-center mono phq-chip">
+            <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'inbox' ? 'Inbox' : (activeSection() === 'my-issues' ? 'My Issues' : (activeSection() === 'team' ? 'Team Workload' : (activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board')))))"></h1>
+            <span :if="activeBoard() && activeSection() !== 'inbox' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
+            <a :if="activeBoard()?.github_repo_full_name && activeSection() !== 'inbox' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" :href="'https://github.com/' + activeBoard()?.github_repo_full_name" target="_blank" rel="noreferrer" class="hidden md:inline-flex gap-1 items-center hover:text-ink mono phq-chip">
               <i class="h-3 w-3 i-hugeicons-github"></i>
               <span :text="activeBoard()?.github_repo_full_name || ''"></span>
-            </span>
+            </a>
           </div>
         </div>
 
         <div class="flex gap-1.5 items-center shrink-0">
+          <button
+            :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
+            type="button"
+            class="hidden md:flex items-center justify-center h-7 w-7 btn-subtle"
+            title="Archived issues"
+            aria-label="Archived issues"
+            @click="void openArchivedDrawer()"
+          >
+            <i class="h-3.5 w-3.5 i-hugeicons-archive"></i>
+          </button>
+          <button
+            :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
+            type="button"
+            class="hidden md:flex items-center justify-center h-7 w-7 btn-subtle"
+            title="Project settings"
+            aria-label="Project settings"
+            @click="openProjectSettings()"
+          >
+            <i class="h-3.5 w-3.5 i-hugeicons-settings-02"></i>
+          </button>
           <!-- Compact Board / List Switcher -->
           <div :if="activeSection() === 'board' || activeSection() === 'list'" class="hidden sm:flex items-center p-0.5 bg-recessed border border-line rounded-md">
             <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('board')">
@@ -3724,11 +4127,17 @@ onDestroy(() => {
         <div class="flex flex-wrap gap-3 items-center justify-between">
           <div>
             <h2 class="font-semibold text-ink text-lg tracking-tight">Inbox</h2>
-            <p class="text-muted text-xs">Assignments, @mentions, comments, and linked pull request transitions.</p>
+            <p class="text-muted text-xs">Assignments, @mentions, comments, and linked pull request transitions. Use J/K, Enter, E.</p>
           </div>
-          <div class="flex gap-2 items-center">
+          <div class="flex flex-wrap gap-2 items-center">
+            <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('all'); inboxFocusedIndex.set(0)">All</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'unread' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('unread'); inboxFocusedIndex.set(0)">Unread</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'mentions' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('mentions'); inboxFocusedIndex.set(0)">Mentions</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('assigned'); inboxFocusedIndex.set(0)">Assigned</button>
+            </div>
             <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadInbox()">Refresh</button>
-            <button :if="inboxItems().length > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="inboxReadAt.set(new Date().toISOString())">Mark all read</button>
+            <button :if="unreadInboxCount() > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="inboxReadAt.set(new Date().toISOString())">Mark all read</button>
           </div>
         </div>
 
@@ -3739,15 +4148,13 @@ onDestroy(() => {
             <div class="h-10 w-full phq-skeleton"></div>
           </div>
           <div :if="!inboxLoading()" class="flex flex-col">
-            <button
-              :for="item in inboxItems()"
-              type="button"
-              class="flex gap-3 items-center justify-between px-4 py-3 text-left phq-row"
-              @click="openInboxItem(item)"
+            <div
+              :for="(item, idx) in visibleInboxItems()"
+              class="flex gap-2 items-center justify-between px-4 py-3 phq-row"
+              :class="inboxFocusedIndex() === idx ? 'phq-row-focused' : ''"
             >
-              <div class="flex flex-1 gap-2.5 items-center min-w-0">
-                <span :if="!inboxReadAt() || String(item.created_at || '') > inboxReadAt()" class="shrink-0 h-2 w-2 bg-[var(--accent)] rounded-full"></span>
-                <span :if="inboxReadAt() && String(item.created_at || '') <= inboxReadAt()" class="shrink-0 h-2 w-2 bg-transparent rounded-full"></span>
+              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="inboxFocusedIndex.set(idx); openInboxItem(item)">
+                <span class="shrink-0 h-2 w-2 rounded-full" :class="isInboxItemUnread(item) ? 'bg-[var(--accent)]' : 'bg-transparent'"></span>
                 <span class="flex items-center justify-center shrink-0 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(item.actor_name)" :text="userInitials(item.actor_name)"></span>
                 <div class="flex flex-1 flex-col min-w-0">
                   <div class="flex gap-1.5 items-center min-w-0 text-[13px]">
@@ -3759,16 +4166,116 @@ onDestroy(() => {
                     <span class="truncate" :text="item.summary"></span>
                   </div>
                 </div>
-              </div>
+              </button>
               <div class="flex gap-2 items-center shrink-0">
                 <span :if="item.board_name" class="hidden sm:inline-flex phq-chip" :text="item.board_name || ''"></span>
                 <span class="text-[11px] text-subtle mono" :text="formatRelativeDate(item.created_at)"></span>
+                <button :if="isInboxItemUnread(item)" type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Mark read (E)" @click.stop="markInboxItemRead(item.id)">Read</button>
               </div>
-            </button>
-            <div :if="inboxItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
+            </div>
+            <div :if="visibleInboxItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
               <i class="h-6 w-6 text-subtle i-hugeicons-inbox"></i>
               <p class="font-medium text-ink text-xs">You are all caught up</p>
-              <p class="text-[11px] text-subtle">New assignments, comments, and PR updates appear here in real time.</p>
+              <p class="text-[11px] text-subtle">New assignments, mentions, comments, and PR updates appear here in real time.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 0B: CROSS-PROJECT MY ISSUES                              -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'my-issues'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-5xl w-full">
+        <div class="flex flex-wrap gap-3 items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-ink text-lg tracking-tight">My Issues</h2>
+            <p class="text-muted text-xs">Every issue assigned to you across all workspace projects.</p>
+          </div>
+          <div class="flex gap-2 items-center">
+            <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('assigned')">Assigned</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('completed')">Completed</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'unassigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('unassigned')">Unassigned</button>
+            </div>
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadMyIssues()">Refresh</button>
+          </div>
+        </div>
+
+        <div class="overflow-hidden panel">
+          <div :if="myIssuesLoading()" class="flex flex-col gap-2 p-4">
+            <div class="h-9 w-full phq-skeleton"></div>
+            <div class="h-9 w-full phq-skeleton"></div>
+          </div>
+          <div :if="!myIssuesLoading()" class="flex flex-col">
+            <button
+              :for="issue in myIssuesList()"
+              type="button"
+              class="flex gap-3 items-center justify-between px-4 h-10 text-left phq-row"
+              @click="openRemoteCard(issue.board_id, issue)"
+            >
+              <div class="flex flex-1 gap-2 items-center min-w-0">
+                <span class="flex items-center shrink-0" :html="priorityIconSvg(issue.priority)"></span>
+                <span class="shrink-0 w-[68px] text-[12px] text-subtle mono" :text="issue.card_key"></span>
+                <span class="font-medium text-[13px] text-ink truncate" :text="issue.title"></span>
+              </div>
+              <div class="flex gap-2 items-center shrink-0">
+                <span :if="issue.column_name" class="phq-chip" :text="issue.column_name || ''"></span>
+                <span :if="issue.board_name" class="hidden sm:inline-flex phq-chip" :text="issue.board_name || ''"></span>
+                <span :if="issue.due_date" class="text-[11px] mono" :style="'color: ' + (dueDateBadge(issue.due_date)?.tone || 'var(--text-3)')" :text="formatShortDate(issue.due_date)"></span>
+              </div>
+            </button>
+            <div :if="myIssuesList().length === 0" class="py-12 text-center text-subtle text-xs">No issues in this view.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 0C: TEAM MEMBER BOARDS & WORKLOAD                        -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'team'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
+        <div class="flex flex-wrap gap-3 items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-ink text-lg tracking-tight">Team Workload</h2>
+            <p class="text-muted text-xs">Live open, in-progress, urgent, and completed counts per teammate.</p>
+          </div>
+          <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadTeamWorkload()">Refresh</button>
+        </div>
+
+        <div :if="teamWorkloadLoading()" class="grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+          <div class="h-36 phq-skeleton"></div>
+          <div class="h-36 phq-skeleton"></div>
+        </div>
+
+        <div :if="!teamWorkloadLoading()" class="grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+          <div :for="member in teamMembersWorkload()" class="flex flex-col gap-3 p-4 panel">
+            <div class="flex gap-2.5 items-center justify-between">
+              <div class="flex gap-2.5 items-center min-w-0">
+                <span class="flex items-center justify-center shrink-0 h-8 w-8 font-semibold text-white text-xs rounded-full" :style="'background: ' + avatarColor(member.name)" :text="userInitials(member.name)"></span>
+                <div class="min-w-0">
+                  <div class="font-semibold text-[13px] text-ink truncate" :text="member.name"></div>
+                  <div class="text-[11px] text-subtle truncate" :text="member.role + ' · ' + member.email"></div>
+                </div>
+              </div>
+              <button :if="!member.board" type="button" class="shrink-0 px-2 h-6 text-[11px] btn-ghost" @click="provisionMemberBoard(member.user_id, member.name)">+ Board</button>
+            </div>
+            <div class="grid gap-2 grid-cols-4 text-[11px] text-center">
+              <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-ink mono" :text="String(member.open_count)"></div><div class="text-subtle">Open</div></div>
+              <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[#f59e0b] mono" :text="String(member.in_progress_count)"></div><div class="text-subtle">WIP</div></div>
+              <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[var(--danger)] mono" :text="String(member.urgent_count)"></div><div class="text-subtle">Urgent</div></div>
+              <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[var(--accent)] mono" :text="String(member.done_count)"></div><div class="text-subtle">Done</div></div>
+            </div>
+            <div class="flex flex-col gap-1">
+              <button
+                :for="mc in (member.cards || []).slice(0, 4)"
+                type="button"
+                class="flex gap-2 items-center px-1.5 h-7 text-left text-xs phq-row"
+                @click="openRemoteCard(mc.board_id, mc)"
+              >
+                <span class="flex items-center shrink-0" :html="priorityIconSvg(mc.priority)"></span>
+                <span class="shrink-0 text-[11px] text-subtle mono" :text="mc.card_key"></span>
+                <span class="flex-1 text-ink truncate" :text="mc.title"></span>
+              </button>
+              <div :if="!member.cards || member.cards.length === 0" class="py-2 text-[11px] text-subtle">No active issues assigned.</div>
             </div>
           </div>
         </div>
@@ -4266,6 +4773,7 @@ onDestroy(() => {
                       <option value="none">GH: None</option>
                     </select>
                   </div>
+                  <input type="text" class="px-2 py-1 w-full text-xs phq-input" aria-label="GitHub label mapping" placeholder="GitHub label (optional)" :value="editColGhLabel()" @input="editColGhLabel.set(readInputVal($event))">
                   <div class="flex gap-1.5 items-center">
                     <button
                       :for="swatch in PRESET_COLORS"
@@ -4620,12 +5128,31 @@ onDestroy(() => {
                 </div>
               </div>
 
-              <!-- Crisp Single-Line Title -->
+              <!-- Crisp Single-Line Title (Double-Click to Inline Rename) -->
+              <form
+                :if="inlineEditTitleCardId() === card.id"
+                class="flex flex-1 gap-1.5 items-center min-w-0"
+                @submit="saveInlineTitleEdit(card, $event)"
+                @click.stop
+              >
+                <input
+                  type="text"
+                  class="flex-1 px-2 h-6 min-w-0 text-[13px] phq-input"
+                  aria-label="Inline edit issue title"
+                  :value="inlineEditTitleVal()"
+                  @input="inlineEditTitleVal.set(readInputVal($event))"
+                  @keydown="if ($event.key === 'Escape') { $event.preventDefault(); inlineEditTitleCardId.set(null) }"
+                  @blur="void saveInlineTitleEdit(card)"
+                >
+              </form>
               <button
+                :if="inlineEditTitleCardId() !== card.id"
                 type="button"
                 :data-card-id="card.id"
                 class="flex-1 min-w-0 font-medium text-[13px] text-ink text-left truncate"
+                title="Click to open · Double-click to rename"
                 @click="focusedCardId.set(card.id); openCardDrawer(card)"
+                @dblclick.stop="startInlineTitleEdit(card)"
                 :text="card.title"
               ></button>
 
@@ -4642,6 +5169,14 @@ onDestroy(() => {
                   <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
                   <span :text="lbl.name"></span>
                 </button>
+                <span :if="showCardCounts() && card.checklist_total > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Checklist progress">
+                  <i class="h-3 w-3 i-hugeicons-checkmark-square-02"></i>
+                  <span :text="card.checklist_done + '/' + card.checklist_total"></span>
+                </span>
+                <span :if="showCardCounts() && card.comment_count > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Comments">
+                  <i class="h-3 w-3 i-hugeicons-message-01"></i>
+                  <span :text="String(card.comment_count)"></span>
+                </span>
                 <a
                   :if="showCardGithub() && card.github_url"
                   :href="card.github_url"
@@ -4752,6 +5287,32 @@ onDestroy(() => {
             <button type="submit" :disabled="newSprintBusy()" class="px-3 h-8 text-xs btn-primary">Create</button>
           </div>
         </form>
+
+        <!-- Cycle Velocity History -->
+        <div :if="completedVelocityCycles().length > 0" class="flex flex-col gap-3 p-4 panel">
+          <div class="flex flex-wrap gap-2 items-center justify-between">
+            <div>
+              <h3 class="font-semibold text-[13px] text-ink">Cycle Velocity History</h3>
+              <p class="text-[11px] text-subtle">Committed vs. delivered scope across recent completed cycles.</p>
+            </div>
+            <div class="flex gap-3 items-center text-[11px] text-subtle">
+              <span class="flex gap-1.5 items-center"><span class="inline-block h-2 w-2 bg-line rounded-sm"></span>Committed</span>
+              <span class="flex gap-1.5 items-center"><span class="inline-block h-2 w-2 bg-[var(--accent)] rounded-sm"></span>Delivered</span>
+            </div>
+          </div>
+          <div class="grid gap-2.5 grid-cols-2 sm:grid-cols-3 md:grid-cols-6">
+            <div :for="vc in completedVelocityCycles()" class="flex flex-col gap-1.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
+              <span class="font-medium text-[11px] text-ink truncate" :text="vc.name"></span>
+              <div class="overflow-hidden h-1.5 w-full bg-recessed rounded-full">
+                <div class="h-full bg-[var(--accent)] rounded-full" :style="'width: ' + Math.min(100, vc.committed_cards ? Math.round(((vc.delivered_cards || 0) / vc.committed_cards) * 100) : 0) + '%'"></div>
+              </div>
+              <div class="flex items-center justify-between text-[10px] text-subtle mono">
+                <span :text="(vc.delivered_cards ?? 0) + '/' + (vc.committed_cards ?? 0) + ' issues'"></span>
+                <span :text="(vc.delivered_points ?? 0) + 'p'"></span>
+              </div>
+            </div>
+          </div>
+        </div>
 
         <!-- Cycle Cards -->
         <div :for="sp in visibleSprints()" class="flex flex-col gap-3.5 p-4 panel">
@@ -5505,14 +6066,14 @@ onDestroy(() => {
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="draftColumnId" class="text-subtle">Status</label>
-                <select id="draftColumnId" class="px-2 h-7 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event)))">
+                <select id="draftColumnId" class="px-2 h-7 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event))); void saveCardChanges()">
                   <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
                 </select>
               </div>
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="draftPriority" class="text-subtle">Priority</label>
-                <select id="draftPriority" class="px-2 h-7 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any)">
+                <select id="draftPriority" class="px-2 h-7 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any); void saveCardChanges()">
                   <option value="urgent">Urgent</option>
                   <option value="high">High</option>
                   <option value="medium">Medium</option>
@@ -5522,7 +6083,7 @@ onDestroy(() => {
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="card-assignee" class="text-subtle">Assignee</label>
-                <select id="card-assignee" class="px-2 h-7 text-xs phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event))">
+                <select id="card-assignee" class="px-2 h-7 text-xs phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event)); void saveCardChanges()">
                   <option value="">Unassigned</option>
                   <option :for="member in members()" :value="String(member.user_id)" :text="member.name"></option>
                 </select>
@@ -5530,7 +6091,7 @@ onDestroy(() => {
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="draftType" class="text-subtle">Type</label>
-                <select id="draftType" class="px-2 h-7 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any)">
+                <select id="draftType" class="px-2 h-7 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any); void saveCardChanges()">
                   <option value="task">Task</option>
                   <option value="bug">Bug</option>
                   <option value="feature">Feature</option>
@@ -5541,7 +6102,7 @@ onDestroy(() => {
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="draftSprintId" class="text-subtle">Cycle</label>
-                <select id="draftSprintId" class="px-2 h-7 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event))">
+                <select id="draftSprintId" class="px-2 h-7 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event)); void saveCardChanges()">
                   <option value="">Backlog</option>
                   <option :for="sp in assignableSprints()" :disabled="sp.status === 'completed'" :value="String(sp.id)" :text="sp.name"></option>
                 </select>
@@ -5554,7 +6115,7 @@ onDestroy(() => {
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="draftDueDate" class="text-subtle">Due date</label>
-                <input id="draftDueDate" type="date" class="px-2 h-7 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))">
+                <input id="draftDueDate" type="date" class="px-2 h-7 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))" @change="draftDueDate.set(readInputVal($event)); void saveCardChanges()">
               </div>
 
               <span :if="selectedCard()?.github_assignee" class="text-[11px] text-subtle" :text="'GitHub assignee · @' + selectedCard()?.github_assignee"></span>
@@ -5847,14 +6408,14 @@ onDestroy(() => {
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Open / Quick-peek issue</span><span class="phq-kbd">↵ / Space</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Select / Select all</span><span class="phq-kbd">X / ⌘A</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Set Priority / Status</span><span class="phq-kbd">P / S</span></div>
-          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Assign / Labels</span><span class="phq-kbd">A / L</span></div>
-          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Due date / Estimate</span><span class="phq-kbd">D / E</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Assign / Assign to me / Labels</span><span class="phq-kbd">A / M / L</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Due date / Estimate / Archive</span><span class="phq-kbd">D / E / ⌫</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Undo last change</span><span class="phq-kbd">Z / ⌘Z</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Filter / Search</span><span class="phq-kbd">F / /</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Toggle Board / List</span><span class="phq-kbd">V</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Collapse sidebar</span><span class="phq-kbd">[</span></div>
-          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Copy ID / Branch / Link</span><span class="phq-kbd">⌘. / ⌘⇧. / ⌘⇧L</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Go to Inbox / Board / List / Cycles / Roadmap / GitHub</span><span class="phq-kbd">G I/B/L/S/R/G</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Copy ID / Title / Branch / Link</span><span class="phq-kbd">⌘. / ⇧C / ⌘⇧. / ⌘⇧L</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Go to Inbox / My Issues / Team / Cycles / Board / List / Roadmap / GitHub</span><span class="phq-kbd">G I/M/T/C/B/L/R/G</span></div>
           <div class="flex items-center justify-between py-2"><span class="text-muted">Save issue changes</span><span class="phq-kbd">⌘S</span></div>
         </div>
       </div>
@@ -5963,11 +6524,21 @@ onDestroy(() => {
         </div>
 
         <form :if="quickPicker()?.kind === 'due' || quickPicker()?.kind === 'estimate' || quickPicker()?.kind === 'labels'" class="flex flex-col gap-2.5 p-3 text-xs" @submit="submitQuickPickerValue($event)">
+          <div :if="quickPicker()?.kind === 'labels' && availableLabels().length > 0" class="flex flex-wrap gap-1.5">
+            <button
+              :for="lbl in availableLabels()"
+              type="button"
+              class="px-2 py-0.5 text-[11px] border rounded-full transition-colors"
+              :class="(quickPickerCard()?.labels || []).some(l => l.name.toLowerCase() === lbl.toLowerCase()) ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-muted hover:text-ink hover:bg-[var(--hover)]'"
+              @click="toggleQuickLabel(lbl)"
+              :text="lbl"
+            ></button>
+          </div>
           <input
             :type="quickPicker()?.kind === 'due' ? 'date' : quickPicker()?.kind === 'estimate' ? 'number' : 'text'"
             class="px-2.5 h-8 w-full text-xs phq-input"
             data-initial-focus="true"
-            :placeholder="quickPicker()?.kind === 'labels' ? 'Label name (press Enter)...' : quickPicker()?.kind === 'estimate' ? 'Story points (empty to clear)' : ''"
+            :placeholder="quickPicker()?.kind === 'labels' ? 'New label name (press Enter)...' : quickPicker()?.kind === 'estimate' ? 'Story points (empty to clear)' : ''"
             :value="quickPickerInput()"
             @input="quickPickerInput.set(readInputVal($event))"
           >
@@ -6024,6 +6595,10 @@ onDestroy(() => {
       <a :if="contextMenuCard()?.github_url" :href="contextMenuCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="contextMenu.set(null)">
         <span>Open on GitHub</span><i class="h-3 w-3 i-hugeicons-arrow-up-right-01"></i>
       </a>
+      <div class="my-1 h-px bg-[var(--border-2)]"></div>
+      <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-[var(--danger)] hover:bg-[var(--hover)] rounded" @click="runContextAction('archive')">
+        <span>Archive issue</span><span class="phq-kbd">⌫</span>
+      </button>
     </div>
 
     <!-- Space Quick-Peek Preview Overlay -->
@@ -6047,6 +6622,84 @@ onDestroy(() => {
           <span :text="columnNameById(peekCard()?.column_id || 0)"></span>
           <span :if="peekCard()?.assignee_name" :text="'· ' + (peekCard()?.assignee_name || '')"></span>
           <span :if="peekCard()?.due_date" class="mono" :text="'· Due ' + formatShortDate(peekCard()?.due_date)"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Project Settings Modal -->
+    <div :if="projectSettingsOpen() && activeBoard()" role="dialog" aria-modal="true" aria-label="Project settings" id="project-settings-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[56] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">
+      <form class="flex flex-col gap-3.5 p-5 max-w-md w-full phq-popover" @submit="submitProjectSettings">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-ink text-sm">Project Settings</h2>
+          <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">&times;</button>
+        </div>
+        <div class="flex flex-col gap-1">
+          <label class="text-[11px] text-subtle" for="editBoardName">Project name</label>
+          <input id="editBoardName" type="text" required data-initial-focus="true" class="px-2.5 h-8 text-xs phq-input" :value="editBoardName()" @input="editBoardName.set(readInputVal($event))">
+        </div>
+        <div class="flex flex-col gap-1">
+          <label class="text-[11px] text-subtle" for="editBoardDesc">Description</label>
+          <textarea id="editBoardDesc" rows="2" class="px-2.5 py-1.5 text-xs phq-input" placeholder="What does this project ship?" :value="editBoardDesc()" @input="editBoardDesc.set(readInputVal($event))"></textarea>
+        </div>
+        <div class="flex flex-col gap-1.5">
+          <span class="text-[11px] text-subtle">Project color</span>
+          <div class="flex flex-wrap gap-2 items-center">
+            <button
+              :for="swatch in PRESET_COLORS"
+              type="button"
+              class="h-5 w-5 rounded-full transition-transform"
+              :style="'background: ' + swatch + (editBoardColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px ' + swatch : '')"
+              :aria-label="'Project color ' + swatch"
+              @click="editBoardColor.set(swatch)"
+            ></button>
+          </div>
+        </div>
+        <div :if="canManageGithub()" class="flex flex-col gap-1">
+          <label class="text-[11px] text-subtle" for="editBoardRepo">Linked GitHub repository</label>
+          <select id="editBoardRepo" class="px-2.5 h-8 text-xs phq-input" :value="editBoardRepo()" @change="editBoardRepo.set(readInputVal($event))">
+            <option value="">None (local project)</option>
+            <option :for="r in github().repos" :value="r.full_name" :text="r.full_name"></option>
+          </select>
+        </div>
+        <div class="flex gap-2 items-center justify-between pt-2 border-subtle border-t">
+          <button
+            :if="canManageGithub()"
+            type="button"
+            class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost"
+            :disabled="editBoardBusy()"
+            @click="archiveCurrentBoard()"
+            :text="archiveBoardConfirm() ? 'Confirm archive project' : 'Archive project'"
+          ></button>
+          <span :if="!canManageGithub()"></span>
+          <div class="flex gap-1.5 items-center">
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">Cancel</button>
+            <button type="submit" :disabled="editBoardBusy()" class="px-3 h-7 text-xs btn-primary" :text="editBoardBusy() ? 'Saving...' : 'Save changes'"></button>
+          </div>
+        </div>
+      </form>
+    </div>
+
+    <!-- Archived Issues Drawer / Modal -->
+    <div :if="archivedDrawerOpen()" role="dialog" aria-modal="true" aria-label="Archived issues" id="archived-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[56] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="archivedDrawerOpen.set(false)">
+      <div class="flex flex-col gap-3 p-5 max-h-[75vh] max-w-lg w-full phq-popover">
+        <div class="flex items-center justify-between">
+          <div class="flex gap-2 items-center">
+            <i class="h-4 w-4 text-subtle i-hugeicons-archive"></i>
+            <h2 class="font-semibold text-ink text-sm">Archived Issues</h2>
+            <span class="text-[11px] text-subtle mono" :text="String(archivedCards().length)"></span>
+          </div>
+          <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="archivedDrawerOpen.set(false)">&times;</button>
+        </div>
+        <div :if="archivedLoading()" class="py-8 text-center text-muted text-xs">Loading archived issues...</div>
+        <div :if="!archivedLoading() && archivedCards().length === 0" class="py-8 text-center text-subtle text-xs">No archived issues in this project.</div>
+        <div :if="!archivedLoading() && archivedCards().length > 0" class="flex overflow-y-auto flex-col gap-1.5 pr-1 phq-scroll">
+          <div :for="ac in archivedCards()" class="flex gap-2.5 items-center justify-between px-2.5 py-2 text-xs bg-recessed/50 border border-subtle rounded-md">
+            <div class="flex flex-1 gap-2 items-center min-w-0">
+              <span class="shrink-0 text-[11px] text-subtle mono" :text="ac.card_key"></span>
+              <span class="font-medium text-ink truncate" :text="ac.title"></span>
+            </div>
+            <button type="button" class="shrink-0 px-2.5 h-6 text-[11px] btn-ghost" @click="restoreArchivedCard(ac)">Restore</button>
+          </div>
         </div>
       </div>
     </div>

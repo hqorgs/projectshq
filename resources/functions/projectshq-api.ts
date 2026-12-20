@@ -1,6 +1,20 @@
 import type { BoardSummary, CardIdentity, CardType, SprintHistory } from '../shared/contracts'
 
-export type WorkspaceSection = 'inbox' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'github'
+export type WorkspaceSection = 'inbox' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'github'
+
+export interface PhqTeamMemberWorkload {
+  user_id: number
+  name: string
+  email: string
+  avatar?: string | null
+  role: string
+  board: PhqBoard | null
+  open_count: number
+  in_progress_count: number
+  urgent_count: number
+  done_count: number
+  cards: PhqCard[]
+}
 
 export interface PhqInboxItem extends PhqActivity {
   card_id?: number | null
