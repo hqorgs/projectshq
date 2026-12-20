@@ -22,6 +22,15 @@ const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ headTitle }}</title>
 <meta name="description" content="{{ headDescription }}">
+<meta property="og:title" content="{{ headTitle }}">
+<meta property="og:description" content="{{ headDescription }}">
+<meta property="og:type" content="website">
+@if(canonicalUrl)
+  <meta property="og:url" content="{{ canonicalUrl }}">
+@endif
+<meta name="twitter:card" content="summary">
+<meta name="twitter:title" content="{{ headTitle }}">
+<meta name="twitter:description" content="{{ headDescription }}">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101114">

@@ -300,6 +300,8 @@ function formatInlineMarkdown(escaped: string): string {
     const idx = linkSpans.push(html) - 1
     return `\u0000LINK${idx}\u0000`
   }
+  out = out.replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, alt: string, url: string) =>
+    stashLink(`<img src="${url}" alt="${alt}" loading="lazy" />`))
   out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text: string, url: string) =>
     stashLink(`<a href="${url}" target="_blank" rel="noreferrer">${text}</a>`))
   out = out.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, prefix: string, url: string) =>
@@ -307,10 +309,20 @@ function formatInlineMarkdown(escaped: string): string {
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
   out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
+  out = out.replace(/(^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9._-]{1,31})\b/g, '$1<span class="phq-md-mention">@$2</span>')
   out = out.replace(/\b([A-Z]{2,8})-(\d+)\b/g, (full: string, prefix: string) =>
     NON_ISSUE_KEY_PREFIXES.has(prefix) ? full : `<button type="button" class="phq-md-issue-link" data-issue-ref="${full}">${full}</button>`)
   out = out.replace(/\u0000LINK(\d+)\u0000/g, (_, idx: string) => linkSpans[Number(idx)] ?? '')
   return out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx: string) => codeSpans[Number(idx)] ?? '')
+}
+
+export function wrapMarkdownSelection(text: string, start: number, end: number, before: string, after = before, placeholder = 'text'): { value: string, start: number, end: number } {
+  const s = Math.max(0, Math.min(start, text.length))
+  const e = Math.max(s, Math.min(end, text.length))
+  const selected = text.slice(s, e) || placeholder
+  const next = `${text.slice(0, s)}${before}${selected}${after}${text.slice(e)}`
+  const selStart = s + before.length
+  return { value: next, start: selStart, end: selStart + selected.length }
 }
 
 export function renderMarkdownSafe(markdown: string | null | undefined): string {

@@ -6,5 +6,17 @@ const pageDescription = 'Create a ProjectsHQ workspace for boards, sprints, and 
 const canonicalPath = '/register'
 </script>
 
+<script client>
+const colorMode = useColorMode()
+const isDark = derived(() => colorMode.mode === 'dark')
+function toggleAuthTheme(): void {
+  colorMode.set(colorMode.mode === 'dark' ? 'light' : 'dark')
+}
+</script>
+
+<button type="button" @click="toggleAuthTheme()" class="flex fixed right-4 top-4 z-20 items-center justify-center h-8 w-8 text-subtle hover:text-ink bg-surface border border-line rounded-md shadow-sm" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Toggle theme">
+  <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
+  <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
+</button>
 <RegisterDashboard icon="i-hugeicons-kanban" eyebrow="ProjectsHQ" defaultRedirect="/dashboard" />
 @endsection

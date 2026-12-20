@@ -36,6 +36,7 @@ import type {
   PhqGithubStatus,
   PhqInboxItem,
   PhqLabel,
+  PhqSavedView,
   PhqSearchResult,
   PhqSprint,
   PhqTeamMemberWorkload,
@@ -75,7 +76,7 @@ import type {
 import {
   buildBoardSwimlanes, buildBurndownSvg, buildListGroups, bulkUpdate, captureDestination, cardChanges, dashboardFocus,
   dashboardLogin, focusCard, groupByColumn, indexBoard, insertionIndex, latestRequest, localToday,
-  matchesSmartSearch, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask,
+  matchesSmartSearch, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask, wrapMarkdownSelection,
 } from '../functions/projectshq-dashboard'
 
 // A team link starts a new dashboard lifetime. In-flight edits in another
@@ -199,6 +200,17 @@ let relationSearchTimer: ReturnType<typeof setTimeout> | null = null
 const syncingMilestoneId = state<number | null>(null)
 const bulkDeleteConfirm = state(false)
 const bulkDueInput = state('')
+
+// Wave L1: Triage Queue, Server Saved Views, Recent Issues, Markdown helpers, Inbox split-pane
+const triageItems = state<PhqSearchResult[]>([])
+const triageLoading = state(false)
+const serverSavedViews = state<PhqSavedView[]>([])
+const newServerViewName = state('')
+const newServerViewShared = state(false)
+const recentOpenedCards = useLocalStorage<Array<{ id: number, board_id: number, card_key: string, title: string }>>('phq_recent_cards', [])
+const selectedInboxId = state<number | null>(null)
+const selectedInboxItem = derived(() => visibleInboxItems().find(i => i.id === selectedInboxId()) ?? visibleInboxItems()[0] ?? null)
+const mentionMenuOpen = state<'desc' | 'comment' | null>(null)
 
 // Persisted Display preferences
 const showEmptyColumns = useLocalStorage('phq_disp_empty', true)
@@ -737,7 +749,7 @@ const filteredRepos = derived(() => {
 
 interface CommandItem {
   id: string
-  group: 'Issue' | 'Commands' | 'Projects' | 'Issues' | 'Other Projects'
+  group: 'Recent' | 'Issue' | 'Commands' | 'Projects' | 'Issues' | 'Other Projects'
   label: string
   meta?: string
   shortcut?: string
@@ -785,10 +797,28 @@ const commandItems = derived((): CommandItem[] => {
   }
 
   const actions: CommandItem[] = [
+    ...(!q && recentOpenedCards().length > 0
+      ? recentOpenedCards().slice(0, 5).map(rc => ({
+          id: `recent-${rc.id}`,
+          group: 'Recent' as const,
+          label: rc.title,
+          meta: rc.card_key,
+          icon: 'i-hugeicons-clock-01',
+          run: () => {
+            const local = cards().find(c => c.id === rc.id)
+            if (local)
+              void openCardDrawer(local)
+            else
+              void apiJson<{ card: PhqCard }>(`/api/cards/${rc.id}`).then(d => openRemoteCard(d.card.board_id, d.card)).catch(() => {})
+          },
+        }))
+      : []),
     ...(activeBoard() && columns().length > 0
       ? [{ id: 'cmd-new', group: 'Commands' as const, label: 'Create new issue', shortcut: 'C', icon: 'i-hugeicons-plus-sign', run: () => openCreateModal() }]
       : []),
     { id: 'cmd-inbox', group: 'Commands', label: 'Go to Inbox', shortcut: 'G I', icon: 'i-hugeicons-inbox', run: () => openInboxSection() },
+    { id: 'cmd-triage', group: 'Commands', label: 'Go to Triage Queue', icon: 'i-hugeicons-flag-02', run: () => openTriageSection() },
+    { id: 'cmd-labels', group: 'Commands', label: 'Manage Workspace Labels', icon: 'i-hugeicons-sliders-horizontal', run: () => labelsModalOpen.set(true) },
     { id: 'cmd-my-issues', group: 'Commands', label: 'Go to My Issues (All Projects)', shortcut: 'G M', icon: 'i-hugeicons-user', run: () => openMyIssuesSection() },
     { id: 'cmd-board', group: 'Commands', label: 'Go to Board', shortcut: 'G B', icon: 'i-hugeicons-kanban', run: () => activeSection.set('board') },
     { id: 'cmd-list', group: 'Commands', label: 'Go to List', shortcut: 'G L', icon: 'i-hugeicons-list-view', run: () => activeSection.set('list') },
@@ -919,7 +949,179 @@ function openInboxSection(): void {
   void loadInbox()
 }
 
+async function loadTriage(): Promise<void> {
+  triageLoading.set(true)
+  try {
+    const res = await apiJson<{ items: PhqSearchResult[] }>('/api/triage')
+    triageItems.set(res.items ?? [])
+  }
+  catch {}
+  finally {
+    triageLoading.set(false)
+  }
+}
+
+function openTriageSection(): void {
+  activeSection.set('triage')
+  sidebarOpen.set(false)
+  void loadTriage()
+}
+
+async function triageAction(card: PhqSearchResult, action: 'accept' | 'decline' | 'snooze'): Promise<void> {
+  try {
+    await apiJson(`/api/triage/${card.id}/${action}`, {
+      method: 'POST',
+      body: JSON.stringify(action === 'snooze' ? { until: new Date(Date.now() + 24 * 3600_000).toISOString() } : {}),
+    })
+    triageItems.set(triageItems().filter(i => i.id !== card.id))
+    flashNotice(action === 'accept' ? `Accepted ${card.card_key} into board.` : action === 'snooze' ? `Snoozed ${card.card_key} for 24h.` : `Declined ${card.card_key}.`)
+    void loadWorkspace(true)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Triage action failed')
+  }
+}
+
+async function loadServerSavedViews(): Promise<void> {
+  try {
+    const res = await apiJson<{ views: PhqSavedView[] }>('/api/views')
+    serverSavedViews.set(res.views ?? [])
+  }
+  catch {}
+}
+
+async function saveServerViewSubmit(e?: Event): Promise<void> {
+  if (e)
+    e.preventDefault()
+  const name = newServerViewName().trim()
+  if (!name)
+    return
+  try {
+    const res = await apiJson<{ view: PhqSavedView }>('/api/views', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        board_id: activeBoardId(),
+        is_shared: newServerViewShared(),
+        filters: {
+          search: searchQuery(),
+          priority: priorityFilter(),
+          assignee: assigneeFilter(),
+          label: labelFilter(),
+          mine: myIssuesOnly(),
+        },
+        display: {
+          order: boardOrder(),
+          orderDir: boardOrderDir(),
+          groupBy: listGroupBy(),
+          swimlaneBy: boardSwimlaneBy(),
+        },
+      }),
+    })
+    serverSavedViews.set([...serverSavedViews(), res.view])
+    newServerViewName.set('')
+    flashNotice(`Saved view "${res.view.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not save view')
+  }
+}
+
+function applyServerSavedView(v: PhqSavedView): void {
+  if (v.board_id && activeBoardId() !== v.board_id)
+    void loadBoard(v.board_id)
+  if (v.filters) {
+    searchQuery.set(String(v.filters.search || ''))
+    priorityFilter.set((v.filters.priority || 'all') as any)
+    assigneeFilter.set(String(v.filters.assignee || 'all'))
+    labelFilter.set(String(v.filters.label || 'all'))
+    myIssuesOnly.set(Boolean(v.filters.mine))
+  }
+  if (v.display) {
+    if (v.display.order) boardOrder.set(v.display.order)
+    if (v.display.orderDir) boardOrderDir.set(v.display.orderDir)
+    if (v.display.groupBy) listGroupBy.set(v.display.groupBy)
+    if (v.display.swimlaneBy) boardSwimlaneBy.set(v.display.swimlaneBy)
+  }
+  displayMenuOpen.set(false)
+  flashNotice(`Applied view "${v.name}".`)
+}
+
+async function deleteServerSavedView(id: number): Promise<void> {
+  try {
+    await apiJson(`/api/views/${id}`, { method: 'DELETE' })
+    serverSavedViews.set(serverSavedViews().filter(v => v.id !== id))
+  }
+  catch {}
+}
+
+function applyDescMarkdownFormat(before: string, after = before, placeholder = 'text'): void {
+  const el = document.querySelector<HTMLTextAreaElement>('[data-desc-textarea]')
+  if (!el) {
+    draftDesc.set(`${draftDesc()}${before}${placeholder}${after}`)
+    return
+  }
+  const res = wrapMarkdownSelection(draftDesc(), el.selectionStart ?? draftDesc().length, el.selectionEnd ?? draftDesc().length, before, after, placeholder)
+  draftDesc.set(res.value)
+  void nextTick(() => {
+    el.focus()
+    el.setSelectionRange(res.start, res.end)
+  })
+}
+
+function onDescKeydown(e: KeyboardEvent): void {
+  if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+    const k = e.key.toLowerCase()
+    if (k === 'b') {
+      e.preventDefault()
+      applyDescMarkdownFormat('**', '**', 'bold')
+    }
+    else if (k === 'i') {
+      e.preventDefault()
+      applyDescMarkdownFormat('*', '*', 'italic')
+    }
+    else if (k === 'e') {
+      e.preventDefault()
+      applyDescMarkdownFormat('`', '`', 'code')
+    }
+  }
+}
+
+function insertMentionInto(target: 'desc' | 'comment', memberName: string): void {
+  const handle = `@${memberName.trim().split(/\s+/)[0] || memberName}`
+  if (target === 'desc')
+    draftDesc.set(`${draftDesc()}${draftDesc() && !draftDesc().endsWith(' ') ? ' ' : ''}${handle} `)
+  else
+    draftCommentBody.set(`${draftCommentBody()}${draftCommentBody() && !draftCommentBody().endsWith(' ') ? ' ' : ''}${handle} `)
+  mentionMenuOpen.set(null)
+}
+
+async function setServerInboxState(itemId: number, patch: { read?: boolean, archive?: boolean, snooze_until?: string | null }): Promise<void> {
+  try {
+    await apiJson(`/api/inbox/${itemId}/state`, { method: 'POST', body: JSON.stringify(patch) })
+    if (patch.archive || patch.snooze_until)
+      inboxItems.set(inboxItems().filter(i => i.id !== itemId))
+    else if (patch.read === true)
+      inboxItems.set(inboxItems().map(i => i.id === itemId ? { ...i, unread: false } : i))
+    else if (patch.read === false)
+      inboxItems.set(inboxItems().map(i => i.id === itemId ? { ...i, unread: true } : i))
+  }
+  catch {}
+}
+
+async function markAllServerInboxRead(): Promise<void> {
+  const ids = inboxItems().map(i => i.id)
+  inboxReadAt.set(new Date().toISOString())
+  inboxItems.set(inboxItems().map(i => ({ ...i, unread: false })))
+  try {
+    await apiJson('/api/inbox/read-all', { method: 'POST', body: JSON.stringify({ ids }) })
+  }
+  catch {}
+}
+
 function isInboxItemUnread(item: PhqInboxItem): boolean {
+  if (item.unread === false)
+    return false
   if (inboxReadIds().includes(item.id))
     return false
   const cutoff = inboxReadAt()
@@ -931,6 +1133,7 @@ function isInboxItemUnread(item: PhqInboxItem): boolean {
 function markInboxItemRead(itemId: number): void {
   if (!inboxReadIds().includes(itemId))
     inboxReadIds.set([...inboxReadIds().slice(-200), itemId])
+  void setServerInboxState(itemId, { read: true })
 }
 
 const unreadInboxCount = derived(() => inboxItems().filter(isInboxItemUnread).length)
@@ -2199,8 +2402,11 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
       installBoard(detail)
       if (detail?.board?.id)
         void loadBoardTemplates(detail.board.id)
-      if (data)
+      if (data) {
         void loadWorkspaceLabels()
+        void loadServerSavedViews()
+        void loadTriage()
+      }
       if (!initialIssueHandled && typeof window !== 'undefined') {
         initialIssueHandled = true
         const requestedIssue = new URLSearchParams(window.location.search).get('issue')
@@ -2668,6 +2874,11 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
     drawerSubIssues.set(detail.sub_issues ?? [])
     selectedCard.set(detail.card)
     focusedCardId.set(detail.card.id)
+    const nextRecents = [
+      { id: detail.card.id, board_id: detail.card.board_id, card_key: detail.card.card_key, title: detail.card.title },
+      ...recentOpenedCards().filter(r => r.id !== detail.card.id),
+    ].slice(0, 6)
+    recentOpenedCards.set(nextRecents)
     syncIssueUrl(detail.card.card_key)
   }
   catch (err) {
@@ -4184,7 +4395,8 @@ onDestroy(() => {
     </div>
   </div>
 @endif
-  <div :if="authenticated" class="flex min-h-[100dvh] text-ink bg-canvas">
+  <div :if="authenticated" class="flex lg:overflow-hidden min-h-[100dvh] lg:h-[100dvh] text-ink bg-canvas">
+    <a href="#main-content" class="phq-skip-link">Skip to main content</a>
     <!-- Mobile backdrop -->
     <div :if="sidebarOpen()" class="lg:hidden fixed inset-0 z-30 bg-black/50" @click="sidebarOpen.set(false)"></div>
 
@@ -4261,6 +4473,17 @@ onDestroy(() => {
             <i class="h-3.5 w-3.5 text-subtle i-hugeicons-inbox"></i>
             <span class="flex-1 truncate">Inbox</span>
             <span :if="unreadInboxCount() > 0" class="px-1.5 text-[10px] text-white bg-[var(--accent)] rounded-full mono" :text="String(unreadInboxCount())"></span>
+          </button>
+
+          <button
+            type="button"
+            class="w-full text-left phq-nav-item"
+            :class="activeSection() === 'triage' ? 'phq-nav-item-active' : ''"
+            @click="openTriageSection()"
+          >
+            <i class="h-3.5 w-3.5 text-subtle i-hugeicons-flag-02"></i>
+            <span class="flex-1 truncate">Triage</span>
+            <span :if="triageItems().length > 0" class="px-1.5 text-[10px] text-white bg-[#f97316] rounded-full mono" :text="String(triageItems().length)"></span>
           </button>
 
           <button
@@ -4460,7 +4683,7 @@ onDestroy(() => {
     </aside>
 
     <!-- Main Workspace Column -->
-    <div class="flex flex-1 flex-col min-w-0">
+    <div id="main-content" class="flex lg:overflow-y-auto flex-1 flex-col min-w-0 phq-scroll">
       <!-- Slim 44px Linear Top Bar with Breadcrumbs & View Switcher -->
       <header class="flex sticky top-0 z-20 gap-2 items-center justify-between px-4 h-11 bg-canvas/95 border-b border-line backdrop-blur">
         <div class="flex gap-2 items-center min-w-0">
@@ -4475,7 +4698,7 @@ onDestroy(() => {
           <div class="flex gap-1.5 items-center min-w-0 text-[13px]">
             <span class="hidden sm:inline max-w-[140px] text-subtle truncate" :text="team()?.name || workspace()?.name || 'Workspace'"></span>
             <span class="hidden sm:inline text-subtle">/</span>
-            <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'inbox' ? 'Inbox' : (activeSection() === 'my-issues' ? 'My Issues' : (activeSection() === 'team' ? 'Team Workload' : (activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board')))))"></h1>
+            <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'inbox' ? 'Inbox' : (activeSection() === 'triage' ? 'Triage' : (activeSection() === 'my-issues' ? 'My Issues' : (activeSection() === 'team' ? 'Team Workload' : (activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board'))))))"></h1>
             <span :if="activeBoard() && activeSection() !== 'inbox' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
             <a :if="activeBoard()?.github_repo_full_name && activeSection() !== 'inbox' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" :href="'https://github.com/' + activeBoard()?.github_repo_full_name" target="_blank" rel="noreferrer" class="hidden md:inline-flex gap-1 items-center hover:text-ink mono phq-chip">
               <i class="h-3 w-3 i-hugeicons-github"></i>
@@ -4494,6 +4717,14 @@ onDestroy(() => {
             <span class="h-1.5 w-1.5 bg-[var(--warn)] rounded-full"></span>
             <span>Reconnecting…</span>
           </span>
+          <a
+            :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
+            :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'"
+            class="hidden lg:inline-flex gap-1 items-center px-2 h-7 text-[11px] btn-subtle"
+            title="Export board issues as CSV"
+          >
+            <span>CSV</span>
+          </a>
           <button
             :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
             type="button"
@@ -4594,6 +4825,20 @@ onDestroy(() => {
                 <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardDue() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardDue.set(!showCardDue())">Due date</button>
                 <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardCounts() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardCounts.set(!showCardCounts())">Counts</button>
                 <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardGithub() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardGithub.set(!showCardGithub())">GitHub</button>
+              </div>
+              <div class="my-2.5 h-px bg-[var(--border-2)]"></div>
+              <div class="flex flex-col gap-1.5">
+                <div class="font-medium text-[11px] text-subtle">Saved views</div>
+                <div :if="serverSavedViews().length > 0" class="flex flex-wrap gap-1">
+                  <span :for="sv in serverSavedViews()" class="inline-flex gap-1 items-center phq-chip">
+                    <button type="button" class="hover:text-ink" @click="applyServerSavedView(sv)" :text="sv.name"></button>
+                    <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete saved view" @click="void deleteServerSavedView(sv.id)">&times;</button>
+                  </span>
+                </div>
+                <form class="flex gap-1 items-center" @submit="saveServerViewSubmit">
+                  <input type="text" class="flex-1 px-2 h-6 text-[11px] phq-input" placeholder="Save current view…" :value="newServerViewName()" @input="newServerViewName.set(readInputVal($event))">
+                  <button type="submit" :disabled="!newServerViewName().trim()" class="px-2 h-6 text-[11px] btn-ghost">Save</button>
+                </form>
               </div>
             </div>
           </div>
@@ -4774,10 +5019,11 @@ onDestroy(() => {
               <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('assigned'); inboxFocusedIndex.set(0)">Assigned</button>
             </div>
             <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadInbox()">Refresh</button>
-            <button :if="unreadInboxCount() > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="inboxReadAt.set(new Date().toISOString())">Mark all read</button>
+            <button :if="unreadInboxCount() > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void markAllServerInboxRead()">Mark all read</button>
           </div>
         </div>
 
+        <div class="grid gap-4 grid-cols-1 items-start lg:grid-cols-[1fr_320px]">
         <div class="overflow-hidden panel">
           <div :if="inboxLoading()" class="flex flex-col gap-2 p-4">
             <div class="h-10 w-full phq-skeleton"></div>
@@ -4788,9 +5034,9 @@ onDestroy(() => {
             <div
               :for="(item, idx) in visibleInboxItems()"
               class="flex gap-2 items-center justify-between px-4 py-3 phq-row"
-              :class="inboxFocusedIndex() === idx ? 'phq-row-focused' : ''"
+              :class="(inboxFocusedIndex() === idx || selectedInboxItem()?.id === item.id) ? 'phq-row-focused' : ''"
             >
-              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="inboxFocusedIndex.set(idx); openInboxItem(item)">
+              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="inboxFocusedIndex.set(idx); selectedInboxId.set(item.id); markInboxItemRead(item.id)">
                 <span class="shrink-0 h-2 w-2 rounded-full" :class="isInboxItemUnread(item) ? 'bg-[var(--accent)]' : 'bg-transparent'"></span>
                 <span class="flex items-center justify-center shrink-0 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(item.actor_name)" :text="userInitials(item.actor_name)"></span>
                 <div class="flex flex-1 flex-col min-w-0">
@@ -4804,16 +5050,67 @@ onDestroy(() => {
                   </div>
                 </div>
               </button>
-              <div class="flex gap-2 items-center shrink-0">
+              <div class="flex gap-1.5 items-center shrink-0">
                 <span :if="item.board_name" class="hidden sm:inline-flex phq-chip" :text="item.board_name || ''"></span>
                 <span class="text-[11px] text-subtle mono" :text="formatRelativeDate(item.created_at)"></span>
-                <button :if="isInboxItemUnread(item)" type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Mark read (E)" @click.stop="markInboxItemRead(item.id)">Read</button>
+                <button type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Snooze 24h" @click.stop="void setServerInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })">Snooze</button>
+                <button type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Dismiss from inbox" @click.stop="void setServerInboxState(item.id, { archive: true })">Dismiss</button>
               </div>
             </div>
             <div :if="visibleInboxItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
               <i class="h-6 w-6 text-subtle i-hugeicons-inbox"></i>
               <p class="font-medium text-ink text-xs">You are all caught up</p>
               <p class="text-[11px] text-subtle">New assignments, mentions, comments, and PR updates appear here in real time.</p>
+            </div>
+          </div>
+        </div>
+        <aside :if="selectedInboxItem()" class="hidden lg:flex flex-col gap-3 p-4 panel">
+          <div class="flex gap-2 items-center justify-between text-xs">
+            <span class="text-subtle mono" :text="selectedInboxItem()?.card_key || selectedInboxItem()?.board_name || 'Update'"></span>
+            <span class="text-[11px] text-subtle mono" :text="formatRelativeDate(selectedInboxItem()?.created_at)"></span>
+          </div>
+          <h3 class="font-semibold text-ink text-sm" :text="selectedInboxItem()?.card_title || selectedInboxItem()?.summary || ''"></h3>
+          <p class="leading-relaxed text-muted text-xs" :text="(selectedInboxItem()?.actor_name || '') + ' · ' + (selectedInboxItem()?.summary || '')"></p>
+          <div class="flex flex-wrap gap-1.5 pt-2 border-subtle border-t">
+            <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="selectedInboxItem() && void openInboxItem(selectedInboxItem()!)">Open Issue</button>
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedInboxItem() && void setServerInboxState(selectedInboxItem()!.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })">Snooze 24h</button>
+            <button type="button" class="px-2 h-7 text-xs btn-subtle" @click="selectedInboxItem() && void setServerInboxState(selectedInboxItem()!.id, { archive: true })">Dismiss</button>
+          </div>
+        </aside>
+        </div>
+      </section>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 0A: TRIAGE QUEUE                                         -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'triage'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-4xl w-full">
+        <div class="flex flex-wrap gap-3 items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-ink text-lg tracking-tight">Triage Queue</h2>
+            <p class="text-muted text-xs">Incoming issues awaiting review across projects. Accept to backlog/todo, snooze for 24h, or decline.</p>
+          </div>
+          <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadTriage()">Refresh</button>
+        </div>
+        <div class="overflow-hidden panel">
+          <div :if="triageLoading()" class="p-6 text-center text-muted text-xs">Loading triage queue…</div>
+          <div :if="!triageLoading() && triageItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
+            <i class="h-6 w-6 text-subtle i-hugeicons-flag-02"></i>
+            <p class="font-medium text-ink text-xs">Triage zero</p>
+            <p class="text-[11px] text-subtle">Issues placed in a Triage column appear here for quick accept, snooze, or decline.</p>
+          </div>
+          <div :if="!triageLoading() && triageItems().length > 0" class="flex flex-col">
+            <div :for="item in triageItems()" class="flex flex-wrap gap-3 items-center justify-between px-4 py-3 phq-row">
+              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="void openRemoteCard(item.board_id, item)">
+                <span class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+                <span class="shrink-0 text-[11px] text-subtle mono" :text="item.card_key"></span>
+                <span class="flex-1 font-medium text-[13px] text-ink truncate" :text="item.title"></span>
+                <span :if="item.board_name" class="phq-chip" :text="item.board_name || ''"></span>
+              </button>
+              <div class="flex gap-1.5 items-center shrink-0">
+                <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="void triageAction(item, 'accept')">Accept</button>
+                <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="void triageAction(item, 'snooze')">Snooze 24h</button>
+                <button type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="void triageAction(item, 'decline')">Decline</button>
+              </div>
             </div>
           </div>
         </div>
@@ -5464,7 +5761,7 @@ onDestroy(() => {
                 </div>
 
                 <!-- Cards Stack -->
-                <div class="flex flex-col gap-2 min-h-[72px]">
+                <div class="flex lg:overflow-y-auto flex-col gap-2 min-h-[72px] lg:max-h-[calc(100dvh-172px)] phq-scroll">
                   <div
                     :for="card in cardsInColumn(col.id)"
                     :data-card-row="card.id"
@@ -5613,8 +5910,9 @@ onDestroy(() => {
                     </div>
                   </div>
 
-                  <div :if="cardsInColumn(col.id).length === 0 && quickAddColumnId() !== col.id" class="flex items-center justify-center py-6 text-[11px] text-subtle border border-dashed border-subtle rounded-md">
-                    Drop issues here
+                  <div :if="cardsInColumn(col.id).length === 0 && quickAddColumnId() !== col.id" class="flex flex-col gap-1.5 items-center justify-center py-6 text-[11px] text-subtle border border-dashed border-subtle rounded-md">
+                    <span :text="activeFilterChips().length > 0 && occupancy(col.id) > 0 ? 'No matching issues' : 'Drop issues here'"></span>
+                    <button :if="activeFilterChips().length > 0 && occupancy(col.id) > 0" type="button" class="text-[var(--accent)] hover:underline" @click="clearFilters()">Clear filters</button>
                   </div>
                 </div>
 
@@ -6639,8 +6937,21 @@ onDestroy(() => {
               >
 
               <div class="flex flex-col gap-1.5">
-                <div class="flex items-center justify-between">
-                  <span class="font-medium text-[11px] text-subtle">Description</span>
+                <div class="flex flex-wrap gap-2 items-center justify-between">
+                  <div class="flex gap-1 items-center">
+                    <span class="mr-1 font-medium text-[11px] text-subtle">Description</span>
+                    <button :if="!descPreview()" type="button" class="px-1.5 h-5 font-semibold text-[10px] btn-subtle" title="Bold (⌘B)" @click="applyDescMarkdownFormat('**', '**', 'bold')">B</button>
+                    <button :if="!descPreview()" type="button" class="px-1.5 h-5 italic text-[10px] btn-subtle" title="Italic (⌘I)" @click="applyDescMarkdownFormat('*', '*', 'italic')">I</button>
+                    <button :if="!descPreview()" type="button" class="px-1.5 h-5 text-[10px] btn-subtle mono" title="Inline code (⌘E)" @click="applyDescMarkdownFormat('`', '`', 'code')">&lt;/&gt;</button>
+                    <button :if="!descPreview()" type="button" class="px-1.5 h-5 text-[10px] btn-subtle" title="Insert checklist item" @click="applyDescMarkdownFormat('\n- [ ] ', '', 'task')">☑</button>
+                    <button :if="!descPreview()" type="button" class="px-1.5 h-5 text-[10px] btn-subtle" title="Insert link" @click="applyDescMarkdownFormat('[', '](https://)', 'link')">Link</button>
+                    <div :if="!descPreview() && members().length > 0" class="relative" data-phq-popover>
+                      <button type="button" class="px-1.5 h-5 text-[10px] btn-subtle" title="Mention teammate" @click="mentionMenuOpen.set(mentionMenuOpen() === 'desc' ? null : 'desc')">@</button>
+                      <div :if="mentionMenuOpen() === 'desc'" class="flex absolute left-0 top-6 z-30 flex-col p-1 w-40 text-xs phq-popover">
+                        <button :for="m in members()" type="button" class="px-2 py-1 text-ink text-left truncate hover:bg-[var(--hover)] rounded" @click="insertMentionInto('desc', m.name)" :text="'@' + m.name"></button>
+                      </div>
+                    </div>
+                  </div>
                   <div class="flex gap-1 items-center p-0.5 bg-recessed border border-subtle rounded">
                     <button type="button" class="px-2 py-0.5 text-[11px] rounded" :class="!descPreview() ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="descPreview.set(false)">Write</button>
                     <button type="button" class="px-2 py-0.5 text-[11px] rounded" :class="descPreview() ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="descPreview.set(true)">Preview</button>
@@ -6648,12 +6959,14 @@ onDestroy(() => {
                 </div>
                 <textarea
                   :if="!descPreview()"
+                  data-desc-textarea
                   rows="5"
                   class="px-3 py-2 w-full leading-relaxed text-[13px] phq-input"
                   placeholder="Add description, acceptance criteria, or notes (Markdown supported)..."
                   aria-label="Description"
                   :value="draftDesc()"
                   @input="draftDesc.set(readInputVal($event))"
+                  @keydown="onDescKeydown($event)"
                 ></textarea>
                 <div
                   :if="descPreview()"
@@ -7245,8 +7558,15 @@ onDestroy(() => {
             </button>
           </div>
 
-          <div :if="commandItems().length === 0" class="py-10 text-center text-subtle text-xs">
-            No matching commands, projects, or issues.
+          <div :if="commandItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-10 text-center text-subtle text-xs">
+            <span>No matching commands, projects, or issues.</span>
+            <button
+              :if="commandQuery().trim() && activeBoard() && columns().length > 0"
+              type="button"
+              class="px-3 h-7 text-xs btn-primary"
+              @click="const t = commandQuery().trim(); commandOpen.set(false); openCreateModal(); createTitle.set(t)"
+              :text="'Create issue “' + commandQuery().trim() + '”'"
+            ></button>
           </div>
         </div>
 

@@ -1,6 +1,18 @@
 import type { BoardSummary, CardIdentity, CardType, SprintHistory } from '../shared/contracts'
 
-export type WorkspaceSection = 'inbox' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'github'
+export type WorkspaceSection = 'inbox' | 'triage' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'github'
+
+export interface PhqSavedView {
+  id: number
+  workspace_id: number
+  board_id?: number | null
+  owner_user_id: number
+  is_shared: boolean
+  name: string
+  icon?: string | null
+  filters: Record<string, any>
+  display: Record<string, any>
+}
 
 export interface PhqTeamMemberWorkload {
   user_id: number
