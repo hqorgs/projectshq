@@ -162,5 +162,55 @@ export default defineModel({
       fillable: true,
       validation: { rule: schema.string().max(64).optional() },
     },
+    completed_at: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(64).optional() },
+    },
+    parent_card_id: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1).optional() },
+    },
+    github_pr_number: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1).optional() },
+    },
+    github_pr_url: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(500).optional() },
+    },
+    github_pr_state: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(32).optional() },
+    },
+    github_branch: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(255).optional() },
+    },
+    snoozed_until: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(64).optional() },
+    },
+    github_pr_review_state: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(40).optional() },
+    },
+    github_ci_status: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(40).optional() },
+    },
+    github_ci_url: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.string().max(500).optional() },
+    },
   },
 } as const)

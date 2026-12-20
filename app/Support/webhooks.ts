@@ -151,15 +151,27 @@ export async function drainWorkspaceWebhooks(timeoutMs = 3000): Promise<void> {
 }
 
 export async function deliverWebhookOnce(
-  hook: { id: number, url: string, secret_encrypted: string },
+  hook: { id: number, workspace_id?: number, url: string, secret_encrypted: string },
   eventType: string,
   payload: Record<string, unknown>,
   fetcher: typeof fetch = fetch,
   options?: { resolver?: (host: string) => Promise<Array<{ address: string }>>, skipDnsCheck?: boolean },
 ): Promise<{ ok: boolean, status: string }> {
+  const workspaceId = Number(hook.workspace_id ?? payload.workspaceId ?? 0)
+  const recordAudit = async (auditStatus: string, httpStatus: number | null = null, errText: string | null = null) => {
+    try {
+      await db.unsafe(
+        'INSERT INTO workspace_webhook_deliveries (webhook_id, workspace_id, event_type, status, http_status, error, delivered_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+        [hook.id, workspaceId, eventType, auditStatus, httpStatus, errText, new Date().toISOString()],
+      )
+    }
+    catch {}
+  }
   const checked = validateWebhookUrl(hook.url)
-  if (!checked.ok)
+  if (!checked.ok) {
+    await recordAudit('blocked_url', null, checked.error)
     return { ok: false, status: 'blocked_url' }
+  }
   if (!options?.skipDnsCheck) {
     const parsedHost = new URL(checked.url).hostname
     const safeDns = await assertSafeResolvedHost(parsedHost, options?.resolver)
@@ -171,6 +183,7 @@ export async function deliverWebhookOnce(
         )
       }
       catch {}
+      await recordAudit('blocked_dns', null, 'Resolved IP address is blocked.')
       return { ok: false, status: 'blocked_dns' }
     }
   }
@@ -180,6 +193,7 @@ export async function deliverWebhookOnce(
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 5000)
   let status = 'network_error'
+  let httpStatus: number | null = null
   let ok = false
   try {
     const res = await fetcher(checked.url, {
@@ -196,6 +210,7 @@ export async function deliverWebhookOnce(
       signal: controller.signal,
     })
     ok = res.ok
+    httpStatus = res.status
     status = `http_${res.status}`
     await res.body?.cancel().catch(() => {})
   }
@@ -212,6 +227,7 @@ export async function deliverWebhookOnce(
     )
   }
   catch {}
+  await recordAudit(status, httpStatus, ok ? null : status)
   return { ok, status }
 }
 
@@ -219,9 +235,9 @@ export function dispatchWorkspaceWebhooks(event: WorkspaceRealtimeEvent): void {
   const job = (async () => {
     try {
       const hooks = ((await db.unsafe(
-        'SELECT id, url, secret_encrypted, events_json FROM workspace_webhooks WHERE workspace_id = ? AND is_enabled = 1 LIMIT ?',
+        'SELECT id, workspace_id, url, secret_encrypted, events_json FROM workspace_webhooks WHERE workspace_id = ? AND is_enabled = 1 LIMIT ?',
         [event.workspaceId, MAX_WORKSPACE_WEBHOOKS],
-      )) as unknown as Array<{ id: number, url: string, secret_encrypted: string, events_json: string }>) ?? []
+      )) as unknown as Array<{ id: number, workspace_id: number, url: string, secret_encrypted: string, events_json: string }>) ?? []
       const matching = hooks.filter((hook) => {
         let subscribed: string[] = []
         try {

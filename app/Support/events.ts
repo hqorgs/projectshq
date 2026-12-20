@@ -27,9 +27,31 @@ type Listener = (event: WorkspaceRealtimeEvent) => void
 const listenersByWorkspace = new Map<number, Set<Listener>>()
 const recentEventsByWorkspace = new Map<number, WorkspaceRealtimeEvent[]>()
 const activeStreamsByUser = new Map<number, number>()
+const activeStreamClosers = new Set<() => void>()
 const MAX_RECENT_EVENTS = 200
 let nextEventId = 1
 let webhookFanout: ((event: WorkspaceRealtimeEvent) => void) | null = null
+
+export function registerStreamCloser(closer: () => void): () => void {
+  activeStreamClosers.add(closer)
+  return () => {
+    activeStreamClosers.delete(closer)
+  }
+}
+
+export function drainWorkspaceStreams(): void {
+  for (const close of [...activeStreamClosers]) {
+    try {
+      close()
+    }
+    catch {}
+  }
+  activeStreamClosers.clear()
+}
+
+export function hasStreamEpochGap(lastEventId: number): boolean {
+  return Number.isFinite(lastEventId) && lastEventId > 0 && lastEventId >= nextEventId
+}
 
 export function setWorkspaceWebhookFanout(fn: ((event: WorkspaceRealtimeEvent) => void) | null): void {
   webhookFanout = fn

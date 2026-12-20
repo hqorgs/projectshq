@@ -189,7 +189,7 @@ route.get('/api/v1/usage', async (request) => {
   const deploys = await first('SELECT COUNT(*) AS n FROM deployment_card_events WHERE workspace_id = ? AND synced_at >= ?', [auth.workspace_id, month + '-01'])
   function meter(name: string, used: number, quota: string | undefined, fallback: number, period: string) {
     const limit = Number.isSafeInteger(Number(quota)) && Number(quota) >= 0 ? Number(quota) : fallback
-    return { meter: name, used, limit, period, state: used >= limit ? 'limit_reached' : 'ok', upgradeUrl: 'https://projectshq.org/pricing' }
+    return { meter: name, used, limit, period, state: used >= limit ? 'limit_reached' : 'ok', upgradeUrl: 'https://hqorgs.com/?projectshq=free#bundle' }
   }
   return json({ data: [meter('boards', boards.n, process.env.PROJECTSHQ_BOARD_LIMIT, 50, 'current'),
     meter('synced_deployments', deploys.n, process.env.PROJECTSHQ_DEPLOYMENT_LIMIT, 50_000, month)] })

@@ -500,27 +500,48 @@ export async function recordActivity(input: {
   workspaceId: number
   boardId?: number | null
   cardId?: number | null
+  actorUserId?: number | null
   actorName: string
   action: string
   summary: string
   metadata?: Record<string, unknown>
 }): Promise<void> {
   const now = new Date().toISOString()
-  await db.unsafe(
-    `INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, metadata_json, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [
-      input.workspaceId,
-      input.boardId ?? null,
-      input.cardId ?? null,
-      input.actorName,
-      input.action,
-      input.summary.slice(0, 500),
-      JSON.stringify(input.metadata ?? {}),
-      now,
-      now,
-    ],
-  )
+  try {
+    await db.unsafe(
+      `INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_user_id, actor_name, action, summary, metadata_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.workspaceId,
+        input.boardId ?? null,
+        input.cardId ?? null,
+        input.actorUserId ?? null,
+        input.actorName,
+        input.action,
+        input.summary.slice(0, 500),
+        JSON.stringify(input.metadata ?? {}),
+        now,
+        now,
+      ],
+    )
+  }
+  catch {
+    await db.unsafe(
+      `INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, metadata_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.workspaceId,
+        input.boardId ?? null,
+        input.cardId ?? null,
+        input.actorName,
+        input.action,
+        input.summary.slice(0, 500),
+        JSON.stringify(input.metadata ?? {}),
+        now,
+        now,
+      ],
+    )
+  }
 }
 
 export function isCompletedColumn(col?: { state_category?: string | null, github_state_mapping?: string | null } | null): boolean {

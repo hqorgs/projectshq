@@ -57,5 +57,10 @@ export default defineModel({
       fillable: true,
       validation: { rule: schema.string().max(40).optional() },
     },
+    github_milestone_number: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1).optional() },
+    },
   },
 } as const)

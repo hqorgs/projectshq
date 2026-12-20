@@ -29,5 +29,6 @@ export default defineModel({
     two_factor_secret: { required: false, nullable: true, hidden: true, fillable: true, validation: { rule: schema.string().optional() } },
     two_factor_enabled: { required: false, fillable: true, default: false, validation: { rule: schema.boolean() } },
     two_factor_last_used_step: { required: false, nullable: true, fillable: true, validation: { rule: schema.number().integer().optional() } },
+    github_login: { required: false, nullable: true, fillable: true, validation: { rule: schema.string().max(80).optional() } },
   },
 } as const)

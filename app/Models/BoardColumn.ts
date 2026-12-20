@@ -61,5 +61,10 @@ export default defineModel({
       fillable: true,
       validation: { rule: schema.string().max(80).optional() },
     },
+    state_category: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.enum(['triage', 'backlog', 'unstarted', 'started', 'completed', 'canceled']).optional() },
+    },
   },
 } as const)

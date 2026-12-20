@@ -34,6 +34,11 @@ export default defineModel({
       fillable: true,
       validation: { rule: schema.number().min(1).optional() },
     },
+    actor_user_id: {
+      nullable: true,
+      fillable: true,
+      validation: { rule: schema.number().min(1).optional() },
+    },
     actor_name: {
       required: true,
       fillable: true,

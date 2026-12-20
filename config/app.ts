@@ -14,7 +14,7 @@ export default {
   // no description of its own.
   description: 'Project management, Kanban boards, sprints, and automatic two-way GitHub Issues sync.',
   env: env.APP_ENV ?? 'local',
-  url: env.APP_URL ?? 'projectshq.org',
+  url: env.APP_URL ?? 'https://projectshq.org',
   redirectUrls: [],
   debug: env.DEBUG ?? false,
   key: env.APP_KEY,

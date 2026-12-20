@@ -1,12 +1,17 @@
+import { createHash } from 'node:crypto'
+import { createToken } from '@stacksjs/auth'
 import { createSprint, transitionSprint } from '../app/Support/sprints'
 import {
   acquireUserStreamSlot,
   getWorkspaceEventsSince,
+  hasStreamEpochGap,
   publishWorkspaceEvent,
+  registerStreamCloser,
   releaseUserStreamSlot,
   setWorkspaceWebhookFanout,
   subscribeWorkspaceEvents,
 } from '../app/Support/events'
+import pkg from '../package.json'
 import { deliverWebhookOnce, dispatchWorkspaceWebhooks, MAX_WORKSPACE_WEBHOOKS, sanitizeWebhookEvents, validateWebhookUrl } from '../app/Support/webhooks'
 import { teamBoards, transferBoard } from '../app/Support/teams'
 import type { BulkResult, CardIdentity } from '../resources/shared/contracts'
@@ -332,6 +337,10 @@ async function deleteCardInTx(cardId: number): Promise<void> {
   await db.unsafe('DELETE FROM card_checklists WHERE card_id = ?', [cardId])
   await db.unsafe('DELETE FROM card_comments WHERE card_id = ?', [cardId])
   await db.unsafe('DELETE FROM card_relations WHERE source_card_id = ? OR target_card_id = ?', [cardId, cardId])
+  try {
+    await db.unsafe('DELETE FROM inbox_item_states WHERE activity_log_id IN (SELECT id FROM activity_logs WHERE card_id = ?)', [cardId])
+  }
+  catch {}
   await db.unsafe('UPDATE cards SET parent_card_id = NULL, revision = revision + 1 WHERE parent_card_id = ?', [cardId])
   await db.unsafe('DELETE FROM cards WHERE id = ?', [cardId])
 }
@@ -376,16 +385,46 @@ async function hydrateBoardData(boardId: number, options: ReturnType<typeof page
   return { columns, cards, sprints: sprints ?? [], nextOffset: hasMore ? options.offset + options.limit : null }
 }
 
-// Health check
-route.get('/health', async () => {
+// Health & version checks
+route.get('/health', async (request: any) => {
+  const deep = ['1', 'true'].includes(new URL(request.url, 'http://localhost').searchParams.get('deep') || '')
+  const headers = { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
   try {
     await db.unsafe('SELECT 1 AS ok')
-    return jsonResponse({ ok: true, service: 'projectshq', database: 'sqlite', timestamp: new Date().toISOString() })
   }
-  catch (err) {
-    return jsonResponse({ ok: false, error: err instanceof Error ? err.message : 'db_error' }, 500)
+  catch {
+    return new Response(JSON.stringify({ ok: false, error: 'db_unavailable' }), { status: 503, headers })
   }
+  if (deep) {
+    try {
+      await db.unsafe('SELECT COUNT(*) AS n FROM cards_fts')
+    }
+    catch {
+      return new Response(JSON.stringify({ ok: false, error: 'fts_unavailable' }), { status: 503, headers })
+    }
+    const isProd = process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production'
+    if (isProd && !(process.env.APP_KEY || '').trim())
+      return new Response(JSON.stringify({ ok: false, error: 'app_key_missing' }), { status: 503, headers })
+  }
+  return new Response(JSON.stringify({
+    ok: true,
+    service: 'projectshq',
+    database: 'sqlite',
+    deep,
+    timestamp: new Date().toISOString(),
+  }), { status: 200, headers })
 })
+
+route.get('/version', () => new Response(JSON.stringify({
+  name: 'projectshq',
+  version: String(pkg.version || '1.0.0'),
+  releaseSha: process.env.RELEASE_SHA || process.env.GITHUB_SHA || null,
+  environment: process.env.APP_ENV || process.env.NODE_ENV || 'local',
+  minDesktopVersion: '1.0.0',
+}), {
+  status: 200,
+  headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+}))
 
 // Authenticated workspace overview & bootstrap
 route.get('/workspace', async (request: any) => {
@@ -1466,11 +1505,34 @@ route.post('/cards/bulk', async (request: any) => {
       ])
       if (push)
         pushes.push({ id: card.id, revision: card.revision + 1 })
+      if (body.assignee_user_id !== undefined && body.assignee_user_id !== card.assignee_user_id) {
+        await recordActivity({
+          workspaceId: card.workspace_id,
+          boardId: card.board_id,
+          cardId: card.id,
+          actorUserId: user.id,
+          actorName: user.name,
+          action: 'card.assigned',
+          summary: nextAssigneeName ? `Assigned ${card.card_key} to ${nextAssigneeName}` : `Unassigned ${card.card_key}`,
+        })
+      }
       touchedWorkspaces.set(card.workspace_id, card.board_id)
       changedIds.push(card.id)
     }
     for (const lane of lanes)
       await compactLane(lane)
+    if (changedIds.length > 0) {
+      for (const [workspaceId, boardId] of touchedWorkspaces) {
+        await recordActivity({
+          workspaceId,
+          boardId,
+          actorUserId: user.id,
+          actorName: user.name,
+          action: 'card.bulk_updated',
+          summary: `Bulk updated ${changedIds.length} issue${changedIds.length === 1 ? '' : 's'}`,
+        })
+      }
+    }
   })
   if (failure)
     return failure
@@ -1487,6 +1549,91 @@ route.post('/cards/bulk', async (request: any) => {
   return jsonResponse({ ok: true, updated: changedIds.length, changedIds, skippedIds, errors } satisfies BulkResult)
 }).rateLimit(60, 'minute').maxBodySize(256 * 1024)
 
+route.post('/cards/:cardId/clone', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const source = await findOwnedCard(user, Number(request.params?.cardId))
+  if (!source)
+    return jsonResponse({ error: 'Card not found' }, 404)
+  const body = await readJsonBody(request)
+  const includeChecklists = body.include_checklists !== false
+  const title = typeof body.title === 'string' && body.title.trim()
+    ? body.title.trim().slice(0, 255)
+    : `${source.title} (Copy)`.slice(0, 255)
+  const board = await first('SELECT * FROM boards WHERE id = ?', [source.board_id])
+  if (!board)
+    return jsonResponse({ error: 'Board not found' }, 404)
+
+  const cloned = await db.transaction(async () => {
+    const now = new Date().toISOString()
+    const cardKey = await allocateCardKey(board)
+    const maxRow = await first<{ pos: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0', [source.column_id])
+    const pos = Number(maxRow?.pos ?? 0)
+    const inserted = await first(
+      `INSERT INTO cards (
+        board_id, column_id, sprint_id, card_key, title, description, priority, card_type, position,
+        story_points, due_date, assignee_name, assignee_avatar, assignee_user_id, labels_json, cover_color,
+        is_archived, github_is_pr, github_sync_status, revision, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'local', 1, ?, ?) RETURNING *`,
+      [
+        source.board_id,
+        source.column_id,
+        source.sprint_id ?? null,
+        cardKey,
+        title,
+        source.description ?? null,
+        source.priority || 'medium',
+        source.card_type || 'task',
+        pos,
+        source.story_points ?? null,
+        source.due_date ?? null,
+        source.assignee_name ?? null,
+        source.assignee_avatar ?? null,
+        source.assignee_user_id ?? null,
+        source.labels_json || '[]',
+        source.cover_color ?? null,
+        now,
+        now,
+      ],
+    )
+    const checklistItems: any[] = []
+    if (includeChecklists) {
+      const srcItems = await rows<any>('SELECT title, position FROM card_checklists WHERE card_id = ? ORDER BY position ASC, id ASC', [source.id])
+      for (const item of srcItems) {
+        const created = await first(
+          'INSERT INTO card_checklists (card_id, title, is_completed, position, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?) RETURNING *',
+          [inserted.id, item.title, item.position, now, now],
+        )
+        checklistItems.push(created)
+      }
+    }
+    await recordActivity({
+      workspaceId: source.workspace_id,
+      boardId: source.board_id,
+      cardId: inserted.id,
+      actorUserId: user.id,
+      actorName: user.name,
+      action: 'card.created',
+      summary: `Cloned ${source.card_key} into ${cardKey}: ${title}`,
+    })
+    return { inserted, checklistItems }
+  })
+
+  publishWorkspaceEvent({
+    type: 'card.created',
+    workspaceId: source.workspace_id,
+    boardId: source.board_id,
+    cardId: cloned.inserted.id,
+    actorUserId: user.id,
+    actorName: user.name,
+  })
+  return jsonResponse({
+    card: formatCard(cloned.inserted, { done: 0, total: cloned.checklistItems.length }, 0),
+    checklists: cloned.checklistItems.map(i => ({ ...i, is_completed: Boolean(i.is_completed) })),
+  }, 201)
+}).rateLimit(60, 'minute')
+
 route.delete('/cards/:cardId', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
@@ -1498,6 +1645,15 @@ route.delete('/cards/:cardId', async (request: any) => {
     return jsonResponse({ error: 'Workspace administrator access required to permanently delete issues.' }, 403)
 
   const res = await db.transaction(async () => {
+    await recordActivity({
+      workspaceId: card.workspace_id,
+      boardId: card.board_id,
+      cardId: null,
+      actorUserId: user.id,
+      actorName: user.name,
+      action: 'card.deleted',
+      summary: `Deleted ${card.card_key}: ${card.title}`,
+    })
     await deleteCardInTx(card.id)
     await compactLane(card.column_id)
     return jsonResponse({ ok: true })
@@ -1683,6 +1839,15 @@ route.delete('/comments/:commentId', async (request: any) => {
     }
     await db.unsafe('DELETE FROM card_comment_reactions WHERE comment_id = ?', [comment.id])
     await db.unsafe('DELETE FROM card_comments WHERE id = ?', [comment.id])
+    await recordActivity({
+      workspaceId: card.workspace_id,
+      boardId: card.board_id,
+      cardId: card.id,
+      actorUserId: user.id,
+      actorName: user.name,
+      action: 'comment.deleted',
+      summary: `Deleted a comment on ${card.card_key}`,
+    })
   })
   publishWorkspaceEvent({ type: 'comment.deleted', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ ok: true, deleted: true, id: comment.id })
@@ -2711,7 +2876,8 @@ route.get('/search', async (request: any) => {
   }
 
   let found: any[] = []
-  const ftsTerms = rawQ.split(/\s+/).map(t => t.replace(/[^a-z0-9_-]/gi, '')).filter(Boolean)
+  const boundedQ = rawQ.slice(0, 200)
+  const ftsTerms = boundedQ.split(/\s+/).map(t => t.replace(/[^\p{L}\p{N}_-]/gu, '')).filter(Boolean).slice(0, 12)
   let usedFts = false
   if (ftsTerms.length > 0) {
     const ftsQuery = ftsTerms.map(t => `"${t}"*`).join(' AND ')
@@ -2738,8 +2904,9 @@ route.get('/search', async (request: any) => {
     const likeParams = [...facetParams]
     let where = facetWhere
     if (q) {
-      const like = `%${q}%`
-      where += ' AND (LOWER(c.card_key) LIKE ? OR LOWER(c.title) LIKE ? OR LOWER(COALESCE(c.description, \'\')) LIKE ? OR LOWER(COALESCE(c.labels_json, \'\')) LIKE ?)'
+      const escapedQ = q.slice(0, 200).replace(/[\\%_]/g, '\\$&')
+      const like = `%${escapedQ}%`
+      where += ` AND (LOWER(c.card_key) LIKE ? ESCAPE '\\' OR LOWER(c.title) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.description, '')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(c.labels_json, '')) LIKE ? ESCAPE '\\')`
       likeParams.push(like, like, like, like)
     }
     likeParams.push(limit)
@@ -2862,10 +3029,15 @@ route.get('/inbox', async (request: any) => {
   const includeArchived = ['1', 'true'].includes(url.searchParams.get('include_archived') || '')
   const firstName = String(user.name || '').trim().toLowerCase().split(/\s+/)[0] || ''
   const emailHandle = String(user.email || '').trim().toLowerCase().split('@')[0] || ''
-  const mentionA = firstName ? `%@${firstName}%` : '%@__never__%'
-  const mentionB = emailHandle ? `%@${emailHandle}%` : '%@__never__%'
+  const escapeLike = (v: string) => v.replace(/[\\%_]/g, '\\$&')
+  const escapeRx = (v: string) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const mentionA = firstName ? `%@${escapeLike(firstName)}%` : '%@__never__%'
+  const mentionB = emailHandle ? `%@${escapeLike(emailHandle)}%` : '%@__never__%'
+  const mentionRxA = firstName ? new RegExp(`(?:^|[\\s(\\[.,;:!?"'])@${escapeRx(firstName)}(?=$|[\\s)\\].,;:!?"'])`, 'i') : null
+  const mentionRxB = emailHandle ? new RegExp(`(?:^|[\\s(\\[.,;:!?"'])@${escapeRx(emailHandle)}(?=$|[\\s)\\].,;:!?"'])`, 'i') : null
   const now = new Date().toISOString()
   let rawItems: any[] = []
+  let trueUnreadCount: number | null = null
   try {
     rawItems = ((await db.unsafe(
       `SELECT a.*, c.card_key, c.title AS card_title, c.board_id AS card_board_id, c.priority AS card_priority,
@@ -2876,20 +3048,37 @@ route.get('/inbox', async (request: any) => {
        LEFT JOIN boards b ON b.id = COALESCE(c.board_id, a.board_id)
        LEFT JOIN inbox_item_states s ON s.activity_log_id = a.id AND s.user_id = ?
        WHERE a.workspace_id = ?
-         AND LOWER(COALESCE(a.actor_name, '')) != LOWER(?)
+         AND ((a.actor_user_id IS NOT NULL AND a.actor_user_id != ?) OR (a.actor_user_id IS NULL AND LOWER(COALESCE(a.actor_name, '')) != LOWER(?)))
          ${includeArchived ? '' : 'AND s.archived_at IS NULL AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?)'}
          AND (
            c.assignee_user_id = ?
-           OR LOWER(a.summary) LIKE ?
-           OR LOWER(a.summary) LIKE ?
+           OR LOWER(a.summary) LIKE ? ESCAPE '\\'
+           OR LOWER(a.summary) LIKE ? ESCAPE '\\'
            OR a.action = 'github.pr_linked'
          )
        ORDER BY a.id DESC
        LIMIT ?`,
       includeArchived
-        ? [user.id, workspace.id, user.name || '', user.id, mentionA, mentionB, limit]
-        : [user.id, workspace.id, user.name || '', now, user.id, mentionA, mentionB, limit],
+        ? [user.id, workspace.id, user.id, user.name || '', user.id, mentionA, mentionB, limit]
+        : [user.id, workspace.id, user.id, user.name || '', now, user.id, mentionA, mentionB, limit],
     )) as unknown as any[]) ?? []
+    const unreadRow = await first<{ n: number }>(
+      `SELECT COUNT(*) AS n
+       FROM activity_logs a
+       LEFT JOIN cards c ON c.id = a.card_id
+       LEFT JOIN inbox_item_states s ON s.activity_log_id = a.id AND s.user_id = ?
+       WHERE a.workspace_id = ?
+         AND ((a.actor_user_id IS NOT NULL AND a.actor_user_id != ?) OR (a.actor_user_id IS NULL AND LOWER(COALESCE(a.actor_name, '')) != LOWER(?)))
+         AND s.read_at IS NULL AND s.archived_at IS NULL AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?)
+         AND (
+           c.assignee_user_id = ?
+           OR LOWER(a.summary) LIKE ? ESCAPE '\\'
+           OR LOWER(a.summary) LIKE ? ESCAPE '\\'
+           OR a.action = 'github.pr_linked'
+         )`,
+      [user.id, workspace.id, user.id, user.name || '', now, user.id, mentionA, mentionB],
+    )
+    trueUnreadCount = Number(unreadRow?.n ?? 0)
   }
   catch {
     rawItems = ((await db.unsafe(
@@ -2902,8 +3091,8 @@ route.get('/inbox', async (request: any) => {
          AND LOWER(COALESCE(a.actor_name, '')) != LOWER(?)
          AND (
            c.assignee_user_id = ?
-           OR LOWER(a.summary) LIKE ?
-           OR LOWER(a.summary) LIKE ?
+           OR LOWER(a.summary) LIKE ? ESCAPE '\\'
+           OR LOWER(a.summary) LIKE ? ESCAPE '\\'
            OR a.action = 'github.pr_linked'
          )
        ORDER BY a.id DESC
@@ -2913,9 +3102,8 @@ route.get('/inbox', async (request: any) => {
   }
 
   const items = rawItems.map((item) => {
-    const summaryLower = String(item.summary || '').toLowerCase()
-    const isMention = (firstName && summaryLower.includes(`@${firstName}`))
-      || (emailHandle && summaryLower.includes(`@${emailHandle}`))
+    const summaryText = String(item.summary || '')
+    const isMention = Boolean((mentionRxA && mentionRxA.test(summaryText)) || (mentionRxB && mentionRxB.test(summaryText)))
     const reason: 'mention' | 'assigned' | 'comment' | 'activity' = isMention
       ? 'mention'
       : item.action === 'card.assigned' || Number(item.card_assignee_user_id) === Number(user.id)
@@ -2932,11 +3120,15 @@ route.get('/inbox', async (request: any) => {
       archived_at: item.state_archived_at ?? null,
       snoozed_until: item.state_snoozed_until ?? null,
     }
+  }).filter((item) => {
+    // Drop substring false-positive mentions if item was only matched by LIKE fallback
+    const assigned = Number(item.card_assignee_user_id) === Number(user.id)
+    return assigned || item.action === 'github.pr_linked' || item.reason === 'mention'
   })
 
   return jsonResponse({
     items,
-    unreadCount: items.filter(i => i.unread).length,
+    unreadCount: trueUnreadCount ?? items.filter(i => i.unread).length,
     lastSeenAt: null,
   })
 })
@@ -3008,9 +3200,9 @@ route.get('/events/stream', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
+  const workspace = await ensureUserWorkspace(user, request)
   if (!acquireUserStreamSlot(user.id, 5))
     return jsonResponse({ error: 'Too many concurrent event streams.' }, 429)
-  const workspace = await ensureUserWorkspace(user, request)
   const url = new URL(request.url, 'http://localhost')
   const rawLastId = request.headers?.get?.('last-event-id') || url.searchParams.get('lastEventId') || ''
   const lastEventId = Number(rawLastId)
@@ -3023,49 +3215,65 @@ route.get('/events/stream', async (request: any) => {
       releaseUserStreamSlot(user.id)
     }
   }
-  const stream = new ReadableStream({
-    start(controller) {
-      const send = (chunk: string) => {
-        try {
-          controller.enqueue(encoder.encode(chunk))
+  try {
+    const stream = new ReadableStream({
+      start(controller) {
+        let unregisterCloser: (() => void) | null = null
+        const send = (chunk: string) => {
+          try {
+            controller.enqueue(encoder.encode(chunk))
+          }
+          catch {
+            cleanup?.()
+          }
         }
-        catch {
-          cleanup?.()
+        send(`retry: 3000\nevent: connected\ndata: ${JSON.stringify({ workspaceId: workspace.id, userId: user.id })}\n\n`)
+        if (hasStreamEpochGap(lastEventId)) {
+          send(`event: reset\ndata: ${JSON.stringify({ reason: 'epoch_changed', workspaceId: workspace.id })}\n\n`)
         }
-      }
-      send(`retry: 3000\nevent: connected\ndata: ${JSON.stringify({ workspaceId: workspace.id, userId: user.id })}\n\n`)
-      if (Number.isFinite(lastEventId) && lastEventId > 0) {
-        for (const missed of getWorkspaceEventsSince(workspace.id, lastEventId))
-          send(`id: ${missed.id}\nevent: ${missed.type}\ndata: ${JSON.stringify(missed)}\n\n`)
-      }
-      const unsub = subscribeWorkspaceEvents(workspace.id, (evt) => {
-        send(`id: ${evt.id}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`)
-      })
-      const ping = setInterval(() => send(': ping\n\n'), 25_000)
-      cleanup = () => {
-        clearInterval(ping)
-        unsub()
-        releaseSlot()
-      }
-      if (request?.signal) {
-        request.signal.addEventListener('abort', () => {
+        else if (Number.isFinite(lastEventId) && lastEventId > 0) {
+          for (const missed of getWorkspaceEventsSince(workspace.id, lastEventId))
+            send(`id: ${missed.id}\nevent: ${missed.type}\ndata: ${JSON.stringify(missed)}\n\n`)
+        }
+        const unsub = subscribeWorkspaceEvents(workspace.id, (evt) => {
+          send(`id: ${evt.id}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`)
+        })
+        const ping = setInterval(() => send(': ping\n\n'), 25_000)
+        cleanup = () => {
+          clearInterval(ping)
+          unsub()
+          unregisterCloser?.()
+          unregisterCloser = null
+          releaseSlot()
+        }
+        unregisterCloser = registerStreamCloser(() => {
           cleanup?.()
           try { controller.close() } catch {}
         })
-      }
-    },
-    cancel() {
-      cleanup?.()
-    },
-  })
-  return new Response(stream, {
-    headers: {
-      'Content-Type': 'text/event-stream',
-      'Cache-Control': 'no-cache, no-transform',
-      'Connection': 'keep-alive',
-      'X-Accel-Buffering': 'no',
-    },
-  })
+        if (request?.signal) {
+          request.signal.addEventListener('abort', () => {
+            cleanup?.()
+            try { controller.close() } catch {}
+          })
+        }
+      },
+      cancel() {
+        cleanup?.()
+      },
+    })
+    return new Response(stream, {
+      headers: {
+        'Content-Type': 'text/event-stream',
+        'Cache-Control': 'no-cache, no-transform',
+        'Connection': 'keep-alive',
+        'X-Accel-Buffering': 'no',
+      },
+    })
+  }
+  catch (err) {
+    releaseSlot()
+    throw err
+  }
 })
 
 // GitHub Integration
@@ -3205,6 +3413,10 @@ route.delete('/github/disconnect', async (request: any) => {
   if (!conn)
     return jsonResponse({ ok: true })
   await db.transaction(async () => {
+    try {
+      await db.unsafe('DELETE FROM github_webhook_deliveries WHERE connection_id = ?', [conn.id])
+    }
+    catch {}
     await db.unsafe('DELETE FROM github_repos WHERE connection_id = ?', [conn.id])
     await db.unsafe('DELETE FROM github_connections WHERE id = ?', [conn.id])
   })
@@ -3307,18 +3519,255 @@ route.patch('/me/profile', async (request: any) => {
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const body = await readJsonBody(request)
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : user.name
-  const githubLogin = body.github_login === undefined
-    ? undefined
-    : (String(body.github_login ?? '').trim().replace(/^@/, '').slice(0, 80) || null)
+  let githubLogin: string | null | undefined
+  if (body.github_login !== undefined) {
+    const cleaned = String(body.github_login ?? '').trim().replace(/^@/, '')
+    if (cleaned && !/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i.test(cleaned))
+      return invalid('github_login', 'Enter a valid GitHub username (letters, numbers, single hyphens, max 39 chars).')
+    githubLogin = cleaned || null
+  }
+  let avatar: string | null | undefined
+  if (body.avatar !== undefined) {
+    const cleaned = String(body.avatar ?? '').trim()
+    if (cleaned) {
+      let parsed: URL
+      try {
+        parsed = new URL(cleaned)
+      }
+      catch {
+        return invalid('avatar', 'Avatar must be a valid https:// URL.')
+      }
+      if (parsed.protocol !== 'https:' || cleaned.length > 500)
+        return invalid('avatar', 'Avatar must be an https:// URL up to 500 characters.')
+      avatar = parsed.toString()
+    }
+    else {
+      avatar = null
+    }
+  }
   const now = new Date().toISOString()
-  if (githubLogin !== undefined) {
-    await db.unsafe('UPDATE users SET name = ?, github_login = ?, updated_at = ? WHERE id = ?', [name, githubLogin, now, user.id])
-  }
-  else {
-    await db.unsafe('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', [name, now, user.id])
-  }
-  const updated = await first('SELECT id, name, email, github_login FROM users WHERE id = ?', [user.id])
+  await db.transaction(async () => {
+    const sets = ['name = ?', 'updated_at = ?']
+    const params: unknown[] = [name, now]
+    if (githubLogin !== undefined) {
+      sets.push('github_login = ?')
+      params.push(githubLogin)
+    }
+    if (avatar !== undefined) {
+      sets.push('avatar = ?')
+      params.push(avatar)
+    }
+    params.push(user.id)
+    await db.unsafe(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params)
+    if (name !== user.name) {
+      await db.unsafe('UPDATE cards SET assignee_name = ? WHERE assignee_user_id = ?', [name, user.id])
+    }
+    if (avatar !== undefined) {
+      await db.unsafe('UPDATE cards SET assignee_avatar = ? WHERE assignee_user_id = ?', [avatar, user.id])
+    }
+  })
+  const updated = await first('SELECT id, name, email, avatar, github_login FROM users WHERE id = ?', [user.id])
   return jsonResponse({ user: updated })
+})
+
+// Self-service Personal Access Token (PAT) Management
+route.get('/me/tokens', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const tokens = await rows<any>(
+    'SELECT id, name, scopes, last_used_at, expires_at, created_at FROM personal_access_tokens WHERE user_id = ? ORDER BY id DESC LIMIT 50',
+    [user.id],
+  )
+  return jsonResponse({ tokens })
+})
+
+route.post('/me/tokens', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const body = await readJsonBody(request)
+  const name = String(body.name || '').trim().slice(0, 80)
+  if (!name)
+    return invalid('name', 'Token name is required.')
+  const rawScopes = Array.isArray(body.scopes)
+    ? body.scopes.map(s => String(s || '').trim()).filter(Boolean).slice(0, 10)
+    : ['*']
+  const scopes = rawScopes.length ? rawScopes : ['*']
+  const rawDays = Number(body.expires_in_days)
+  const days = Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 365 ? Math.trunc(rawDays) : 90
+  const minted = await createToken(Number(user.id), name, scopes, { expiresInMinutes: days * 24 * 60 })
+  return new Response(JSON.stringify({
+    token: {
+      id: Number(minted.accessToken.id),
+      name: minted.accessToken.name,
+      scopes: minted.accessToken.scopes,
+      expires_at: minted.accessToken.expiresAt ? minted.accessToken.expiresAt.toISOString() : null,
+      access_token: minted.plainTextToken,
+      token_type: 'Bearer',
+    },
+  }), {
+    status: 201,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  })
+}).rateLimit(20, 'minute')
+
+route.delete('/me/tokens/:tokenId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const tokenId = Number(request.params?.tokenId)
+  if (!Number.isSafeInteger(tokenId) || tokenId <= 0)
+    return invalid('tokenId', 'Invalid token ID.')
+  const existing = await first('SELECT id FROM personal_access_tokens WHERE id = ? AND user_id = ?', [tokenId, user.id])
+  if (!existing)
+    return jsonResponse({ error: 'Token not found' }, 404)
+  await db.unsafe('DELETE FROM personal_access_tokens WHERE id = ? AND user_id = ?', [tokenId, user.id])
+  return jsonResponse({ ok: true, id: tokenId })
+})
+
+// Team Member Invitations & Role Management
+route.get('/team/invitations', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const teamContext = await resolveUserTeamContext(user.id, request)
+  if (!teamContext.activeTeam)
+    return jsonResponse({ invitations: [] })
+  const workspace = await ensureUserWorkspace(user, request, teamContext)
+  if (!await canManageWorkspace(user.id, workspace.id, teamContext.activeTeam.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+  const invitations = await rows<any>(
+    `SELECT id, team_id, email, role, status, delivery_status, expires_at, accepted_at, revoked_at, created_at
+     FROM team_invitations WHERE team_id = ? ORDER BY id DESC LIMIT 100`,
+    [teamContext.activeTeam.id],
+  )
+  return jsonResponse({ invitations })
+})
+
+route.post('/team/invitations', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const teamContext = await resolveUserTeamContext(user.id, request)
+  if (!teamContext.activeTeam)
+    return jsonResponse({ error: 'Create or switch to a team workspace before inviting members.' }, 400)
+  const workspace = await ensureUserWorkspace(user, request, teamContext)
+  if (!await canManageWorkspace(user.id, workspace.id, teamContext.activeTeam.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+  const body = await readJsonBody(request)
+  const email = String(body.email || '').trim().toLowerCase()
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255)
+    return invalid('email', 'Enter a valid email address.')
+  const role = ['admin', 'member'].includes(String(body.role || 'member')) ? String(body.role || 'member') : 'member'
+  const rawToken = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '')
+  const tokenHash = createHash('sha256').update(rawToken).digest('hex')
+  const pendingKey = `${teamContext.activeTeam.id}:${email}`
+  const now = new Date().toISOString()
+  const expiresAt = new Date(Date.now() + 7 * 86400_000).toISOString()
+  const existing = await first('SELECT id FROM team_invitations WHERE pending_key = ? AND status = \'pending\' LIMIT 1', [pendingKey])
+  if (existing)
+    return jsonResponse({ error: 'A pending invitation already exists for this email.' }, 409)
+  const invitation = await first(
+    `INSERT INTO team_invitations (team_id, email, role, token_hash, pending_key, invited_by_user_id, status, delivery_status, expires_at, created_at, updated_at, uuid)
+     VALUES (?, ?, ?, ?, ?, ?, 'pending', 'queued', ?, ?, ?, ?)
+     RETURNING id, team_id, email, role, status, delivery_status, expires_at, created_at`,
+    [teamContext.activeTeam.id, email, role, tokenHash, pendingKey, user.id, expiresAt, now, now, crypto.randomUUID()],
+  )
+  const appUrl = (process.env.APP_URL || 'https://projectshq.org').replace(/\/$/, '')
+  return new Response(JSON.stringify({
+    invitation,
+    invite_token: rawToken,
+    invite_url: `${appUrl}/register?invite=${rawToken}`,
+  }), {
+    status: 201,
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+  })
+}).rateLimit(30, 'minute')
+
+route.delete('/team/invitations/:invitationId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const teamContext = await resolveUserTeamContext(user.id, request)
+  if (!teamContext.activeTeam)
+    return jsonResponse({ error: 'Invitation not found' }, 404)
+  const workspace = await ensureUserWorkspace(user, request, teamContext)
+  if (!await canManageWorkspace(user.id, workspace.id, teamContext.activeTeam.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+  const invId = Number(request.params?.invitationId)
+  const inv = await first('SELECT id FROM team_invitations WHERE id = ? AND team_id = ?', [invId, teamContext.activeTeam.id])
+  if (!inv)
+    return jsonResponse({ error: 'Invitation not found' }, 404)
+  const now = new Date().toISOString()
+  await db.unsafe(
+    'UPDATE team_invitations SET status = \'revoked\', pending_key = NULL, revoked_at = ?, updated_at = ? WHERE id = ?',
+    [now, now, invId],
+  )
+  return jsonResponse({ ok: true, id: invId })
+})
+
+route.patch('/team/members/:userId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const teamContext = await resolveUserTeamContext(user.id, request)
+  if (!teamContext.activeTeam)
+    return jsonResponse({ error: 'No active team workspace.' }, 400)
+  const workspace = await ensureUserWorkspace(user, request, teamContext)
+  if (!await canManageWorkspace(user.id, workspace.id, teamContext.activeTeam.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+  const targetUserId = Number(request.params?.userId)
+  const member = await first(
+    'SELECT * FROM team_members WHERE team_id = ? AND user_id = ? AND status = \'active\' LIMIT 1',
+    [teamContext.activeTeam.id, targetUserId],
+  )
+  if (!member)
+    return jsonResponse({ error: 'Team member not found' }, 404)
+  const body = await readJsonBody(request)
+  const role = String(body.role || '').trim().toLowerCase()
+  if (!['owner', 'admin', 'member'].includes(role))
+    return invalid('role', 'Role must be owner, admin, or member.')
+  if (member.role === 'owner' && role !== 'owner') {
+    const owners = await first<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND role = \'owner\' AND status = \'active\'',
+      [teamContext.activeTeam.id],
+    )
+    if (Number(owners?.n ?? 0) <= 1)
+      return jsonResponse({ error: 'Cannot demote the last workspace owner.' }, 409)
+  }
+  const now = new Date().toISOString()
+  await db.unsafe('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ?', [role, now, member.id])
+  return jsonResponse({ ok: true, member: { id: member.id, team_id: member.team_id, user_id: member.user_id, role } })
+})
+
+route.delete('/team/members/:userId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const teamContext = await resolveUserTeamContext(user.id, request)
+  if (!teamContext.activeTeam)
+    return jsonResponse({ error: 'No active team workspace.' }, 400)
+  const workspace = await ensureUserWorkspace(user, request, teamContext)
+  if (!await canManageWorkspace(user.id, workspace.id, teamContext.activeTeam.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+  const targetUserId = Number(request.params?.userId)
+  const member = await first(
+    'SELECT * FROM team_members WHERE team_id = ? AND user_id = ? AND status = \'active\' LIMIT 1',
+    [teamContext.activeTeam.id, targetUserId],
+  )
+  if (!member)
+    return jsonResponse({ error: 'Team member not found' }, 404)
+  if (member.role === 'owner') {
+    const owners = await first<{ n: number }>(
+      'SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND role = \'owner\' AND status = \'active\'',
+      [teamContext.activeTeam.id],
+    )
+    if (Number(owners?.n ?? 0) <= 1)
+      return jsonResponse({ error: 'Cannot remove the last workspace owner.' }, 409)
+  }
+  await db.unsafe('UPDATE team_members SET status = \'removed\', updated_at = ? WHERE id = ?', [new Date().toISOString(), member.id])
+  return jsonResponse({ ok: true, user_id: targetUserId })
 })
 
 route.get('/github/webhooks/deliveries', async (request: any) => {
