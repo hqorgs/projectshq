@@ -181,70 +181,65 @@ function toggleTheme(): void {
           </div>
 
           <div class="grid grid-cols-12 min-h-[340px]">
-            <!-- Mini BugHQ-style colored sidebar -->
-            <div class="hidden sm:flex col-span-3 flex-col justify-between p-3 phq-sidebar">
-              <div class="flex flex-col gap-1.5">
-                <div class="flex gap-1.5 items-center mb-2 px-2 py-1.5 font-semibold text-[11px] bg-white/15 rounded-lg">
-                  <i class="h-3.5 w-3.5 i-hugeicons-folder-02"></i>
+            <!-- Quiet Matte Linear Sidebar Preview -->
+            <div class="hidden sm:flex col-span-3 flex-col justify-between p-2.5 phq-sidebar">
+              <div class="flex flex-col gap-0.5">
+                <div class="flex gap-1.5 items-center mb-2 px-1.5 h-7 font-semibold text-[11px] text-ink">
+                  <span class="flex items-center justify-center h-4 w-4 text-[9px] text-white bg-[#5e6ad2] rounded">HQ</span>
                   <span class="truncate">HQ Engineering</span>
                 </div>
-                <div class="flex gap-2 items-center px-2 py-1.5 font-medium text-[11px] bg-white/20 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 bg-[#403D6E] rounded">
-                    <i class="h-3 w-3 i-hugeicons-kanban"></i>
-                  </span>
+                <div class="text-[11px] phq-nav-item phq-nav-item-active">
+                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-kanban"></i>
                   <span>Board</span>
                 </div>
-                <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 bg-[#826897] rounded">
-                    <i class="h-3 w-3 i-hugeicons-list-view"></i>
-                  </span>
+                <div class="text-[11px] phq-nav-item">
+                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-list-view"></i>
                   <span>List</span>
                 </div>
-                <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 text-[#23284F] bg-[#DBA29E] rounded">
-                    <i class="h-3 w-3 i-hugeicons-timer-02"></i>
-                  </span>
-                  <span>Sprints</span>
+                <div class="text-[11px] phq-nav-item">
+                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-timer-02"></i>
+                  <span>Cycles</span>
                 </div>
-                <div class="flex gap-2 items-center px-2 py-1.5 text-[11px] text-white/80 rounded-lg">
-                  <span class="flex items-center justify-center h-5 w-5 text-[#23284F] bg-[#F4C99E] rounded">
-                    <i class="h-3 w-3 i-hugeicons-github"></i>
-                  </span>
+                <div class="text-[11px] phq-nav-item">
+                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-github"></i>
                   <span>GitHub</span>
                 </div>
               </div>
-              <div class="p-2 text-[10px] text-white/80 bg-white/10 rounded-lg mono">
-                <div>Cycle 01</div>
-                <div class="overflow-hidden mt-1 h-1 bg-white/20 rounded-full">
-                  <div class="h-full w-3/4 bg-white rounded-full"></div>
+              <div class="p-2 text-[10px] text-muted bg-recessed border border-subtle rounded-md mono">
+                <div class="flex items-center justify-between">
+                  <span>Cycle 01</span>
+                  <span class="text-ink">75%</span>
+                </div>
+                <div class="overflow-hidden mt-1.5 h-1 bg-[var(--border)] rounded-full">
+                  <div class="h-full w-3/4 bg-[#5e6ad2] rounded-full"></div>
                 </div>
               </div>
             </div>
 
-            <!-- Live Kanban Columns Preview -->
-            <div class="grid col-span-12 gap-3 grid-cols-1 sm:col-span-9 md:grid-cols-3 p-3.5 bg-canvas">
+            <!-- Live Linear Kanban Columns Preview -->
+            <div class="grid col-span-12 gap-2.5 grid-cols-1 sm:col-span-9 md:grid-cols-3 p-3 bg-canvas">
               @foreach(previewColumns as col)
-                <div class="flex flex-col gap-2.5 p-2.5 panel-subtle">
+                <div class="flex flex-col gap-2 p-2 bg-recessed/60 border border-subtle rounded-lg">
                   <div class="flex items-center justify-between px-1">
                     <div class="flex gap-1.5 items-center">
-                      <span class="h-2 w-2 rounded-full" style="background: {{ col.color }}"></span>
-                      <span class="font-semibold text-xs">{{ col.name }}</span>
+                      <span class="h-2.5 w-2.5 rounded-full" style="background: {{ col.color }}"></span>
+                      <span class="font-medium text-ink text-xs">{{ col.name }}</span>
                     </div>
                     <span class="text-[11px] text-subtle mono">{{ col.count }}</span>
                   </div>
                   @foreach(col.cards as card)
-                    <div class="flex gap-2 p-2.5 phq-card">
-                      <span class="shrink-0 w-1 rounded-full" style="background: {{ card.priority }}"></span>
-                      <div class="flex-1 min-w-0">
-                        <div class="flex gap-1 items-center justify-between text-[10px] text-subtle mono">
-                          <span>{{ card.key }}</span>
-                          <span>{{ card.pts }}</span>
-                        </div>
-                        <div class="mt-1 font-medium leading-snug text-xs">{{ card.title }}</div>
-                        <div class="inline-flex gap-1 items-center mt-2 px-1.5 py-0.5 text-[10px] text-muted bg-recessed rounded mono">
-                          <i class="h-3 w-3 i-hugeicons-github"></i>
+                    <div class="flex flex-col gap-1.5 p-2.5 phq-card">
+                      <div class="flex gap-1 items-center justify-between text-[10px] text-subtle mono">
+                        <span>{{ card.key }}</span>
+                        <span class="flex items-center justify-center h-4 w-4 font-semibold text-[8px] text-white bg-[#5e6ad2] rounded-full">CB</span>
+                      </div>
+                      <div class="font-medium leading-snug text-ink text-xs">{{ card.title }}</div>
+                      <div class="flex flex-wrap gap-1 items-center pt-0.5">
+                        <span class="mono phq-chip">
+                          <i class="h-2.5 w-2.5 i-hugeicons-github"></i>
                           <span class="truncate">{{ card.repo }}</span>
-                        </div>
+                        </span>
+                        <span class="mono phq-chip">{{ card.pts }}</span>
                       </div>
                     </div>
                   @endforeach
@@ -260,17 +255,17 @@ function toggleTheme(): void {
   <!-- Feature Bento -->
   <section id="features" class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
     <div class="mb-10 max-w-xl">
-      <p class="font-semibold text-subtle text-xs tracking-wider uppercase mono">Capabilities</p>
-      <h2 class="mt-2 font-bold text-3xl tracking-tight">Everything from quick boards to multi-repo issue triage.</h2>
+      <p class="font-medium text-subtle text-xs tracking-wider uppercase mono">Capabilities</p>
+      <h2 class="mt-2 font-display font-semibold text-3xl tracking-tight">Everything from quick boards to multi-repo issue triage.</h2>
     </div>
-    <div class="grid gap-4 grid-cols-1 md:grid-cols-3">
+    <div class="grid gap-3.5 grid-cols-1 md:grid-cols-3">
       @foreach(features as feat)
-        <div class="p-6 panel">
-          <div class="flex items-center justify-center h-10 w-10 text-white rounded-xl" style="background: {{ feat.accent }}">
-            <i class="h-5 w-5 {{ feat.icon }}"></i>
+        <div class="p-5 panel">
+          <div class="flex items-center justify-center h-9 w-9 text-ink bg-recessed border border-line rounded-lg">
+            <i class="h-4 w-4 {{ feat.icon }}"></i>
           </div>
-          <h3 class="mt-4 font-semibold text-base">{{ feat.title }}</h3>
-          <p class="mt-2 leading-relaxed text-muted text-sm">{{ feat.body }}</p>
+          <h3 class="mt-3.5 font-semibold text-ink text-sm">{{ feat.title }}</h3>
+          <p class="mt-1.5 leading-relaxed text-[13px] text-muted">{{ feat.body }}</p>
         </div>
       @endforeach
     </div>
@@ -279,15 +274,15 @@ function toggleTheme(): void {
   <!-- 3-step Workflow -->
   <section id="workflow" class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
     <div class="mb-10 max-w-xl">
-      <p class="font-semibold text-subtle text-xs tracking-wider uppercase mono">Workflow</p>
-      <h2 class="mt-2 font-bold text-3xl tracking-tight">Synced with GitHub in three steps.</h2>
+      <p class="font-medium text-subtle text-xs tracking-wider uppercase mono">Workflow</p>
+      <h2 class="mt-2 font-display font-semibold text-3xl tracking-tight">Synced with GitHub in three steps.</h2>
     </div>
-    <div class="grid gap-6 grid-cols-1 md:grid-cols-3">
+    <div class="grid gap-4 grid-cols-1 md:grid-cols-3">
       @foreach(workflow as step)
-        <div class="p-6 panel">
-          <span class="font-semibold text-subtle text-xs mono">{{ step.num }}</span>
-          <h3 class="mt-2 font-semibold text-lg">{{ step.verb }}</h3>
-          <p class="mt-2 leading-relaxed text-muted text-sm">{{ step.body }}</p>
+        <div class="p-5 panel">
+          <span class="font-medium text-subtle text-xs mono">{{ step.num }}</span>
+          <h3 class="mt-2 font-semibold text-base text-ink">{{ step.verb }}</h3>
+          <p class="mt-1.5 leading-relaxed text-[13px] text-muted">{{ step.body }}</p>
         </div>
       @endforeach
     </div>
@@ -295,18 +290,18 @@ function toggleTheme(): void {
 
   <!-- CTA Band -->
   <section class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
-    <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-8 text-white bg-indigo-hour-deep rounded-2xl shadow-lg">
+    <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-7 bg-surface border border-line rounded-xl">
       <div>
-        <h2 class="font-bold text-2xl tracking-tight">Run every board and repo from one place.</h2>
-        <p class="mt-1.5 text-sm text-white/85">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
-        <p class="mt-3 text-sm text-white">ProjectsHQ stays free. <a class="underline underline-offset-4" href="https://hqorgs.com/?projectshq=free#bundle">Explore Stacks bundle discounts on paid HQ apps.</a> Run <code>buddy hq:connect bughq</code> in your Stacks project and select the bundle check to verify eligible monthly Stripe plans.</p>
+        <h2 class="font-display font-semibold text-2xl text-ink tracking-tight">Run every board and repo from one place.</h2>
+        <p class="mt-1.5 text-muted text-sm">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
+        <p class="mt-3 text-ink text-sm">ProjectsHQ stays free. <a class="text-[var(--accent)] underline underline-offset-4" href="https://hqorgs.com/?projectshq=free#bundle">Explore Stacks bundle discounts on paid HQ apps.</a> Run <code>buddy hq:connect bughq</code> in your Stacks project and select the bundle check to verify eligible monthly Stripe plans.</p>
       </div>
-      <div class="flex gap-3 items-center">
+      <div class="flex gap-2.5 items-center shrink-0">
         @if(signedIn)
-          <a href="/dashboard" class="px-5 py-2.5 font-semibold text-[#23284F] text-sm bg-white hover:bg-[#F4C99E] rounded-[10px] transition-colors">Open workspace</a>
+          <a href="/dashboard" class="px-4 py-2 text-sm btn-primary">Open workspace</a>
         @else
-          <a href="/register" class="px-5 py-2.5 font-semibold text-[#23284F] text-sm bg-white hover:bg-[#F4C99E] rounded-[10px] transition-colors">Create workspace</a>
-          <a href="/login" class="px-5 py-2.5 font-medium text-sm text-white bg-white/15 hover:bg-white/25 border border-white/25 rounded-[10px] transition-colors">Log in</a>
+          <a href="/register" class="px-4 py-2 text-sm btn-primary">Create workspace</a>
+          <a href="/login" class="px-4 py-2 text-sm btn-ghost">Log in</a>
         @endif
       </div>
     </div>

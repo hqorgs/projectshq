@@ -213,6 +213,8 @@ const newSprintGoal = state('')
 const newSprintStart = state('')
 const newSprintEnd = state('')
 const newSprintBusy = state(false)
+const sprintTab = state<'all' | 'active' | 'planned' | 'completed'>('all')
+const adminTransferOpen = state(false)
 
 // Card detail drawer
 const selectedCard = state<PhqCard | null>(null)
@@ -361,6 +363,28 @@ async function copyText(text: string, label: string): Promise<void> {
 }
 
 const activeSprint = derived(() => sprints().find(s => s.status === 'active') ?? null)
+const visibleSprints = derived(() => {
+  const tab = sprintTab()
+  if (tab === 'all')
+    return sprints()
+  return sprints().filter(s => s.status === tab)
+})
+const openCycles = derived(() => sprints().filter(s => s.status !== 'completed'))
+
+function sprintDaysLeft(endDate: string | null | undefined): string {
+  if (!endDate)
+    return ''
+  const now = new Date()
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+  const diff = Math.round((Date.parse(`${endDate.slice(0, 10)}T00:00:00Z`) - today) / 86400_000)
+  if (Number.isNaN(diff))
+    return ''
+  if (diff < 0)
+    return `${Math.abs(diff)}d past due`
+  if (diff === 0)
+    return 'Ends today'
+  return `${diff}d left`
+}
 
 const completionScore = derived(() => {
   const s = stats()
@@ -2381,258 +2405,247 @@ onMount(() => {
       </div>
 
       <!-- ================================================================ -->
-      <!-- SECTION 1: OVERVIEW HUB (Command Dashboard)                      -->
+      <!-- SECTION 1: OVERVIEW HUB                                          -->
       <!-- ================================================================ -->
       <section :if="!loading() && activeSection() === 'overview'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
-        <!-- Sculpted Hero Command Stage -->
-        <div class="overflow-hidden relative p-6 border border-[#826897]/25 panel" style="background: linear-gradient(135deg, rgba(64,61,110,0.14) 0%, rgba(130,104,151,0.08) 55%, var(--panel) 100%)">
-          <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center">
+        <!-- Calm Matte Hero Summary with Genuine SVG Progress Ring -->
+        <div class="p-5 panel">
+          <div class="flex flex-col gap-5 items-start justify-between md:flex-row md:items-center">
             <div class="flex flex-1 flex-col gap-5 items-start sm:flex-row sm:items-center min-w-0">
-              <div class="flex flex-col gap-2 items-center shrink-0">
-                <div class="flex items-center justify-center p-1.5 h-28 w-28 bg-[#403D6E]/15 border border-[#826897]/30 rounded-full">
-                  <div class="flex flex-col items-center justify-center h-full w-full bg-recessed border-[#403D6E] border-[6px] rounded-full shadow-inner">
-                    <span class="font-bold text-2xl mono" :text="completionScore() + '%'"></span>
-                    <span class="font-semibold text-[9px] text-subtle tracking-wider uppercase">Done</span>
-                  </div>
+              <!-- Genuine SVG Completion Arc -->
+              <div class="flex relative items-center justify-center shrink-0 h-24 w-24">
+                <svg class="h-24 w-24 -rotate-90" viewBox="0 0 96 96" aria-hidden="true">
+                  <circle cx="48" cy="48" r="40" fill="none" stroke="var(--border)" stroke-width="5" />
+                  <circle
+                    cx="48"
+                    cy="48"
+                    r="40"
+                    fill="none"
+                    stroke="var(--accent)"
+                    stroke-width="5"
+                    stroke-linecap="round"
+                    stroke-dasharray="251.33"
+                    :stroke-dashoffset="String(251.33 - (251.33 * completionScore()) / 100)"
+                  />
+                </svg>
+                <div class="flex absolute inset-0 flex-col items-center justify-center">
+                  <span class="font-semibold text-ink text-xl mono" :text="completionScore() + '%'"></span>
+                  <span class="text-[10px] text-subtle">Done</span>
                 </div>
               </div>
 
               <div class="flex-1 min-w-0">
-                <div class="flex flex-wrap gap-2 items-center mb-2">
-                  <span class="inline-flex gap-1.5 items-center px-2.5 py-0.5 font-semibold text-[11px] bg-recessed border border-line rounded-full">
-                    <span class="h-2 w-2 rounded-full" :style="'background: ' + (activeBoard()?.color || '#826897')"></span>
-                    <span :text="activeBoard()?.name || workspace()?.name || 'Workspace'"></span>
+                <div class="flex flex-wrap gap-2 items-center mb-1.5">
+                  <span class="phq-chip">
+                    <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + (activeBoard()?.color || 'var(--accent)')"></span>
+                    <span class="text-ink" :text="activeBoard()?.name || workspace()?.name || 'Workspace'"></span>
                   </span>
                   <button
                     :if="activeSprint()"
                     type="button"
-                    class="inline-flex gap-1.5 items-center px-2.5 py-0.5 font-medium text-[#10b981] text-[11px] bg-[#10b981]/10 hover:bg-[#10b981]/15 border border-[#10b981]/25 rounded-full transition-colors"
+                    class="hover:text-ink phq-chip"
                     @click="activeSection.set('sprints')"
                   >
                     <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
-                    <span :text="(activeSprint()?.name || 'Sprint') + ' · ' + sprintProgress(activeSprint()!.id).pct + '% by ' + sprintProgress(activeSprint()!.id).measure"></span>
+                    <span :text="(activeSprint()?.name || 'Cycle') + ' · ' + sprintProgress(activeSprint()!.id).pct + '%'"></span>
                   </button>
                 </div>
 
-                <h2 class="font-bold text-2xl tracking-tight" :text="stats().openCards === 0 ? 'All clear across your workspace' : (stats().openCards + (stats().openCards === 1 ? ' open card' : ' open cards'))"></h2>
-                <p class="mt-1 text-muted text-sm"><span :text="team()?.name || workspace()?.name || 'Personal'"></span> · <span :text="boards().length + (boards().length === 1 ? ' project' : ' projects')"></span></p>
+                <h2 class="font-semibold text-ink text-xl tracking-tight" :text="stats().openCards === 0 ? 'All clear across your workspace' : (stats().openCards + (stats().openCards === 1 ? ' open issue' : ' open issues'))"></h2>
+                <p class="mt-0.5 text-muted text-xs"><span :text="team()?.name || workspace()?.name || 'Personal'"></span> · <span :text="boards().length + (boards().length === 1 ? ' project' : ' projects')"></span></p>
 
                 <!-- Segmented Workspace Progress Strip -->
-                <div class="mt-3.5 max-w-xl">
-                  <div class="flex overflow-hidden gap-0.5 h-2 bg-recessed rounded-full">
-                    <div :if="overviewProgress().donePct > 0" class="h-full bg-[#10b981] transition-all" :style="'width: ' + overviewProgress().donePct + '%'"></div>
+                <div class="mt-3 max-w-xl">
+                  <div class="flex overflow-hidden gap-0.5 h-1.5 bg-recessed rounded-full">
+                    <div :if="overviewProgress().donePct > 0" class="h-full bg-[var(--accent)] transition-all" :style="'width: ' + overviewProgress().donePct + '%'"></div>
                     <div :if="overviewProgress().inProgPct > 0" class="h-full bg-[#f59e0b] transition-all" :style="'width: ' + overviewProgress().inProgPct + '%'"></div>
-                    <div :if="overviewProgress().queuedPct > 0" class="h-full bg-[#60a5fa] transition-all" :style="'width: ' + overviewProgress().queuedPct + '%'"></div>
+                    <div :if="overviewProgress().queuedPct > 0" class="h-full bg-[var(--border)] transition-all" :style="'width: ' + overviewProgress().queuedPct + '%'"></div>
                   </div>
                   <div class="flex flex-wrap gap-4 items-center mt-1.5 text-[11px] text-subtle mono">
-                    <span class="inline-flex gap-1.5 items-center"><span class="h-2 w-2 bg-[#10b981] rounded-full"></span><span :text="overviewProgress().done + ' done'"></span></span>
-                    <span class="inline-flex gap-1.5 items-center"><span class="h-2 w-2 bg-[#f59e0b] rounded-full"></span><span :text="overviewProgress().inProg + ' in progress'"></span></span>
-                    <span class="inline-flex gap-1.5 items-center"><span class="h-2 w-2 bg-[#60a5fa] rounded-full"></span><span :text="overviewProgress().queued + ' queued'"></span></span>
+                    <span class="inline-flex gap-1.5 items-center"><span class="h-1.5 w-1.5 bg-[var(--accent)] rounded-full"></span><span :text="overviewProgress().done + ' done'"></span></span>
+                    <span class="inline-flex gap-1.5 items-center"><span class="h-1.5 w-1.5 bg-[#f59e0b] rounded-full"></span><span :text="overviewProgress().inProg + ' in progress'"></span></span>
+                    <span class="inline-flex gap-1.5 items-center"><span class="h-1.5 w-1.5 bg-[var(--text-3)] rounded-full"></span><span :text="overviewProgress().queued + ' queued'"></span></span>
                   </div>
                 </div>
 
-                <div class="flex flex-wrap gap-2 mt-4">
-                  <button type="button" class="inline-flex gap-1.5 items-center px-4 py-2 text-xs btn-primary" @click="activeSection.set('board')">
+                <div class="flex flex-wrap gap-2 mt-3.5">
+                  <button type="button" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-primary" @click="activeSection.set('board')">
                     <i class="h-3.5 w-3.5 i-hugeicons-kanban"></i>
                     <span>Open Board</span>
                   </button>
-                  <button type="button" class="inline-flex gap-1.5 items-center px-3.5 py-2 text-xs btn-ghost" @click="activeSection.set('list')">
+                  <button type="button" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-ghost" @click="activeSection.set('list')">
                     <i class="h-3.5 w-3.5 i-hugeicons-list-view"></i>
                     <span>Triage List</span>
                   </button>
-                  <button type="button" class="inline-flex gap-1.5 items-center px-3.5 py-2 text-xs btn-ghost" @click="activeSection.set('github')">
+                  <button type="button" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-ghost" @click="activeSection.set('github')">
                     <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
                     <span :text="github().connected ? ('@' + github().account_login) : 'Connect GitHub'"></span>
                   </button>
-                  <button type="button" class="px-3.5 py-2 text-xs btn-ghost" @click="newBoardOpen.set(true)">+ New Project</button>
+                  <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="newBoardOpen.set(true)">+ New Project</button>
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        <section :if="teamAdmin()" class="flex flex-col gap-2 p-4 text-sm panel">
-          <div class="flex flex-wrap gap-2 items-center justify-between">
-            <span>Move a personal board into this team</span>
-            <button type="button" class="px-3 py-2 text-xs btn-ghost" :disabled="transferring()" @click="previewTransfer()">Preview personal boards</button>
-          </div>
-          <div :if="transfer() && transfer()?.teamId === team()?.id" class="flex flex-col gap-3">
-            <p>All members of <strong :text="transfer()?.teamName"></strong> will see the board, cards, comments, checklists and sprints. Credentials stay private. You cannot undo this here.</p>
-            <p class="text-muted text-xs">Boards linked to GitHub or with conflicting names cannot be transferred.</p>
-            <p :if="!transfer()?.boards.length">No personal boards available.</p>
-            <div :for="entry in (transfer()?.boards || [])" class="flex flex-wrap gap-2 items-center">
-              <span :text="entry.name + ' · ' + entry.card_count + ' cards'"></span>
-              <button :if="transferId() !== entry.id" type="button" class="px-2 py-1 text-xs btn-ghost" :disabled="!entry.eligible || transferring()" @click="transferId.set(entry.id)" :text="entry.eligible ? 'Select board' : 'Unavailable'"></button>
-              <button :if="transferId() === entry.id" type="button" class="px-2 py-1 text-xs btn-primary" :disabled="transferring()" @click="confirmTransfer()" :text="'Confirm move to ' + transfer()?.teamName"></button>
-            </div>
-            <button type="button" class="self-start px-2 py-1 text-xs btn-ghost" :disabled="transferring()" @click="transfer.set(null)">Cancel</button>
-          </div>
-        </section>
         <!-- Inline Quick Capture Bar -->
-        <form :if="activeBoard() && columns().length > 0" class="flex flex-wrap gap-2.5 items-center p-3 panel" @submit="submitOverviewQuickCapture">
-          <span class="inline-flex gap-1.5 items-center px-2.5 py-1.5 font-semibold text-xs bg-recessed border border-line rounded-lg mono">
-            <span class="h-2 w-2 rounded-full" :style="'background: ' + (activeBoard()?.color || '#826897')"></span>
+        <form :if="activeBoard() && columns().length > 0" class="flex flex-wrap gap-2 items-center p-2.5 panel" @submit="submitOverviewQuickCapture">
+          <span class="mono phq-chip">
+            <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + (activeBoard()?.color || 'var(--accent)')"></span>
             <span :text="activeBoard()?.key_prefix || 'BOARD'"></span>
           </span>
           <input
             type="text"
-            class="flex-1 px-3 py-2 min-w-[200px] text-xs phq-input"
+            class="flex-1 px-2.5 h-7 min-w-[200px] text-xs phq-input"
             :placeholder="'Quick capture onto ' + (activeBoard()?.name || 'board') + '... (Press Enter)'"
-            aria-label="Quick capture title" :value="overviewCaptureTitle()"
+            aria-label="Quick capture title"
+            :value="overviewCaptureTitle()"
             @input="overviewCaptureTitle.set(readInputVal($event))"
           >
-          <select class="px-2.5 py-2 text-xs phq-input" aria-label="Quick capture priority" :value="overviewCapturePriority()" @change="overviewCapturePriority.set(readInputVal($event) as any)">
+          <select class="px-2 h-7 text-xs phq-input" aria-label="Quick capture priority" :value="overviewCapturePriority()" @change="overviewCapturePriority.set(readInputVal($event) as any)">
             <option value="urgent">Urgent</option>
             <option value="high">High</option>
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
-          <label :if="publishRepo()" class="flex gap-2 items-center text-xs">
+          <label :if="publishRepo()" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
             <input type="checkbox" :checked="capturePostGithub() === activeBoard()?.github_repo_full_name" @change="capturePostGithub.set(readCheckboxVal($event) ? activeBoard()?.github_repo_full_name || '' : '')">
             <span :text="'Post to GitHub · ' + activeBoard()?.github_repo_full_name"></span>
           </label>
-          <button type="submit" :disabled="overviewCaptureBusy() || !overviewCaptureTitle().trim()" class="inline-flex gap-1.5 items-center px-4 py-2 text-xs btn-primary">
+          <button type="submit" :disabled="overviewCaptureBusy() || !overviewCaptureTitle().trim()" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-primary">
             <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
             <span :text="overviewCaptureBusy() ? 'Adding...' : 'Add Card'"></span>
           </button>
         </form>
 
-        <!-- 4 Interactive KPI Stat Cards -->
-        <div class="grid gap-3.5 grid-cols-2 lg:grid-cols-4">
-          <button type="button" class="flex flex-col gap-2 p-4 text-left hover:border-[#60a5fa]/50 transition-colors panel" @click="priorityFilter.set('all'); activeSection.set('board')">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[11px] text-subtle tracking-wider uppercase">Open cards</span>
-              <span class="flex items-center justify-center h-7 w-7 text-[#60a5fa] bg-[#60a5fa]/15 rounded-lg"><i class="h-4 w-4 i-hugeicons-kanban"></i></span>
+        <!-- 4 Quiet Metric Tiles -->
+        <div class="grid gap-3 grid-cols-2 lg:grid-cols-4">
+          <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="priorityFilter.set('all'); activeSection.set('board')">
+            <div class="flex items-center justify-between text-subtle text-xs">
+              <span>Open issues</span>
+              <i class="h-3.5 w-3.5 i-hugeicons-kanban"></i>
             </div>
-            <div class="font-bold text-3xl mono" :text="String(stats().openCards)"></div>
+            <div class="font-semibold text-2xl text-ink mono" :text="String(stats().openCards)"></div>
             <div class="text-[11px] text-subtle" :text="stats().doneCards + ' completed total'"></div>
           </button>
 
-          <button type="button" class="flex flex-col gap-2 p-4 text-left hover:border-[#f59e0b]/50 transition-colors panel" @click="activeSection.set('board')">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[11px] text-subtle tracking-wider uppercase">In progress</span>
-              <span class="flex items-center justify-center h-7 w-7 text-[#f59e0b] bg-[#f59e0b]/15 rounded-lg"><i class="h-4 w-4 i-hugeicons-flash"></i></span>
+          <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('board')">
+            <div class="flex items-center justify-between text-subtle text-xs">
+              <span>In progress</span>
+              <span class="h-2 w-2 bg-[#f59e0b] rounded-full"></span>
             </div>
-            <div class="font-bold text-[#f59e0b] text-3xl mono" :text="String(stats().inProgressCards)"></div>
+            <div class="font-semibold text-2xl text-ink mono" :text="String(stats().inProgressCards)"></div>
             <div class="text-[11px] text-subtle">Active WIP across workspace</div>
           </button>
 
-          <button type="button" class="flex flex-col gap-2 p-4 text-left hover:border-[#10b981]/50 transition-colors panel" @click="activeSection.set('sprints')">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[11px] text-subtle tracking-wider uppercase">Completed</span>
-              <span class="flex items-center justify-center h-7 w-7 text-[#10b981] bg-[#10b981]/15 rounded-lg"><i class="h-4 w-4 i-hugeicons-checkmark-circle-02"></i></span>
+          <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('sprints')">
+            <div class="flex items-center justify-between text-subtle text-xs">
+              <span>Completed</span>
+              <span class="h-2 w-2 bg-[var(--accent)] rounded-full"></span>
             </div>
-            <div class="font-bold text-[#10b981] text-3xl mono" :text="String(stats().doneCards)"></div>
+            <div class="font-semibold text-2xl text-ink mono" :text="String(stats().doneCards)"></div>
             <div class="text-[11px] text-subtle" :text="completionScore() + '% completion rate'"></div>
           </button>
 
-          <button type="button" class="flex flex-col gap-2 p-4 text-left hover:border-[#826897]/50 transition-colors panel" @click="activeSection.set('github')">
-            <div class="flex items-center justify-between">
-              <span class="font-semibold text-[11px] text-subtle tracking-wider uppercase">GitHub synced</span>
-              <span class="flex items-center justify-center h-7 w-7 text-[#826897] bg-[#826897]/15 rounded-lg"><i class="h-4 w-4 i-hugeicons-github"></i></span>
+          <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('github')">
+            <div class="flex items-center justify-between text-subtle text-xs">
+              <span>GitHub synced</span>
+              <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
             </div>
-            <div class="font-bold text-[#826897] text-3xl mono" :text="String(stats().githubSyncedCards)"></div>
+            <div class="font-semibold text-2xl text-ink mono" :text="String(stats().githubSyncedCards)"></div>
             <div class="text-[11px] text-subtle" :text="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'"></div>
           </button>
         </div>
 
-        <!-- Insights Band: Active Board Stage Pipeline + Sprint & Attention Queue -->
-        <div class="grid gap-5 grid-cols-1 lg:grid-cols-12">
-          <!-- Stage Pipeline & Priority Breakdown -->
-          <div class="flex flex-col gap-4 lg:col-span-7 p-5 panel">
+        <!-- Insights Band: Stage Pipeline + Cycle Focus & Needs Attention -->
+        <div class="grid gap-4 grid-cols-1 lg:grid-cols-12">
+          <div class="flex flex-col gap-3.5 lg:col-span-7 p-4 panel">
             <div class="flex items-center justify-between">
               <div>
-                <h3 class="font-semibold text-sm" :text="(activeBoard()?.name || 'Active Board') + ' Pipeline'"></h3>
-                <p class="text-[11px] text-subtle">Live stage distribution across your active Kanban board</p>
+                <h3 class="font-semibold text-[13px] text-ink" :text="(activeBoard()?.name || 'Active Board') + ' Pipeline'"></h3>
+                <p class="text-[11px] text-subtle">Stage distribution across your active board</p>
               </div>
-              <button type="button" class="font-medium text-[#826897] text-xs hover:underline" @click="activeSection.set('board')">Open board &rarr;</button>
+              <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('board')">Open board &rarr;</button>
             </div>
 
-            <div class="flex flex-col gap-2.5">
+            <div class="flex flex-col divide-[var(--border-2)] divide-y">
               <button
                 :for="stage in overviewPipeline()"
                 type="button"
-                class="flex flex-col gap-1.5 p-2.5 text-left hover:border-[#826897]/50 transition-colors panel-subtle"
+                class="flex flex-col gap-1.5 px-1.5 py-2.5 text-left hover:bg-[var(--hover)] rounded transition-colors"
                 @click="activeSection.set('board')"
               >
                 <div class="flex gap-2 items-center justify-between text-xs">
-                  <span class="flex gap-2 items-center font-medium">
-                    <span class="h-2 w-2 rounded-full" :style="'background: ' + stage.color"></span>
+                  <span class="flex gap-2 items-center font-medium text-ink">
+                    <span class="flex items-center" :html="statusIconSvg(columnById().get(stage.id))"></span>
                     <span :text="stage.name"></span>
                   </span>
                   <span
-                    class="font-semibold text-[11px] mono"
-                    :style="stage.overWip ? 'color: #e11d48' : 'color: var(--text-3)'"
+                    class="text-[11px] mono"
+                    :style="stage.overWip ? 'color: #f87171' : 'color: var(--text-3)'"
                     :text="stage.wip > 0 ? (stage.count + ' / ' + stage.wip + ' WIP') : String(stage.count)"
                   ></span>
                 </div>
-                <div class="overflow-hidden h-1.5 bg-recessed rounded-full">
-                  <div class="h-full rounded-full transition-all" :style="'width: ' + stage.pct + '%; background: ' + (stage.overWip ? '#e11d48' : stage.color)"></div>
+                <div class="overflow-hidden h-1 bg-recessed rounded-full">
+                  <div class="h-full rounded-full transition-all" :style="'width: ' + stage.pct + '%; background: ' + (stage.overWip ? '#ef4444' : 'var(--accent)')"></div>
                 </div>
               </button>
               <div :if="overviewPipeline().length === 0" class="py-3 text-subtle text-xs">No columns found for this board yet.</div>
             </div>
 
-            <div class="pt-3 border-line border-t">
-              <div class="mb-2.5 font-semibold text-[11px] text-subtle tracking-wider uppercase">Open Priority Mix</div>
-              <div class="flex flex-wrap gap-2">
+            <div class="pt-3 border-subtle border-t">
+              <div class="mb-2 font-medium text-[11px] text-subtle">Open Priority Mix</div>
+              <div class="flex flex-wrap gap-1.5">
                 <button
                   :for="row in priorityBreakdown()"
                   type="button"
-                  class="flex gap-2 items-center px-3 py-1.5 text-xs hover:border-[#826897] transition-colors panel-subtle"
+                  class="hover:text-ink hover:bg-[var(--hover)] transition-colors phq-chip"
                   @click="priorityFilter.set(row.priority as any); activeSection.set('list')"
                 >
-                  <span class="h-2 w-2 rounded-full" :style="'background: ' + priorityColor(row.priority)"></span>
-                  <span class="font-medium" :text="priorityLabel(row.priority)"></span>
-                  <span class="font-bold mono" :text="String(row.count)"></span>
+                  <span class="flex items-center" :html="priorityIconSvg(row.priority)"></span>
+                  <span class="text-ink" :text="priorityLabel(row.priority)"></span>
+                  <span class="text-subtle mono" :text="String(row.count)"></span>
                 </button>
-                <div :if="priorityBreakdown().length === 0" class="text-subtle text-xs">No open cards yet.</div>
+                <div :if="priorityBreakdown().length === 0" class="text-subtle text-xs">No open issues yet.</div>
               </div>
             </div>
           </div>
 
-          <!-- Sprint Focus & Needs Attention Queue -->
           <div class="flex flex-col gap-4 lg:col-span-5">
-            <div class="p-5 panel">
-              <div class="flex items-center justify-between mb-3">
-                <h3 class="font-semibold text-sm" :text="activeSprint()?.name || 'Sprint Focus'"></h3>
-                <button type="button" class="font-medium text-[#826897] text-xs hover:underline" @click="activeSection.set('sprints')" :text="activeSprint() ? 'Manage' : 'Plan sprint'"></button>
+            <div class="p-4 panel">
+              <div class="flex items-center justify-between mb-2.5">
+                <h3 class="font-semibold text-[13px] text-ink" :text="activeSprint()?.name || 'Cycle Focus'"></h3>
+                <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('sprints')" :text="activeSprint() ? 'Manage' : 'Plan cycle'"></button>
               </div>
-              <div :if="activeSprint()" class="flex flex-col gap-2.5">
+              <div :if="activeSprint()" class="flex flex-col gap-2">
                 <p :if="activeSprint()?.goal" class="text-muted text-xs" :text="activeSprint()?.goal || ''"></p>
-                <div class="overflow-hidden h-2 bg-recessed rounded-full">
-                  <div class="h-full bg-[#10b981] rounded-full transition-all" :style="'width: ' + sprintProgress(activeSprint()!.id).pct + '%'"></div>
+                <div class="overflow-hidden h-1.5 bg-recessed rounded-full">
+                  <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + sprintProgress(activeSprint()!.id).pct + '%'"></div>
                 </div>
                 <div class="flex items-center justify-between text-[11px] text-subtle mono">
-                  <span :text="sprintProgress(activeSprint()!.id).done + '/' + sprintProgress(activeSprint()!.id).total + ' cards'"></span>
-                  <span class="font-semibold text-[#10b981]" :text="sprintProgress(activeSprint()!.id).pct + '% by ' + sprintProgress(activeSprint()!.id).measure + ' · ' + sprintProgress(activeSprint()!.id).pointsDone + '/' + sprintProgress(activeSprint()!.id).pointsTotal + ' pts'"></span>
+                  <span :text="sprintProgress(activeSprint()!.id).done + '/' + sprintProgress(activeSprint()!.id).total + ' issues'"></span>
+                  <span class="text-ink" :text="sprintProgress(activeSprint()!.id).pct + '% · ' + sprintProgress(activeSprint()!.id).pointsDone + '/' + sprintProgress(activeSprint()!.id).pointsTotal + ' pts'"></span>
                 </div>
               </div>
-              <p :if="!activeSprint()" class="text-subtle text-xs">No active sprint on this board yet. Group upcoming cards into a timed milestone.</p>
+              <p :if="!activeSprint()" class="text-subtle text-xs">No active cycle on this board yet. Group upcoming issues into a focused sprint.</p>
             </div>
 
-            <div class="flex-1 p-5 panel">
-              <div class="flex items-center justify-between mb-3">
-                <h3 class="font-semibold text-sm">Needs Attention</h3>
-                <button type="button" class="font-medium text-[#826897] text-xs hover:underline" @click="activeSection.set('list')">View all</button>
+            <div class="flex-1 p-4 panel">
+              <div class="flex items-center justify-between mb-2.5">
+                <h3 class="font-semibold text-[13px] text-ink">Needs Attention</h3>
+                <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('list')">View all</button>
               </div>
-              <div class="flex flex-col gap-2">
+              <div class="flex flex-col">
                 <button
                   :for="card in attentionCards()"
                   type="button"
-                  class="flex gap-2.5 items-center p-2.5 text-left hover:border-[#826897]/50 transition-colors panel-subtle"
+                  class="flex gap-2.5 items-center px-1.5 py-2 text-left phq-row"
                   @click="openCardDrawer(card)"
                 >
-                  <span class="self-stretch shrink-0 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
-                  <div class="flex-1 min-w-0">
-                    <div class="font-medium text-xs truncate" :text="card.title"></div>
-                    <div class="flex gap-1.5 items-center mt-0.5 text-[10px] text-subtle mono">
-                      <span :text="card.card_key"></span>
-                      <span>&middot;</span>
-                      <span :text="columnNameById(card.column_id)"></span>
-                    </div>
-                  </div>
-                  <span class="px-1.5 py-0.5 capitalize font-semibold text-[10px] rounded-full" :style="'background: ' + priorityColor(card.priority) + '20; color: ' + priorityColor(card.priority)" :text="card.priority"></span>
+                  <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
+                  <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
+                  <span class="flex-1 min-w-0 font-medium text-[13px] text-ink truncate" :text="card.title"></span>
+                  <span class="flex items-center shrink-0" :html="statusIconSvg(columnById().get(card.column_id))"></span>
                 </button>
                 <div :if="attentionCards().length === 0" class="py-4 text-center text-subtle text-xs">Nothing urgent on this board right now.</div>
               </div>
@@ -2640,32 +2653,32 @@ onMount(() => {
           </div>
         </div>
 
-        <!-- Bottom 2-Column Overview Grid: Team projects + Activity Feed -->
-        <div class="grid gap-5 grid-cols-1 lg:grid-cols-12">
-          <div class="flex flex-col gap-4 lg:col-span-7">
-            <div class="p-5 panel">
-              <div class="flex items-center justify-between mb-4">
-                <h3 class="font-semibold text-sm">Team projects</h3>
-                <button type="button" class="font-medium text-[#826897] text-xs hover:underline" @click="newBoardOpen.set(true)">+ New project</button>
+        <!-- Bottom 2-Column Overview Grid: Team Projects + Activity Feed -->
+        <div class="grid gap-4 grid-cols-1 lg:grid-cols-12">
+          <div class="flex flex-col gap-3 lg:col-span-7">
+            <div class="p-4 panel">
+              <div class="flex items-center justify-between mb-3">
+                <h3 class="font-semibold text-[13px] text-ink">Team projects</h3>
+                <button type="button" class="text-[12px] text-muted hover:text-ink" @click="newBoardOpen.set(true)">+ New project</button>
               </div>
-              <div class="grid gap-3 grid-cols-1 sm:grid-cols-2">
+              <div class="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
                 <button
                   :for="b in boards()"
                   type="button"
-                  class="flex flex-col gap-2 p-4 text-left phq-card"
-                  :style="activeBoard()?.id === b.id ? 'border-color: rgba(130,104,151,0.55)' : ''"
+                  class="flex flex-col gap-2 p-3 text-left phq-card"
+                  :class="activeBoard()?.id === b.id ? 'phq-card-selected' : ''"
                   @click="selectBoard(b.id, true); activeSection.set('board')"
                 >
                   <div class="flex gap-2 items-center justify-between">
-                    <span class="flex gap-2 items-center min-w-0 font-semibold text-sm">
-                      <span class="shrink-0 h-2.5 w-2.5 rounded-full" :style="'background: ' + b.color"></span>
+                    <span class="flex gap-2 items-center min-w-0 font-medium text-[13px] text-ink">
+                      <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
                       <span class="truncate" :text="b.name"></span>
                     </span>
-                    <span class="shrink-0 px-1.5 py-0.5 text-[10px] text-muted bg-recessed rounded mono" :text="b.key_prefix"></span>
+                    <span class="shrink-0 text-[10px] text-subtle mono" :text="b.key_prefix"></span>
                   </div>
                   <p class="line-clamp-2 text-muted text-xs" :text="b.description || 'Kanban board and issue tracker.'"></p>
                   <div class="overflow-hidden h-1 bg-recessed rounded-full">
-                    <div class="h-full bg-[#10b981] rounded-full" :style="'width: ' + boardProgressPct(b) + '%'"></div>
+                    <div class="h-full bg-[var(--accent)] rounded-full" :style="'width: ' + boardProgressPct(b) + '%'"></div>
                   </div>
                   <div class="flex items-center justify-between pt-0.5 text-[11px] text-subtle mono">
                     <span :text="(b.open_count ?? 0) + ' open · ' + boardProgressPct(b) + '% done'"></span>
@@ -2677,7 +2690,7 @@ onMount(() => {
           </div>
 
           <!-- Recent Activity Feed -->
-          <div class="lg:col-span-5 p-5 panel">
+          <div class="lg:col-span-5 p-4 panel">
             <div class="flex items-center justify-between mb-4">
               <h3 class="font-semibold text-sm">Recent Activity</h3>
               <span class="text-[11px] text-subtle mono" :text="activities().length + ' events'"></span>
@@ -3179,169 +3192,230 @@ onMount(() => {
       </section>
 
       <!-- ================================================================ -->
-      <!-- SECTION 4: SPRINTS & BACKLOG (JIRA-STYLE CYCLE PLANNER)          -->
+      <!-- SECTION 4: CYCLES / SPRINTS & BACKLOG                            -->
       <!-- ================================================================ -->
       <section :if="!loading() && activeSection() === 'sprints'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
         <div class="flex flex-wrap gap-3 items-center justify-between">
           <div>
-            <h2 class="font-bold text-xl tracking-tight">Sprints & Backlog</h2>
-            <p class="text-muted text-xs">Plan cycles, track story points, and groom your backlog.</p>
+            <h2 class="font-semibold text-ink text-lg tracking-tight">Cycles &amp; Backlog</h2>
+            <p class="text-muted text-xs">Plan focused cycles, track points, and groom your backlog.</p>
           </div>
-          <button type="button" class="px-3.5 py-2 text-xs btn-primary" @click="newSprintOpen.set(!newSprintOpen())">+ New Sprint</button>
+          <div class="flex gap-2 items-center">
+            <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('all')">All</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'active' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('active')">Active</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'planned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('planned')">Upcoming</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('completed')">Completed</button>
+            </div>
+            <button type="button" class="px-3 h-7 text-xs btn-primary" @click="newSprintOpen.set(!newSprintOpen())">+ New Cycle</button>
+          </div>
         </div>
 
-        <form :if="newSprintOpen()" class="grid gap-3 grid-cols-1 md:grid-cols-4 p-4 panel" @submit="submitNewSprint">
-          <input type="text" required class="px-3 py-2 text-xs phq-input" placeholder="Sprint name (e.g. Cycle 02)" aria-label="Sprint name" :value="newSprintName()" @input="newSprintName.set(readInputVal($event))">
-          <input type="text" class="px-3 py-2 text-xs phq-input" placeholder="Sprint goal" aria-label="Sprint goal" :value="newSprintGoal()" @input="newSprintGoal.set(readInputVal($event))">
-          <input type="date" class="px-3 py-2 text-xs phq-input" aria-label="Sprint start date" :value="newSprintStart()" @input="newSprintStart.set(readInputVal($event))">
+        <form :if="newSprintOpen()" class="grid gap-2.5 grid-cols-1 md:grid-cols-4 p-4 panel" @submit="submitNewSprint">
+          <input type="text" required class="px-2.5 h-8 text-xs phq-input" placeholder="Cycle name (e.g. Cycle 02)" aria-label="Sprint name" :value="newSprintName()" @input="newSprintName.set(readInputVal($event))">
+          <input type="text" class="px-2.5 h-8 text-xs phq-input" placeholder="Cycle goal" aria-label="Sprint goal" :value="newSprintGoal()" @input="newSprintGoal.set(readInputVal($event))">
+          <input type="date" class="px-2.5 h-8 text-xs phq-input" aria-label="Sprint start date" :value="newSprintStart()" @input="newSprintStart.set(readInputVal($event))">
           <div class="flex gap-2">
-            <input type="date" class="flex-1 px-3 py-2 text-xs phq-input" aria-label="Sprint end date" :value="newSprintEnd()" @input="newSprintEnd.set(readInputVal($event))">
-            <button type="submit" :disabled="newSprintBusy()" class="px-3 py-2 text-xs btn-primary">Create</button>
+            <input type="date" class="flex-1 px-2.5 h-8 text-xs phq-input" aria-label="Sprint end date" :value="newSprintEnd()" @input="newSprintEnd.set(readInputVal($event))">
+            <button type="submit" :disabled="newSprintBusy()" class="px-3 h-8 text-xs btn-primary">Create</button>
           </div>
         </form>
 
-        <!-- Sprint Cards -->
-        <div :for="sp in sprints()" class="flex flex-col gap-4 p-5 panel">
+        <!-- Cycle Cards -->
+        <div :for="sp in visibleSprints()" class="flex flex-col gap-3.5 p-4 panel">
           <div class="flex flex-wrap gap-3 items-start justify-between">
             <div>
-              <div class="flex gap-2 items-center">
-                <h3 class="font-bold text-base" :text="sp.name"></h3>
-                <span
-                  class="px-2 py-0.5 font-semibold text-[10px] uppercase rounded-full mono"
-                  :style="sp.status === 'active' ? 'background: #10b98120; color: #10b981' : (sp.status === 'completed' ? 'background: #64748b20; color: #64748b' : 'background: #82689720; color: #826897')"
-                  :text="sp.status"
-                ></span>
-                <span :if="sp.start_date || sp.end_date" class="text-subtle text-xs mono" :text="(sp.start_date || '?') + ' -> ' + (sp.end_date || '?')"></span>
+              <div class="flex flex-wrap gap-2 items-center">
+                <h3 class="font-semibold text-ink text-sm" :text="sp.name"></h3>
+                <span class="phq-chip">
+                  <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + (sp.status === 'active' ? '#10b981' : (sp.status === 'completed' ? 'var(--accent)' : '#878b99'))"></span>
+                  <span class="capitalize text-ink" :text="sp.status"></span>
+                </span>
+                <span :if="sp.start_date || sp.end_date" class="text-[11px] text-subtle mono" :text="formatShortDate(sp.start_date) + ' → ' + formatShortDate(sp.end_date)"></span>
+                <span :if="sp.status === 'active' && sprintDaysLeft(sp.end_date)" class="mono phq-chip" :text="sprintDaysLeft(sp.end_date)"></span>
               </div>
               <p :if="sp.status === 'completed' && sp.committed_cards != null" class="mt-1 text-muted text-xs" :text="sp.committed_cards + ' committed · ' + sp.delivered_cards + ' delivered · ' + sp.carried_cards + ' carried over (' + (Number(sp.committed_points) - Number(sp.delivered_points)) + ' pts)'"></p>
               <p :if="sp.goal" class="mt-1 text-muted text-xs" :text="sp.goal || ''"></p>
             </div>
             <div class="flex gap-2 items-center">
-              <button :if="sp.status === 'planned'" type="button" class="px-3 py-1.5 text-xs btn-primary" @click="startSprint(sp.id)">Start Sprint</button>
-              <button :if="sp.status === 'active'" type="button" class="px-3 py-1.5 text-xs btn-ghost" @click="completeSprint(sp.id)">Complete Sprint</button>
+              <button :if="sp.status === 'planned'" type="button" class="px-2.5 h-7 text-xs btn-primary" @click="startSprint(sp.id)">Start Cycle</button>
+              <button :if="sp.status === 'active'" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="completeSprint(sp.id)">Complete Cycle</button>
             </div>
           </div>
 
           <div class="flex gap-3 items-center">
-            <div class="overflow-hidden flex-1 h-2 bg-recessed rounded-full">
-              <div class="h-full bg-[#403D6E] rounded-full transition-all" :style="'width: ' + sprintProgress(sp.id).pct + '%'"></div>
+            <div class="overflow-hidden flex-1 h-1.5 bg-recessed rounded-full">
+              <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + sprintProgress(sp.id).pct + '%'"></div>
             </div>
-            <span class="text-muted text-xs mono" :text="sprintProgress(sp.id).pct + '% by ' + sprintProgress(sp.id).measure + ' · ' + sprintProgress(sp.id).done + '/' + sprintProgress(sp.id).total + ' done (' + sprintProgress(sp.id).pointsDone + '/' + sprintProgress(sp.id).pointsTotal + ' pts)'"></span>
+            <span class="text-[11px] text-muted mono" :text="sprintProgress(sp.id).pct + '% · ' + sprintProgress(sp.id).done + '/' + sprintProgress(sp.id).total + ' done (' + sprintProgress(sp.id).pointsDone + '/' + sprintProgress(sp.id).pointsTotal + ' pts)'"></span>
           </div>
 
-          <div class="flex flex-col divide-[var(--border-2)] divide-y">
-            <div :for="card in cardsInSprint(sp.id)" class="flex gap-3 items-center justify-between py-2.5">
-              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="openCardDrawer(card)">
-                <span class="shrink-0 h-4 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
-                <span class="shrink-0 text-subtle text-xs mono" :text="card.card_key"></span>
-                <span class="font-medium text-sm truncate" :text="card.title"></span>
+          <div class="flex flex-col">
+            <div :for="card in cardsInSprint(sp.id)" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row">
+              <button type="button" class="flex flex-1 gap-2 items-center min-w-0 text-left" @click="openCardDrawer(card)">
+                <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
+                <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
+                <span class="flex items-center shrink-0" :html="statusIconSvg(columnById().get(card.column_id))"></span>
+                <span class="font-medium text-[13px] text-ink truncate" :text="card.title"></span>
               </button>
               <div class="flex gap-2 items-center shrink-0">
-                <span class="px-2 py-0.5 text-[11px] text-muted bg-recessed rounded" :text="columnNameById(card.column_id)"></span>
-                <button type="button" class="px-2 py-1 text-[11px] btn-ghost" @click="inlineUpdateCard(card.id, { sprint_id: null })">Move to Backlog</button>
+                <span :if="card.story_points !== null && card.story_points !== undefined" class="text-[11px] text-subtle mono" :text="card.story_points + 'p'"></span>
+                <span
+                  :if="card.assignee_name"
+                  class="flex items-center justify-center shrink-0 h-[18px] w-[18px] font-semibold text-[9px] text-white rounded-full"
+                  :style="'background: ' + avatarColor(card.assignee_name)"
+                  :title="card.assignee_name || ''"
+                  :text="userInitials(card.assignee_name)"
+                ></span>
+                <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="inlineUpdateCard(card.id, { sprint_id: null })">Backlog</button>
               </div>
             </div>
-            <div :if="cardsInSprint(sp.id).length === 0" class="py-4 text-subtle text-xs">No cards assigned to this sprint yet.</div>
+            <div :if="cardsInSprint(sp.id).length === 0" class="py-4 text-subtle text-xs">No issues assigned to this cycle yet.</div>
           </div>
         </div>
 
         <!-- Backlog Panel -->
-        <div class="p-5 panel">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="font-semibold text-sm">Backlog</h3>
-            <span class="text-subtle text-xs mono" :text="cardsInSprint(null).length + ' card(s)'"></span>
+        <div class="p-4 panel">
+          <div class="flex items-center justify-between mb-2.5">
+            <h3 class="font-semibold text-[13px] text-ink">Backlog</h3>
+            <span class="text-[11px] text-subtle mono" :text="cardsInSprint(null).length + ' issues'"></span>
           </div>
-          <div class="flex flex-col divide-[var(--border-2)] divide-y">
-            <div :for="card in cardsInSprint(null)" class="flex gap-3 items-center justify-between py-2.5">
-              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="openCardDrawer(card)">
-                <span class="shrink-0 h-4 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
-                <span class="shrink-0 text-subtle text-xs mono" :text="card.card_key"></span>
-                <span class="font-medium text-sm truncate" :text="card.title"></span>
+          <div class="flex flex-col">
+            <div :for="card in cardsInSprint(null)" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row">
+              <button type="button" class="flex flex-1 gap-2 items-center min-w-0 text-left" @click="openCardDrawer(card)">
+                <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
+                <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
+                <span class="flex items-center shrink-0" :html="statusIconSvg(columnById().get(card.column_id))"></span>
+                <span class="font-medium text-[13px] text-ink truncate" :text="card.title"></span>
               </button>
-              <button
-                :if="activeSprint()"
-                type="button"
-                class="shrink-0 px-2.5 py-1 text-xs btn-ghost"
-                @click="inlineUpdateCard(card.id, { sprint_id: activeSprint()?.id })"
-                :text="'+ Add to ' + (activeSprint()?.name || 'Sprint')"
-              ></button>
+              <div class="flex gap-2 items-center shrink-0">
+                <span :if="card.story_points !== null && card.story_points !== undefined" class="text-[11px] text-subtle mono" :text="card.story_points + 'p'"></span>
+                <select
+                  :if="openCycles().length > 1"
+                  class="px-2 h-6 text-[11px] phq-input"
+                  :aria-label="'Assign ' + card.card_key + ' to cycle'"
+                  @change="if (readInputVal($event)) inlineUpdateCard(card.id, { sprint_id: Number(readInputVal($event)) })"
+                >
+                  <option value="">Add to cycle...</option>
+                  <option :for="sp in openCycles()" :value="String(sp.id)" :text="sp.name"></option>
+                </select>
+                <button
+                  :if="openCycles().length === 1"
+                  type="button"
+                  class="shrink-0 px-2 h-6 text-[11px] btn-ghost"
+                  @click="inlineUpdateCard(card.id, { sprint_id: openCycles()[0]?.id })"
+                  :text="'+ Add to ' + (openCycles()[0]?.name || 'Cycle')"
+                ></button>
+              </div>
             </div>
-            <div :if="cardsInSprint(null).length === 0" class="py-6 text-center text-subtle text-xs">Backlog is empty. Every card is assigned to a sprint.</div>
+            <div :if="cardsInSprint(null).length === 0" class="py-6 text-center text-subtle text-xs">Backlog is empty. Every issue is scheduled in a cycle.</div>
           </div>
         </div>
       </section>
 
       <!-- ================================================================ -->
-      <!-- SECTION 5: ROADMAP / TIMELINE                                    -->
+      <!-- SECTION 5: LINEAR ROADMAP / TIMELINE                             -->
       <!-- ================================================================ -->
       <section :if="!loading() && activeSection() === 'roadmap'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
         <div>
-          <h2 class="font-bold text-xl tracking-tight">Roadmap & Schedule</h2>
-          <p class="text-muted text-xs">Sprint ranges and card due dates share the same timeline.</p>
+          <h2 class="font-semibold text-ink text-lg tracking-tight">Roadmap &amp; Timeline</h2>
+          <p class="text-muted text-xs">Cycles and scheduled milestones aligned on a shared calendar axis.</p>
         </div>
 
-        <div :if="timeline().ticks.length" class="overflow-x-auto p-5 panel">
-          <div class="flex flex-col gap-3 min-w-[580px] text-xs">
-            <div class="flex justify-between ml-48 text-muted mono">
-              <time :for="tick in timeline().ticks" :text="tick"></time>
+        <div :if="timeline().ticks.length" class="overflow-x-auto p-4 panel phq-scroll">
+          <div class="flex relative flex-col gap-2.5 min-w-[640px] text-xs">
+            <!-- Calendar Grid Header -->
+            <div class="relative ml-52 h-5 border-b border-subtle">
+              <span
+                :for="tick in timeline().gridTicks"
+                class="absolute top-0 text-[10px] text-subtle mono"
+                :style="'left: ' + tick.pct + '%'"
+                :text="tick.label"
+              ></span>
+              <span
+                :if="timeline().todayPct !== null"
+                class="absolute top-0 px-1 font-medium text-[9px] text-white bg-[var(--accent)] rounded -translate-x-1/2 mono"
+                :style="'left: ' + timeline().todayPct + '%'"
+              >Today</span>
             </div>
-            <div :for="range in timeline().ranges" class="flex items-center">
-              <span class="shrink-0 w-48 font-semibold truncate" :title="range.start_date + ' to ' + range.end_date" :text="range.name"></span>
-              <div class="relative flex-1 h-4 bg-recessed rounded">
-                <span class="absolute inset-y-0 min-w-[2px] bg-[#826897] rounded" :style="range.style"></span>
+
+            <!-- Timeline Rows Container with Vertical Gridlines & Today Marker -->
+            <div class="flex relative flex-col gap-2">
+              <div class="absolute inset-y-0 left-52 right-0 pointer-events-none">
+                <span
+                  :for="tick in timeline().gridTicks"
+                  class="absolute inset-y-0 w-px bg-[var(--border-2)]"
+                  :style="'left: ' + tick.pct + '%'"
+                ></span>
+                <span
+                  :if="timeline().todayPct !== null"
+                  class="absolute inset-y-0 w-px bg-[var(--accent)]"
+                  :style="'left: ' + timeline().todayPct + '%'"
+                ></span>
               </div>
+
+              <div :for="range in timeline().ranges" class="flex relative items-center h-7">
+                <span class="shrink-0 pr-3 w-52 font-medium text-ink truncate" :title="range.start_date + ' to ' + range.end_date" :text="range.name"></span>
+                <div class="relative flex-1 h-4 bg-recessed/70 rounded">
+                  <span class="absolute inset-y-0 overflow-hidden min-w-[6px] bg-[var(--accent)]/25 border border-[var(--accent)]/50 rounded" :style="range.style">
+                    <span class="block h-full bg-[var(--accent)]/70" :style="'width: ' + sprintProgress(range.id).pct + '%'"></span>
+                  </span>
+                </div>
+              </div>
+
+              <button :for="milestone in timeline().milestones" type="button" class="flex relative items-center h-7 text-left hover:bg-[var(--hover)] rounded transition-colors" @click="openCardDrawer(milestone.card)">
+                <span class="flex gap-1.5 items-center shrink-0 pr-3 min-w-0 w-52">
+                  <span class="flex items-center shrink-0" :html="statusIconSvg(columnById().get(milestone.card.column_id))"></span>
+                  <span class="shrink-0 text-[11px] text-subtle mono" :text="milestone.card.card_key"></span>
+                  <span class="text-ink truncate" :text="milestone.card.title"></span>
+                </span>
+                <span class="relative flex-1 h-px bg-[var(--border-2)]">
+                  <span class="absolute -ml-1.5 h-3 w-3 bg-[var(--accent)] border-[var(--panel)] border-2 rounded-[2px] rotate-45 -top-1.5" :style="milestone.style" :title="formatShortDate(milestone.card.due_date)"></span>
+                </span>
+              </button>
             </div>
-            <button :for="milestone in timeline().milestones" type="button" class="flex items-center text-left hover:underline" @click="openCardDrawer(milestone.card)">
-              <span class="shrink-0 w-48 truncate" :text="milestone.card.card_key + ' · ' + milestone.card.title"></span>
-              <span class="relative flex-1 h-px bg-recessed">
-                <span class="absolute -ml-1 h-2 w-2 bg-[#0d9488] rounded-full -top-1" :style="milestone.style"></span>
-              </span>
-            </button>
           </div>
         </div>
-        <div class="p-5 panel">
-          <h3 class="mb-4 font-semibold text-sm">Scheduled Milestones</h3>
-          <div class="flex flex-col gap-2.5">
+
+        <div class="p-4 panel">
+          <h3 class="mb-2.5 font-semibold text-[13px] text-ink">Scheduled Milestones</h3>
+          <div class="flex flex-col">
             <button
               :for="card in scheduledCards()"
               type="button"
-              class="flex flex-wrap gap-3 items-center justify-between p-3.5 text-left phq-card"
+              class="flex gap-3 items-center justify-between px-1.5 h-10 text-left phq-row"
               @click="openCardDrawer(card)"
             >
-              <div class="flex flex-1 gap-3 items-center min-w-0">
-                <span class="shrink-0 h-8 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
-                <div class="min-w-0">
-                  <div class="flex gap-2 items-center">
-                    <span class="text-subtle text-xs mono" :text="card.card_key"></span>
-                    <span class="font-medium text-sm truncate" :text="card.title"></span>
-                  </div>
-                  <div class="flex gap-2 items-center mt-1 text-[11px] text-subtle">
-                    <span :text="columnNameById(card.column_id)"></span>
-                    <span :if="card.github_repo" class="mono" :text="card.github_repo + '#' + card.github_issue_number"></span>
-                  </div>
-                </div>
+              <div class="flex flex-1 gap-2 items-center min-w-0">
+                <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
+                <span class="shrink-0 text-subtle text-xs mono" :text="card.card_key"></span>
+                <span class="flex items-center shrink-0" :html="statusIconSvg(columnById().get(card.column_id))"></span>
+                <span class="font-medium text-[13px] text-ink truncate" :text="card.title"></span>
               </div>
-              <div class="flex gap-3 items-center shrink-0">
-                <span class="px-2.5 py-1 text-xs bg-recessed rounded-full mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-2)')" :text="card.due_date ? card.due_date.slice(0, 10) : ''"></span>
+              <div class="flex gap-2 items-center shrink-0">
+                <span class="text-[11px] mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-2)')" :text="formatShortDate(card.due_date)"></span>
               </div>
             </button>
-            <div :if="scheduledCards().length === 0" class="py-8 text-center text-subtle text-xs">No cards have due dates set yet. Open any card to schedule a due date.</div>
+            <div :if="scheduledCards().length === 0" class="py-8 text-center text-subtle text-xs">No issues have due dates set yet. Schedule any issue below.</div>
           </div>
         </div>
 
-        <div :if="unscheduledCards().length > 0" class="p-5 panel">
-          <h3 class="mb-3 font-semibold text-sm">Unscheduled Cards</h3>
-          <div class="grid gap-2.5 grid-cols-1 md:grid-cols-2">
-            <button
-              :for="card in unscheduledCards()"
-              type="button"
-              class="flex gap-2.5 items-center p-3 text-left hover:border-[#826897] panel-subtle"
-              @click="openCardDrawer(card)"
-            >
-              <span class="shrink-0 h-4 w-1 rounded-full" :style="'background: ' + priorityColor(card.priority)"></span>
-              <span class="shrink-0 text-subtle text-xs mono" :text="card.card_key"></span>
-              <span class="font-medium text-xs truncate" :text="card.title"></span>
-            </button>
+        <div :if="unscheduledCards().length > 0" class="p-4 panel">
+          <h3 class="mb-2.5 font-semibold text-[13px] text-ink">Unscheduled Issues</h3>
+          <div class="flex flex-col">
+            <div :for="card in unscheduledCards()" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row">
+              <button type="button" class="flex flex-1 gap-2 items-center min-w-0 text-left" @click="openCardDrawer(card)">
+                <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
+                <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
+                <span class="font-medium text-[13px] text-ink truncate" :text="card.title"></span>
+              </button>
+              <input
+                type="date"
+                class="shrink-0 px-2 h-6 text-[11px] phq-input"
+                :aria-label="'Schedule due date for ' + card.card_key"
+                @change="if (readInputVal($event)) inlineUpdateCard(card.id, { due_date: readInputVal($event) })"
+              >
+            </div>
           </div>
         </div>
       </section>
@@ -3352,38 +3426,38 @@ onMount(() => {
       <section :if="!loading() && activeSection() === 'github'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
         <p :if="!canManageGithub()" class="text-muted text-sm">A team administrator can manage GitHub connections and repository settings.</p>
         <!-- Connection Panel -->
-        <div class="p-6 panel">
+        <div class="p-5 panel">
           <div :if="!github().connected && canManageGithub()" class="flex flex-col gap-4 max-w-2xl">
             <div class="flex gap-3 items-center">
-              <div class="flex items-center justify-center h-11 w-11 text-white bg-[#0d9488] rounded-xl">
-                <i class="h-6 w-6 i-hugeicons-github"></i>
+              <div class="flex items-center justify-center h-10 w-10 text-ink bg-recessed border border-line rounded-lg">
+                <i class="h-5 w-5 i-hugeicons-github"></i>
               </div>
               <div>
-                <h2 class="font-bold text-lg">Connect GitHub for Automatic Two-Way Sync</h2>
-                <p class="text-muted text-xs">Discover all personal and organization repositories, sync issues into boards, and post new cards or comments directly to GitHub.</p>
+                <h2 class="font-semibold text-base text-ink">Connect GitHub for Automatic Two-Way Sync</h2>
+                <p class="text-muted text-xs">Discover personal and organization repositories, sync issues into boards, and post updates directly to GitHub.</p>
               </div>
             </div>
 
             <div class="flex flex-col gap-3">
               <div class="flex flex-col gap-1">
                 <label for="ghTokenInput" class="font-medium text-muted text-xs">GitHub Personal Access Token (classic `repo` or fine-grained Issues R/W)</label>
-                <input id="ghTokenInput" type="password" class="px-3.5 py-2.5 text-sm mono phq-input" placeholder="ghp_... or github_pat_..." :value="ghTokenInput()" @input="ghTokenInput.set(readInputVal($event))">
+                <input id="ghTokenInput" type="password" class="px-3 py-2 text-sm mono phq-input" placeholder="ghp_... or github_pat_..." :value="ghTokenInput()" @input="ghTokenInput.set(readInputVal($event))">
               </div>
 
               <div class="grid gap-3 grid-cols-1 md:grid-cols-2">
                 <div class="flex flex-col gap-1">
                   <label for="ghOrgsInput" class="font-medium text-muted text-xs">Filter organizations / owners (optional, comma-separated)</label>
-                  <input id="ghOrgsInput" type="text" class="px-3.5 py-2 text-xs phq-input" placeholder="Leave blank for ALL accessible repos (e.g. hqorgs, stacksjs)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readInputVal($event))">
+                  <input id="ghOrgsInput" type="text" class="px-3 py-1.5 text-xs phq-input" placeholder="Leave blank for ALL accessible repos (e.g. hqorgs, stacksjs)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readInputVal($event))">
                 </div>
                 <div class="flex flex-col gap-1">
                   <label for="ghWebhookSecretInput" class="font-medium text-muted text-xs">Webhook secret (optional)</label>
-                  <input id="ghWebhookSecretInput" type="password" class="px-3.5 py-2 text-xs phq-input" placeholder="Used to verify X-Hub-Signature-256" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
+                  <input id="ghWebhookSecretInput" type="password" class="px-3 py-1.5 text-xs phq-input" placeholder="Used to verify X-Hub-Signature-256" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
                 </div>
               </div>
 
-              <div class="flex flex-wrap gap-2.5 pt-1">
-                <button type="button" :disabled="ghConnectBusy()" class="px-4 py-2 text-xs btn-primary" @click="connectGitHub(false)" :text="ghConnectBusy() ? 'Connecting & Discovering...' : 'Connect & Discover All Repos'"></button>
-                <button :if="github().has_env_token" type="button" :disabled="ghConnectBusy()" class="px-4 py-2 text-xs btn-ghost" @click="connectGitHub(true)">Use Server GITHUB_TOKEN</button>
+              <div class="flex flex-wrap gap-2 pt-1">
+                <button type="button" :disabled="ghConnectBusy()" class="px-3.5 h-8 text-xs btn-primary" @click="connectGitHub(false)" :text="ghConnectBusy() ? 'Connecting & Discovering...' : 'Connect & Discover All Repos'"></button>
+                <button :if="github().has_env_token" type="button" :disabled="ghConnectBusy()" class="px-3.5 h-8 text-xs btn-ghost" @click="connectGitHub(true)">Use Server GITHUB_TOKEN</button>
               </div>
             </div>
           </div>
@@ -3391,13 +3465,16 @@ onMount(() => {
           <div :if="github().connected" class="flex flex-col gap-4">
             <div class="flex flex-wrap gap-4 items-center justify-between">
               <div class="flex gap-3 items-center">
-                <div class="flex items-center justify-center h-11 w-11 text-white bg-[#0d9488] rounded-xl">
-                  <i class="h-6 w-6 i-hugeicons-github"></i>
+                <div class="flex items-center justify-center h-10 w-10 text-ink bg-recessed border border-line rounded-lg">
+                  <i class="h-5 w-5 i-hugeicons-github"></i>
                 </div>
                 <div>
                   <div class="flex gap-2 items-center">
-                    <h2 class="font-bold text-base" :text="'Connected as @' + (github().account_login || '')"></h2>
-                    <span class="px-2 py-0.5 font-semibold text-[#10b981] text-[10px] bg-[#10b981]/15 rounded-full">Active</span>
+                    <h2 class="font-semibold text-ink text-sm" :text="'Connected as @' + (github().account_login || '')"></h2>
+                    <span class="phq-chip">
+                      <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
+                      <span class="text-ink">Active</span>
+                    </span>
                   </div>
                   <div class="flex flex-wrap gap-2 items-center mt-0.5 text-subtle text-xs mono">
                     <span :text="github().token_preview || ''"></span>
@@ -3407,56 +3484,62 @@ onMount(() => {
                 </div>
               </div>
 
-              <div :if="canManageGithub()" class="flex flex-wrap gap-2 items-center">
-                <button type="button" :disabled="ghSyncBusy()" class="px-3.5 py-2 text-xs btn-primary" @click="syncAllRepos(true)" :text="ghSyncBusy() ? 'Syncing...' : 'Enable & Sync All Repos'"></button>
-                <button type="button" :disabled="ghSyncBusy()" class="px-3 py-2 text-xs btn-ghost" @click="syncAllRepos(false)">Sync Enabled</button>
-                <button type="button" :disabled="ghSyncBusy()" class="px-3 py-2 text-xs btn-ghost" @click="rediscoverRepos()">Re-discover</button>
-                <button type="button" class="px-3 py-2 text-[#e11d48] text-xs btn-ghost" :disabled="pendingSettings().length > 0" @click="disconnectGitHub()" :text="disconnectConfirm() ? 'Confirm disconnect' : 'Disconnect'"></button>
-                <button :if="disconnectConfirm()" type="button" class="px-3 py-2 text-xs btn-ghost" @click="disconnectConfirm.set(false)">Cancel</button>
-                <span role="alert" class="text-[#e11d48] text-xs" :text="settingsErrors().disconnect || ''"></span>
+              <div :if="canManageGithub()" class="flex flex-wrap gap-1.5 items-center">
+                <button type="button" :disabled="ghSyncBusy()" class="px-3 h-7 text-xs btn-primary" @click="syncAllRepos(true)" :text="ghSyncBusy() ? 'Syncing...' : 'Enable & Sync All Repos'"></button>
+                <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="syncAllRepos(false)">Sync Enabled</button>
+                <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="rediscoverRepos()">Re-discover</button>
+                <button type="button" class="px-2.5 h-7 text-[#f87171] text-xs btn-ghost" :disabled="pendingSettings().length > 0" @click="disconnectGitHub()" :text="disconnectConfirm() ? 'Confirm disconnect' : 'Disconnect'"></button>
+                <button :if="disconnectConfirm()" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="disconnectConfirm.set(false)">Cancel</button>
+                <span role="alert" class="text-[#f87171] text-xs" :text="settingsErrors().disconnect || ''"></span>
               </div>
             </div>
 
-            <div :if="github().last_sync_summary" class="px-3.5 py-2 text-muted text-xs bg-recessed rounded-lg mono" :text="github().last_sync_summary || ''"></div>
+            <div :if="github().last_sync_summary" class="px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="github().last_sync_summary || ''"></div>
 
-            <div class="flex flex-wrap gap-5 pt-2 text-xs border-line border-t">
-              <label class="flex gap-2 items-center cursor-pointer">
-                <input type="checkbox" :disabled="!canManageGithub() || pendingSettings().includes('auto_sync_enabled')" :checked="pendingSettings().includes('auto_sync_enabled') !== Boolean(github().auto_sync_enabled)" @change="toggleGithubSetting('auto_sync_enabled')">
-                <span role="alert" class="text-[#e11d48]" :text="settingsErrors().auto_sync_enabled || ''"></span>
-                <span :text="'Auto-sync interval in minutes · ' + (github().sync_interval_minutes || 5)"></span>
-              </label>
-              <label class="flex gap-2 items-center cursor-pointer">
-                <input type="checkbox" :disabled="!canManageGithub() || pendingSettings().includes('auto_push_enabled')" :checked="pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled)" @change="toggleGithubSetting('auto_push_enabled')">
-                <span role="alert" class="text-[#e11d48]" :text="settingsErrors().auto_push_enabled || ''"></span>
-                <span>Push edits and changes to the linked issue status</span>
-              </label>
-              <label class="flex gap-2 items-center cursor-pointer">
-                <input type="checkbox" :disabled="!canManageGithub() || pendingSettings().includes('sync_prs')" :checked="pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs)" @change="toggleGithubSetting('sync_prs')">
-                <span role="alert" class="text-[#e11d48]" :text="settingsErrors().sync_prs || ''"></span>
-                <span>Include Pull Requests alongside Issues</span>
-              </label>
+            <div class="flex flex-wrap gap-5 pt-3 text-xs border-subtle border-t">
+              <div class="flex gap-2.5 items-center">
+                <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('auto_sync_enabled') !== Boolean(github().auto_sync_enabled)" :data-checked="String(pendingSettings().includes('auto_sync_enabled') !== Boolean(github().auto_sync_enabled))" :disabled="!canManageGithub() || pendingSettings().includes('auto_sync_enabled')" @click="toggleGithubSetting('auto_sync_enabled')" aria-label="Toggle auto-sync">
+                  <span class="phq-switch-thumb"></span>
+                </button>
+                <span class="text-muted" :text="'Auto-sync every ' + (github().sync_interval_minutes || 5) + 'm'"></span>
+                <span role="alert" class="text-[#f87171]" :text="settingsErrors().auto_sync_enabled || ''"></span>
+              </div>
+              <div class="flex gap-2.5 items-center">
+                <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled)" :data-checked="String(pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled))" :disabled="!canManageGithub() || pendingSettings().includes('auto_push_enabled')" @click="toggleGithubSetting('auto_push_enabled')" aria-label="Toggle auto-push">
+                  <span class="phq-switch-thumb"></span>
+                </button>
+                <span class="text-muted">Push edits and status changes</span>
+                <span role="alert" class="text-[#f87171]" :text="settingsErrors().auto_push_enabled || ''"></span>
+              </div>
+              <div class="flex gap-2.5 items-center">
+                <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs)" :data-checked="String(pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs))" :disabled="!canManageGithub() || pendingSettings().includes('sync_prs')" @click="toggleGithubSetting('sync_prs')" aria-label="Toggle Pull Requests sync">
+                  <span class="phq-switch-thumb"></span>
+                </button>
+                <span class="text-muted">Include Pull Requests</span>
+                <span role="alert" class="text-[#f87171]" :text="settingsErrors().sync_prs || ''"></span>
+              </div>
             </div>
             <form :if="canManageGithub()" class="flex flex-wrap gap-3 items-end text-xs" @submit="saveSyncSettings">
-              <label class="flex flex-col gap-1">
-                Sync interval in minutes
-                <input type="number" min="1" max="1440" required class="px-3 py-2 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghIntervalInput() || String(github().sync_interval_minutes || 5)" @input="ghIntervalInput.set(readInputVal($event))">
+              <label class="flex flex-col gap-1 text-muted">
+                Sync interval (min)
+                <input type="number" min="1" max="1440" required class="px-2.5 h-8 w-28 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghIntervalInput() || String(github().sync_interval_minutes || 5)" @input="ghIntervalInput.set(readInputVal($event))">
               </label>
-              <label class="flex flex-1 flex-col gap-1">
+              <label class="flex flex-1 flex-col gap-1 text-muted">
                 <span :text="github().webhook_configured ? 'Replace webhook secret' : 'Set webhook secret'"></span>
-                <input type="password" autocomplete="new-password" placeholder="Leave blank to keep the current secret" class="px-3 py-2 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
+                <input type="password" autocomplete="new-password" placeholder="Leave blank to keep the current secret" class="px-2.5 h-8 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
               </label>
-              <button type="submit" class="px-3 py-2 btn-ghost" :disabled="pendingSettings().includes('schedule')">Save settings</button>
-              <span role="alert" class="text-[#e11d48]" :text="settingsErrors().schedule || ''"></span>
+              <button type="submit" class="px-3 h-8 btn-ghost" :disabled="pendingSettings().includes('schedule')">Save settings</button>
+              <span role="alert" class="text-[#f87171]" :text="settingsErrors().schedule || ''"></span>
             </form>
           </div>
         </div>
 
         <!-- Discovered Repositories Directory -->
-        <div :if="github().connected" class="flex flex-col gap-4 p-5 panel">
-          <div class="flex flex-wrap gap-3 items-center justify-between">
+        <div :if="github().connected" class="flex flex-col gap-3 p-4 panel">
+          <div class="flex flex-wrap gap-2.5 items-center justify-between">
             <div class="flex flex-wrap gap-2 items-center">
-              <input type="search" class="px-3 py-1.5 w-60 text-xs phq-input" placeholder="Search repositories..." aria-label="Search repositories" :value="ghRepoSearch()" @input="ghRepoSearch.set(readInputVal($event))">
-              <select class="px-2.5 py-1.5 text-xs phq-input" aria-label="Filter by owner" :value="ghRepoOwnerFilter()" @change="ghRepoOwnerFilter.set(readInputVal($event))">
+              <input type="search" class="px-2.5 h-7 w-56 text-xs phq-input" placeholder="Search repositories..." aria-label="Search repositories" :value="ghRepoSearch()" @input="ghRepoSearch.set(readInputVal($event))">
+              <select class="px-2 h-7 text-xs phq-input" aria-label="Filter by owner" :value="ghRepoOwnerFilter()" @change="ghRepoOwnerFilter.set(readInputVal($event))">
                 <option :for="own in repoOwners()" :value="own" :text="own === 'all' ? 'All owners / orgs' : own"></option>
               </select>
               <label class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
@@ -3464,45 +3547,49 @@ onMount(() => {
                 <span>Has open issues</span>
               </label>
             </div>
-            <span class="text-subtle text-xs mono" :text="filteredRepos().length + ' repo(s)'"></span>
+            <span class="text-[11px] text-subtle mono" :text="filteredRepos().length + ' repo(s)'"></span>
           </div>
 
           <div class="overflow-x-auto">
             <table class="w-full text-left border-collapse">
               <thead>
-                <tr class="font-semibold text-[11px] text-subtle tracking-wider uppercase border-b border-line">
-                  <th class="pr-3 py-2.5">Repository</th>
-                  <th class="px-3 py-2.5 w-24 text-right">Open Issues</th>
-                  <th class="px-3 py-2.5 w-36">Board Target</th>
-                  <th class="px-3 py-2.5 w-24 text-center">Auto-Sync</th>
-                  <th class="pl-3 py-2.5 w-28 text-right">Action</th>
+                <tr class="font-medium text-[11px] text-subtle border-b border-line">
+                  <th class="pr-3 py-2">Repository</th>
+                  <th class="px-3 py-2 w-24 text-right">Open Issues</th>
+                  <th class="px-3 py-2 w-36">Board Target</th>
+                  <th class="px-3 py-2 w-24 text-center">Auto-Sync</th>
+                  <th class="pl-3 py-2 w-28 text-right">Action</th>
                 </tr>
               </thead>
-              <tbody class="text-xs divide-[var(--border-2)] divide-y">
-                <tr :for="repo in filteredRepos()" class="hover:bg-recessed/50">
-                  <td class="pr-3 py-3">
+              <tbody class="text-xs">
+                <tr :for="repo in filteredRepos()" class="phq-row">
+                  <td class="pr-3 py-2.5">
                     <div class="flex gap-2 items-center">
-                      <span class="font-semibold text-ink mono" :text="repo.full_name"></span>
-                      <span :if="repo.is_private" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed rounded">private</span>
+                      <span class="font-medium text-ink mono" :text="repo.full_name"></span>
+                      <span :if="repo.is_private" class="phq-chip">private</span>
                     </div>
                     <div :if="repo.description" class="mt-0.5 max-w-md text-subtle truncate" :text="repo.description || ''"></div>
                   </td>
-                  <td class="px-3 py-3 font-semibold text-right mono" :text="String(repo.open_issues_count || 0)"></td>
-                  <td class="px-3 py-3">
-                    <button type="button" class="px-2 py-1 text-[11px] btn-ghost" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" @click="toggleRepoSetting(repo, 'auto_create_board')" :text="repo.auto_create_board ? 'Dedicated board' : 'Unified GH board'"></button>
+                  <td class="px-3 py-2.5 text-muted text-right mono" :text="String(repo.open_issues_count || 0)"></td>
+                  <td class="px-3 py-2.5">
+                    <button type="button" class="px-2 h-6 text-[11px] btn-ghost" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" @click="toggleRepoSetting(repo, 'auto_create_board')" :text="repo.auto_create_board ? 'Dedicated board' : 'Unified GH board'"></button>
                   </td>
-                  <td class="px-3 py-3 text-center">
-                    <input type="checkbox" :aria-label="'Sync ' + repo.full_name" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" :checked="Boolean(repo.sync_enabled)" @change="toggleRepoSetting(repo, 'sync_enabled')">
-                    <span role="alert" class="text-[#e11d48]" :text="settingsErrors()[String(repo.id)] || ''"></span>
+                  <td class="px-3 py-2.5 text-center">
+                    <button type="button" role="switch" class="mx-auto phq-switch" :aria-label="'Sync ' + repo.full_name" :aria-checked="Boolean(repo.sync_enabled)" :data-checked="String(Boolean(repo.sync_enabled))" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" @click="toggleRepoSetting(repo, 'sync_enabled')">
+                      <span class="phq-switch-thumb"></span>
+                    </button>
+                    <span role="alert" class="text-[#f87171]" :text="settingsErrors()[String(repo.id)] || ''"></span>
                   </td>
-                  <td class="pl-3 py-3 text-right">
+                  <td class="pl-3 py-2.5 text-right">
                     <button
                       type="button"
-                      class="px-2.5 py-1 text-[11px] btn-ghost"
+                      class="inline-flex gap-1 items-center px-2.5 h-6 text-[11px] btn-ghost"
                       :disabled="!canManageGithub() || ghSyncingRepoId() !== null || pendingSettings().includes(String(repo.id))"
                       @click="syncOneRepo(repo)"
-                      :text="ghSyncingRepoId() === repo.id ? 'Syncing...' : 'Sync now'"
-                    ></button>
+                    >
+                      <i class="h-3 w-3 i-hugeicons-refresh" :class="ghSyncingRepoId() === repo.id ? 'animate-spin' : ''"></i>
+                      <span :text="ghSyncingRepoId() === repo.id ? 'Syncing' : 'Sync'"></span>
+                    </button>
                   </td>
                 </tr>
                 <tr :if="filteredRepos().length === 0">
@@ -3513,14 +3600,43 @@ onMount(() => {
           </div>
         </div>
 
-        <!-- Inbound Webhook Info -->
-        <div class="p-5 panel">
-          <h3 class="font-semibold text-sm">Real-time GitHub Webhook (Optional)</h3>
-          <p class="mt-1 text-muted text-xs">Enable the repository and set the same webhook secret here and in GitHub. Subscribe to issues and issue comments.</p>
-          <div class="mt-3 px-3.5 py-2.5 text-xs bg-recessed border border-line rounded-lg mono">
-            POST https://projectshq.org/api/webhooks/github (Events: issues, issue_comment)
+        <!-- Inbound Webhook Info with 1-Click Copy -->
+        <div class="p-4 panel">
+          <div class="flex gap-2 items-center justify-between">
+            <div>
+              <h3 class="font-semibold text-[13px] text-ink">Real-time GitHub Webhook (Optional)</h3>
+              <p class="mt-0.5 text-muted text-xs">Enable the repository and set the same webhook secret here and in GitHub. Subscribe to issues and issue comments.</p>
+            </div>
+            <button type="button" class="flex gap-1.5 items-center shrink-0 px-2.5 h-7 text-xs btn-ghost" @click="copyText('https://projectshq.org/api/webhooks/github', 'webhook URL')">
+              <i class="h-3.5 w-3.5 i-hugeicons-copy-01"></i>
+              <span>Copy URL</span>
+            </button>
+          </div>
+          <div class="mt-2.5 px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono">
+            POST https://projectshq.org/api/webhooks/github · Events: issues, issue_comment
           </div>
         </div>
+
+        <!-- Team Admin: Personal Board Transfer (Moved out of Overview Hero) -->
+        <section :if="teamAdmin()" class="flex flex-col gap-2 p-4 text-xs panel">
+          <div class="flex flex-wrap gap-2 items-center justify-between">
+            <div>
+              <h3 class="font-semibold text-[13px] text-ink">Workspace Administration</h3>
+              <p class="text-muted">Move an existing personal board into this team workspace.</p>
+            </div>
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" :disabled="transferring()" @click="previewTransfer()">Preview personal boards</button>
+          </div>
+          <div :if="transfer() && transfer()?.teamId === team()?.id" class="flex flex-col gap-2.5 pt-2 border-subtle border-t">
+            <p class="text-muted">All members of <strong class="text-ink" :text="transfer()?.teamName"></strong> will see the board, cards, comments, checklists and sprints. Credentials stay private.</p>
+            <p :if="!transfer()?.boards.length" class="text-subtle">No personal boards available.</p>
+            <div :for="entry in (transfer()?.boards || [])" class="flex flex-wrap gap-2 items-center">
+              <span class="text-ink" :text="entry.name + ' · ' + entry.card_count + ' cards'"></span>
+              <button :if="transferId() !== entry.id" type="button" class="px-2 h-6 text-xs btn-ghost" :disabled="!entry.eligible || transferring()" @click="transferId.set(entry.id)" :text="entry.eligible ? 'Select board' : 'Unavailable'"></button>
+              <button :if="transferId() === entry.id" type="button" class="px-2 h-6 text-xs btn-primary" :disabled="transferring()" @click="confirmTransfer()" :text="'Confirm move to ' + transfer()?.teamName"></button>
+            </div>
+            <button type="button" class="self-start px-2 h-6 text-xs btn-ghost" :disabled="transferring()" @click="transfer.set(null)">Cancel</button>
+          </div>
+        </section>
       </section>
     </div>
 
