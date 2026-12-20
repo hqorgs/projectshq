@@ -1,0 +1,358 @@
+import { beforeEach, describe, expect, it } from 'bun:test'
+import { db } from '@stacksjs/database'
+import { route } from '@stacksjs/router'
+import { refreshDatabase } from '@stacksjs/testing/database'
+import { mintPersonalAccessTokenByEmail } from '../../app/Commands/AuthToken'
+import '../../routes/api'
+import '../../routes/hq'
+
+const origin = 'http://localhost'
+let ownerToken = ''
+let otherToken = ''
+let boardId = 0
+let cols: Array<{ id: number, slug: string, state_category: string }> = []
+let sprintId = 0
+
+async function reqRaw(path: string, method = 'GET', data?: unknown, bearer = ownerToken, extraHeaders: Record<string, string> = {}) {
+  const headers = new Headers({
+    accept: 'application/json',
+    origin,
+    ...extraHeaders,
+  })
+  if (data !== undefined)
+    headers.set('content-type', 'application/json')
+  if (bearer)
+    headers.set('authorization', `Bearer ${bearer}`)
+  return route.handleRequest(new Request(new URL(path, origin), {
+    method,
+    headers,
+    body: data !== undefined ? JSON.stringify(data) : undefined,
+  }))
+}
+
+async function reqJson(path: string, method = 'GET', data?: unknown, bearer = ownerToken, expectedStatus = 200, extraHeaders: Record<string, string> = {}) {
+  const res = await reqRaw(path, method, data, bearer, extraHeaders)
+  const json = await res.json() as any
+  expect(res.status, `${method} ${path}: ${json?.error || json?.message || ''}`).toBe(expectedStatus)
+  return { res, json }
+}
+
+describe('Layer 1: 1.0 RC Full HTTP API Lifecycle & Security E2E', () => {
+  beforeEach(async () => {
+    await refreshDatabase()
+    const now = new Date().toISOString()
+    await db.unsafe('INSERT INTO users (id, name, email, password, created_at, updated_at) VALUES (1, ?, ?, ?, ?, ?)', ['Chris Owner', 'chris@rc.test', 'hash', now, now])
+    await db.unsafe('INSERT INTO users (id, name, email, password, created_at, updated_at) VALUES (2, ?, ?, ?, ?, ?)', ['Bob Other', 'bob@rc.test', 'hash', now, now])
+    ownerToken = (await mintPersonalAccessTokenByEmail({ email: 'chris@rc.test', name: 'owner', scopes: ['*'] })).access_token
+    otherToken = (await mintPersonalAccessTokenByEmail({ email: 'bob@rc.test', name: 'other', scopes: ['*'] })).access_token
+
+    const { json: ws } = await reqJson('/workspace')
+    boardId = ws.boards[0].id
+    const { json: board } = await reqJson(`/boards/${boardId}`)
+    cols = board.columns
+    sprintId = board.sprints[0].id
+    // Ensure second tenant also has a workspace
+    await reqJson('/workspace', 'GET', undefined, otherToken, 200)
+  })
+
+  it('serves /health, /health?deep=1 and /version with no-store headers', async () => {
+    const { res: hRes, json: h } = await reqJson('/health', 'GET', undefined, '', 200)
+    expect(h.ok).toBe(true)
+    expect(hRes.headers.get('cache-control')).toContain('no-store')
+
+    const { json: deep } = await reqJson('/health?deep=1', 'GET', undefined, '', 200)
+    expect(deep.ok).toBe(true)
+    expect(deep.deep).toBe(true)
+
+    const { res: vRes, json: v } = await reqJson('/version', 'GET', undefined, '', 200)
+    expect(v.name).toBe('projectshq')
+    expect(v.version).toBe('1.0.0')
+    expect(v.minDesktopVersion).toBe('1.0.0')
+    expect(vRes.headers.get('cache-control')).toContain('no-store')
+  })
+
+  it('supports Unicode FTS5 search, multi-facet filters, and escapes LIKE wildcards safely', async () => {
+    await reqJson(`/boards/${boardId}/cards`, 'POST', {
+      title: 'Deploy café résumé pipeline',
+      description: 'Supports 日本語 and 100%_exact tokens',
+      column_id: cols[0]!.id,
+      priority: 'urgent',
+    }, ownerToken, 201)
+
+    const { json: uni } = await reqJson(`/search?q=${encodeURIComponent('café')}&priority=urgent`)
+    expect(uni.results.length).toBeGreaterThanOrEqual(1)
+    expect(uni.results[0].title).toContain('café')
+
+    // Wildcard injection like "%" must NOT match unrelated cards
+    const { json: wild } = await reqJson(`/search?q=${encodeURIComponent('%%%___')}`)
+    expect(wild.results.length).toBe(0)
+  })
+
+  it('runs full Triage queue lifecycle and enforces cross-tenant isolation', async () => {
+    const triageCol = (await reqJson(`/boards/${boardId}/columns`, 'POST', {
+      name: 'Triage',
+      state_category: 'triage',
+      color: '#f59e0b',
+    }, ownerToken, 201)).json.column
+
+    const c1 = (await reqJson(`/boards/${boardId}/cards`, 'POST', {
+      title: 'Incoming bug report',
+      column_id: triageCol.id,
+      priority: 'high',
+    }, ownerToken, 201)).json.card
+    const c2 = (await reqJson(`/boards/${boardId}/cards`, 'POST', {
+      title: 'Snooze me later',
+      column_id: triageCol.id,
+    }, ownerToken, 201)).json.card
+
+    const { json: queue } = await reqJson('/triage')
+    expect(queue.items.map((c: any) => c.id)).toContain(c1.id)
+
+    // Cross-tenant isolation: Bob cannot triage Chris's card
+    await reqJson(`/triage/${c1.id}/accept`, 'POST', { column_id: cols[1]!.id }, otherToken, 404)
+
+    // Accept moves c1 to target column
+    const { json: accepted } = await reqJson(`/triage/${c1.id}/accept`, 'POST', { column_id: cols[1]!.id })
+    expect(accepted.ok).toBe(true)
+    expect(accepted.card.column_id).toBe(cols[1]!.id)
+
+    // Snooze hides c2 from active triage queue
+    const tomorrow = new Date(Date.now() + 86400_000).toISOString()
+    await reqJson(`/triage/${c2.id}/snooze`, 'POST', { until: tomorrow })
+    const { json: afterSnooze } = await reqJson('/triage')
+    expect(afterSnooze.items.map((c: any) => c.id)).not.toContain(c2.id)
+  })
+
+  it('manages Server Saved Views CRUD and isolates across tenants', async () => {
+    const { json: created } = await reqJson('/views', 'POST', {
+      name: 'Urgent Bugs',
+      board_id: boardId,
+      is_shared: true,
+      filters: { priority: 'urgent', cardType: 'bug' },
+      display: { sortBy: 'priority' },
+    }, ownerToken, 201)
+    expect(created.view.name).toBe('Urgent Bugs')
+    expect(created.view.is_shared).toBe(true)
+
+    const { json: listed } = await reqJson('/views')
+    expect(listed.views.some((v: any) => v.id === created.view.id)).toBe(true)
+
+    // Bob cannot view or mutate Chris's view
+    await reqJson(`/views/${created.view.id}`, 'PATCH', { name: 'Hacked' }, otherToken, 404)
+    await reqJson(`/views/${created.view.id}`, 'DELETE', undefined, otherToken, 404)
+
+    const { json: updated } = await reqJson(`/views/${created.view.id}`, 'PATCH', { name: 'P0 Bugs', is_shared: false })
+    expect(updated.view.name).toBe('P0 Bugs')
+    expect(updated.view.is_shared).toBe(false)
+
+    await reqJson(`/views/${created.view.id}`, 'DELETE')
+    const { json: after } = await reqJson('/views')
+    expect(after.views.some((v: any) => v.id === created.view.id)).toBe(false)
+  })
+
+  it('tracks Inbox state (read, snooze, archive, read-all) and enforces word-boundary @mentions', async () => {
+    const wsId = (await reqJson('/workspace')).json.workspace.id
+    const now = new Date().toISOString()
+    // True mention vs substring false positive (@chris vs @christopher)
+    await db.unsafe(
+      'INSERT INTO activity_logs (workspace_id, board_id, actor_user_id, actor_name, action, summary, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [wsId, boardId, 2, 'Bob Other', 'comment.created', 'Hey @chris please review this PR', '{}', now, now],
+    )
+    await db.unsafe(
+      'INSERT INTO activity_logs (workspace_id, board_id, actor_user_id, actor_name, action, summary, metadata_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [wsId, boardId, 2, 'Bob Other', 'comment.created', 'Ping @christopher about release', '{}', now, now],
+    )
+
+    const { json: inbox } = await reqJson('/inbox')
+    expect(inbox.items.some((i: any) => i.summary.includes('@chris please'))).toBe(true)
+    expect(inbox.items.some((i: any) => i.summary.includes('@christopher'))).toBe(false)
+
+    const item = inbox.items.find((i: any) => i.summary.includes('@chris please'))!
+    await reqJson(`/inbox/${item.id}/state`, 'POST', { read: true, archive: true })
+
+    const { json: activeInbox } = await reqJson('/inbox')
+    expect(activeInbox.items.some((i: any) => i.id === item.id)).toBe(false)
+
+    const { json: withArchived } = await reqJson('/inbox?include_archived=1')
+    const found = withArchived.items.find((i: any) => i.id === item.id)
+    expect(found?.archived_at).toBeTruthy()
+
+    // Restore + read-all
+    await reqJson(`/inbox/${item.id}/state`, 'POST', { archive: false, read: false })
+    const { json: readAll } = await reqJson('/inbox/read-all', 'POST', { ids: [item.id] })
+    expect(readAll.ok).toBe(true)
+    expect(readAll.marked).toBe(1)
+  })
+
+  it('supports Cycle rollover target, velocity, and insights endpoints', async () => {
+    const planned = (await reqJson(`/boards/${boardId}/sprints`, 'POST', {
+      name: 'Cycle 02',
+      goal: 'Ship 1.0 RC',
+      status: 'planned',
+    }, ownerToken, 201)).json.sprint
+
+    const openCard = (await reqJson(`/boards/${boardId}/cards`, 'POST', {
+      title: 'Carryover item',
+      column_id: cols[1]!.id,
+      sprint_id: sprintId,
+      story_points: 5,
+    }, ownerToken, 201)).json.card
+
+    const { json: insights } = await reqJson(`/sprints/${sprintId}/insights`)
+    expect(insights.sprint_id).toBe(sprintId)
+    expect(insights.total_cards).toBeGreaterThanOrEqual(1)
+
+    await reqJson(`/sprints/${sprintId}/complete`, 'POST', { rollover_sprint_id: planned.id })
+    const { json: refreshedCard } = await reqJson(`/cards/${openCard.id}`)
+    expect(refreshedCard.card.sprint_id).toBe(planned.id)
+
+    const { json: velocity } = await reqJson(`/boards/${boardId}/sprints/velocity`)
+    expect(Array.isArray(velocity.cycles)).toBe(true)
+    expect(velocity.cycles.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it('neutralizes CSV DDE formulas on export and imports CSV/JSON cleanly', async () => {
+    await reqJson(`/boards/${boardId}/cards`, 'POST', {
+      title: '=CMD|\' /C calc\'!A0',
+      column_id: cols[0]!.id,
+      priority: 'high',
+    }, ownerToken, 201)
+
+    const csvRes = await reqRaw(`/boards/${boardId}/export?format=csv`)
+    expect(csvRes.status).toBe(200)
+    const csvText = await csvRes.text()
+    expect(csvText).toContain("'=CMD")
+    expect(csvText).not.toContain('"=CMD')
+
+    const mdRes = await reqRaw(`/boards/${boardId}/export?format=md`)
+    expect(mdRes.status).toBe(200)
+    expect(await mdRes.text()).toContain('# ')
+
+    const { json: imported } = await reqJson(`/boards/${boardId}/import`, 'POST', {
+      issues: [
+        { title: 'Imported from JSON', priority: 'urgent', card_type: 'bug', story_points: 3 },
+      ],
+    }, ownerToken, 201)
+    expect(imported.imported).toBe(1)
+  })
+
+  it('enforces Outbound Webhook SSRF protections, one-time secrets, rotation, and 10-cap', async () => {
+    // Reject IPv6-mapped hex SSRF and embedded credentials
+    await reqJson('/webhooks', 'POST', { name: 'Bad v6', url: 'https://[::ffff:7f00:1]/hook' }, ownerToken, 422)
+    await reqJson('/webhooks', 'POST', { name: 'Bad creds', url: 'https://user:pass@example.com/hook' }, ownerToken, 422)
+
+    const { res: createRes, json: created } = await reqJson('/webhooks', 'POST', {
+      name: 'CI Notifier',
+      url: 'https://hooks.example.com/projectshq',
+      events: ['card.created'],
+    }, ownerToken, 201)
+    expect(createRes.headers.get('cache-control')).toContain('no-store')
+    expect(typeof created.webhook.secret).toBe('string')
+    expect(created.webhook.secret.length).toBeGreaterThan(8)
+
+    // GET never leaks secret
+    const { json: listed } = await reqJson('/webhooks')
+    expect(listed.webhooks[0].secret).toBeUndefined()
+
+    // Rotate secret
+    const { json: rotated } = await reqJson(`/webhooks/${created.webhook.id}`, 'PATCH', { rotate_secret: true })
+    expect(rotated.webhook.secret).toBeTruthy()
+    expect(rotated.webhook.secret).not.toBe(created.webhook.secret)
+
+    // Cap at 10
+    for (let i = 2; i <= 10; i++) {
+      await reqJson('/webhooks', 'POST', { name: `Hook ${i}`, url: `https://hooks.example.com/h${i}` }, ownerToken, 201)
+    }
+    await reqJson('/webhooks', 'POST', { name: 'Hook 11', url: 'https://hooks.example.com/h11' }, ownerToken, 400)
+
+    await reqJson(`/webhooks/${created.webhook.id}`, 'DELETE')
+  })
+
+  it('clones cards with checklists, updates profile & assignee sync, manages PATs, and guards team roles', async () => {
+    const src = (await reqJson(`/boards/${boardId}/cards`, 'POST', {
+      title: 'Template Issue',
+      description: 'Original body',
+      column_id: cols[0]!.id,
+      priority: 'high',
+      assignee_user_id: 1,
+      assignee_name: 'Chris Owner',
+    }, ownerToken, 201)).json.card
+    await reqJson(`/cards/${src.id}/checklists`, 'POST', { title: 'Step 1' }, ownerToken, 201)
+
+    const { json: cloned } = await reqJson(`/cards/${src.id}/clone`, 'POST', { include_checklists: true }, ownerToken, 201)
+    expect(cloned.card.id).not.toBe(src.id)
+    expect(cloned.card.card_key).not.toBe(src.card_key)
+    expect(cloned.card.title).toContain('Template Issue')
+    expect(cloned.checklists.length).toBe(1)
+
+    // Profile validation & assignee sync
+    await reqJson('/me/profile', 'PATCH', { github_login: 'bad--handle' }, ownerToken, 422)
+    await reqJson('/me/profile', 'PATCH', { avatar: 'javascript:alert(1)' }, ownerToken, 422)
+    const { json: prof } = await reqJson('/me/profile', 'PATCH', {
+      name: 'Chris Breuer',
+      github_login: '@chrisbbreuer',
+      avatar: 'https://avatars.githubusercontent.com/u/1?v=4',
+    })
+    expect(prof.user.name).toBe('Chris Breuer')
+    expect(prof.user.github_login).toBe('chrisbbreuer')
+    const { json: syncedCard } = await reqJson(`/cards/${src.id}`)
+    expect(syncedCard.card.assignee_name).toBe('Chris Breuer')
+
+    // Self-service PAT lifecycle
+    const { res: patRes, json: minted } = await reqJson('/me/tokens', 'POST', { name: 'RC Laptop', expires_in_days: 30 }, ownerToken, 201)
+    expect(patRes.headers.get('cache-control')).toContain('no-store')
+    const patToken = minted.token.access_token
+    await reqJson('/workspace', 'GET', undefined, patToken, 200)
+    const { json: tokensList } = await reqJson('/me/tokens')
+    expect(tokensList.tokens.some((t: any) => t.id === minted.token.id)).toBe(true)
+    await reqJson(`/me/tokens/${minted.token.id}`, 'DELETE')
+    await reqJson('/workspace', 'GET', undefined, patToken, 401)
+
+    // Team invitations + role management + non-admin permanent card delete guard
+    const now = new Date().toISOString()
+    await db.unsafe('INSERT INTO teams (id, uuid, name, member_count, status, created_at, updated_at) VALUES (10, ?, ?, 2, ?, ?, ?)', ['t-10', 'Core Team', 'active', now, now])
+    await db.unsafe('INSERT INTO team_members (uuid, team_id, user_id, role, status, created_at, updated_at) VALUES (?, 10, 1, ?, ?, ?, ?)', ['tm-1', 'owner', 'active', now, now])
+    await db.unsafe('INSERT INTO team_members (uuid, team_id, user_id, role, status, created_at, updated_at) VALUES (?, 10, 2, ?, ?, ?, ?)', ['tm-2', 'member', 'active', now, now])
+
+    const teamHeader = { 'X-ProjectsHQ-Team': '10' }
+    const { json: teamWs } = await reqJson('/workspace', 'GET', undefined, ownerToken, 200, teamHeader)
+    const teamBoardId = teamWs.boards[0].id
+    const teamBoard = (await reqJson(`/boards/${teamBoardId}`, 'GET', undefined, ownerToken, 200, teamHeader)).json
+    const teamCard = teamBoard.cards[0]
+
+    // Member cannot permanently delete card
+    await reqJson(`/cards/${teamCard.id}`, 'DELETE', undefined, otherToken, 403, teamHeader)
+    // Last owner cannot be demoted or removed
+    await reqJson('/team/members/1', 'PATCH', { role: 'member' }, ownerToken, 409, teamHeader)
+    await reqJson('/team/members/1', 'DELETE', undefined, ownerToken, 409, teamHeader)
+    // Owner can invite, list, and revoke
+    const { json: inv } = await reqJson('/team/invitations', 'POST', { email: 'newdev@rc.test', role: 'admin' }, ownerToken, 201, teamHeader)
+    expect(inv.invite_url).toContain('/register?invite=')
+    const { json: invList } = await reqJson('/team/invitations', 'GET', undefined, ownerToken, 200, teamHeader)
+    expect(invList.invitations.some((i: any) => i.id === inv.invitation.id)).toBe(true)
+    await reqJson(`/team/invitations/${inv.invitation.id}`, 'DELETE', undefined, ownerToken, 200, teamHeader)
+  })
+
+  it('streams SSE connected event and sends reset on restart epoch gap', async () => {
+    const controller = new AbortController()
+    const res = await route.handleRequest(new Request(new URL('/events/stream?lastEventId=999999', origin), {
+      headers: { authorization: `Bearer ${ownerToken}`, accept: 'text/event-stream' },
+      signal: controller.signal,
+    }))
+    expect(res.status).toBe(200)
+    const reader = res.body!.getReader()
+    const decoder = new TextDecoder()
+    let text = ''
+    for (let i = 0; i < 3; i++) {
+      const { value, done } = await reader.read()
+      if (value)
+        text += decoder.decode(value)
+      if (done || text.includes('event: reset'))
+        break
+    }
+    controller.abort()
+    await reader.cancel().catch(() => {})
+    expect(text).toContain('event: connected')
+    expect(text).toContain('event: reset')
+  })
+})

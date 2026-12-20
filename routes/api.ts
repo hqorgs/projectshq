@@ -3576,8 +3576,11 @@ route.get('/me/tokens', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const tokens = await rows<any>(
-    'SELECT id, name, scopes, last_used_at, expires_at, created_at FROM personal_access_tokens WHERE user_id = ? ORDER BY id DESC LIMIT 50',
-    [user.id],
+    `SELECT id, name, scopes, expires_at, created_at, updated_at
+     FROM oauth_access_tokens
+     WHERE (tokenable_id = ? OR user_id = ?) AND revoked = 0
+     ORDER BY id DESC LIMIT 50`,
+    [user.id, user.id],
   )
   return jsonResponse({ tokens })
 })
@@ -3619,10 +3622,16 @@ route.delete('/me/tokens/:tokenId', async (request: any) => {
   const tokenId = Number(request.params?.tokenId)
   if (!Number.isSafeInteger(tokenId) || tokenId <= 0)
     return invalid('tokenId', 'Invalid token ID.')
-  const existing = await first('SELECT id FROM personal_access_tokens WHERE id = ? AND user_id = ?', [tokenId, user.id])
+  const existing = await first(
+    'SELECT id FROM oauth_access_tokens WHERE id = ? AND (tokenable_id = ? OR user_id = ?) AND revoked = 0',
+    [tokenId, user.id, user.id],
+  )
   if (!existing)
     return jsonResponse({ error: 'Token not found' }, 404)
-  await db.unsafe('DELETE FROM personal_access_tokens WHERE id = ? AND user_id = ?', [tokenId, user.id])
+  await db.unsafe(
+    'UPDATE oauth_access_tokens SET revoked = 1, updated_at = ? WHERE id = ? AND (tokenable_id = ? OR user_id = ?)',
+    [new Date().toISOString(), tokenId, user.id, user.id],
+  )
   return jsonResponse({ ok: true, id: tokenId })
 })
 

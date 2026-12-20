@@ -133,10 +133,10 @@ export default defineCommand((cli) => {
           process.exit(ExitCode.FatalError)
         }
         const rows = (await db.unsafe(
-          `SELECT t.id, t.name, t.scopes, t.last_used_at, t.expires_at, t.created_at
-             FROM personal_access_tokens t
-             JOIN users u ON u.id = t.user_id
-            WHERE LOWER(u.email) = LOWER(?)
+          `SELECT t.id, t.name, t.scopes, t.expires_at, t.created_at, t.updated_at
+             FROM oauth_access_tokens t
+             JOIN users u ON u.id = COALESCE(t.tokenable_id, t.user_id)
+            WHERE LOWER(u.email) = LOWER(?) AND t.revoked = 0
             ORDER BY t.id DESC`,
           [email],
         )) as unknown as Array<Record<string, unknown>>
@@ -162,7 +162,10 @@ export default defineCommand((cli) => {
           console.error('Error: a valid numeric --id is required')
           process.exit(ExitCode.FatalError)
         }
-        await db.unsafe('DELETE FROM personal_access_tokens WHERE id = ?', [tokenId])
+        await db.unsafe(
+          'UPDATE oauth_access_tokens SET revoked = 1, updated_at = ? WHERE id = ?',
+          [new Date().toISOString(), tokenId],
+        )
         console.log(`Revoked token #${tokenId}.`)
         process.exit(ExitCode.Success)
       }
