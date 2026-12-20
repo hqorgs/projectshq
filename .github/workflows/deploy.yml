@@ -116,6 +116,8 @@ jobs:
       - name: Setup Bun
         if: steps.check.outputs.configured == 'true'
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
 
       - name: Setup Pantry
         if: steps.check.outputs.configured == 'true'
@@ -189,8 +191,15 @@ jobs:
       # in the condition to roll back releases that are up but wrong as well.
       #
       # Needs @stacksjs/ts-cloud 0.16.34 or newer for --all and --only-if-live.
+      - name: Post-deploy smoke test
+        id: smoke
+        if: steps.check.outputs.configured == 'true' && steps.deploy.outcome == 'success'
+        run: |
+          curl -fsS --max-time 15 "https://projectshq.org/api/health?deep=1" | grep -q '"ok":true'
+          curl -fsS --max-time 15 "https://projectshq.org/api/version" | grep -q '"version"'
+
       - name: Roll back what this deploy made live
-        if: failure() && steps.deploy.outcome == 'failure'
+        if: failure() && (steps.deploy.outcome == 'failure' || steps.smoke.outcome == 'failure')
         run: |
           ./buddy deploy:rollback --env ${{ github.event.inputs.environment || 'production' }} --all --only-if-live "$TARGET_SHA" || echo "::error::The rollback did not complete; check which release each site serves."
           echo "::error::Deploy of ${TARGET_SHA::7} failed; sites it had switched were rolled back."

@@ -86,7 +86,7 @@ export default {
      * database.
      */
     sqlite: {
-      path: 'storage/framework/cache/cache.sqlite',
+      path: env.CACHE_SQLITE_PATH || 'storage/framework/cache/cache.sqlite',
       table: 'stacks_cache',
     },
   },

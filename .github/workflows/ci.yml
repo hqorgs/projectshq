@@ -173,6 +173,9 @@ jobs:
         id: library
         run: bun buddy release:prepare
 
+      - name: Build Frontend
+        run: bun run build
+
       - name: Test Suite
         shell: bash
         run: |

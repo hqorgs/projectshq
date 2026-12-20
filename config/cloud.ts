@@ -23,7 +23,21 @@ const sqliteEnv = {
   DB_DATABASE: `${DATA_DIR}/stacks.sqlite`,
   DB_DATABASE_PATH: `${DATA_DIR}/stacks.sqlite`,
   DB_SNAPSHOT_PATH: `${DATA_DIR}/db-snapshot`,
+  CACHE_DRIVER: 'sqlite',
+  CACHE_SQLITE_PATH: `${DATA_DIR}/cache.sqlite`,
 }
+
+const optionalSecrets = Object.fromEntries(
+  Object.entries({
+    GITHUB_TOKEN: env.GITHUB_TOKEN || '',
+    GITHUB_WEBHOOK_SECRET: env.GITHUB_WEBHOOK_SECRET || '',
+    PROJECTSHQ_GITHUB_WORKSPACE: env.PROJECTSHQ_GITHUB_WORKSPACE || '',
+    PROJECTSHQ_PROVISION_WORKSPACE: env.PROJECTSHQ_PROVISION_WORKSPACE || '',
+    PROJECTSHQ_PROVISION_TEAM: env.PROJECTSHQ_PROVISION_TEAM || '',
+    PROJECTSHQ_PROVISION_TOKEN: env.PROJECTSHQ_PROVISION_TOKEN || '',
+    PROJECTSHQ_PROVISION_SIGNING_SECRET: env.PROJECTSHQ_PROVISION_SIGNING_SECRET || '',
+  }).filter(([, v]) => Boolean(v)),
+)
 
 export const tsCloud: TsCloudConfig = {
   project: {
@@ -129,6 +143,7 @@ export const tsCloud: TsCloudConfig = {
       domain: APP_DOMAIN,
       start: 'bun --smol node_modules/@stacksjs/buddy/dist/serve-entry.js',
       port: PORT_MAIN,
+      healthCheck: { path: '/api/health' },
       scheduler: true,
       memoryHigh: '256M',
       memoryMax: '512M',
@@ -153,6 +168,7 @@ export const tsCloud: TsCloudConfig = {
         STACKS_DEFAULT_ROUTES: 'auth',
         SEARCH_ENGINE_DRIVER: 'database',
         ...sqliteEnv,
+        ...optionalSecrets,
       },
     },
 
@@ -165,6 +181,7 @@ export const tsCloud: TsCloudConfig = {
       root: '.',
       start: 'bun --smol node_modules/@stacksjs/actions/dist/serve/api.js',
       port: PORT_API,
+      healthCheck: { path: '/api/health' },
       memoryHigh: '192M',
       memoryMax: '384M',
       preStart: ['bun install --frozen-lockfile'],
@@ -183,6 +200,7 @@ export const tsCloud: TsCloudConfig = {
         STACKS_DEFAULT_ROUTES: 'auth',
         SEARCH_ENGINE_DRIVER: 'database',
         ...sqliteEnv,
+        ...optionalSecrets,
       },
     },
   },

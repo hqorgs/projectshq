@@ -17,7 +17,27 @@ import { schema } from '@stacksjs/validation/runtime'
 const envSchema = defineEnv({
   APP_NAME: {
     validation: schema.string(),
-    default: 'Stacks',
+    default: 'ProjectsHQ',
+  },
+
+  CACHE_SQLITE_PATH: {
+    validation: schema.string(),
+    default: 'storage/framework/cache/cache.sqlite',
+  },
+
+  GITHUB_TOKEN: {
+    validation: schema.string(),
+    default: '',
+  },
+
+  GITHUB_WEBHOOK_SECRET: {
+    validation: schema.string(),
+    default: '',
+  },
+
+  PROJECTSHQ_GITHUB_WORKSPACE: {
+    validation: schema.string(),
+    default: '',
   },
 
   APP_ENV: {

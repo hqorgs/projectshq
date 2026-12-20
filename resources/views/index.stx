@@ -176,7 +176,11 @@ function toggleTheme(): void {
               <i class="h-4 w-4 i-hugeicons-arrow-right-01"></i>
             </a>
           @endif
-          <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="inline-flex gap-2 items-center px-5 py-2.5 text-sm btn-ghost">
+          <a href="https://github.com/hqorgs/projectshq/releases" target="_blank" rel="noreferrer" class="inline-flex gap-2 items-center px-4 py-2.5 text-sm btn-ghost">
+            <i class="h-4 w-4 i-hugeicons-laptop"></i>
+            <span>macOS 1.0 RC</span>
+          </a>
+          <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="inline-flex gap-2 items-center px-4 py-2.5 text-sm btn-ghost">
             <i class="h-4 w-4 i-hugeicons-github"></i>
             <span>View source</span>
           </a>
