@@ -475,10 +475,10 @@ it('restores a failed mobile checklist toggle and offers a retry', async () => {
     await screen.waitFor(() => !!screen.byTestID('check-35'), 'checklist item')
     screen.press(screen.byTestID('check-35')!)
     await screen.waitFor(() => screen.texts().includes('Checklist change failed. Tap to retry.'), 'rollback')
-    expect(screen.texts()).toContain('[ ]')
+    expect(screen.byTestID('check-icon-35')?.props.symbol).toBe('circle')
     screen.press(screen.byTestID('check-35')!)
     await screen.settle()
-    expect(screen.texts()).toContain('[x]')
+    expect(screen.byTestID('check-icon-35')?.props.symbol).toBe('checkmark.circle.fill')
     expect(attempts).toBe(2)
     expect(screen.mutationErrors).toHaveLength(0)
   }

@@ -174,66 +174,66 @@ function toggleDefaultPush(): void {
 }
 </script>
 
-<div data-native="KeyboardAvoidingView" class="flex-1 bg-stone-100 dark:bg-neutral-950">
+<div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
   <scroll-view class="flex-1 px-4">
     @if(profile())
-      <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Active Workspace</text>
-      <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
+      <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Active Workspace</text>
+      <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <view class="flex-row items-center justify-between px-4 py-3">
           <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="profile()?.name || ''"></text>
+            <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="profile()?.name || ''"></text>
             <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(profile()?.email || '') + ' · ' + maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')"></text>
           </view>
-          <a class="px-3 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="copyToken">
-            <text class="font-medium text-xs" :class="copied() ? 'text-emerald-600' : 'text-neutral-800 dark:text-neutral-200'" :text="copied() ? 'Copied' : 'Copy Token'"></text>
+          <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyToken">
+            <text class="font-medium text-xs" :class="copied() ? 'text-emerald-500' : 'text-neutral-800 dark:text-neutral-200'" :text="copied() ? 'Copied' : 'Copy Token'"></text>
           </a>
         </view>
-        <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-          <text class="flex-1 pr-2 text-neutral-500 text-xs dark:text-neutral-400" :text="pingText() || profile()?.url"></text>
-          <a class="px-3 py-1.5 bg-[#403D6E] rounded-lg" @click="pingActive">
+        <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
+          <text class="flex-1 pr-2 font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="pingText() || profile()?.url"></text>
+          <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="pingActive">
             <text class="font-semibold text-white text-xs">Test</text>
           </a>
         </view>
-        <view class="flex-row items-center justify-between px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+        <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
           <text class="text-neutral-800 text-xs dark:text-neutral-200">Post new cards to GitHub by default</text>
-          <a class="px-3 py-1.5 rounded-lg" :class="defaultPushGh() ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleDefaultPush">
-            <text class="font-semibold text-xs" :class="defaultPushGh() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="defaultPushGh() ? 'ON' : 'OFF'"></text>
+          <a class="px-2.5 py-1.5 rounded-lg" :class="defaultPushGh() ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleDefaultPush">
+            <text class="font-medium text-xs" :class="defaultPushGh() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="defaultPushGh() ? 'ON' : 'OFF'"></text>
           </a>
         </view>
       </view>
     @endif
 
-    <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Sign In or Create Account</text>
-    <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
+    <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Sign In or Create Account</text>
+    <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
       <view class="px-4 py-3">
         <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">ProjectsHQ URL</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="https://projectshq.org" :value="hostUrl()" @input="hostUrl.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="https://projectshq.org" :value="hostUrl()" @input="hostUrl.set(readEventText($event))"></text-input>
       </view>
-      <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
         <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Name (for new accounts)</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Chris Breuer" :value="nameInput()" @input="nameInput.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Chris Breuer" :value="nameInput()" @input="nameInput.set(readEventText($event))"></text-input>
       </view>
-      <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
         <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Email</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="you@company.com" :value="emailInput()" @input="emailInput.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="you@company.com" :value="emailInput()" @input="emailInput.set(readEventText($event))"></text-input>
       </view>
-      <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
         <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Password</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" :secure="true" placeholder="Password" :value="passwordInput()" @input="passwordInput.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" :secure="true" placeholder="Password" :value="passwordInput()" @input="passwordInput.set(readEventText($event))"></text-input>
       </view>
-      <view class="flex-row gap-2 px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
-        <a class="flex-1 items-center py-2.5 bg-[#403D6E] rounded-xl" @click="signIn">
-          <text class="font-semibold text-sm text-white" :text="busy() ? 'Working...' : 'Sign In'"></text>
+      <view class="flex-row gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
+        <a class="flex-1 items-center py-2 bg-[#5e6ad2] rounded-lg" @click="signIn">
+          <text class="font-semibold text-white text-xs" :text="busy() ? 'Working...' : 'Sign In'"></text>
         </a>
-        <a class="items-center px-4 py-2.5 bg-stone-100 dark:bg-neutral-800 rounded-xl" @click="createAccount">
-          <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Register</text>
+        <a class="items-center px-3.5 py-2 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="createAccount">
+          <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Register</text>
         </a>
       </view>
-      <view class="px-4 py-3 border-neutral-100 border-t dark:border-neutral-800">
+      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
         <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Or Connect with Bearer Token</text>
         <view class="flex-row gap-2">
-          <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" :secure="true" placeholder="Paste bearer token..." :value="tokenInput()" @input="tokenInput.set(readEventText($event))"></text-input>
-          <a class="px-3.5 py-2 bg-[#403D6E] rounded-xl" @click="connectToken">
+          <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" :secure="true" placeholder="Paste bearer token..." :value="tokenInput()" @input="tokenInput.set(readEventText($event))"></text-input>
+          <a class="px-3.5 py-2 bg-[#5e6ad2] rounded-lg" @click="connectToken">
             <text class="font-semibold text-white text-xs">Use</text>
           </a>
         </view>
@@ -241,28 +241,28 @@ function toggleDefaultPush(): void {
     </view>
 
     @if(notice())
-      <view class="mt-3 p-3 bg-blue-50 dark:bg-blue-950 border border-blue-200 rounded-2xl dark:border-blue-800">
-        <text class="text-blue-900 text-xs dark:text-blue-100" :text="notice()"></text>
+      <view class="mt-3 p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
+        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
       </view>
     @endif
 
     @if(profiles().length > 0)
-      <text class="pb-2 pt-5 px-1 font-medium text-neutral-500 text-xs tracking-wide uppercase dark:text-neutral-400">Saved Accounts</text>
-      <view class="overflow-hidden bg-white dark:bg-neutral-900 rounded-2xl">
+      <text class="pb-2 pt-5 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Saved Accounts</text>
+      <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         @foreach(profiles() as item)
-          <view class="flex-row items-center justify-between px-4 py-3 border-b border-neutral-100 dark:border-neutral-800">
+          <view class="flex-row items-center justify-between px-4 py-3 border-b border-black/8 dark:border-white/10">
             <view class="flex-1 pr-3">
-              <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="item.name"></text>
+              <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="item.name"></text>
               <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="item.email"></text>
             </view>
             <view class="flex-row gap-2">
               @if(profile()?.id !== item.id)
-                <a class="px-2.5 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="useProfile(item.id)">
-                  <text class="font-semibold text-neutral-800 text-xs dark:text-neutral-200">Use</text>
+                <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="useProfile(item.id)">
+                  <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Use</text>
                 </a>
               @endif
-              <a class="px-2.5 py-1.5 bg-red-50 dark:bg-red-950 rounded-lg" @click="signOut(item.id)">
-                <text class="font-semibold text-red-600 text-xs dark:text-red-300">Sign Out</text>
+              <a class="px-2.5 py-1.5 bg-red-500/10 rounded-lg" @click="signOut(item.id)">
+                <text class="font-medium text-red-500 text-xs">Sign Out</text>
               </a>
             </view>
           </view>
@@ -270,10 +270,10 @@ function toggleDefaultPush(): void {
       </view>
     @endif
 
-    <view class="flex-row items-center justify-between my-6 px-4 py-3 bg-white dark:bg-neutral-900 rounded-2xl">
-      <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="'ProjectsHQ ' + appVersion"></text>
+    <view class="flex-row items-center justify-between my-6 px-4 py-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+      <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="'ProjectsHQ ' + appVersion"></text>
       <a @click="openExternalUrl(hostUrl())">
-        <text class="font-semibold text-[#826897] text-xs">Open Web</text>
+        <text class="font-medium text-[#5e6ad2] text-xs">Open Web</text>
       </a>
     </view>
   </scroll-view>

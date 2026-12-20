@@ -193,20 +193,20 @@ onMount(() => {
 })
 </script>
 
-<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
-  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#334155] to-[#0f172a] via-[#1e293b]">
-    <text class="font-bold text-2xl text-white" :text="github().connected ? ('GitHub @' + (github().account_login || '')) : 'GitHub Sync'"></text>
-    <text class="mt-0.5 text-white/80 text-xs" :text="github().last_sync_summary || 'Two-way sync for all personal and org repositories'"></text>
+<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
+  <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
+    <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="github().connected ? ('GitHub @' + (github().account_login || '')) : 'GitHub Sync'"></text>
+    <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="github().last_sync_summary || 'Two-way sync for all personal and org repositories'"></text>
     @if(github().connected)
-      <view class="flex-row flex-wrap gap-2 mt-4">
-        <a class="px-3.5 py-2 bg-white rounded-full" @click="handleSyncAll(false)">
-          <text class="font-bold text-[#0f172a] text-xs" :text="busy() ? 'Syncing...' : 'Sync Enabled'"></text>
+      <view class="flex-row flex-wrap gap-2 mt-3.5">
+        <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="handleSyncAll(false)">
+          <text class="font-semibold text-white text-xs" :text="busy() ? 'Syncing...' : 'Sync Enabled'"></text>
         </a>
-        <a class="px-3.5 py-2 bg-emerald-500 rounded-full" @click="handleSyncAll(true)">
-          <text class="font-bold text-white text-xs">Enable & Sync All</text>
+        <a class="px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="handleSyncAll(true)">
+          <text class="font-medium text-neutral-900 text-xs dark:text-white">Enable &amp; Sync All</text>
         </a>
-        <a class="px-3.5 py-2 bg-white/20 rounded-full" @click="handleDiscover">
-          <text class="font-semibold text-white text-xs">Discover</text>
+        <a class="px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="handleDiscover">
+          <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300">Discover</text>
         </a>
       </view>
     @endif
@@ -214,44 +214,44 @@ onMount(() => {
 
   <view class="gap-3 pb-8 pt-4 px-4">
     @if(notice())
-      <view class="p-3 bg-blue-50 dark:bg-blue-950 border border-blue-200 rounded-2xl dark:border-blue-800">
-        <text class="text-blue-900 text-xs dark:text-blue-100" :text="notice()"></text>
+      <view class="p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
+        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
       </view>
     @endif
 
     @if(!profile())
-      <view class="p-4 bg-white dark:bg-neutral-900 rounded-2xl">
+      <view class="p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in under Settings to connect GitHub repositories.</text>
       </view>
     @endif
 
     @if(profile() && !github().connected)
-      <view class="gap-2.5 p-4 bg-white dark:bg-neutral-900 rounded-2xl">
+      <view class="gap-2.5 p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="font-semibold text-base text-neutral-900 dark:text-white">Connect GitHub Account</text>
         <text class="text-neutral-500 text-xs dark:text-neutral-400">Paste a Personal Access Token (repo scope) to discover and sync issues automatically.</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="ghp_... or github_pat_..." :value="patInput()" @input="patInput.set(readEventText($event))"></text-input>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-xs dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Orgs (optional, comma-separated)" :value="orgsInput()" @input="orgsInput.set(readEventText($event))"></text-input>
-        <a class="items-center py-2.5 bg-[#403D6E] rounded-xl" @click="handleConnect">
-          <text class="font-semibold text-sm text-white" :text="busy() ? 'Connecting...' : 'Connect & Discover'"></text>
+        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="ghp_... or github_pat_..." :value="patInput()" @input="patInput.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Orgs (optional, comma-separated)" :value="orgsInput()" @input="orgsInput.set(readEventText($event))"></text-input>
+        <a class="items-center py-2.5 bg-[#5e6ad2] rounded-lg" @click="handleConnect">
+          <text class="font-semibold text-white text-xs" :text="busy() ? 'Connecting...' : 'Connect & Discover'"></text>
         </a>
       </view>
     @endif
 
     @if(profile() && github().connected)
-      <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-neutral-900 rounded-xl" placeholder="Filter repositories..." :value="search()" @input="search.set(readEventText($event))"></text-input>
+      <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="Filter repositories..." :value="search()" @input="search.set(readEventText($event))"></text-input>
 
       @foreach(filteredRepos() as repo)
-        <view class="flex-row items-center justify-between p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
+        <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
           <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="repo.full_name"></text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · ' + formatRelativeTime(repo.last_synced_at)) : '')"></text>
+            <text class="font-medium font-mono text-neutral-900 text-xs dark:text-white" :text="repo.full_name"></text>
+            <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · ' + formatRelativeTime(repo.last_synced_at)) : '')"></text>
           </view>
           <view class="flex-row gap-1.5">
-            <a class="px-2.5 py-1.5 rounded-lg" :class="repo.sync_enabled ? 'bg-emerald-600' : 'bg-stone-100 dark:bg-neutral-800'" @click="toggleRepo(repo)">
-              <text class="font-semibold text-xs" :class="repo.sync_enabled ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="repo.sync_enabled ? 'On' : 'Off'"></text>
+            <a class="px-2.5 py-1.5 rounded-lg" :class="repo.sync_enabled ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleRepo(repo)">
+              <text class="font-medium text-xs" :class="repo.sync_enabled ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="repo.sync_enabled ? 'On' : 'Off'"></text>
             </a>
-            <a class="px-2.5 py-1.5 bg-[#403D6E] rounded-lg" @click="syncOne(repo)">
-              <text class="font-semibold text-white text-xs" :text="busyRepoId() === repo.id ? '...' : 'Sync'"></text>
+            <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="syncOne(repo)">
+              <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="busyRepoId() === repo.id ? '...' : 'Sync'"></text>
             </a>
           </view>
         </view>

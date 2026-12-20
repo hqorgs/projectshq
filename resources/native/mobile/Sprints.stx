@@ -193,48 +193,48 @@ onMount(() => {
 })
 </script>
 
-<scroll-view class="flex-1 bg-stone-100 dark:bg-neutral-950">
-  <view class="pb-5 pt-5 px-4 bg-gradient-to-br from-[#0f766e] to-[#042f2e] via-[#115e59]">
+<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
+  <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
-        <text class="font-bold text-2xl text-white" :text="activeSprint()?.name || 'Sprints'"></text>
-        <text class="text-white/80 text-xs" :text="activeSprint()?.goal || 'Plan cycles and groom your backlog'"></text>
+        <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="activeSprint()?.name || 'Cycles'"></text>
+        <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="activeSprint()?.goal || 'Plan cycles and groom your backlog'"></text>
       </view>
-      <a class="px-3.5 py-2 bg-white/20 rounded-full" @click="newSprintOpen.set(!newSprintOpen())">
-        <text class="font-semibold text-white text-xs">+ Sprint</text>
+      <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="newSprintOpen.set(!newSprintOpen())">
+        <text class="font-semibold text-white text-xs">+ Cycle</text>
       </a>
     </view>
 
     @if(sprints().length > 1)
-      <view class="flex-row flex-wrap gap-2 mt-3">
+      <view class="flex-row flex-wrap gap-1.5 mt-3">
         @foreach(sprints() as sprint)
-          <a class="px-3 py-2 rounded-xl" :class="activeSprint()?.id === sprint.id ? 'bg-white' : 'bg-black/25'" @click="selectedSprintId.set(sprint.id)">
-            <text class="font-semibold text-xs" :class="activeSprint()?.id === sprint.id ? 'text-teal-950' : 'text-white'" :text="sprint.name + ' · ' + sprint.status"></text>
+          <a class="px-2.5 py-1.5 border rounded-lg" :class="activeSprint()?.id === sprint.id ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="selectedSprintId.set(sprint.id)">
+            <text class="font-medium text-xs" :class="activeSprint()?.id === sprint.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="sprint.name + ' · ' + sprint.status"></text>
           </a>
         @endforeach
       </view>
     @endif
     @if(activeSprint())
-      <view class="gap-2 mt-4 p-3.5 bg-white/15 rounded-2xl">
+      <view class="gap-2 mt-3.5 p-3 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/10">
         <view class="flex-row items-center justify-between">
-          <text class="font-semibold text-white text-xs" :text="sprintStats().doneCards + ' of ' + sprintStats().totalCards + ' cards completed'"></text>
-          <text class="font-bold text-sm text-white" :text="sprintStats().pct + (sprintStats().totalPoints ? '% by points' : '% by cards')"></text>
+          <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300" :text="sprintStats().doneCards + ' of ' + sprintStats().totalCards + ' issues completed'"></text>
+          <text class="font-mono font-semibold text-neutral-900 text-xs dark:text-white" :text="sprintStats().pct + (sprintStats().totalPoints ? '% by points' : '% by cards')"></text>
         </view>
         @if(activeSprint()?.status === 'completed')
-          <text class="text-white text-xs" :text="sprintStats().donePoints + ' of ' + sprintStats().totalPoints + ' points delivered · ' + (activeSprint()?.carried_cards ?? 0) + ' cards carried over'"></text>
+          <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="sprintStats().donePoints + ' of ' + sprintStats().totalPoints + ' points delivered · ' + (activeSprint()?.carried_cards ?? 0) + ' cards carried over'"></text>
         @endif
-        <view class="overflow-hidden h-2 bg-white/25 rounded-full">
-          <view class="h-2 bg-emerald-300 rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
+        <view class="overflow-hidden h-1.5 bg-black/10 dark:bg-white/10 rounded-full">
+          <view class="h-1.5 bg-[#5e6ad2] rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
         </view>
         <view class="flex-row gap-2 mt-1">
           @if(activeSprint()?.status === 'planned')
-            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="changeSprintStatus">
-              <text class="font-bold text-[#115e59] text-xs">Start Sprint</text>
+            <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="changeSprintStatus">
+              <text class="font-semibold text-white text-xs">Start Cycle</text>
             </a>
           @endif
           @if(activeSprint()?.status === 'active')
-            <a class="px-3.5 py-1.5 bg-white rounded-full" @click="changeSprintStatus">
-              <text class="font-bold text-[#115e59] text-xs">Complete Sprint</text>
+            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="changeSprintStatus">
+              <text class="font-medium text-neutral-900 text-xs dark:text-white">Complete Cycle</text>
             </a>
           @endif
         </view>
@@ -244,38 +244,38 @@ onMount(() => {
 
   <view class="gap-4 pb-8 pt-4 px-4">
     @if(notice())
-      <view class="p-3 bg-emerald-50 dark:bg-emerald-950 border border-emerald-200 rounded-2xl dark:border-emerald-800">
-        <text class="text-emerald-900 text-xs dark:text-emerald-100" :text="notice()"></text>
+      <view class="p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
+        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
       </view>
     @endif
 
     @if(newSprintOpen())
-      <view class="gap-2.5 p-4 bg-white dark:bg-neutral-900 rounded-2xl">
-        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Create Sprint</text>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Sprint name (e.g. Sprint 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))"></text-input>
-        <text-input class="px-3.5 py-2.5 text-neutral-900 text-sm dark:text-neutral-100 bg-stone-100 dark:bg-neutral-800 rounded-xl" placeholder="Sprint goal (optional)" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))"></text-input>
-        <a class="items-center py-2.5 bg-[#0d9488] rounded-xl" @click="handleCreateSprint">
-          <text class="font-semibold text-sm text-white">Create Sprint</text>
+      <view class="gap-2.5 p-3.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Create Cycle</text>
+        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle goal (optional)" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))"></text-input>
+        <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="handleCreateSprint">
+          <text class="font-semibold text-white text-xs">Create Cycle</text>
         </a>
       </view>
     @endif
 
     <view class="gap-2">
-      <text class="px-1 font-semibold text-neutral-500 text-xs uppercase dark:text-neutral-400" :text="'In Sprint (' + sprintCards().length + ')'"></text>
+      <text class="px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400" :text="'In Cycle (' + sprintCards().length + ')'"></text>
       @if(sprintCards().length === 0)
-        <view class="p-4 bg-white dark:bg-neutral-900 rounded-2xl">
-          <text class="text-neutral-500 text-xs dark:text-neutral-400">No cards assigned to this sprint yet.</text>
+        <view class="p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <text class="text-neutral-500 text-xs dark:text-neutral-400">No issues assigned to this cycle yet.</text>
         </view>
       @endif
       @foreach(sprintCards() as card)
-        <view class="flex-row items-center justify-between p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
+        <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
           <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
+            <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
             <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
           </view>
           @if(activeSprint()?.status !== 'completed')
-          <a class="px-3 py-1.5 bg-stone-100 dark:bg-neutral-800 rounded-lg" @click="assignSprint(card, null)">
-            <text class="font-semibold text-neutral-700 text-xs dark:text-neutral-200">Backlog</text>
+          <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="assignSprint(card, null)">
+            <text class="font-medium text-neutral-700 text-xs dark:text-neutral-200">Backlog</text>
           </a>
           @endif
         </view>
@@ -283,16 +283,16 @@ onMount(() => {
     </view>
 
     <view class="gap-2">
-      <text class="px-1 font-semibold text-neutral-500 text-xs uppercase dark:text-neutral-400" :text="'Backlog (' + backlogCards().length + ')'"></text>
+      <text class="px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400" :text="'Backlog (' + backlogCards().length + ')'"></text>
       @foreach(backlogCards() as card)
-        <view class="flex-row items-center justify-between p-3.5 bg-white dark:bg-neutral-900 rounded-2xl">
+        <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
           <view class="flex-1 pr-3">
-            <text class="font-semibold text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
+            <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
             <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="priorityTone(card.priority).label"></text>
           </view>
           @if(activeSprint() && activeSprint()?.status !== 'completed')
-            <a class="px-3 py-1.5 bg-[#0d9488] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
-              <text class="font-semibold text-white text-xs">+ Sprint</text>
+            <a class="px-2.5 py-1.5 bg-[#5e6ad2] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
+              <text class="font-semibold text-white text-xs">+ Cycle</text>
             </a>
           @endif
         </view>
