@@ -5,22 +5,10 @@ export function desktopAppearance(dark: boolean) {
   const line = color('#0f172a16', '#ffffff14')
   const lineSubtle = color('#0f172a0e', '#ffffff0c')
   const card = color('#ffffff', '#17181d')
-  const hover = color('#f3f4f7', '#1f2128')
-  const pressed = color('#eaecf1', '#262934')
   const accent = color('#5e6ad2', '#6e7bf2')
   const selection = color('#5e6ad214', '#6e7bf222')
   const selectionBorder = color('#5e6ad258', '#6e7bf266')
   const surface = (backgroundColor: string, borderColor = line) => ({ backgroundColor, borderColor, borderWidth: 1 })
-  const actions = {
-    transitionDuration: 90,
-    hoverStyle: { backgroundColor: hover, borderColor: color('#0f172a24', '#ffffff22') },
-    pressStyle: { backgroundColor: pressed, borderColor: selectionBorder },
-  }
-  const rowActions = {
-    transitionDuration: 80,
-    hoverStyle: { backgroundColor: hover },
-    pressStyle: { backgroundColor: pressed },
-  }
   const panel = surface(color('#ffffff', '#16171b'))
   const row = surface(color('#f8f9fb', '#1a1b20'), lineSubtle)
   return {
@@ -49,16 +37,15 @@ export function desktopAppearance(dark: boolean) {
     },
     boardCard: {
       ...surface(card, line),
-      ...actions,
       shadowColor: color('#0f172a', '#000000'),
       shadowOffset: { width: 0, height: 1 },
       shadowOpacity: dark ? 0.0 : 0.04,
       shadowRadius: 1,
     },
-    card: { ...surface(card, line), ...actions },
-    item: { ...row, ...actions },
-    selected: { ...surface(selection, selectionBorder), transitionDuration: 90, hoverStyle: { backgroundColor: color('#5e6ad21e', '#6e7bf22e') } },
-    plain: { ...rowActions, backgroundColor: '#00000000', borderColor: '#00000000' },
+    card: surface(card, line),
+    item: row,
+    selected: surface(selection, selectionBorder),
+    plain: { backgroundColor: '#00000000', borderColor: '#00000000' },
     link: { color: accent },
     danger: { color: color('#dc2626', '#f87171') },
     warning: { color: color('#d97706', '#f59e0b') },

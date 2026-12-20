@@ -2528,6 +2528,97 @@ export async function deleteWorkspaceLabel(profile: ProjectsProfile, labelId: nu
   return apiRequest(profile, `/api/labels/${labelId}`, { method: 'DELETE' })
 }
 
+export interface ProjectsPersonalAccessToken {
+  id: number
+  name: string | null
+  scopes: string | string[] | null
+  expires_at: string | null
+  created_at: string
+  updated_at?: string | null
+}
+
+export interface ProjectsServerVersion {
+  name: string
+  version: string
+  releaseSha: string | null
+  environment: string
+  minDesktopVersion: string
+}
+
+export interface ProjectsTeamInvitation {
+  id: number
+  team_id: number
+  email: string
+  role: 'admin' | 'member'
+  status: 'pending' | 'accepted' | 'revoked'
+  expires_at: string | null
+  created_at: string
+}
+
+export interface ProjectsWorkspaceWebhookDelivery {
+  id: number
+  webhook_id: number
+  event_type: string
+  status: string
+  http_status: number | null
+  error: string | null
+  delivered_at: string
+}
+
+export async function fetchServerVersion(profile: ProjectsProfile, signal?: AbortSignal): Promise<ProjectsServerVersion> {
+  return apiRequest(profile, '/api/version', { signal })
+}
+
+export async function fetchMyTokens(profile: ProjectsProfile, signal?: AbortSignal): Promise<{ tokens: ProjectsPersonalAccessToken[] }> {
+  return apiRequest(profile, '/api/me/tokens', { signal })
+}
+
+export async function createMyToken(
+  profile: ProjectsProfile,
+  payload: { name: string, scopes?: string[], expires_in_days?: number },
+): Promise<{ token: { id: number, name: string, scopes: string[], expires_at: string | null, access_token: string, token_type: 'Bearer' } }> {
+  return apiRequest(profile, '/api/me/tokens', { method: 'POST', body: payload })
+}
+
+export async function revokeMyToken(profile: ProjectsProfile, tokenId: number): Promise<{ ok: boolean, id: number }> {
+  return apiRequest(profile, `/api/me/tokens/${tokenId}`, { method: 'DELETE' })
+}
+
+export async function fetchTeamInvitations(profile: ProjectsProfile, signal?: AbortSignal): Promise<{ invitations: ProjectsTeamInvitation[] }> {
+  return apiRequest(profile, '/api/team/invitations', { signal })
+}
+
+export async function createTeamInvitation(
+  profile: ProjectsProfile,
+  payload: { email: string, role?: 'admin' | 'member' },
+): Promise<{ invitation: ProjectsTeamInvitation, invite_token: string, invite_url: string }> {
+  return apiRequest(profile, '/api/team/invitations', { method: 'POST', body: payload })
+}
+
+export async function revokeTeamInvitation(profile: ProjectsProfile, invitationId: number): Promise<{ ok: boolean, id: number }> {
+  return apiRequest(profile, `/api/team/invitations/${invitationId}`, { method: 'DELETE' })
+}
+
+export async function updateTeamMemberRole(
+  profile: ProjectsProfile,
+  userId: number,
+  role: 'owner' | 'admin' | 'member',
+): Promise<{ ok: boolean, member: { id: number, team_id: number, user_id: number, role: string } }> {
+  return apiRequest(profile, `/api/team/members/${userId}`, { method: 'PATCH', body: { role } })
+}
+
+export async function removeTeamMember(profile: ProjectsProfile, userId: number): Promise<{ ok: boolean, user_id: number }> {
+  return apiRequest(profile, `/api/team/members/${userId}`, { method: 'DELETE' })
+}
+
+export async function fetchWorkspaceWebhookDeliveries(
+  profile: ProjectsProfile,
+  webhookId: number,
+  signal?: AbortSignal,
+): Promise<{ deliveries: ProjectsWorkspaceWebhookDelivery[] }> {
+  return apiRequest(profile, `/api/webhooks/${webhookId}/deliveries`, { signal })
+}
+
 export async function fetchBoardTemplates(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<{ templates: ProjectsBoardTemplate[] }> {
   return apiRequest(profile, `/api/boards/${boardId}/templates`, { signal })
 }

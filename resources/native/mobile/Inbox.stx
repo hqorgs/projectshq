@@ -289,19 +289,19 @@ onMount(() => {
     </view>
 
     <view class="flex-row flex-wrap gap-1.5 mt-3">
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'all' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('all'); triggerHaptic('selection')">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'all' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('all'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'all' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">All</text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'unread' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('unread'); triggerHaptic('selection')">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'unread' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('unread'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'unread' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'" :text="'Unread (' + unreadCount() + ')'"></text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'mention' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('mention'); triggerHaptic('selection')">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'mention' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('mention'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'mention' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Mentions</text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'assigned' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('assigned'); triggerHaptic('selection')">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'assigned' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('assigned'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'assigned' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Assigned</text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'triage' ? 'bg-[#f97316] border-[#f97316]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('triage'); triggerHaptic('selection')">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'triage' ? 'bg-[#f97316] border-[#f97316]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('triage'); triggerHaptic('selection'); void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'triage' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'" :text="'Triage (' + triageItems().length + ')'"></text>
       </a>
       <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'archived' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('archived'); triggerHaptic('selection'); void refresh()">

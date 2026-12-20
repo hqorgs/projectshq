@@ -217,6 +217,10 @@ async function refresh(): Promise<void> {
     const nextSpId = selectSprint(snapshot?.sprints ?? [], selectedSprintId())?.id ?? null
     selectedSprintId.set(nextSpId)
     void loadBurndown(p, nextSpId)
+    if (nextSpId)
+      void fetchSprintInsights(p, nextSpId).then(i => cycleInsights.set(i)).catch(() => {})
+    if (boardId)
+      void fetchBoardVelocity(p, boardId).then(v => cycleVelocity.set(v)).catch(() => {})
   }
   catch (err) {
     if (!signal.aborted) {
@@ -494,6 +498,14 @@ onMount(() => {
             </a>
           @endif
           @if(activeSprint()?.status === 'active')
+            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="rolloverSprintId.set(null)">
+              <text class="font-medium text-xs" :class="rolloverSprintId() == null ? 'text-[#5e6ad2]' : 'text-neutral-600 dark:text-neutral-300'">Rollover: Backlog</text>
+            </a>
+            @foreach((boardData()?.sprints ?? []).filter(s => s.status === 'planned') as ps)
+              <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="rolloverSprintId.set(ps.id)">
+                <text class="font-medium text-xs" :class="rolloverSprintId() === ps.id ? 'text-[#5e6ad2]' : 'text-neutral-600 dark:text-neutral-300'" :text="'→ ' + ps.name"></text>
+              </a>
+            @endforeach
             <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="changeSprintStatus">
               <text class="font-medium text-neutral-900 text-xs dark:text-white">Complete Cycle</text>
             </a>

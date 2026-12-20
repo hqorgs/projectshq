@@ -14,6 +14,15 @@ import {
   removeProfile,
   selectProfile,
   testConnection,
+  createMyToken,
+  fetchMyTokens,
+  fetchServerVersion,
+  fetchWorkspace,
+  loadCachedWorkspace,
+  profileScope,
+  type ProjectsPersonalAccessToken,
+  type ProjectsServerVersion,
+  revokeMyToken,
   updateMyProfile,
 } from '../projectshq-client'
 import {
@@ -62,6 +71,73 @@ const pingBusy = state(false)
 const profileNameInput = state(profile()?.name || '')
 const profileGhInput = state('')
 const profileBusy = state(false)
+const myTokens = state<ProjectsPersonalAccessToken[]>([])
+const newTokenName = state('')
+const tokenBusy = state(false)
+const serverVersionInfo = state<ProjectsServerVersion | null>(null)
+
+function hydrateProfileFields(p: ProjectsProfile | null): void {
+  if (!p) {
+    profileNameInput.set('')
+    profileGhInput.set('')
+    myTokens.set([])
+    serverVersionInfo.set(null)
+    return
+  }
+  const cached = loadCachedWorkspace(profileScope(p))
+  profileNameInput.set(cached?.user?.name || p.name || '')
+  profileGhInput.set(cached?.user?.github_login || '')
+  void fetchWorkspace(p).then((ws) => {
+    if (profile()?.id !== p.id)
+      return
+    profileNameInput.set(ws.user?.name || p.name || '')
+    profileGhInput.set(ws.user?.github_login || '')
+  }).catch(() => {})
+  void fetchMyTokens(p).then((res) => {
+    if (profile()?.id === p.id)
+      myTokens.set(res.tokens ?? [])
+  }).catch(() => {})
+  void fetchServerVersion(p).then((ver) => {
+    if (profile()?.id === p.id)
+      serverVersionInfo.set(ver)
+  }).catch(() => {})
+}
+
+async function handleCreateDesktopToken(): Promise<void> {
+  const p = profile()
+  const name = newTokenName().trim()
+  if (!p || !name || tokenBusy())
+    return
+  tokenBusy.set(true)
+  try {
+    const res = await createMyToken(p, { name, expires_in_days: 90 })
+    newTokenName.set('')
+    await copyToClipboard(res.token.access_token)
+    statusNotice.set(`Minted API token "${res.token.name}" and copied it to your clipboard.`)
+    const list = await fetchMyTokens(p)
+    myTokens.set(list.tokens ?? [])
+  }
+  catch (err) {
+    statusNotice.set(err instanceof Error ? err.message : 'Could not create API token.')
+  }
+  finally {
+    tokenBusy.set(false)
+  }
+}
+
+async function handleRevokeDesktopToken(id: number): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await revokeMyToken(p, id)
+    myTokens.set(myTokens().filter(t => t.id !== id))
+    statusNotice.set(`Revoked API token #${id}.`)
+  }
+  catch (err) {
+    statusNotice.set(err instanceof Error ? err.message : 'Could not revoke API token.')
+  }
+}
 
 async function saveDesktopProfile(): Promise<void> {
   const p = profile()
@@ -110,12 +186,14 @@ const hapticsEnabled = state(readCraftStorage('projectshq.desktop.haptics') !== 
 const dockBadgeSourceOptions = [
   { label: 'Urgent', value: 'urgent' },
   { label: 'Inbox', value: 'inbox' },
+  { label: 'Triage', value: 'triage' },
   { label: 'My Issues', value: 'my-issues' },
 ]
 const defaultLandingOptions = [
   { label: 'Overview', value: 'overview' },
   { label: 'Board', value: 'board' },
   { label: 'Inbox', value: 'inbox' },
+  { label: 'Triage', value: 'triage' },
   { label: 'My Issues', value: 'my-issues' },
 ]
 const appearance = state<DesktopAppearance | null>(null)
@@ -366,12 +444,15 @@ async function changeAppearance(value: DesktopAppearance): Promise<void> {
 onMount(() => {
   void appAppearance().then(value => appearance.set(value))
   void getLaunchAtLogin().then(val => launchAtLogin.set(val))
+  hydrateProfileFields(profile())
   const stopMessages = onDesktopMessage((msg) => {
     if (msg.type === 'projectshq:settings-pane' && typeof msg.pane === 'string' && msg.pane)
       currentPane.set(msg.pane)
     if (msg.type === 'projectshq:sync') {
       profiles.set(loadProfiles().profiles)
-      profile.set(activeProfile())
+      const nextProf = activeProfile()
+      profile.set(nextProf)
+      hydrateProfileFields(nextProf)
       refreshIntervalSec.set(getRefreshIntervalSec())
       defaultPostGitHub.set(getDefaultPostToGitHub())
       defaultPriority.set(getDefaultCardPriority())
@@ -380,7 +461,7 @@ onMount(() => {
       sseEnabled.set(getSseEnabled())
       notificationsEnabled.set(getDesktopNotificationsEnabled())
       defaultLanding.set(getDefaultLandingSection())
-      hapticsEnabled.set(readCraftStorage('projectshq.haptics') !== '0')
+      hapticsEnabled.set(readCraftStorage('projectshq.desktop.haptics') !== '0')
     }
   })
   return () => stopMessages()
@@ -440,6 +521,22 @@ onMount(() => {
           <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="profileBusy()" :title="profileBusy() ? 'Saving…' : 'Save'" @click="void saveDesktopProfile()" />
         </View>
       </SettingsRow>
+      <SettingsRow :if="profile()" label="API Tokens (PAT)" :description="myTokens().length + ' active token' + (myTokens().length === 1 ? '' : 's') + ' · Minting copies token to clipboard'" setting="personal-tokens">
+        <View class="flex-row gap-[6px] items-center">
+          <TextInput class="h-[26px] w-[140px] text-[12px]" placeholder="New token name" :value="newTokenName()" @input="newTokenName.set(readEventText($event))" @submit="void handleCreateDesktopToken()" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="tokenBusy() || !newTokenName().trim()" :title="tokenBusy() ? 'Minting…' : 'Mint Token'" @click="void handleCreateDesktopToken()" />
+        </View>
+      </SettingsRow>
+      <SettingsRow
+        :for="tok in myTokens().slice(0, 6)"
+        :key="'pat-' + tok.id"
+        :label="tok.name || ('Token #' + tok.id)"
+        :description="tok.expires_at ? ('Expires ' + String(tok.expires_at).slice(0, 10)) : 'No expiry'"
+        :setting="'pat-' + tok.id"
+      >
+        <Button variant="danger" class="h-[24px] text-[11px]" :style="theme().danger" title="Revoke" @click="void handleRevokeDesktopToken(tok.id)" />
+      </SettingsRow>
+      <SettingsRow :if="serverVersionInfo()" label="Server Version" :description="(serverVersionInfo()?.version || '') + (serverVersionInfo()?.releaseSha ? (' · ' + String(serverVersionInfo()?.releaseSha).slice(0, 7)) : '') + ' · ' + (serverVersionInfo()?.environment || '')" setting="server-version" />
     </SettingsGroup>
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">

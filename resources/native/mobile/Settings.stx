@@ -16,6 +16,10 @@ import {
   signInWithCredentials,
   testConnection,
   triggerHaptic,
+  fetchServerVersion,
+  fetchWorkspace,
+  loadCachedWorkspace,
+  profileScope,
   updateMyProfile,
 } from '../projectshq-client'
 import {
@@ -255,10 +259,34 @@ async function handleClearCache(): Promise<void> {
   }
 }
 
+const mobileServerVersion = state('')
+
+function hydrateMobileSettings(p: ProjectsProfile | null): void {
+  if (!p) {
+    profileGhLogin.set('')
+    mobileServerVersion.set('')
+    return
+  }
+  const cached = loadCachedWorkspace(profileScope(p))
+  if (cached?.user?.github_login)
+    profileGhLogin.set(cached.user.github_login)
+  void fetchWorkspace(p).then((ws) => {
+    if (profile()?.id === p.id && ws.user?.github_login !== undefined)
+      profileGhLogin.set(ws.user.github_login || '')
+  }).catch(() => {})
+  void fetchServerVersion(p).then((v) => {
+    if (profile()?.id === p.id)
+      mobileServerVersion.set(`v${v.version}${v.releaseSha ? ' · ' + v.releaseSha.slice(0, 7) : ''}`)
+  }).catch(() => {})
+}
+
 onMount(() => {
+  hydrateMobileSettings(profile())
   const stop = onProfileChange(() => {
-    profile.set(activeProfile())
+    const next = activeProfile()
+    profile.set(next)
     profiles.set(loadProfiles().profiles)
+    hydrateMobileSettings(next)
   })
   return () => stop()
 })
@@ -278,7 +306,7 @@ onMount(() => {
         <view class="flex-row items-center justify-between px-4 py-3">
           <view class="flex-1 pr-3">
             <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="profile()?.name || ''"></text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(profile()?.email || '') + ' · ' + maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')"></text>
+            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(profile()?.email || '') + ' · ' + maskToken(profile()?.token) + (mobileServerVersion() ? ' · ' + mobileServerVersion() : '') + (profile()?.sessionOnly ? ' · Session only' : '')"></text>
           </view>
           <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyToken">
             <text class="font-medium text-xs" :class="copied() ? 'text-emerald-500' : 'text-neutral-800 dark:text-neutral-200'" :text="copied() ? 'Copied' : 'Copy Token'"></text>

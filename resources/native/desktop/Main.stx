@@ -1659,6 +1659,21 @@ async function handleToggleDesktopWebhook(hook: ProjectsWorkspaceWebhook): Promi
   catch {}
 }
 
+async function handleRotateDesktopWebhook(hook: ProjectsWorkspaceWebhook): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await updateWorkspaceWebhook(p, hook.id, { rotate_secret: true })
+    if (res.webhook.secret)
+      await copyToClipboard(res.webhook.secret)
+    flashNotice(`Rotated signing secret for "${hook.name}"${res.webhook.secret ? ' (copied to clipboard)' : ''}.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not rotate webhook secret.')
+  }
+}
+
 async function handleDeleteDesktopWebhook(hook: ProjectsWorkspaceWebhook): Promise<void> {
   const p = profile()
   if (!p)
@@ -2505,6 +2520,8 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
         ]
       : []),
     { id: 'cmd-new', group: 'Actions', label: 'Create New Issue', meta: '⌘N', symbol: 'plus.circle', run: () => { selectSection('board'); openComposer() } },
+    { id: 'cmd-toggle-sidebar', group: 'View', label: sidebarHidden() ? 'Show Sidebar' : 'Hide Sidebar', meta: '⌃⌘S', symbol: 'sidebar.left', run: () => sidebarHidden.set(!sidebarHidden()) },
+    { id: 'cmd-triage', group: 'Navigation', label: 'Go to Triage Queue', meta: '⌘0', symbol: 'tray.and.arrow.down.fill', run: () => selectSection('triage') },
     { id: 'cmd-inbox', group: 'Navigation', label: 'Go to Inbox', meta: '⌘8', symbol: 'tray.fill', run: () => selectSection('inbox') },
     { id: 'cmd-my-issues', group: 'Navigation', label: 'Go to My Issues', meta: '⌘9', symbol: 'person.crop.circle', run: () => selectSection('my-issues') },
     { id: 'cmd-board', group: 'Navigation', label: 'Go to Board', meta: '⌘2', symbol: 'rectangle.3.group', run: () => selectSection('board') },
@@ -2519,6 +2536,9 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
           { id: 'cmd-proj-settings', group: 'Actions', label: `Project Settings (${activeBoard()?.name || ''})`, symbol: 'slider.horizontal.3', run: () => openDesktopProjectSettings() },
           { id: 'cmd-archived', group: 'Actions', label: 'Show Archived Issues', symbol: 'archivebox', run: () => { void toggleArchivedDrawer() } },
           { id: 'cmd-add-col', group: 'Actions', label: 'Add Board Column', symbol: 'plus.rectangle.on.rectangle', run: () => { selectSection('board'); newColumnOpen.set(true) } },
+          { id: 'cmd-export-csv', group: 'Actions', label: 'Export Board as CSV', symbol: 'doc.text', run: () => { void handleExportDesktopFormat('csv') } },
+          { id: 'cmd-export-json', group: 'Actions', label: 'Export Board as JSON', symbol: 'curlybraces', run: () => { void handleExportDesktopFormat('json') } },
+          { id: 'cmd-export-md', group: 'Actions', label: 'Export Board as Markdown', symbol: 'doc.plaintext', run: () => { void handleExportDesktopFormat('md') } },
         ]
       : []),
     { id: 'cmd-compact', group: 'View', label: compactCards() ? 'Switch to Full Cards' : 'Switch to Compact Cards', symbol: 'rectangle.compress.vertical', run: () => compactCards.set(!compactCards()) },
@@ -3441,6 +3461,10 @@ function syncDockBadge(): void {
     setNativeDockBadge(inboxUnreadCount())
     return
   }
+  if (source === 'triage') {
+    setNativeDockBadge(desktopTriageItems().length)
+    return
+  }
   if (source === 'my-issues') {
     setNativeDockBadge(myIssuesCounts().assigned)
     return
@@ -3544,6 +3568,8 @@ function resetBoard(): void {
   dragOverSwimlaneCell.set(null)
   selectedSprintId.set(null)
   sprintBurndown.set(null)
+  desktopCycleVelocity.set(null)
+  desktopCycleInsights.set(null)
   archivedOpen.set(false)
   archivedCards.set([])
   projectSettingsOpen.set(false)
@@ -3667,6 +3693,8 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
     applyBoard(p, snap)
     void loadDesktopBoardTemplates(p, snap.board.id)
     void loadDesktopWorkspaceLabels(p)
+    if (activeSection() === 'sprints')
+      void loadSprintBurndown()
     announceForAccessibility(`Loaded board ${snap.board.name} with ${snap.cards.length} cards.`)
   }
   catch (err) {
@@ -5859,6 +5887,7 @@ onMount(() => {
         { id: 'nav-roadmap', label: 'Roadmap & Timeline', shortcut: 'cmd+7', icon: 'calendar' },
         { id: 'nav-inbox', label: 'Inbox', shortcut: 'cmd+8', icon: 'tray.fill' },
         { id: 'nav-my-issues', label: 'My Issues', shortcut: 'cmd+9', icon: 'person.crop.circle' },
+        { id: 'nav-triage', label: 'Triage Queue', shortcut: 'cmd+0', icon: 'tray.and.arrow.down.fill' },
         { separator: true },
         { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+k', icon: 'command' },
         { id: 'command-menu-alt', label: 'Command Palette...', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
@@ -6025,6 +6054,8 @@ onMount(() => {
       selectSection('roadmap')
     else if (id === 'nav-inbox')
       selectSection('inbox')
+    else if (id === 'nav-triage')
+      selectSection('triage')
     else if (id === 'nav-my-issues')
       selectSection('my-issues')
     else if (id === 'assign-to-me') {
@@ -7905,10 +7936,10 @@ onMount(() => {
           <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" title="Refresh" @click="void loadDesktopGhDeliveries()" />
         </View>
         <Text :if="desktopGhDeliveries().length === 0" class="text-[11px]" :style="theme().metadata" text="No webhook deliveries recorded yet." />
-        <View :for="d in desktopGhDeliveries().slice(0, 8)" :key="'ghd-' + d.id" class="flex-row gap-[8px] items-center py-[4px] border-t" :style="theme().lineSubtle">
-          <Text class="font-mono text-[10px]" :style="d.status === 'processed' ? theme().success : d.status === 'failed' ? theme().danger : theme().metadata" :text="d.status" />
+        <View :for="d in desktopGhDeliveries().slice(0, 12)" :key="'ghd-' + d.id" class="flex-row gap-[8px] items-center py-[4px] border-t" :style="theme().lineSubtle">
+          <Text class="font-mono text-[10px]" :style="d.status === 'processed' ? theme().success : (d.status === 'failed' || d.status === 'error') ? theme().danger : theme().metadata" :text="d.status" />
           <Text class="font-mono text-[11px]" :text="d.event_type" />
-          <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="d.repo_full_name || ''" />
+          <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="(d.repo_full_name || '') + (d.error ? (' · ' + d.error) : '')" />
           <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(d.received_at || '')" />
         </View>
       </View>
@@ -7930,6 +7961,7 @@ onMount(() => {
             <Text class="font-mono text-[10px]" :style="theme().metadata" :numberOfLines="1" :text="hook.url" />
           </View>
           <Button variant="secondary" class="h-[22px] text-[10px]" style="color: label" title="Test" @click="void handleTestDesktopWebhook(hook)" />
+          <Button variant="secondary" class="h-[22px] text-[10px]" style="color: label" title="Rotate" @click="void handleRotateDesktopWebhook(hook)" />
           <Button variant="secondary" class="h-[22px] text-[10px]" style="color: label" :title="hook.is_enabled ? 'Pause' : 'Enable'" @click="void handleToggleDesktopWebhook(hook)" />
           <Button variant="danger" class="h-[22px] text-[10px]" :style="theme().danger" title="Delete" @click="void handleDeleteDesktopWebhook(hook)" />
         </View>

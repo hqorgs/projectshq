@@ -32,6 +32,7 @@ import {
   buildCardAiPrompt,
   buildTeamRoster,
   cardTypeLabel,
+  cloneCard,
   createBoard,
   createCard,
   createColumn,
@@ -1295,7 +1296,7 @@ onMount(() => {
           navigateMobileTab('/settings')
           continue
         }
-        if (link.section === 'inbox') {
+        if (link.section === 'inbox' || link.section === 'triage') {
           navigateMobileTab('/inbox')
           continue
         }
@@ -1845,6 +1846,9 @@ onMount(() => {
                   @endif
                   <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyCardPrompt(card)">
                     <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">AI Prompt</text>
+                  </a>
+                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="const p = profile(); if (p) void cloneCard(p, card.id, { include_checklists: true }).then((r) => { showToast('Cloned → ' + r.card.card_key); triggerHaptic('success'); void refresh() }).catch(() => {})">
+                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Clone</text>
                   </a>
                   <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="archiveMobileCard(card)">
                     <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300">Archive</text>

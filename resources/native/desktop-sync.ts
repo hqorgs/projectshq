@@ -208,11 +208,11 @@ export function setDockBadgeEnabled(enabled: boolean): void {
   notifyOtherWindows({ type: 'projectshq:sync', reason: 'dock-badge', enabled })
 }
 
-export type DockBadgeSource = 'urgent' | 'inbox' | 'my-issues'
+export type DockBadgeSource = 'urgent' | 'inbox' | 'my-issues' | 'triage'
 
 export function getDockBadgeSource(): DockBadgeSource {
   const raw = readCraftStorage(DOCK_BADGE_SOURCE_KEY)
-  return raw === 'inbox' || raw === 'my-issues' ? raw : 'urgent'
+  return raw === 'inbox' || raw === 'my-issues' || raw === 'triage' ? raw : 'urgent'
 }
 
 export function setDockBadgeSource(source: DockBadgeSource): void {
@@ -238,11 +238,11 @@ export function setDesktopNotificationsEnabled(enabled: boolean): void {
   notifyOtherWindows({ type: 'projectshq:sync', reason: 'notifications', enabled })
 }
 
-export type DefaultLandingSection = 'overview' | 'board' | 'inbox' | 'my-issues'
+export type DefaultLandingSection = 'overview' | 'board' | 'inbox' | 'my-issues' | 'triage'
 
 export function getDefaultLandingSection(): DefaultLandingSection {
   const raw = readCraftStorage(DEFAULT_SECTION_KEY)
-  return raw === 'board' || raw === 'inbox' || raw === 'my-issues' ? raw : 'overview'
+  return raw === 'board' || raw === 'inbox' || raw === 'my-issues' || raw === 'triage' ? raw : 'overview'
 }
 
 export function setDefaultLandingSection(section: DefaultLandingSection): void {
