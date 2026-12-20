@@ -430,11 +430,22 @@ const inboxItems = state<PhqInboxItem[]>([])
 const inboxLoading = state(false)
 const inboxReadAt = useLocalStorage('phq_inbox_read_at', '')
 const inboxReadIds = useLocalStorage<number[]>('phq_inbox_read_ids', [])
-const inboxFilter = state<'all' | 'unread' | 'mentions' | 'assigned'>('all')
+const inboxFilter = state<'all' | 'unread' | 'mentions' | 'assigned' | 'snoozed' | 'archived'>('all')
 const inboxFocusedIndex = state(0)
-const myIssuesTab = state<'assigned' | 'completed' | 'unassigned'>('assigned')
+const myIssuesTab = state<'assigned' | 'created' | 'activity' | 'completed' | 'unassigned'>('assigned')
+const myIssuesCounts = state<PhqMyIssuesCounts>({ assigned: 0, created: 0, activity: 0, completed: 0, unassigned: 0 })
 const myIssuesList = state<PhqSearchResult[]>([])
 const myIssuesLoading = state(false)
+// Wave O2: ⌘K search facets, Triage duplicate picker, Template editing, Mobile top-bar overflow
+const cmdFacetPriority = state<'' | 'urgent' | 'high' | 'medium' | 'low'>('')
+const cmdFacetState = state<'' | 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed'>('')
+const cmdFacetHasPr = state(false)
+const cmdFacetArchived = state(false)
+const triageDupCardId = state<number | null>(null)
+const triageDupQuery = state('')
+const triageDupResults = state<PhqSearchResult[]>([])
+const editingTplId = state<number | null>(null)
+const mobileHeaderMenuOpen = state(false)
 const teamMembersWorkload = state<PhqTeamMemberWorkload[]>([])
 const teamWorkloadLoading = state(false)
 const projectSettingsOpen = state(false)
@@ -931,38 +942,63 @@ const commandItems = derived((): CommandItem[] => {
   return list
 })
 
+function runCommandFacetSearch(): void {
+  const raw = commandQuery().trim()
+  const params = new URLSearchParams()
+  const tokens = raw.split(/\s+/).filter(Boolean)
+  const freeTerms: string[] = []
+  let prio = cmdFacetPriority()
+  let stateCat = cmdFacetState()
+  let hasPr = cmdFacetHasPr()
+  let includeArchived = cmdFacetArchived()
+  let lbl = ''
+  for (const tok of tokens) {
+    const lower = tok.toLowerCase()
+    if (lower === 'is:urgent' || lower === 'priority:urgent') prio = 'urgent'
+    else if (lower === 'is:high' || lower === 'priority:high') prio = 'high'
+    else if (lower === 'is:medium' || lower === 'priority:medium') prio = 'medium'
+    else if (lower === 'is:low' || lower === 'priority:low') prio = 'low'
+    else if (lower === 'has:pr') hasPr = true
+    else if (lower === 'is:archived') includeArchived = true
+    else if (lower.startsWith('status:') || lower.startsWith('state:')) stateCat = lower.split(':')[1] as any
+    else if (lower.startsWith('label:')) lbl = tok.slice(6)
+    else freeTerms.push(tok)
+  }
+  const cleanQ = freeTerms.join(' ').trim()
+  const hasAnyFacet = Boolean(prio || stateCat || hasPr || includeArchived || lbl)
+  if (cleanQ.length < 2 && !hasAnyFacet) {
+    globalSearchResults.set([])
+    return
+  }
+  if (cleanQ) params.set('q', cleanQ)
+  if (prio) params.set('priority', prio)
+  if (stateCat) params.set('state_category', stateCat)
+  if (hasPr) params.set('has_pr', '1')
+  if (includeArchived) params.set('include_archived', '1')
+  if (lbl) params.set('label', lbl)
+  params.set('limit', '12')
+  const snapshotQuery = commandQuery().trim()
+  void apiJson<{ results: PhqSearchResult[] }>(`/api/search?${params.toString()}`)
+    .then((res) => {
+      if (commandQuery().trim() === snapshotQuery)
+        globalSearchResults.set(res.results ?? [])
+    })
+    .catch(() => {})
+}
+
 function onCommandQueryInput(val: string): void {
   commandQuery.set(val)
   commandIndex.set(0)
   if (globalSearchTimer)
     clearTimeout(globalSearchTimer)
-  const q = val.trim()
-  if (q.length < 2) {
-    globalSearchResults.set([])
-    return
-  }
-  globalSearchTimer = setTimeout(() => {
-    void apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(q)}&limit=10`)
-      .then((res) => {
-        if (commandQuery().trim() === q)
-          globalSearchResults.set(res.results ?? [])
-      })
-      .catch(() => {})
-  }, 180)
+  globalSearchTimer = setTimeout(() => runCommandFacetSearch(), 180)
 }
 
-async function openRemoteCard(boardId: number, card: PhqCard): Promise<void> {
-  if (activeBoardId() !== boardId)
-    await loadBoard(boardId)
-  if (activeSection() !== 'board' && activeSection() !== 'list')
-    activeSection.set('board')
-  await openCardDrawer(card)
-}
-
-async function loadInbox(): Promise<void> {
+async function loadInbox(includeArchived?: boolean): Promise<void> {
+  const wantAll = includeArchived ?? (inboxFilter() === 'snoozed' || inboxFilter() === 'archived')
   inboxLoading.set(true)
   try {
-    const res = await apiJson<{ items: PhqInboxItem[] }>('/api/inbox')
+    const res = await apiJson<{ items: PhqInboxItem[] }>(`/api/inbox${wantAll ? '?include_archived=1' : ''}`)
     inboxItems.set(res.items ?? [])
   }
   catch (err) {
@@ -971,6 +1007,21 @@ async function loadInbox(): Promise<void> {
   finally {
     inboxLoading.set(false)
   }
+}
+
+function setInboxTab(tab: 'all' | 'unread' | 'mentions' | 'assigned' | 'snoozed' | 'archived'): void {
+  inboxFilter.set(tab)
+  inboxFocusedIndex.set(0)
+  if (tab === 'snoozed' || tab === 'archived')
+    void loadInbox(true)
+}
+
+async function openRemoteCard(boardId: number, card: PhqCard): Promise<void> {
+  if (activeBoardId() !== boardId)
+    await loadBoard(boardId)
+  if (activeSection() !== 'board' && activeSection() !== 'list')
+    activeSection.set('board')
+  await openCardDrawer(card)
 }
 
 function openInboxSection(): void {
@@ -997,18 +1048,57 @@ function openTriageSection(): void {
   void loadTriage()
 }
 
-async function triageAction(card: PhqSearchResult, action: 'accept' | 'decline' | 'snooze'): Promise<void> {
+async function triageAction(
+  card: PhqSearchResult,
+  action: 'accept' | 'decline' | 'snooze' | 'duplicate',
+  options?: { until?: string, duplicate_of_card_id?: number, priority?: PhqCard['priority'] },
+): Promise<void> {
   try {
+    const payload = action === 'snooze'
+      ? { until: options?.until || new Date(Date.now() + 24 * 3600_000).toISOString() }
+      : action === 'duplicate'
+        ? { duplicate_of_card_id: options?.duplicate_of_card_id }
+        : action === 'accept' && options?.priority
+          ? { priority: options.priority }
+          : {}
     await apiJson(`/api/triage/${card.id}/${action}`, {
       method: 'POST',
-      body: JSON.stringify(action === 'snooze' ? { until: new Date(Date.now() + 24 * 3600_000).toISOString() } : {}),
+      body: JSON.stringify(payload),
     })
     triageItems.set(triageItems().filter(i => i.id !== card.id))
-    flashNotice(action === 'accept' ? `Accepted ${card.card_key} into board.` : action === 'snooze' ? `Snoozed ${card.card_key} for 24h.` : `Declined ${card.card_key}.`)
+    if (triageDupCardId() === card.id) {
+      triageDupCardId.set(null)
+      triageDupQuery.set('')
+      triageDupResults.set([])
+    }
+    flashNotice(
+      action === 'accept'
+        ? `Accepted ${card.card_key} into board.`
+        : action === 'snooze'
+          ? `Snoozed ${card.card_key}.`
+          : action === 'duplicate'
+            ? `Marked ${card.card_key} as duplicate.`
+            : `Declined ${card.card_key}.`,
+    )
     void loadWorkspace(true)
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Triage action failed')
+  }
+}
+
+async function searchTriageDuplicates(q: string): Promise<void> {
+  triageDupQuery.set(q)
+  if (q.trim().length < 2) {
+    triageDupResults.set([])
+    return
+  }
+  try {
+    const res = await apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(q.trim())}&limit=6`)
+    triageDupResults.set((res.results ?? []).filter(r => r.id !== triageDupCardId()))
+  }
+  catch {
+    triageDupResults.set([])
   }
 }
 
@@ -1036,9 +1126,15 @@ async function saveServerViewSubmit(e?: Event): Promise<void> {
         filters: {
           search: searchQuery(),
           priority: priorityFilter(),
+          type: typeFilter(),
+          sprint: sprintFilter(),
+          status: statusFilter(),
           assignee: assigneeFilter(),
           label: labelFilter(),
           mine: myIssuesOnly(),
+          overdue: overdueOnlyFilter(),
+          githubOnly: githubOnlyFilter(),
+          section: activeSection() === 'list' ? 'list' : 'board',
         },
         display: {
           order: boardOrder(),
@@ -1050,10 +1146,25 @@ async function saveServerViewSubmit(e?: Event): Promise<void> {
     })
     serverSavedViews.set([...serverSavedViews(), res.view])
     newServerViewName.set('')
+    newServerViewShared.set(false)
     flashNotice(`Saved view "${res.view.name}".`)
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not save view')
+  }
+}
+
+async function toggleServerViewShared(v: PhqSavedView): Promise<void> {
+  try {
+    const res = await apiJson<{ view: PhqSavedView }>(`/api/views/${v.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_shared: !v.is_shared }),
+    })
+    serverSavedViews.set(serverSavedViews().map(x => x.id === v.id ? res.view : x))
+    flashNotice(res.view.is_shared ? `Shared view "${v.name}" with workspace.` : `Made view "${v.name}" personal.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update view')
   }
 }
 
@@ -1063,9 +1174,16 @@ function applyServerSavedView(v: PhqSavedView): void {
   if (v.filters) {
     searchQuery.set(String(v.filters.search || ''))
     priorityFilter.set((v.filters.priority || 'all') as any)
+    typeFilter.set((v.filters.type || 'all') as any)
+    sprintFilter.set(String(v.filters.sprint || 'all'))
+    statusFilter.set(String(v.filters.status || 'all'))
     assigneeFilter.set(String(v.filters.assignee || 'all'))
     labelFilter.set(String(v.filters.label || 'all'))
     myIssuesOnly.set(Boolean(v.filters.mine))
+    overdueOnlyFilter.set(Boolean(v.filters.overdue))
+    githubOnlyFilter.set(Boolean(v.filters.githubOnly))
+    if (v.filters.section === 'list' || v.filters.section === 'board')
+      activeSection.set(v.filters.section)
   }
   if (v.display) {
     if (v.display.order) boardOrder.set(v.display.order)
@@ -1074,7 +1192,31 @@ function applyServerSavedView(v: PhqSavedView): void {
     if (v.display.swimlaneBy) boardSwimlaneBy.set(v.display.swimlaneBy)
   }
   displayMenuOpen.set(false)
+  sidebarOpen.set(false)
   flashNotice(`Applied view "${v.name}".`)
+}
+
+async function moveSidebarBoard(boardId: number, delta: -1 | 1): Promise<void> {
+  const list = [...orderedBoards()]
+  const idx = list.findIndex(b => b.id === boardId)
+  const target = idx + delta
+  if (idx < 0 || target < 0 || target >= list.length)
+    return
+  const [moved] = list.splice(idx, 1)
+  if (!moved)
+    return
+  list.splice(target, 0, moved)
+  boards.set(list)
+  try {
+    await apiJson('/api/boards/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ board_ids: list.map(b => b.id) }),
+    })
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not reorder projects')
+    void loadWorkspace(true)
+  }
 }
 
 async function deleteServerSavedView(id: number): Promise<void> {
@@ -1128,21 +1270,44 @@ function insertMentionInto(target: 'desc' | 'comment', memberName: string): void
 
 async function setServerInboxState(itemId: number, patch: { read?: boolean, archive?: boolean, snooze_until?: string | null }): Promise<void> {
   try {
-    await apiJson(`/api/inbox/${itemId}/state`, { method: 'POST', body: JSON.stringify(patch) })
-    if (patch.archive || patch.snooze_until)
-      inboxItems.set(inboxItems().filter(i => i.id !== itemId))
-    else if (patch.read === true)
-      inboxItems.set(inboxItems().map(i => i.id === itemId ? { ...i, unread: false } : i))
-    else if (patch.read === false)
-      inboxItems.set(inboxItems().map(i => i.id === itemId ? { ...i, unread: true } : i))
+    const res = await apiJson<{ read_at?: string | null, archived_at?: string | null, snoozed_until?: string | null }>(`/api/inbox/${itemId}/state`, {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    })
+    if (patch.read === false)
+      inboxReadIds.set(inboxReadIds().filter(id => id !== itemId))
+    if (patch.archive === true || patch.snooze_until) {
+      inboxItems.set(inboxItems().map(i => i.id === itemId ? { ...i, archived_at: res.archived_at ?? (patch.archive ? new Date().toISOString() : i.archived_at), snoozed_until: res.snoozed_until ?? patch.snooze_until ?? i.snoozed_until } : i))
+      flashNotice(patch.archive ? 'Dismissed from inbox.' : 'Snoozed notification.', {
+        label: patch.archive ? 'restore notification' : 'unsnooze notification',
+        run: async () => {
+          await setServerInboxState(itemId, patch.archive ? { archive: false } : { snooze_until: null })
+          await loadInbox()
+        },
+      })
+    }
+    else {
+      inboxItems.set(inboxItems().map(i => i.id === itemId
+        ? {
+            ...i,
+            unread: patch.read === true ? false : patch.read === false ? true : i.unread,
+            read_at: res.read_at !== undefined ? res.read_at : (patch.read === true ? new Date().toISOString() : patch.read === false ? null : i.read_at),
+            archived_at: patch.archive === false ? null : (res.archived_at ?? i.archived_at),
+            snoozed_until: patch.snooze_until === null ? null : (res.snoozed_until ?? i.snoozed_until),
+          }
+        : i))
+    }
   }
-  catch {}
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update inbox item')
+  }
 }
 
 async function markAllServerInboxRead(): Promise<void> {
   const ids = inboxItems().map(i => i.id)
-  inboxReadAt.set(new Date().toISOString())
-  inboxItems.set(inboxItems().map(i => ({ ...i, unread: false })))
+  const now = new Date().toISOString()
+  inboxReadAt.set(now)
+  inboxItems.set(inboxItems().map(i => ({ ...i, unread: false, read_at: i.read_at || now })))
   try {
     await apiJson('/api/inbox/read-all', { method: 'POST', body: JSON.stringify({ ids }) })
   }
@@ -1150,6 +1315,8 @@ async function markAllServerInboxRead(): Promise<void> {
 }
 
 function isInboxItemUnread(item: PhqInboxItem): boolean {
+  if (item.read_at !== undefined)
+    return !item.read_at
   if (item.unread === false)
     return false
   if (inboxReadIds().includes(item.id))
@@ -1166,13 +1333,25 @@ function markInboxItemRead(itemId: number): void {
   void setServerInboxState(itemId, { read: true })
 }
 
-const unreadInboxCount = derived(() => inboxItems().filter(isInboxItemUnread).length)
+const unreadInboxCount = derived(() => {
+  const nowIso = new Date().toISOString()
+  return inboxItems().filter(i => !i.archived_at && (!i.snoozed_until || i.snoozed_until <= nowIso) && isInboxItemUnread(i)).length
+})
 
 const visibleInboxItems = derived(() => {
   const f = inboxFilter()
+  const nowIso = new Date().toISOString()
   const myFirst = String(user()?.name || '').trim().toLowerCase().split(/\s+/)[0] || ''
   const myHandle = String(user()?.email || '').trim().toLowerCase().split('@')[0] || ''
   return inboxItems().filter((item) => {
+    const isArchived = Boolean(item.archived_at)
+    const isSnoozed = Boolean(item.snoozed_until && item.snoozed_until > nowIso)
+    if (f === 'archived')
+      return isArchived
+    if (f === 'snoozed')
+      return !isArchived && isSnoozed
+    if (isArchived || isSnoozed)
+      return false
     if (f === 'unread')
       return isInboxItemUnread(item)
     if (f === 'mentions') {
@@ -1207,8 +1386,10 @@ async function loadMyIssues(tab = myIssuesTab()): Promise<void> {
   myIssuesTab.set(tab)
   myIssuesLoading.set(true)
   try {
-    const res = await apiJson<{ issues: PhqSearchResult[] }>(`/api/me/issues?tab=${encodeURIComponent(tab)}`)
+    const res = await apiJson<{ issues: PhqSearchResult[], counts?: PhqMyIssuesCounts }>(`/api/me/issues?tab=${encodeURIComponent(tab)}`)
     myIssuesList.set(res.issues ?? [])
+    if (res.counts)
+      myIssuesCounts.set(res.counts)
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not load your issues')
@@ -1823,6 +2004,16 @@ async function loadBoardTemplates(boardId: number): Promise<void> {
   catch {}
 }
 
+function startEditBoardTemplate(tpl: PhqBoardTemplate): void {
+  editingTplId.set(tpl.id)
+  newTplName.set(tpl.name)
+  newTplPrefix.set(tpl.title_prefix || '')
+  newTplDesc.set(tpl.description || '')
+  newTplPriority.set(tpl.default_priority)
+  newTplType.set(tpl.default_card_type)
+  newTplChecklist.set((tpl.checklist || []).join('\n'))
+}
+
 async function createBoardTemplateSubmit(e: Event): Promise<void> {
   e.preventDefault()
   const b = activeBoard()
@@ -1832,23 +2023,36 @@ async function createBoardTemplateSubmit(e: Event): Promise<void> {
   tplBusy.set(true)
   try {
     const checklist = newTplChecklist().split('\n').map(s => s.trim()).filter(Boolean)
-    const res = await apiJson<{ template: PhqBoardTemplate }>(`/api/boards/${b.id}/templates`, {
-      method: 'POST',
-      body: JSON.stringify({
-        name,
-        title_prefix: newTplPrefix().trim() || null,
-        description: newTplDesc(),
-        default_priority: newTplPriority(),
-        default_card_type: newTplType(),
-        checklist,
-      }),
-    })
-    boardTemplates.set([...boardTemplates(), res.template].sort((a, b2) => a.name.localeCompare(b2.name)))
+    const editId = editingTplId()
+    const payload = {
+      name,
+      title_prefix: newTplPrefix().trim() || null,
+      description: newTplDesc(),
+      default_priority: newTplPriority(),
+      default_card_type: newTplType(),
+      checklist,
+    }
+    if (editId) {
+      const res = await apiJson<{ template: PhqBoardTemplate }>(`/api/templates/${editId}`, {
+        method: 'PATCH',
+        body: JSON.stringify(payload),
+      })
+      boardTemplates.set(boardTemplates().map(t => t.id === editId ? res.template : t).sort((a, b2) => a.name.localeCompare(b2.name)))
+      editingTplId.set(null)
+      flashNotice(`Updated template "${res.template.name}".`)
+    }
+    else {
+      const res = await apiJson<{ template: PhqBoardTemplate }>(`/api/boards/${b.id}/templates`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      })
+      boardTemplates.set([...boardTemplates(), res.template].sort((a, b2) => a.name.localeCompare(b2.name)))
+      flashNotice(`Saved template "${res.template.name}".`)
+    }
     newTplName.set('')
     newTplPrefix.set('')
     newTplDesc.set('')
     newTplChecklist.set('')
-    flashNotice(`Saved template "${res.template.name}".`)
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not save template')
@@ -4654,6 +4858,16 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
   sseRefreshTimer = setTimeout(() => {
     void loadWorkspace(true)
     void loadInbox()
+    const sec = activeSection()
+    if (sec === 'triage')
+      void loadTriage()
+    else if (sec === 'my-issues')
+      void loadMyIssues()
+    else if (sec === 'team')
+      void loadTeamWorkload()
+    else if (sec === 'sprints')
+      void loadActiveBurndown()
+    void loadServerSavedViews()
     const openId = selectedCard()?.id
     if (openId && (!targetCardId || targetCardId === openId))
       void refreshOpenDrawerFromSse(openId)
@@ -4936,8 +5150,8 @@ onDestroy(() => {
 
         <div class="mx-1 my-2 h-px bg-[var(--border-2)]"></div>
 
-        <!-- Saved Custom Views -->
-        <div :if="savedViews().length > 0" class="mb-2">
+        <!-- Saved Custom Views (Server-Synced + Legacy Local) -->
+        <div :if="serverSavedViews().length > 0 || savedViews().length > 0" class="mb-2">
           <div class="flex items-center justify-between mb-1 px-2">
             <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink" @click="sidebarViewsCollapsed.set(!sidebarViewsCollapsed())">
               <i class="h-3 w-3" :class="sidebarViewsCollapsed() ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
@@ -4945,6 +5159,30 @@ onDestroy(() => {
             </button>
           </div>
           <div :if="!sidebarViewsCollapsed()" class="flex flex-col gap-0.5">
+            <div :for="sv in serverSavedViews()" class="flex gap-1 items-center group">
+              <button
+                type="button"
+                class="flex-1 text-left phq-nav-item"
+                @click="applyServerSavedView(sv)"
+              >
+                <i class="shrink-0 h-3 w-3 text-subtle i-hugeicons-layers-01"></i>
+                <span class="flex-1 truncate" :text="sv.name"></span>
+                <span :if="sv.is_shared" class="text-[9px] text-subtle mono" title="Shared with workspace">Team</span>
+              </button>
+              <button
+                type="button"
+                class="px-1 text-[10px] text-subtle hover:text-ink opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+                :title="sv.is_shared ? 'Make view personal' : 'Share view with workspace'"
+                @click="void toggleServerViewShared(sv)"
+                :text="sv.is_shared ? '🔓' : '🔒'"
+              ></button>
+              <button
+                type="button"
+                class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+                :aria-label="'Delete view ' + sv.name"
+                @click="void deleteServerSavedView(sv.id)"
+              >&times;</button>
+            </div>
             <div :for="sv in savedViews()" class="flex gap-1 items-center group">
               <button
                 type="button"
@@ -4995,6 +5233,20 @@ onDestroy(() => {
               <i :if="b.github_repo_full_name" class="h-3 w-3 text-subtle i-hugeicons-github" title="Linked to GitHub"></i>
               <span class="text-[11px] text-subtle mono" :text="String(b.open_count ?? b.card_count ?? 0)"></span>
             </button>
+            <button
+              type="button"
+              class="flex items-center justify-center shrink-0 h-6 w-4 text-[10px] text-subtle hover:text-ink rounded opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+              title="Move project up"
+              :aria-label="'Move ' + b.name + ' up'"
+              @click.stop="void moveSidebarBoard(b.id, -1)"
+            >↑</button>
+            <button
+              type="button"
+              class="flex items-center justify-center shrink-0 h-6 w-4 text-[10px] text-subtle hover:text-ink rounded opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+              title="Move project down"
+              :aria-label="'Move ' + b.name + ' down'"
+              @click.stop="void moveSidebarBoard(b.id, 1)"
+            >↓</button>
             <button
               type="button"
               class="flex items-center justify-center shrink-0 h-6 w-5 text-[11px] rounded transition-opacity"
@@ -5128,6 +5380,18 @@ onDestroy(() => {
             </button>
           </div>
 
+          <!-- Mobile / Tablet Overflow Menu (< md) -->
+          <div :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')" class="md:hidden relative" data-phq-popover>
+            <button type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" aria-label="More board actions" @click="mobileHeaderMenuOpen.set(!mobileHeaderMenuOpen())">
+              <i class="h-3.5 w-3.5 i-hugeicons-more-horizontal"></i>
+            </button>
+            <div :if="mobileHeaderMenuOpen()" class="flex absolute right-0 top-8 z-30 flex-col gap-1 p-1.5 w-44 text-xs phq-popover">
+              <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); activeSection.set(activeSection() === 'board' ? 'list' : 'board')" :text="activeSection() === 'board' ? 'Switch to List' : 'Switch to Board'"></button>
+              <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); void openArchivedDrawer()">Archived Issues</button>
+              <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); openProjectSettings()">Project Settings</button>
+              <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
+            </div>
+          </div>
           <!-- Display Options Popover -->
           <div :if="activeSection() === 'board' || activeSection() === 'list'" class="relative" data-phq-popover>
             <button type="button" class="flex gap-1.5 items-center px-2.5 h-7 text-xs btn-ghost" :aria-expanded="displayMenuOpen()" @click="displayMenuOpen.set(!displayMenuOpen()); filterMenuOpen.set(false)">
@@ -5206,9 +5470,15 @@ onDestroy(() => {
                     <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete saved view" @click="void deleteServerSavedView(sv.id)">&times;</button>
                   </span>
                 </div>
-                <form class="flex gap-1 items-center" @submit="saveServerViewSubmit">
-                  <input type="text" class="flex-1 px-2 h-6 text-[11px] phq-input" placeholder="Save current view…" :value="newServerViewName()" @input="newServerViewName.set(readInputVal($event))">
-                  <button type="submit" :disabled="!newServerViewName().trim()" class="px-2 h-6 text-[11px] btn-ghost">Save</button>
+                <form class="flex flex-col gap-1.5" @submit="saveServerViewSubmit">
+                  <div class="flex gap-1 items-center">
+                    <input type="text" class="flex-1 px-2 h-6 text-[11px] phq-input" placeholder="Save current view…" :value="newServerViewName()" @input="newServerViewName.set(readInputVal($event))">
+                    <button type="submit" :disabled="!newServerViewName().trim()" class="px-2 h-6 text-[11px] btn-ghost">Save</button>
+                  </div>
+                  <label class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+                    <input type="checkbox" :checked="newServerViewShared()" @change="newServerViewShared.set(readCheckboxVal($event))">
+                    <span>Share with workspace</span>
+                  </label>
                 </form>
               </div>
             </div>
@@ -5383,11 +5653,13 @@ onDestroy(() => {
             <p class="text-muted text-xs">Assignments, @mentions, comments, and linked pull request transitions. Use J/K, Enter, E.</p>
           </div>
           <div class="flex flex-wrap gap-2 items-center">
-            <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('all'); inboxFocusedIndex.set(0)">All</button>
-              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'unread' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('unread'); inboxFocusedIndex.set(0)">Unread</button>
-              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'mentions' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('mentions'); inboxFocusedIndex.set(0)">Mentions</button>
-              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="inboxFilter.set('assigned'); inboxFocusedIndex.set(0)">Assigned</button>
+            <div class="flex flex-wrap items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('all')">All</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'unread' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('unread')">Unread</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'mentions' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('mentions')">Mentions</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('assigned')">Assigned</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'snoozed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('snoozed')">Snoozed</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'archived' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('archived')">Archived</button>
             </div>
             <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadInbox()">Refresh</button>
             <button :if="unreadInboxCount() > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void markAllServerInboxRead()">Mark all read</button>
@@ -5425,8 +5697,11 @@ onDestroy(() => {
                 <span :if="item.board_name" class="hidden sm:inline-flex phq-chip" :text="item.board_name || ''"></span>
                 <span class="text-[11px] text-subtle mono" :text="formatRelativeDate(item.created_at)"></span>
                 <button type="button" class="lg:hidden px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void openInboxItem(item)">Open</button>
-                <button type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Snooze 24h" @click.stop="void setServerInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })">Snooze</button>
-                <button type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Dismiss from inbox" @click.stop="void setServerInboxState(item.id, { archive: true })">Dismiss</button>
+                <button :if="inboxFilter() === 'snoozed'" type="button" class="px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void setServerInboxState(item.id, { snooze_until: null })">Unsnooze</button>
+                <button :if="inboxFilter() === 'archived'" type="button" class="px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void setServerInboxState(item.id, { archive: false })">Restore</button>
+                <button :if="inboxFilter() !== 'snoozed' && inboxFilter() !== 'archived' && !isInboxItemUnread(item)" type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Mark unread (U)" @click.stop="void setServerInboxState(item.id, { read: false })">Unread</button>
+                <button :if="inboxFilter() !== 'snoozed' && inboxFilter() !== 'archived'" type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Snooze 24h (H)" @click.stop="void setServerInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })">Snooze</button>
+                <button :if="inboxFilter() !== 'archived'" type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Dismiss from inbox (E)" @click.stop="void setServerInboxState(item.id, { archive: true })">Dismiss</button>
               </div>
             </div>
             <div :if="visibleInboxItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
@@ -5464,24 +5739,41 @@ onDestroy(() => {
           <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadTriage()">Refresh</button>
         </div>
         <div class="overflow-hidden panel">
-          <div :if="triageLoading()" class="p-6 text-center text-muted text-xs">Loading triage queue…</div>
+          <div :if="triageLoading()" class="flex flex-col gap-2 p-4">
+            <div class="h-10 w-full phq-skeleton"></div>
+            <div class="h-10 w-full phq-skeleton"></div>
+          </div>
           <div :if="!triageLoading() && triageItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
             <i class="h-6 w-6 text-subtle i-hugeicons-flag-02"></i>
             <p class="font-medium text-ink text-xs">Triage zero</p>
-            <p class="text-[11px] text-subtle">Issues placed in a Triage column appear here for quick accept, snooze, or decline.</p>
+            <p class="text-[11px] text-subtle">Issues placed in a Triage column appear here for quick accept, duplicate link, snooze, or decline.</p>
           </div>
           <div :if="!triageLoading() && triageItems().length > 0" class="flex flex-col">
-            <div :for="item in triageItems()" class="flex flex-wrap gap-3 items-center justify-between px-4 py-3 phq-row">
-              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="void openRemoteCard(item.board_id, item)">
-                <span class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
-                <span class="shrink-0 text-[11px] text-subtle mono" :text="item.card_key"></span>
-                <span class="flex-1 font-medium text-[13px] text-ink truncate" :text="item.title"></span>
-                <span :if="item.board_name" class="phq-chip" :text="item.board_name || ''"></span>
-              </button>
-              <div class="flex gap-1.5 items-center shrink-0">
-                <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="void triageAction(item, 'accept')">Accept</button>
-                <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="void triageAction(item, 'snooze')">Snooze 24h</button>
-                <button type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="void triageAction(item, 'decline')">Decline</button>
+            <div :for="item in triageItems()" class="flex flex-col gap-2 px-4 py-3 phq-row">
+              <div class="flex flex-wrap gap-3 items-center justify-between">
+                <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="void openRemoteCard(item.board_id, item)">
+                  <span class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+                  <span class="shrink-0 text-[11px] text-subtle mono" :text="item.card_key"></span>
+                  <span class="flex-1 font-medium text-[13px] text-ink truncate" :text="item.title"></span>
+                  <span :if="item.board_name" class="phq-chip" :text="item.board_name || ''"></span>
+                </button>
+                <div class="flex flex-wrap gap-1.5 items-center shrink-0">
+                  <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="void triageAction(item, 'accept')">Accept</button>
+                  <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="triageDupCardId.set(triageDupCardId() === item.id ? null : item.id); triageDupQuery.set(''); triageDupResults.set([])">Duplicate…</button>
+                  <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="void triageAction(item, 'snooze', { until: new Date(Date.now() + 24 * 3600_000).toISOString() })">Tomorrow</button>
+                  <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="void triageAction(item, 'snooze', { until: new Date(Date.now() + 7 * 86400_000).toISOString() })">Next Week</button>
+                  <button type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="void triageAction(item, 'decline')">Decline</button>
+                </div>
+              </div>
+              <div :if="triageDupCardId() === item.id" class="flex flex-col gap-1.5 p-2.5 bg-recessed/60 border border-subtle rounded-md">
+                <input type="search" class="px-2.5 h-7 text-xs phq-input" placeholder="Search original issue by key or title…" :value="triageDupQuery()" @input="void searchTriageDuplicates(readInputVal($event))">
+                <div :if="triageDupResults().length > 0" class="flex flex-col gap-1">
+                  <button :for="cand in triageDupResults()" type="button" class="flex gap-2 items-center px-2 py-1 text-left text-xs hover:bg-[var(--hover)] rounded" @click="void triageAction(item, 'duplicate', { duplicate_of_card_id: cand.id })">
+                    <span class="text-subtle mono" :text="cand.card_key"></span>
+                    <span class="flex-1 text-ink truncate" :text="cand.title"></span>
+                    <span class="text-[10px] text-[var(--accent)]">Mark duplicate</span>
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -5498,10 +5790,12 @@ onDestroy(() => {
             <p class="text-muted text-xs">Every issue assigned to you across all workspace projects.</p>
           </div>
           <div class="flex gap-2 items-center">
-            <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('assigned')">Assigned</button>
-              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('completed')">Completed</button>
-              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'unassigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('unassigned')">Unassigned</button>
+            <div class="flex flex-wrap items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('assigned')" :text="'Assigned' + (myIssuesCounts().assigned ? ' (' + myIssuesCounts().assigned + ')' : '')"></button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'created' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('created')" :text="'Created' + (myIssuesCounts().created ? ' (' + myIssuesCounts().created + ')' : '')"></button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'activity' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('activity')" :text="'Activity' + (myIssuesCounts().activity ? ' (' + myIssuesCounts().activity + ')' : '')"></button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('completed')" :text="'Completed' + (myIssuesCounts().completed ? ' (' + myIssuesCounts().completed + ')' : '')"></button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'unassigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('unassigned')" :text="'Unassigned' + (myIssuesCounts().unassigned ? ' (' + myIssuesCounts().unassigned + ')' : '')"></button>
             </div>
             <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadMyIssues()">Refresh</button>
           </div>
@@ -8045,6 +8339,27 @@ onDestroy(() => {
           <span class="phq-kbd">ESC</span>
         </div>
 
+        <!-- Multi-Facet FTS5 Search Filter Chips -->
+        <div class="flex flex-wrap gap-1.5 items-center px-3.5 py-2 text-[11px] bg-recessed/40 border-b border-subtle">
+          <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search priority facet" :value="cmdFacetPriority()" @change="cmdFacetPriority.set(readInputVal($event) as any); runCommandFacetSearch()">
+            <option value="">Priority</option>
+            <option value="urgent">Urgent</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+          <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search state facet" :value="cmdFacetState()" @change="cmdFacetState.set(readInputVal($event) as any); runCommandFacetSearch()">
+            <option value="">State</option>
+            <option value="triage">Triage</option>
+            <option value="backlog">Backlog</option>
+            <option value="unstarted">Unstarted</option>
+            <option value="started">In Progress</option>
+            <option value="completed">Completed</option>
+          </select>
+          <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetHasPr() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetHasPr.set(!cmdFacetHasPr()); runCommandFacetSearch()">Has PR</button>
+          <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetArchived() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetArchived.set(!cmdFacetArchived()); runCommandFacetSearch()">Archived</button>
+        </div>
+
         <div class="flex overflow-y-auto flex-col gap-0.5 p-1.5 max-h-80 phq-scroll">
           <div :for="(item, idx) in commandItems()" class="flex flex-col">
             <div
@@ -8123,7 +8438,7 @@ onDestroy(() => {
     </div>
 
     <!-- Floating Bottom-Center Linear Bulk Command Pill (Board & List) -->
-    <div :if="selectedCardIds().length > 0 && (activeSection() === 'board' || activeSection() === 'list')" class="flex bottom-5 fixed left-1/2 z-40 flex-wrap gap-2 items-center px-3 py-2 text-xs -translate-x-1/2 phq-popover">
+    <div :if="selectedCardIds().length > 0 && (activeSection() === 'board' || activeSection() === 'list')" role="region" aria-label="Bulk issue actions" class="flex bottom-5 fixed left-1/2 z-40 flex-wrap gap-2 items-center px-3 py-2 max-w-[calc(100vw-1.5rem)] w-[max-content] text-xs -translate-x-1/2 phq-popover">
       <span class="px-1.5 font-semibold text-ink mono" :text="selectedCardIds().length + ' selected'"></span>
       <span class="h-4 w-px bg-[var(--border)]"></span>
       <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Move selected cards" @change="if (readInputVal($event)) { void runBulkAction({ column_id: Number(readInputVal($event)) }); ($event.target as HTMLSelectElement).value = '' }">
@@ -8381,16 +8696,18 @@ onDestroy(() => {
           </div>
           <div :if="boardTemplates().length > 0" class="flex overflow-y-auto flex-col gap-1 max-h-28 phq-scroll">
             <div :for="tpl in boardTemplates()" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/60 border border-subtle rounded">
-              <span class="font-medium text-ink truncate" :text="tpl.name"></span>
+              <span class="flex-1 font-medium text-ink truncate" :text="tpl.name"></span>
               <span class="text-[10px] text-subtle mono" :text="tpl.default_priority + ' · ' + tpl.default_card_type"></span>
+              <button type="button" class="text-[11px] text-subtle hover:text-ink" @click="startEditBoardTemplate(tpl)">Edit</button>
               <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete template" @click="void deleteBoardTemplateItem(tpl)">&times;</button>
             </div>
           </div>
           <div class="grid gap-1.5 grid-cols-2">
-            <input type="text" class="px-2 h-7 text-xs phq-input" placeholder="New template name" :value="newTplName()" @input="newTplName.set(readInputVal($event))">
+            <input type="text" class="px-2 h-7 text-xs phq-input" placeholder="Template name" :value="newTplName()" @input="newTplName.set(readInputVal($event))">
             <input type="text" class="px-2 h-7 text-xs phq-input" placeholder="Title prefix (e.g. [Bug])" :value="newTplPrefix()" @input="newTplPrefix.set(readInputVal($event))">
           </div>
           <textarea rows="2" class="px-2 py-1 text-xs phq-input" placeholder="Default description…" :value="newTplDesc()" @input="newTplDesc.set(readInputVal($event))"></textarea>
+          <textarea rows="2" class="px-2 py-1 text-xs phq-input" placeholder="Default checklist items (one per line)…" :value="newTplChecklist()" @input="newTplChecklist.set(readInputVal($event))"></textarea>
           <div class="flex gap-1.5 items-center">
             <select class="px-2 h-7 text-xs phq-input" :value="newTplPriority()" @change="newTplPriority.set(readInputVal($event) as any)">
               <option value="urgent">Urgent</option>
@@ -8405,7 +8722,8 @@ onDestroy(() => {
               <option value="epic">Epic</option>
               <option value="issue">Issue</option>
             </select>
-            <button type="button" :disabled="tplBusy() || !newTplName().trim()" class="ml-auto px-2.5 h-7 text-xs btn-ghost" @click="void createBoardTemplateSubmit($event)">+ Add Template</button>
+            <button :if="editingTplId()" type="button" class="px-2 h-7 text-xs btn-subtle" @click="editingTplId.set(null); newTplName.set(''); newTplPrefix.set(''); newTplDesc.set(''); newTplChecklist.set('')">Cancel</button>
+            <button type="button" :disabled="tplBusy() || !newTplName().trim()" class="ml-auto px-2.5 h-7 text-xs btn-ghost" @click="void createBoardTemplateSubmit($event)" :text="editingTplId() ? 'Update Template' : '+ Add Template'"></button>
           </div>
         </div>
         <div class="flex gap-2 items-center justify-between pt-2 border-subtle border-t">
