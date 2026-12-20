@@ -101,6 +101,7 @@ import {
   onAppLifecycleChange,
   onDesktopCommand,
   onDesktopMessage,
+  onDesktopModifiers,
   onNativeOpenUrl,
   openNativeContextMenu,
   setNativeAppMenus,
@@ -927,6 +928,60 @@ interface DesktopCommandEntry {
   run: () => void
 }
 
+const commandMenuIndex = state(0)
+const displayOptionsOpen = state(false)
+const listGroupBy = state<'status' | 'priority' | 'assignee' | 'sprint' | 'none'>('status')
+const collapsedListGroupIds = state<string[]>([])
+const collapsedBoardColIds = state<number[]>([])
+const showBoardLabels = state(true)
+const showBoardDue = state(true)
+const showBoardAssignee = state(true)
+const bulkBusy = state(false)
+const lastBulkAnchorId = state<number | null>(null)
+let shiftKeyHeld = false
+const desktopUndo = state<{ label: string, run: () => Promise<void> } | null>(null)
+const desktopUndoBusy = state(false)
+
+const listGroupOptions = [
+  { value: 'status', label: 'Group: Status' },
+  { value: 'priority', label: 'Group: Priority' },
+  { value: 'assignee', label: 'Group: Assignee' },
+  { value: 'sprint', label: 'Group: Cycle' },
+  { value: 'none', label: 'Group: None' },
+]
+
+function pushDesktopUndo(label: string, run: () => Promise<void>): void {
+  desktopUndo.set({ label, run })
+}
+
+async function runDesktopUndo(): Promise<void> {
+  const act = desktopUndo()
+  if (!act || desktopUndoBusy())
+    return
+  desktopUndoBusy.set(true)
+  desktopUndo.set(null)
+  try {
+    await act.run()
+    flashNotice(`Undid ${act.label}.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Undo failed.')
+  }
+  finally {
+    desktopUndoBusy.set(false)
+  }
+}
+
+function toggleCollapsedBoardColumn(colId: number): void {
+  const cur = collapsedBoardColIds()
+  collapsedBoardColIds.set(cur.includes(colId) ? cur.filter(id => id !== colId) : [...cur, colId])
+}
+
+function toggleCollapsedListGroup(groupId: string): void {
+  const cur = collapsedListGroupIds()
+  collapsedListGroupIds.set(cur.includes(groupId) ? cur.filter(id => id !== groupId) : [...cur, groupId])
+}
+
 const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
   const q = commandMenuQuery().trim().toLowerCase()
   const items: DesktopCommandEntry[] = []
@@ -936,7 +991,9 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
     ...(current
       ? [
           { id: 'cmd-copy-id', group: 'Issue', label: `Copy ID (${current.card_key})`, symbol: 'number', run: () => { void copyToClipboard(current.card_key).then((ok) => { if (ok) flashNotice(`Copied ${current.card_key}.`) }) } },
+          { id: 'cmd-copy-link', group: 'Issue', label: `Copy Issue URL (${current.card_key})`, meta: '⇧⌘L', symbol: 'link', run: () => { void copyCardLink(current) } },
           { id: 'cmd-copy-branch', group: 'Issue', label: 'Copy Git Branch Name', symbol: 'arrow.triangle.branch', run: () => { void copyToClipboard(desktopBranchName(current)).then((ok) => { if (ok) flashNotice(`Copied branch for ${current.card_key}.`) }) } },
+          { id: 'cmd-dup', group: 'Issue', label: `Duplicate ${current.card_key}`, symbol: 'doc.on.doc', run: () => { void duplicateDesktopCard(current) } },
         ]
       : []),
     { id: 'cmd-new', group: 'Actions', label: 'Create New Issue', meta: '⌘N', symbol: 'plus.circle', run: () => { selectSection('board'); openComposer() } },
@@ -956,6 +1013,18 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
   for (const act of actions) {
     if (!q || `${act.label} ${act.group}`.toLowerCase().includes(q))
       items.push(act)
+  }
+  for (const t of (workspace()?.teams ?? [])) {
+    if (!q || `${t.name} team switch`.toLowerCase().includes(q)) {
+      items.push({
+        id: 'team-' + t.id,
+        group: 'Teams',
+        label: `Switch team: ${t.name}`,
+        meta: workspace()?.team?.id === t.id ? 'Current' : t.role,
+        symbol: 'person.2.fill',
+        run: () => { void switchTeam(t.id) },
+      })
+    }
   }
   for (const proj of projects()) {
     if (!q || `${proj.name} ${proj.key_prefix || ''}`.toLowerCase().includes(q)) {
@@ -994,13 +1063,50 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
 function runDesktopCommandItem(item: DesktopCommandEntry): void {
   commandMenuOpen.set(false)
   commandMenuQuery.set('')
+  commandMenuIndex.set(0)
   item.run()
 }
 
 function handleCommandMenuSubmit(): void {
-  const first = desktopCommandItems()[0]
-  if (first)
-    runDesktopCommandItem(first)
+  const items = desktopCommandItems()
+  const chosen = items[commandMenuIndex()] ?? items[0]
+  if (chosen)
+    runDesktopCommandItem(chosen)
+}
+
+function handleCommandMenuKey(event: unknown): void {
+  const key = String((event as { key?: string } | null)?.key || '')
+  const items = desktopCommandItems()
+  if (!items.length)
+    return
+  if (key === 'ArrowDown') {
+    commandMenuIndex.set((commandMenuIndex() + 1) % items.length)
+  }
+  else if (key === 'ArrowUp') {
+    commandMenuIndex.set((commandMenuIndex() - 1 + items.length) % items.length)
+  }
+}
+
+async function duplicateDesktopCard(card: ProjectsCard): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await createCard(p, card.board_id, {
+      column_id: card.column_id,
+      title: `${card.title} (copy)`,
+      description: card.description || undefined,
+      priority: card.priority,
+      card_type: card.card_type,
+      story_points: card.story_points ?? undefined,
+      post_to_github: false,
+    })
+    flashNotice(`Duplicated as ${res.card.card_key}.`)
+    void refresh(true)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not duplicate issue.')
+  }
 }
 
 function normalizedCardLabels(card: ProjectsCard | null): Array<{ name: string, color: string }> {
@@ -1570,8 +1676,77 @@ function listRowStyle(cardId: number) {
   return stackedBoard() ? theme().card : theme().plain
 }
 
-const listGroups = derived(() => {
+interface DesktopListGroup {
+  id: string
+  label: string
+  symbol: string
+  color: string
+  colId: number | null
+  cards: ProjectsCard[]
+}
+
+const listGroups = derived<DesktopListGroup[]>(() => {
   const visible = visibleListCards()
+  const mode = listGroupBy()
+  if (mode === 'none') {
+    return [{ id: 'all', label: 'All Issues', symbol: 'list.bullet', color: theme().metadata.color, colId: columns()[0]?.id ?? null, cards: visible }]
+  }
+  if (mode === 'priority') {
+    const order: Array<{ key: CardPriority, label: string }> = [
+      { key: 'urgent', label: 'Urgent' },
+      { key: 'high', label: 'High' },
+      { key: 'medium', label: 'Medium' },
+      { key: 'low', label: 'Low' },
+    ]
+    return order
+      .map(p => ({
+        id: `prio-${p.key}`,
+        label: p.label,
+        symbol: prioritySymbol(p.key),
+        color: prioritySymbolStyle(p.key).color,
+        colId: null,
+        cards: visible.filter(c => c.priority === p.key),
+      }))
+      .filter(g => g.cards.length > 0)
+  }
+  if (mode === 'assignee') {
+    const byName = new Map<string, ProjectsCard[]>()
+    for (const card of visible) {
+      const name = card.assignee_name || 'Unassigned'
+      const bucket = byName.get(name)
+      if (bucket) bucket.push(card)
+      else byName.set(name, [card])
+    }
+    return [...byName.entries()]
+      .sort(([a], [b]) => (a === 'Unassigned' ? 1 : b === 'Unassigned' ? -1 : a.localeCompare(b)))
+      .map(([name, groupCards]) => ({
+        id: `assignee-${name}`,
+        label: name,
+        symbol: name === 'Unassigned' ? 'person.crop.circle.dashed' : 'person.circle.fill',
+        color: theme().metadata.color,
+        colId: null,
+        cards: groupCards,
+      }))
+  }
+  if (mode === 'sprint') {
+    const groups: DesktopListGroup[] = sprints().map(sp => ({
+      id: `sprint-${sp.id}`,
+      label: sp.name,
+      symbol: 'flag.checkered',
+      color: theme().accent.color,
+      colId: null,
+      cards: visible.filter(c => Number(c.sprint_id) === Number(sp.id)),
+    }))
+    groups.push({
+      id: 'sprint-backlog',
+      label: 'No Cycle (Backlog)',
+      symbol: 'tray',
+      color: theme().metadata.color,
+      colId: null,
+      cards: visible.filter(c => c.sprint_id == null),
+    })
+    return groups.filter(g => g.cards.length > 0)
+  }
   const byCol = new Map<number, ProjectsCard[]>()
   for (const card of visible) {
     const colId = Number(card.column_id)
@@ -1582,7 +1757,14 @@ const listGroups = derived(() => {
       byCol.set(colId, [card])
   }
   return columns()
-    .map(col => ({ col, cards: byCol.get(Number(col.id)) ?? EMPTY_CARDS }))
+    .map(col => ({
+      id: `col-${col.id}`,
+      label: col.name,
+      symbol: columnSymbol(col),
+      color: columnSymbolColor(col),
+      colId: col.id,
+      cards: byCol.get(Number(col.id)) ?? EMPTY_CARDS,
+    }))
     .filter(group => group.cards.length > 0)
 })
 
@@ -1627,10 +1809,90 @@ function isBulkSelected(cardId: number): boolean {
 
 function toggleBulkSelect(cardId: number): void {
   const cur = selectedBulkIds()
+  const anchor = lastBulkAnchorId()
+  if (shiftKeyHeld && anchor !== null && anchor !== cardId) {
+    const orderedIds = visibleListCards().map(c => c.id)
+    const start = orderedIds.indexOf(anchor)
+    const end = orderedIds.indexOf(cardId)
+    if (start !== -1 && end !== -1) {
+      const range = orderedIds.slice(Math.min(start, end), Math.max(start, end) + 1)
+      selectedBulkIds.set(Array.from(new Set([...cur, ...range])))
+      lastBulkAnchorId.set(cardId)
+      return
+    }
+  }
+  lastBulkAnchorId.set(cardId)
   if (selectedBulkIdSet().has(cardId))
     selectedBulkIds.set(cur.filter(id => id !== cardId))
   else
     selectedBulkIds.set([...cur, cardId])
+}
+
+async function openInlinePriorityMenu(card: ProjectsCard): Promise<void> {
+  const choice = await openNativeContextMenu([
+    { id: 'urgent', title: 'Urgent', icon: 'exclamationmark.square.fill', checked: card.priority === 'urgent' },
+    { id: 'high', title: 'High', icon: 'chart.bar.fill', checked: card.priority === 'high' },
+    { id: 'medium', title: 'Medium', icon: 'chart.bar', checked: card.priority === 'medium' },
+    { id: 'low', title: 'Low', icon: 'minus', checked: card.priority === 'low' },
+  ])
+  if (choice && choice !== card.priority) {
+    const prev = card.priority
+    await setCardField(card, { priority: choice as CardPriority })
+    pushDesktopUndo(`priority on ${card.card_key}`, async () => {
+      const fresh = cards().find(c => c.id === card.id) ?? card
+      await setCardField(fresh, { priority: prev })
+    })
+  }
+}
+
+async function openInlineStatusMenu(card: ProjectsCard): Promise<void> {
+  const cols = cardColumns(card)
+  const choice = await openNativeContextMenu(cols.map(col => ({
+    id: String(col.id),
+    title: col.name,
+    icon: columnSymbol(col),
+    checked: Number(card.column_id) === Number(col.id),
+  })))
+  if (choice) {
+    const targetId = Number(choice)
+    if (targetId !== Number(card.column_id)) {
+      const prevCol = card.column_id
+      await moveCardToColumn(card, targetId)
+      pushDesktopUndo(`move ${card.card_key}`, async () => {
+        const fresh = cards().find(c => c.id === card.id) ?? card
+        await moveCardToColumn(fresh, prevCol)
+      })
+    }
+  }
+}
+
+async function openInlineAssigneeMenu(card: ProjectsCard): Promise<void> {
+  const members = workspace()?.team?.members ?? []
+  const choice = await openNativeContextMenu([
+    { id: 'unassigned', title: 'Unassigned', icon: 'person.crop.circle.dashed', checked: !card.assignee_user_id },
+    ...members.map(m => ({
+      id: String(m.user_id),
+      title: m.name,
+      icon: 'person.circle',
+      checked: Number(card.assignee_user_id) === Number(m.user_id),
+    })),
+  ])
+  if (!choice)
+    return
+  const prevId = card.assignee_user_id ?? null
+  const prevName = card.assignee_name ?? null
+  if (choice === 'unassigned') {
+    await setCardField(card, { assignee_user_id: null, assignee_name: null })
+  }
+  else {
+    const member = members.find(m => String(m.user_id) === choice)
+    if (member)
+      await setCardField(card, { assignee_user_id: member.user_id, assignee_name: member.name })
+  }
+  pushDesktopUndo(`assignee on ${card.card_key}`, async () => {
+    const fresh = cards().find(c => c.id === card.id) ?? card
+    await setCardField(fresh, { assignee_user_id: prevId, assignee_name: prevName })
+  })
 }
 
 function syncDockBadge(): void {
@@ -2106,6 +2368,11 @@ function handleEscapeDismiss(): void {
   if (commandMenuOpen()) {
     commandMenuOpen.set(false)
     commandMenuQuery.set('')
+    commandMenuIndex.set(0)
+    return
+  }
+  if (displayOptionsOpen()) {
+    displayOptionsOpen.set(false)
     return
   }
   if (composerOpen() && (activeSection() === 'board' || activeSection() === 'list')) {
@@ -2128,6 +2395,10 @@ function handleEscapeDismiss(): void {
   if (newSprintOpen()) {
     newSprintOpen.set(false)
     announceForAccessibility('Closed new sprint form.')
+    return
+  }
+  if (selectedBulkIds().length > 0) {
+    selectedBulkIds.set([])
     return
   }
 }
@@ -2338,8 +2609,11 @@ function cardColumns(card: ProjectsCard): ProjectsColumn[] {
 }
 
 async function copyCardLink(card: ProjectsCard): Promise<void> {
-  if (await copyToClipboard('projectshq://card/' + card.id))
-    flashNotice('Copied link to ' + card.card_key + '.')
+  const base = normalizeBaseUrl(profile()?.url || DEFAULT_PROJECTSHQ_URL)
+  const teamId = workspace()?.team?.id
+  const webUrl = `${base}/dashboard?${teamId ? `team=${teamId}&` : ''}issue=${encodeURIComponent(card.card_key)}`
+  if (await copyToClipboard(webUrl))
+    flashNotice('Copied URL for ' + card.card_key + '.')
 }
 
 async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = false): Promise<void> {
@@ -2677,8 +2951,9 @@ async function handleAddComment(): Promise<void> {
 async function handleBulkMove(columnId: number): Promise<void> {
   const p = profile()
   const ids = selectedBulkIds()
-  if (!p || ids.length === 0)
+  if (!p || ids.length === 0 || bulkBusy())
     return
+  bulkBusy.set(true)
   try {
     const res = await bulkUpdateCards(p, { card_ids: ids, column_id: columnId })
     if (!sameAccount(profile(), p) || selectedBulkIds() !== ids)
@@ -2696,28 +2971,111 @@ async function handleBulkMove(columnId: number): Promise<void> {
       setError([`${res.updated} updated, ${res.skippedIds.length} remaining.`, ...res.errors].join(' '))
     if (res.ok)
       void refresh(true)
-    flashNotice(`Moved ${res.updated} card${res.updated === 1 ? '' : 's'} to ${columnNameById(columnId)}.`)
+    flashNotice(`Moved ${res.updated} issue${res.updated === 1 ? '' : 's'} to ${columnNameById(columnId)}.`)
   }
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Bulk move failed.')
   }
+  finally {
+    bulkBusy.set(false)
+  }
 }
+
+async function handleBulkPriority(priority: CardPriority): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  if (!p || ids.length === 0 || bulkBusy())
+    return
+  bulkBusy.set(true)
+  try {
+    const res = await bulkUpdateCards(p, { card_ids: ids, priority })
+    if (!sameAccount(profile(), p))
+      return
+    const changed = new Set(res.changedIds)
+    const snap = boardData()
+    if (snap) {
+      boardData.set({
+        ...snap,
+        cards: snap.cards.map(c => changed.has(Number(c.id)) ? { ...c, priority } : c),
+      })
+    }
+    selectedBulkIds.set(res.skippedIds)
+    if (res.ok)
+      void refresh(true)
+    flashNotice(`Set priority to ${priorityTone(priority).label} on ${res.updated} issue${res.updated === 1 ? '' : 's'}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk priority update failed.')
+  }
+  finally {
+    bulkBusy.set(false)
+  }
+}
+
+async function handleBulkSprint(sprintId: number | null): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  if (!p || ids.length === 0 || bulkBusy())
+    return
+  bulkBusy.set(true)
+  try {
+    const res = await bulkUpdateCards(p, { card_ids: ids, sprint_id: sprintId })
+    if (!sameAccount(profile(), p))
+      return
+    const changed = new Set(res.changedIds)
+    const snap = boardData()
+    if (snap) {
+      boardData.set({
+        ...snap,
+        cards: snap.cards.map(c => changed.has(Number(c.id)) ? { ...c, sprint_id: sprintId } : c),
+      })
+    }
+    selectedBulkIds.set(res.skippedIds)
+    if (res.ok)
+      void refresh(true)
+    flashNotice(`Updated cycle on ${res.updated} issue${res.updated === 1 ? '' : 's'}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk cycle update failed.')
+  }
+  finally {
+    bulkBusy.set(false)
+  }
+}
+
+const bulkMoveOptions = derived(() => [
+  { value: '', label: 'Move to...' },
+  ...columns().map(col => ({ value: String(col.id), label: col.name })),
+])
+const bulkPriorityOptions = [
+  { value: '', label: 'Priority...' },
+  { value: 'urgent', label: 'Urgent' },
+  { value: 'high', label: 'High' },
+  { value: 'medium', label: 'Medium' },
+  { value: 'low', label: 'Low' },
+]
+const bulkSprintOptions = derived(() => [
+  { value: '', label: 'Cycle...' },
+  { value: 'none', label: 'Remove from cycle' },
+  ...sprints().filter(sp => sp.status !== 'completed').map(sp => ({ value: String(sp.id), label: sp.name })),
+])
 
 async function handleBulkArchive(): Promise<void> {
   const p = profile()
   const ids = selectedBulkIds()
-  if (!p || ids.length === 0)
+  if (!p || ids.length === 0 || bulkBusy())
     return
   const context = account.signal
   const ok = await confirmNativeAction({
-    title: `Archive ${ids.length} card${ids.length === 1 ? '' : 's'}?`,
-    message: 'Archived cards are hidden from the active board and triage list.',
+    title: `Archive ${ids.length} issue${ids.length === 1 ? '' : 's'}?`,
+    message: 'Archived issues are hidden from the active board and list.',
     confirmLabel: 'Archive',
     cancelLabel: 'Cancel',
     destructive: true,
   })
   if (!ok || context.aborted)
     return
+  bulkBusy.set(true)
   try {
     const res = await bulkUpdateCards(p, { card_ids: ids, archive: true })
     if (context.aborted || selectedBulkIds() !== ids)
@@ -2733,10 +3091,13 @@ async function handleBulkArchive(): Promise<void> {
     selectedBulkIds.set(res.skippedIds)
     if (!res.ok)
       setError([`${res.updated} updated, ${res.skippedIds.length} remaining.`, ...res.errors].join(' '))
-    flashNotice(`Archived ${res.updated} card${res.updated === 1 ? '' : 's'}.`)
+    flashNotice(`Archived ${res.updated} issue${res.updated === 1 ? '' : 's'}.`)
   }
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Bulk archive failed.')
+  }
+  finally {
+    bulkBusy.set(false)
   }
 }
 
@@ -3531,8 +3892,10 @@ onMount(() => {
         { id: 'nav-team', label: 'Team Boards', shortcut: 'cmd+5', icon: 'person.2.fill' },
         { id: 'nav-github', label: 'GitHub Sync', shortcut: 'cmd+6', icon: 'arrow.triangle.2.circlepath.circle.fill' },
         { separator: true },
-        { id: 'switcher', label: 'Switch Team...', shortcut: 'cmd+k', icon: 'folder.fill' },
-        { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+shift+p', icon: 'command' },
+        { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+k', icon: 'command' },
+        { id: 'command-menu-alt', label: 'Command Palette...', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
+        { id: 'switcher', label: 'Switch Team...', shortcut: 'cmd+shift+t', icon: 'folder.fill' },
+        { id: 'undo-action', label: 'Undo Last Issue Change', shortcut: 'cmd+shift+z', icon: 'arrow.uturn.backward' },
         { id: 'focus-search', label: 'Search Cards or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
         { id: 'save-card', label: 'Save Card Changes', shortcut: 'cmd+s', icon: 'checkmark.circle' },
         { id: 'new-card', label: 'New Card', shortcut: 'cmd+n', icon: 'plus.circle.fill' },
@@ -3575,11 +3938,17 @@ onMount(() => {
   })
 
   const stopOpenUrls = onNativeOpenUrl(handleDeepLinks)
+  const stopModifiers = onDesktopModifiers((mods) => { shiftKeyHeld = Boolean(mods.shift) })
 
   const stopCommands = onDesktopCommand((id) => {
-    if (id === 'command-menu') {
+    if (id === 'command-menu' || id === 'command-menu-alt') {
       commandMenuOpen.set(!commandMenuOpen())
       commandMenuQuery.set('')
+      commandMenuIndex.set(0)
+      return
+    }
+    if (id === 'undo-action') {
+      void runDesktopUndo()
       return
     }
     // Keep editing shortcuts scoped to the active inspector.
@@ -3685,6 +4054,7 @@ onMount(() => {
     account.abort()
     stopLifecycle()
     stopOpenUrls()
+    stopModifiers()
     stopCommands()
     stopMessages()
   }
@@ -3802,6 +4172,7 @@ onMount(() => {
     <Button :if="inspecting() && inspectorCollapsed()" testID="show-inspector" variant="toolbar" iconOnly symbol="sidebar.right" title="Show Inspector" tooltip="Show Inspector" class="h-[26px] w-[28px] text-[15px]" style="color: secondaryLabel" @click="inspectorCollapsed.set(false)" />
     <Icon :if="!noticeText() && !loading() && !errorText() && workspace()?.fetchedAt" symbol="checkmark.circle" class="h-[12px] w-[12px]" :style="theme().success" aria-hidden="true" />
     <Text testID="workspace-status" :class="narrowWindow() ? 'max-w-[160px] text-[11px]' : 'max-w-[300px] text-[11px]'" :numberOfLines="1" :tooltip="noticeText() || syncStatusLabel()" :style="noticeText() ? theme().link : theme().metadata" :text="noticeText() || (loading() ? 'Refreshing…' : syncStatusLabel())" />
+    <Button :if="desktopUndo()" testID="toolbar-undo" variant="secondary" symbol="arrow.uturn.backward" title="Undo" tooltip="Undo last issue change (⇧⌘Z)" :disabled="desktopUndoBusy()" class="h-[22px] text-[11px]" style="color: label" @click="void runDesktopUndo()" />
     <Button variant="toolbar" iconOnly class="h-[26px] w-[28px] text-[14px]" style="color: secondaryLabel"
       :if="githubInfo().connected"
       testID="toolbar-sync-github"
@@ -3829,32 +4200,32 @@ onMount(() => {
     />
   </View>
 
-    <!-- Floating Linear Command Menu (⇧⌘P) -->
+    <!-- Floating Linear Command Menu (⌘K / ⇧⌘P) -->
     <View :if="commandMenuOpen()" testID="desktop-command-menu" animationType="fade-scale" class="flex-col gap-[8px] shrink-0 mt-[8px] mx-[14px] p-[10px] rounded-[8px]" :style="theme().popover">
       <View class="flex-row gap-[8px] items-center">
         <Icon symbol="magnifyingglass" class="h-[13px] w-[13px]" :style="theme().metadata" aria-hidden="true" />
-        <TextInput testID="command-menu-input" :autoFocus="true" class="flex-1 h-[26px] text-[13px]" type="search" accessibilityLabel="Command menu search" placeholder="Type a command, project, or issue key…" :value="commandMenuQuery()" @input="commandMenuQuery.set(readEventText($event))" @submit="handleCommandMenuSubmit()" />
-        <Button variant="ghost" symbol="xmark" iconOnly title="Close command menu" class="h-[24px] w-[24px] text-[12px]" style="color: secondaryLabel" @click="commandMenuOpen.set(false); commandMenuQuery.set('')" />
+        <TextInput testID="command-menu-input" :autoFocus="true" class="flex-1 h-[26px] text-[13px]" type="search" accessibilityLabel="Command menu search" placeholder="Type a command, team, project, or issue key…" :value="commandMenuQuery()" @input="commandMenuQuery.set(readEventText($event)); commandMenuIndex.set(0)" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
+        <Button variant="ghost" symbol="xmark" iconOnly title="Close command menu" class="h-[24px] w-[24px] text-[12px]" style="color: secondaryLabel" @click="commandMenuOpen.set(false); commandMenuQuery.set(''); commandMenuIndex.set(0)" />
       </View>
-      <ScrollView :if="desktopCommandItems().length" :style="'height: ' + Math.min(230, desktopCommandItems().length * 30) + 'px'">
+      <ScrollView :if="desktopCommandItems().length" :style="'height: ' + Math.min(260, desktopCommandItems().length * 32) + 'px'">
         <View class="flex-col gap-[2px]">
-          <Pressable
-            :for="item in desktopCommandItems()"
-            :key="item.id"
-            :testID="'cmd-item-' + item.id"
-            class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[6px]"
-            :style="theme().plain"
-            @click="runDesktopCommandItem(item)"
-          >
-            <Icon :symbol="item.symbol" class="h-[13px] w-[13px]" :style="{ color: item.color || theme().metadata.color }" aria-hidden="true" />
-            <Text :if="item.meta && item.group === 'Issues'" class="font-mono text-[11px]" :style="theme().metadata" :text="item.meta" />
-            <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="item.label" />
-            <Text :if="item.meta && item.group !== 'Issues'" class="font-mono text-[11px]" :style="theme().metadata" :text="item.meta" />
-            <Text :if="!item.meta" class="text-[10px]" :style="theme().metadata" :text="item.group" />
-          </Pressable>
+          <View :for="(item, idx) in desktopCommandItems()" :key="item.id" class="flex-col">
+            <Text :if="idx === 0 || desktopCommandItems()[idx - 1]?.group !== item.group" class="pb-[2px] pt-[6px] px-[8px] font-medium text-[10px] uppercase" :style="theme().metadata" :text="item.group" />
+            <Pressable
+              :testID="'cmd-item-' + item.id"
+              class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[6px]"
+              :style="commandMenuIndex() === idx ? theme().selected : theme().plain"
+              @click="runDesktopCommandItem(item)"
+            >
+              <Icon :symbol="item.symbol" class="h-[13px] w-[13px]" :style="{ color: item.color || theme().metadata.color }" aria-hidden="true" />
+              <Text :if="item.meta && item.group === 'Issues'" class="font-mono text-[11px]" :style="theme().metadata" :text="item.meta" />
+              <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="item.label" />
+              <Text :if="item.meta && item.group !== 'Issues'" class="font-mono text-[11px]" :style="theme().metadata" :text="item.meta" />
+            </Pressable>
+          </View>
         </View>
       </ScrollView>
-      <Text :if="!desktopCommandItems().length" class="py-[8px] text-[12px] text-center" :style="theme().metadata" text="No matching commands, projects, or issues." />
+      <Text :if="!desktopCommandItems().length" class="py-[8px] text-[12px] text-center" :style="theme().metadata" text="No matching commands, teams, projects, or issues." />
     </View>
 
     <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mt-[6px] mx-[14px] p-[8px] rounded-[7px]" style="background-color: #f59e0b1a">
@@ -3879,6 +4250,7 @@ onMount(() => {
         <Button testID="toggle-filters" :tooltip="resultCount()" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[26px] text-[12px]" :style="filterCount() ? theme().link : { color: 'label' }" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
         <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
+        <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display & grouping options" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
         <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="compactCards.set(!compactCards())" />
         <Button variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
         <Button variant="primary" style="color: #ffffff" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
@@ -3910,6 +4282,23 @@ onMount(() => {
         <Button :if="hasActiveFilters()" testID="filter-clear-all" variant="ghost" symbol="xmark.circle.fill" title="Clear" accessibilityLabel="Clear all filters" style="color: label" class="h-[26px] text-[12px]" @click="clearAllFilters()" />
       </View>
 
+      <!-- Desktop Display Options Strip -->
+      <View :if="displayOptionsOpen()" testID="desktop-display-options" class="flex-row flex-wrap gap-[10px] items-center px-[10px] py-[7px] rounded-[8px]" :style="theme().popover">
+        <Picker :if="activeSection() === 'list'" testID="list-group-by" accessibilityLabel="Group list by" class="h-[24px] w-[142px] text-[12px]" :options="listGroupOptions" :value="listGroupBy()" @change="listGroupBy.set($event.value)" />
+        <View class="flex-row gap-[4px] items-center">
+          <Checkbox accessibilityLabel="Show labels" class="h-[16px] w-[16px]" :checked="showBoardLabels()" @change="showBoardLabels.set($event)" />
+          <Text class="text-[12px]" text="Labels" />
+        </View>
+        <View class="flex-row gap-[4px] items-center">
+          <Checkbox accessibilityLabel="Show due dates" class="h-[16px] w-[16px]" :checked="showBoardDue()" @change="showBoardDue.set($event)" />
+          <Text class="text-[12px]" text="Due dates" />
+        </View>
+        <View class="flex-row gap-[4px] items-center">
+          <Checkbox accessibilityLabel="Show assignees" class="h-[16px] w-[16px]" :checked="showBoardAssignee()" @change="showBoardAssignee.set($event)" />
+          <Text class="text-[12px]" text="Assignee" />
+        </View>
+      </View>
+
       <!-- Collapsible New Card Composer -->
       <View :if="composerOpen()" testID="card-composer" animationType="fade-scale" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
         <View class="flex-row gap-[8px]">
@@ -3935,19 +4324,15 @@ onMount(() => {
       </View>
     </View>
 
-    <!-- Elevated List Bulk Selection Bar -->
-    <View :if="activeSection() === 'list' && selectedBulkIds().length > 0" testID="bulk-action-bar" class="flex-row flex-wrap gap-[8px] items-center justify-between shrink-0 mt-[8px] mx-[14px] px-[12px] py-[8px] rounded-[8px]" :style="theme().popover">
-      <Text class="font-semibold text-[12px]" :text="selectedBulkIds().length + (selectedBulkIds().length === 1 ? ' selected card' : ' selected cards')" />
+    <!-- Elevated Bulk Selection Bar (Status, Priority, Cycle, Archive) -->
+    <View :if="(activeSection() === 'list' || activeSection() === 'board') && selectedBulkIds().length > 0" testID="bulk-action-bar" class="flex-row flex-wrap gap-[8px] items-center justify-between shrink-0 mt-[8px] mx-[14px] px-[12px] py-[8px] rounded-[8px]" :style="theme().popover">
+      <Text class="font-semibold text-[12px]" :text="selectedBulkIds().length + (selectedBulkIds().length === 1 ? ' selected issue' : ' selected issues')" />
       <View class="flex-row flex-wrap gap-[6px] items-center">
-        <Button variant="secondary" class="h-[25px] text-[12px]" style="color: label"
-          :for="col in columns()"
-          :key="'blk-' + col.id"
-          :title="narrowWindow() ? col.name : ('Move to ' + col.name)"
-          :accessibilityLabel="'Move selected cards to ' + col.name"
-          @click="handleBulkMove(col.id)"
-        />
-        <Button variant="danger" class="h-[25px] text-[12px]" :style="theme().danger" title="Archive" @click="handleBulkArchive()" />
-        <Button variant="secondary" class="h-[25px] text-[12px]" style="color: label" title="Clear" @click="selectedBulkIds.set([])" />
+        <Picker testID="bulk-move-picker" accessibilityLabel="Move selected issues to column" class="h-[25px] w-[132px] text-[12px]" :disabled="bulkBusy()" :options="bulkMoveOptions()" value="" @change="if ($event.value) void handleBulkMove(Number($event.value))" />
+        <Picker testID="bulk-priority-picker" accessibilityLabel="Set priority on selected issues" class="h-[25px] w-[112px] text-[12px]" :disabled="bulkBusy()" :options="bulkPriorityOptions" value="" @change="if ($event.value) void handleBulkPriority($event.value)" />
+        <Picker :if="bulkSprintOptions().length > 2" testID="bulk-sprint-picker" accessibilityLabel="Assign selected issues to cycle" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkSprintOptions()" value="" @change="if ($event.value) void handleBulkSprint($event.value === 'none' ? null : Number($event.value))" />
+        <Button variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Archive" @click="handleBulkArchive()" />
+        <Button variant="secondary" class="h-[25px] text-[12px]" :disabled="bulkBusy()" style="color: label" title="Clear" @click="selectedBulkIds.set([])" />
       </View>
     </View>
   </View>
@@ -4288,13 +4673,23 @@ onMount(() => {
       :key="'col-' + col.id"
       drop-inside
       :testID="'board-lane-' + col.id"
-      class="flex-1 flex-col pt-[6px] min-w-0 rounded-[8px]"
+      :class="collapsedBoardColIds().includes(col.id) ? 'flex-col items-center py-[10px] px-[4px] w-[42px] shrink-0 rounded-[8px]' : 'flex-1 flex-col pt-[6px] min-w-0 rounded-[8px]'"
       :style="kanbanColumnStyle(col.id)"
       @drag-over="dragOverColId.set(col.id)"
       @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
       @drop="handleCardDropOnColumn(col.id, $event)"
     >
-      <View class="flex-row gap-[4px] items-center pb-[4px] px-[8px]">
+      <Pressable
+        :if="collapsedBoardColIds().includes(col.id)"
+        class="flex-1 flex-col gap-[6px] items-center w-full"
+        :tooltip="'Expand ' + col.name"
+        @click="toggleCollapsedBoardColumn(col.id)"
+      >
+        <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
+        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).length)" />
+        <Icon symbol="chevron.right" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
+      </Pressable>
+      <View :if="!collapsedBoardColIds().includes(col.id)" class="flex-row gap-[4px] items-center pb-[4px] px-[8px]">
       <Pressable
         :testID="'focus-column-' + col.id"
         accessibilityRole="button"
@@ -4311,10 +4706,11 @@ onMount(() => {
         <Icon :if="isColumnOverWip(col)" symbol="exclamationmark.triangle.fill" class="h-[11px] w-[11px]" :style="theme().danger" />
         <Icon :if="focusedColumnId() === col.id" symbol="arrow.down.right.and.arrow.up.left" class="h-[11px] w-[11px]" :style="theme().link" />
       </Pressable>
+      <Button variant="toolbar" iconOnly symbol="chevron.left" :title="'Collapse ' + col.name" :tooltip="'Collapse ' + col.name" class="h-[22px] w-[20px] text-[10px]" style="color: secondaryLabel" @click="toggleCollapsedBoardColumn(col.id)" />
       <Button variant="toolbar" iconOnly symbol="plus" :testID="'add-column-card-' + col.id" :title="'Add card to ' + col.name" :tooltip="'Add card to ' + col.name" class="h-[24px] w-[24px] text-[13px]" style="color: secondaryLabel" @click="openComposer(col.id)" />
       </View>
 
-      <ScrollView :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
+      <ScrollView :if="!collapsedBoardColIds().includes(col.id)" :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
         :scrollTarget="selectedCard()?.column_id === col.id ? laneScrollTarget() : null"
         :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
       <View :class="compactCards() ? 'flex-col gap-[5px] pb-[14px] pt-[3px] px-[7px]' : 'flex-col gap-[7px] pb-[14px] pt-[3px] px-[7px]'" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
@@ -4343,7 +4739,7 @@ onMount(() => {
           <View :class="wideCards() ? 'flex-row gap-[6px] items-center w-[156px]' : 'flex-row gap-[6px] items-center'">
             <Icon :if="hasCardDraft(card.id)" :testID="'card-draft-' + card.id" symbol="pencil" :style="theme().warning" class="h-[12px] w-[12px]" tooltip="Unsaved draft" />
             <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
-            <View :if="card.assignee_name" :testID="'card-avatar-' + card.id" :tooltip="card.assignee_name" :accessibilityLabel="card.assignee_name" class="items-center justify-center h-[18px] w-[18px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
+            <View :if="showBoardAssignee() && card.assignee_name" :testID="'card-avatar-' + card.id" :tooltip="card.assignee_name" :accessibilityLabel="card.assignee_name" class="items-center justify-center h-[18px] w-[18px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
               <Text class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)" />
             </View>
           </View>
@@ -4361,11 +4757,11 @@ onMount(() => {
             <View class="items-center justify-center h-[18px] w-[18px] rounded-[4px]" :style="theme().chip" :tooltip="priorityTone(card.priority).label + ' priority'">
               <Icon :symbol="prioritySymbol(card.priority)" class="h-[11px] w-[11px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
             </View>
-            <View :if="!compactCards() && !wideCards() && cardLabels(card)" class="flex-row gap-[4px] items-center px-[6px] h-[18px] max-w-[140px] rounded-full" :style="theme().chip">
+            <View :if="showBoardLabels() && !compactCards() && !wideCards() && cardLabels(card)" class="flex-row gap-[4px] items-center px-[6px] h-[18px] max-w-[140px] rounded-full" :style="theme().chip">
               <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: theme().accent.color }" aria-hidden="true" />
               <Text class="text-[10px]" :numberOfLines="1" :tooltip="cardLabels(card)" :style="theme().metadata" :text="cardLabels(card)" />
             </View>
-            <View :if="!stackedDeadline() && boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[3px] items-center" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
+            <View :if="showBoardDue() && !stackedDeadline() && boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[3px] items-center" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
               <Icon symbol="calendar" class="h-[11px] w-[11px]" :style="boardDeadlines().get(card.id)?.tone" />
               <Text class="font-medium text-[10px]" :text="boardDeadlines().get(card.id)?.label" :style="boardDeadlines().get(card.id)?.tone" />
             </View>
@@ -4405,20 +4801,23 @@ onMount(() => {
     </View>
   </View>
 
-  <!-- SECTION 3: LINEAR STATUS-GROUPED HIGH-DENSITY LIST VIEW -->
+  <!-- SECTION 3: LINEAR DYNAMIC-GROUPED HIGH-DENSITY LIST VIEW -->
   <View :if="activeSection() === 'list' && !noMatches()" testID="section-list" animationType="fade" class="flex-col" accessibilityRole="list" accessibilityLabel="Triage card list">
-    <View :for="group in listGroups()" :key="'lgrp-' + group.col.id" class="flex-col">
-      <!-- Slim Status Group Header -->
+    <View :for="group in listGroups()" :key="'lgrp-' + group.id" class="flex-col">
+      <!-- Slim Collapsible Group Header -->
       <View class="flex-row gap-[8px] items-center px-[12px] h-[30px] border-b" :style="{ ...theme().column, ...theme().lineSubtle }">
-        <Icon :symbol="columnSymbol(group.col)" class="h-[13px] w-[13px]" :style="{ color: columnSymbolColor(group.col) }" aria-hidden="true" />
-        <Text class="font-medium text-[12px]" :text="group.col.name" />
-        <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :text="String(group.cards.length)" />
-        <Button variant="toolbar" iconOnly symbol="plus" :title="'Add card to ' + group.col.name" class="h-[22px] w-[22px] text-[12px]" style="color: secondaryLabel" @click="openComposer(group.col.id)" />
+        <Pressable class="flex-1 flex-row gap-[7px] items-center" @click="toggleCollapsedListGroup(group.id)">
+          <Icon :symbol="collapsedListGroupIds().includes(group.id) ? 'chevron.right' : 'chevron.down'" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
+          <Icon :symbol="group.symbol" class="h-[13px] w-[13px]" :style="{ color: group.color }" aria-hidden="true" />
+          <Text class="font-medium text-[12px]" :text="group.label" />
+          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="String(group.cards.length)" />
+        </Pressable>
+        <Button variant="toolbar" iconOnly symbol="plus" :title="'Add card to ' + group.label" class="h-[22px] w-[22px] text-[12px]" style="color: secondaryLabel" @click="openComposer(group.colId ?? undefined)" />
       </View>
 
-      <!-- Single-Line 36px Hairline-Separated Issue Rows -->
+      <!-- Single-Line 36px Hairline-Separated Issue Rows (with Inline Pickers) -->
       <View
-        :for="card in group.cards"
+        :for="card in (collapsedListGroupIds().includes(group.id) ? [] : group.cards)"
         :key="'lst-' + card.id"
         :testID="'list-card-' + card.id"
         class="flex-row gap-[8px] items-center px-[12px] py-[7px] border-b"
@@ -4432,33 +4831,55 @@ onMount(() => {
           @change="toggleBulkSelect(card.id)"
         />
         <Pressable
+          :if="!stackedBoard()"
+          class="items-center justify-center h-[22px] w-[22px] rounded-[4px]"
+          :style="theme().plain"
+          :tooltip="'Change priority (' + priorityTone(card.priority).label + ')'"
+          @click.stop="void openInlinePriorityMenu(card)"
+        >
+          <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
+        </Pressable>
+        <Text :if="!stackedBoard()" class="w-[66px] font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+        <Pressable
+          :if="!stackedBoard()"
+          class="items-center justify-center h-[22px] w-[22px] rounded-[4px]"
+          :style="theme().plain"
+          :tooltip="'Change status (' + columnNameById(card.column_id) + ')'"
+          @click.stop="void openInlineStatusMenu(card)"
+        >
+          <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[13px] w-[13px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
+        </Pressable>
+        <Pressable
           accessibilityRole="button"
           :accessibilityLabel="card.card_key + ', ' + card.title + ', ' + priorityTone(card.priority).label + ' priority, column ' + columnNameById(card.column_id)"
           :class="stackedBoard() ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[10px] items-center'"
           @click="openCardInspector(card)"
           @contextmenu="void openCardActionsMenu(card)"
         >
-          <Icon :if="!stackedBoard()" :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
-          <Text :if="!stackedBoard()" class="w-[66px] font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
-          <Icon :if="!stackedBoard()" :symbol="columnSymbol(group.col)" class="h-[13px] w-[13px]" :style="{ color: columnSymbolColor(group.col) }" aria-hidden="true" />
           <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :tooltip="card.title" :text="card.title" />
-          <View :if="!stackedBoard() && !compactDetail() && cardLabels(card)" class="justify-center px-[6px] h-[18px] max-w-[120px] rounded-full" :style="theme().chip">
+          <View :if="showBoardLabels() && !stackedBoard() && !compactDetail() && cardLabels(card)" class="justify-center px-[6px] h-[18px] max-w-[120px] rounded-full" :style="theme().chip">
             <Text class="text-[10px]" :numberOfLines="1" :style="theme().metadata" :text="cardLabels(card)" />
           </View>
           <Text :if="!stackedBoard() && card.github_issue_number" class="font-mono text-[11px]" :style="theme().metadata" :text="'#' + card.github_issue_number" />
           <Text :if="!stackedBoard() && card.story_points != null" class="font-mono text-[11px]" :style="theme().metadata" :text="card.story_points + 'p'" />
-          <Text :if="!stackedBoard() && boardDeadlines().get(card.id)" class="font-mono text-[11px]" :style="boardDeadlines().get(card.id)?.tone" :text="boardDeadlines().get(card.id)?.label" />
-          <View :if="!compactDetail()" class="items-center justify-center w-[22px]">
-            <View :if="card.assignee_name" :tooltip="card.assignee_name" class="items-center justify-center h-[18px] w-[18px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
-              <Text class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)" />
-            </View>
-            <Icon :if="!card.assignee_name" symbol="person.crop.circle.dashed" class="h-[16px] w-[16px]" :style="theme().metadata" aria-hidden="true" />
-          </View>
+          <Text :if="showBoardDue() && !stackedBoard() && boardDeadlines().get(card.id)" class="font-mono text-[11px]" :style="boardDeadlines().get(card.id)?.tone" :text="boardDeadlines().get(card.id)?.label" />
           <View :if="stackedBoard()" class="flex-row flex-wrap gap-[6px] items-center">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
             <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
             <Text :if="card.github_issue_number" class="font-mono text-[11px]" :style="theme().metadata" :text="'#' + card.github_issue_number" />
           </View>
+        </Pressable>
+        <Pressable
+          :if="showBoardAssignee() && !compactDetail()"
+          class="items-center justify-center h-[22px] w-[22px] rounded-full"
+          :style="theme().plain"
+          :tooltip="card.assignee_name ? ('Assignee: ' + card.assignee_name) : 'Assign issue'"
+          @click.stop="void openInlineAssigneeMenu(card)"
+        >
+          <View :if="card.assignee_name" class="items-center justify-center h-[18px] w-[18px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
+            <Text class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)" />
+          </View>
+          <Icon :if="!card.assignee_name" symbol="person.crop.circle.dashed" class="h-[16px] w-[16px]" :style="theme().metadata" aria-hidden="true" />
         </Pressable>
       </View>
     </View>
