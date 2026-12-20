@@ -57,6 +57,7 @@ import {
   completeSprint,
   computeBoardHealthScore,
   computeSprintProgress,
+  isColumnClosed,
   connectGitHub,
   createBoard,
   createBoardTemplate,
@@ -1131,7 +1132,7 @@ function cardDeadline(card: ProjectsCard) {
   const today = new Date()
   today.setHours(0, 0, 0, 0)
   date.setHours(0, 0, 0, 0)
-  const open = columnByIdMap().get(card.column_id)?.github_state_mapping !== 'closed'
+  const open = !isColumnClosed(columnByIdMap().get(card.column_id))
   const overdue = open && date < today
   const dueToday = open && date.getTime() === today.getTime()
   const label = dueToday ? 'Today' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined })
@@ -1144,6 +1145,14 @@ const boardDeadlines = derived(() => new Map(cards().filter(card => card.due_dat
 function columnSymbol(col?: ProjectsColumn): string {
   if (!col)
     return 'circle.dotted'
+  if (col.state_category === 'canceled')
+    return 'xmark.circle'
+  if (col.state_category === 'completed')
+    return 'checkmark.circle.fill'
+  if (col.state_category === 'triage')
+    return 'tray.fill'
+  if (col.state_category === 'backlog')
+    return 'circle.dotted'
   const name = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
   if (/cancel|wont|duplicate|drop|archive/.test(name))
     return 'xmark.circle'
@@ -1151,7 +1160,7 @@ function columnSymbol(col?: ProjectsColumn): string {
     return 'checkmark.circle.fill'
   if (/review|qa|test|verify/.test(name))
     return 'circle.inset.filled'
-  if (/progress|doing|active|working|dev|build/.test(name))
+  if (col.state_category === 'started' || /progress|doing|active|working|dev|build/.test(name))
     return 'circle.lefthalf.filled'
   if (/backlog|icebox|triage|inbox|later/.test(name))
     return 'circle.dotted'
@@ -1161,6 +1170,12 @@ function columnSymbol(col?: ProjectsColumn): string {
 function columnSymbolColor(col?: ProjectsColumn): string {
   if (!col)
     return theme().metadata.color
+  if (col.state_category === 'canceled')
+    return theme().metadata.color
+  if (col.state_category === 'completed')
+    return theme().accent.color
+  if (col.state_category === 'triage')
+    return theme().warning.color
   const name = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
   if (/cancel|wont|duplicate|drop|archive/.test(name))
     return theme().metadata.color
@@ -1168,7 +1183,7 @@ function columnSymbolColor(col?: ProjectsColumn): string {
     return theme().accent.color
   if (/review|qa|test|verify/.test(name))
     return theme().success.color
-  if (/progress|doing|active|working|dev|build/.test(name))
+  if (col.state_category === 'started' || /progress|doing|active|working|dev|build/.test(name))
     return theme().warning.color
   return theme().metadata.color
 }
@@ -1406,6 +1421,7 @@ async function loadInbox(silent = false): Promise<void> {
     if (account.signal.aborted)
       return
     inboxItems.set(data.items ?? [])
+    syncDockBadge()
   }
   catch {}
   finally {
@@ -1444,6 +1460,7 @@ function markInboxItemRead(id: number): void {
     const next = [...cur, id].slice(-250)
     inboxReadIds.set(next)
     persistDesktopInboxReadIds(profile(), next)
+    syncDockBadge()
   }
 }
 
@@ -1451,6 +1468,7 @@ function markAllInboxRead(): void {
   const next = Array.from(new Set([...inboxReadIds(), ...inboxItems().map(i => i.id)])).slice(-250)
   inboxReadIds.set(next)
   persistDesktopInboxReadIds(profile(), next)
+  syncDockBadge()
   flashNotice('Marked all inbox notifications read.')
 }
 
@@ -1896,7 +1914,9 @@ async function handleLoadMoreDesktopActivity(): Promise<void> {
     detailActivities.set([...list, ...(res.activities ?? []).filter(a => !seen.has(a.id))])
     detailHasMoreActivity.set(Boolean(res.hasMore))
   }
-  catch {}
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not load older activity.')
+  }
   finally {
     detailLoadingMoreActivity.set(false)
   }
@@ -2675,8 +2695,8 @@ function memberCardsInColumn(colId: number): ProjectsCard[] {
 const memberStats = derived(() => {
   const all = (memberBoardData()?.cards ?? []).filter(c => !c.is_archived)
   const cols = memberColumns()
-  const doneIds = new Set(cols.filter(c => c.github_state_mapping === 'closed').map(c => Number(c.id)))
-  const progIds = new Set(cols.filter(c => c.slug === 'in-progress').map(c => Number(c.id)))
+  const doneIds = new Set(cols.filter(c => isColumnClosed(c)).map(c => Number(c.id)))
+  const progIds = new Set(cols.filter(c => c.state_category === 'started' || c.slug === 'in-progress').map(c => Number(c.id)))
   let open = 0
   let inProgress = 0
   let urgent = 0
@@ -2728,7 +2748,7 @@ const profileDashboardUrl = derived(() => {
 const doneColumnIdSet = derived<Set<number>>(() => {
   const set = new Set<number>()
   for (const col of columns()) {
-    if (col.github_state_mapping === 'closed')
+    if (isColumnClosed(col))
       set.add(Number(col.id))
   }
   return set
@@ -2766,7 +2786,7 @@ const overviewColumnPipeline = derived<OverviewPipelineRow[]>(() => {
   return cols.map((col) => {
     const count = counts.get(Number(col.id)) ?? 0
     const wipLimit = Number(col.wip_limit || 0)
-    const isDone = col.github_state_mapping === 'closed'
+    const isDone = isColumnClosed(col)
     return {
       id: col.id,
       name: col.name,
@@ -3394,6 +3414,8 @@ async function refresh(silent = false): Promise<void> {
       if (signal.aborted)
         return
       applyBoard(p, snap)
+      void loadDesktopBoardTemplates(p, snap.board.id)
+      void loadDesktopWorkspaceLabels(p)
     }
     lastRefreshAt = Date.now()
   }
@@ -5531,6 +5553,7 @@ onMount(() => {
     {
       label: 'View',
       items: [
+        { id: 'toggle-sidebar', label: 'Toggle Sidebar', shortcut: 'cmd+ctrl+s', icon: 'sidebar.left' },
         { id: 'focus-search', label: 'Search Cards or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
         { id: 'toggle-archived', label: 'Archived Issues', icon: 'archivebox' },
         { id: 'project-settings', label: 'Project Settings...', icon: 'slider.horizontal.3' },
@@ -5555,6 +5578,8 @@ onMount(() => {
     hydrateFromCache(initial)
     void refresh()
     void loadInbox(true)
+    if (getDockBadgeSource() === 'my-issues')
+      void loadMyIssues()
     restartSseStream(initial)
   }
   else {
@@ -5598,6 +5623,8 @@ onMount(() => {
       return
     if (id === 'save-card' && inspecting())
       void saveInspectorCard()
+    else if (id === 'toggle-sidebar')
+      sidebarHidden.set(!sidebarHidden())
     else if (id === 'settings')
       openProjectsSettings('workspaces')
     else if (id === 'refresh')
@@ -6654,8 +6681,7 @@ onMount(() => {
             @click="handleBoardCardClick(card, $event)"
             @contextmenu="void openCardActionsMenu(card)"
             @dragstart="draggingCardId.set(card.id)"
-            @dragend="draggingCardId.set(null); dragOverSwimlaneCell.set(null)"
-            @dragend="draggingCardId.set(null); dragOverColId.set(null)"
+            @dragend="draggingCardId.set(null); dragOverColId.set(null); dragOverSwimlaneCell.set(null)"
           >
             <View class="flex-row gap-[5px] items-center">
               <Icon :symbol="prioritySymbol(card.priority)" class="h-[11px] w-[11px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
@@ -6944,7 +6970,7 @@ onMount(() => {
             </View>
             <Text class="font-medium text-[13px]" :numberOfLines="2" :text="card.title" />
           </Pressable>
-          <Button :if="activeSprint()" variant="toolbar" iconOnly :symbol="group.id === 'scope' ? 'minus.circle' : 'plus.circle'" class="h-[26px] w-[26px] text-[15px]" :style="group.id === 'scope' ? theme().metadata : theme().link"
+          <Button :if="activeSprint() && activeSprint()?.status !== 'completed'" variant="toolbar" iconOnly :symbol="group.id === 'scope' ? 'minus.circle' : 'plus.circle'" class="h-[26px] w-[26px] text-[15px]" :style="group.id === 'scope' ? theme().metadata : theme().link"
             :title="group.id === 'scope' ? 'Move to backlog' : 'Add to cycle'"
             :tooltip="group.id === 'scope' ? 'Move to backlog' : 'Add to ' + activeSprint()?.name"
             :accessibilityLabel="group.id === 'scope' ? 'Move ' + card.card_key + ' to backlog' : 'Add ' + card.card_key + ' to ' + activeSprint()?.name"

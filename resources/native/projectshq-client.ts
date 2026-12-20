@@ -141,6 +141,13 @@ export interface ProjectsCard extends CardIdentity {
   sub_issue_total?: number
   sub_issue_done?: number
   blocked_by_count?: number
+  column_name?: string | null
+  board_name?: string | null
+  board_key_prefix?: string | null
+  github_pr_review_state?: string | null
+  github_ci_status?: string | null
+  github_ci_url?: string | null
+  snoozed_until?: string | null
   created_at?: string | null
   updated_at?: string | null
 }
@@ -963,6 +970,14 @@ export function selectSprint(list: readonly ProjectsSprint[], selected: number |
     ?? list.find(s => s.status === 'planned') ?? list[0] ?? null
 }
 
+export function isColumnClosed(col?: { state_category?: string | null, github_state_mapping?: string | null } | null): boolean {
+  if (!col)
+    return false
+  if (col.state_category)
+    return col.state_category === 'completed' || col.state_category === 'canceled'
+  return String(col.github_state_mapping || '').toLowerCase() === 'closed'
+}
+
 export function computeSprintProgress(
   sprint: ProjectsSprint | null,
   cards: readonly ProjectsCard[],
@@ -971,7 +986,7 @@ export function computeSprintProgress(
   if (!sprint)
     return { totalCards: 0, doneCards: 0, totalPoints: 0, donePoints: 0, pct: 0 }
   const closedColIds = new Set(
-    columns.filter(c => String(c.github_state_mapping || '').toLowerCase() === 'closed').map(c => Number(c.id)),
+    columns.filter(c => isColumnClosed(c)).map(c => Number(c.id)),
   )
   const sprintCards = cards.filter(c => !c.is_archived && Number(c.sprint_id) === Number(sprint.id))
   const historical = sprint.status === 'completed' && sprint.committed_cards != null
@@ -1310,29 +1325,30 @@ export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
     card_type: c.card_type,
     story_points: c.story_points ?? null,
     assignee_name: c.assignee_name ?? null,
-    assignee_avatar: c.assignee_avatar ?? null,
+    ...(c.assignee_avatar ? { assignee_avatar: c.assignee_avatar } : {}),
     due_date: c.due_date ?? null,
     position: c.position,
-    labels: Array.isArray(c.labels) ? c.labels.slice(0, 6) : undefined,
+    ...(Array.isArray(c.labels) && c.labels.length ? { labels: c.labels.slice(0, 6) } : {}),
     is_archived: Boolean(c.is_archived),
-    parent_card_id: c.parent_card_id ?? null,
-    completed_at: c.completed_at ?? null,
-    github_repo: c.github_repo ?? null,
-    github_issue_number: c.github_issue_number ?? null,
-    github_url: c.github_url ?? null,
-    github_state: c.github_state ?? null,
-    github_is_pr: Boolean(c.github_is_pr),
-    github_pr_number: c.github_pr_number ?? null,
-    github_pr_url: c.github_pr_url ?? null,
-    github_pr_state: c.github_pr_state ?? null,
-    github_branch: c.github_branch ?? null,
-    checklist_total: c.checklist_total ?? 0,
-    checklist_done: c.checklist_done ?? 0,
-    comment_count: c.comment_count ?? 0,
-    sub_issue_total: c.sub_issue_total ?? 0,
-    sub_issue_done: c.sub_issue_done ?? 0,
-    blocked_by_count: c.blocked_by_count ?? 0,
-    updated_at: c.updated_at ?? null,
+    ...(c.parent_card_id != null ? { parent_card_id: c.parent_card_id } : {}),
+    ...(c.completed_at ? { completed_at: c.completed_at } : {}),
+    ...(c.github_repo ? { github_repo: c.github_repo } : {}),
+    ...(c.github_issue_number != null ? { github_issue_number: c.github_issue_number } : {}),
+    ...(c.github_url ? { github_url: c.github_url } : {}),
+    ...(c.github_state ? { github_state: c.github_state } : {}),
+    ...(c.github_is_pr ? { github_is_pr: true } : {}),
+    ...(c.github_pr_number != null ? { github_pr_number: c.github_pr_number } : {}),
+    ...(c.github_pr_url ? { github_pr_url: c.github_pr_url } : {}),
+    ...(c.github_pr_state ? { github_pr_state: c.github_pr_state } : {}),
+    ...(c.github_pr_review_state ? { github_pr_review_state: c.github_pr_review_state } : {}),
+    ...(c.github_ci_status ? { github_ci_status: c.github_ci_status } : {}),
+    ...(c.github_ci_url ? { github_ci_url: c.github_ci_url } : {}),
+    ...(c.github_branch ? { github_branch: c.github_branch } : {}),
+    ...(c.checklist_total ? { checklist_total: c.checklist_total, checklist_done: c.checklist_done ?? 0 } : {}),
+    ...(c.comment_count ? { comment_count: c.comment_count } : {}),
+    ...(c.sub_issue_total ? { sub_issue_total: c.sub_issue_total, sub_issue_done: c.sub_issue_done ?? 0 } : {}),
+    ...(c.blocked_by_count ? { blocked_by_count: c.blocked_by_count } : {}),
+    ...(c.updated_at ? { updated_at: c.updated_at } : {}),
   }))
   return {
     board: data.board,
@@ -2278,9 +2294,14 @@ export async function deleteBoardTemplate(profile: ProjectsProfile, templateId: 
   return apiRequest(profile, `/api/templates/${templateId}`, { method: 'DELETE' })
 }
 
-export async function fetchCardActivityPage(profile: ProjectsProfile, cardId: number, beforeId?: number | null, limit = 25, signal?: AbortSignal): Promise<{ activities: ProjectsActivity[], hasMore: boolean }> {
+export async function fetchCardActivityPage(profile: ProjectsProfile, cardId: number, beforeId?: number | null, limit = 25, signal?: AbortSignal): Promise<{ activities: ProjectsActivity[], hasMore: boolean, nextBeforeId?: number | null }> {
   const query = `?limit=${limit}${beforeId ? `&before_id=${beforeId}` : ''}`
-  return apiRequest(profile, `/api/cards/${cardId}/activity${query}`, { signal })
+  const res = await apiRequest<{ activities?: ProjectsActivity[], nextBeforeId?: number | null, hasMore?: boolean }>(profile, `/api/cards/${cardId}/activities${query}`, { signal })
+  return {
+    activities: res.activities ?? [],
+    nextBeforeId: res.nextBeforeId ?? null,
+    hasMore: Boolean(res.nextBeforeId ?? res.hasMore),
+  }
 }
 
 export async function connectGitHub(profile: ProjectsProfile, payload: {

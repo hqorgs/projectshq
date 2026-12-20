@@ -40,9 +40,16 @@ const defaultPriority = state<CardPriority>(getDefaultCardPriority())
 const priorityChoices: CardPriority[] = ['urgent', 'high', 'medium', 'low']
 const mobileThemePref = state<'system' | 'light' | 'dark'>((readCraftStorage('projectshq.mobile.theme') as 'system' | 'light' | 'dark') || 'system')
 const themeChoices: Array<'system' | 'light' | 'dark'> = ['system', 'light', 'dark']
+const confirmSignOutId = state<string | null>(null)
 function chooseMobileTheme(mode: 'system' | 'light' | 'dark'): void {
   mobileThemePref.set(mode)
   writeCraftStorage('projectshq.mobile.theme', mode)
+  try {
+    const bridge = (globalThis as any).craft
+    bridge?.window?.setAppearance?.(mode)
+    bridge?.app?.setAppearance?.(mode)
+  }
+  catch {}
   triggerHaptic('selection')
   notice.set(`Appearance preference set to ${mode}.`)
 }
@@ -183,6 +190,13 @@ function useProfile(id: string): void {
 }
 
 function signOut(id: string): void {
+  if (confirmSignOutId() !== id) {
+    confirmSignOutId.set(id)
+    triggerHaptic('warning')
+    notice.set('Tap Sign Out again to confirm removing this account.')
+    return
+  }
+  confirmSignOutId.set(null)
   triggerHaptic('selection')
   removeProfile(id)
   profile.set(activeProfile())
@@ -342,7 +356,7 @@ onMount(() => {
                 </a>
               @endif
               <a class="px-2.5 py-1.5 bg-red-500/10 rounded-lg" @click="signOut(item.id)">
-                <text class="font-medium text-red-500 text-xs">Sign Out</text>
+                <text class="font-medium text-red-500 text-xs" :text="confirmSignOutId() === item.id ? 'Confirm Sign Out' : 'Sign Out'"></text>
               </a>
             </view>
           </view>
@@ -352,7 +366,7 @@ onMount(() => {
 
     <view class="flex-row items-center justify-between my-6 px-4 py-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
       <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="'ProjectsHQ ' + appVersion"></text>
-      <a @click="openExternalUrl(hostUrl())">
+      <a @click="openExternalUrl(hostUrl().replace(/\/+$/, '') + '/dashboard')">
         <text class="font-medium text-[#5e6ad2] text-xs">Open Web</text>
       </a>
     </view>

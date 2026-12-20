@@ -3,6 +3,7 @@ import type {
   BoardSnapshot,
   CardPriority,
   CardSortMode,
+  CardType,
   ProjectsActivity,
   ProjectsBoard,
   ProjectsBoardTemplate,
@@ -126,6 +127,8 @@ const detailSubIssues = state<ProjectsCard[]>([])
 const workspaceLabels = state<ProjectsWorkspaceLabel[]>([])
 const boardTemplates = state<ProjectsBoardTemplate[]>([])
 const composerTemplateId = state<number | null>(null)
+const composerType = state<CardType>('task')
+const composerPoints = state('')
 const composerTemplateLabels = state<Array<{ name: string, color: string }>>([])
 const composerTemplateChecklist = state<string[]>([])
 const crossProjectMyIssues = state<ProjectsCard[]>([])
@@ -276,6 +279,14 @@ function columnById(colId: number): ProjectsColumn | undefined {
 function columnSymbol(col: ProjectsColumn | undefined): string {
   if (!col)
     return 'circle'
+  if (col.state_category === 'canceled')
+    return 'xmark.circle'
+  if (col.state_category === 'completed')
+    return 'checkmark.circle.fill'
+  if (col.state_category === 'triage')
+    return 'tray.fill'
+  if (col.state_category === 'backlog')
+    return 'circle.dotted'
   const text = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
   if (/cancel|wont|duplicate|drop|archive/.test(text))
     return 'xmark.circle'
@@ -283,7 +294,7 @@ function columnSymbol(col: ProjectsColumn | undefined): string {
     return 'checkmark.circle.fill'
   if (/review|qa|test|verify/.test(text))
     return 'circle.bottomhalf.filled'
-  if (/progress|doing|active|working|dev|build/.test(text))
+  if (col.state_category === 'started' || /progress|doing|active|working|dev|build/.test(text))
     return 'circle.lefthalf.filled'
   if (/backlog|icebox|triage|inbox|later/.test(text))
     return 'circle.dotted'
@@ -293,6 +304,12 @@ function columnSymbol(col: ProjectsColumn | undefined): string {
 function columnSymbolColor(col: ProjectsColumn | undefined): string {
   if (!col)
     return '#8f95a5'
+  if (col.state_category === 'canceled')
+    return '#8f95a5'
+  if (col.state_category === 'completed')
+    return '#5e6ad2'
+  if (col.state_category === 'triage')
+    return '#f97316'
   const text = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
   if (/cancel|wont|duplicate|drop|archive/.test(text))
     return '#8f95a5'
@@ -300,7 +317,7 @@ function columnSymbolColor(col: ProjectsColumn | undefined): string {
     return '#5e6ad2'
   if (/review|qa|test|verify/.test(text))
     return '#10b981'
-  if (/progress|doing|active|working|dev|build/.test(text))
+  if (col.state_category === 'started' || /progress|doing|active|working|dev|build/.test(text))
     return '#f59e0b'
   return '#8f95a5'
 }
@@ -573,12 +590,14 @@ async function createMobileCard(): Promise<void> {
   triggerHaptic('impact')
   composerBusy.set(true)
   try {
+    const parsedPts = composerPoints().trim() ? Number(composerPoints().trim()) : null
     const res = await createCard(p, b.id, {
       title,
       description: composerDescription().trim() || undefined,
       column_id: composerColumnId() ?? columnFilter() ?? columns()[0]?.id,
       priority: composerPriority(),
-      card_type: 'task',
+      card_type: composerType(),
+      story_points: parsedPts != null && Number.isFinite(parsedPts) && parsedPts >= 0 ? parsedPts : null,
       due_date: composerDueDate().trim() || null,
       ...(composerTemplateId() ? { template_id: composerTemplateId() } : {}),
       ...(composerTemplateLabels().length ? { labels: composerTemplateLabels() } : {}),
@@ -589,6 +608,8 @@ async function createMobileCard(): Promise<void> {
     composerTitle.set('')
     composerDescription.set('')
     composerDueDate.set('')
+    composerPoints.set('')
+    composerType.set('task')
     composerColumnId.set(null)
     composerTemplateId.set(null)
     composerTemplateLabels.set([])
@@ -720,6 +741,8 @@ function applyMobileTemplate(tpl: ProjectsBoardTemplate): void {
     composerDescription.set(tpl.description)
   if (['urgent', 'high', 'medium', 'low'].includes(String(tpl.default_priority)))
     composerPriority.set(tpl.default_priority as CardPriority)
+  if (['task', 'bug', 'feature', 'epic', 'issue'].includes(String(tpl.default_card_type)))
+    composerType.set(tpl.default_card_type as CardType)
   composerTemplateLabels.set(tpl.labels ?? [])
   composerTemplateChecklist.set(tpl.checklist ?? [])
 }
@@ -1268,6 +1291,22 @@ onMount(() => {
         const link = parseDeepLink(raw)
         if (!link)
           continue
+        if (link.kind === 'settings') {
+          navigateMobileTab('/settings')
+          continue
+        }
+        if (link.section === 'inbox') {
+          navigateMobileTab('/inbox')
+          continue
+        }
+        if (link.section === 'sprints') {
+          navigateMobileTab('/sprints')
+          continue
+        }
+        if (link.section === 'github') {
+          navigateMobileTab('/github')
+          continue
+        }
         if (link.boardId && link.boardId !== activeBoardId())
           await selectBoard(link.boardId)
         if (link.cardId) {
@@ -1299,6 +1338,10 @@ onMount(() => {
   return () => {
     boardController?.abort()
     detailController?.abort()
+    if (globalSearchTimer) {
+      clearTimeout(globalSearchTimer)
+      globalSearchTimer = null
+    }
     stop()
     stopLifecycle()
     stopUrls()
@@ -1460,7 +1503,17 @@ onMount(() => {
         @endif
         <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Issue title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))"></text-input>
         <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Description (optional)..." :value="composerDescription()" @input="composerDescription.set(readEventText($event))"></text-input>
-        <text-input class="px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Due date YYYY-MM-DD (optional)" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))"></text-input>
+        <view class="flex-row gap-2">
+          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Due YYYY-MM-DD" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))"></text-input>
+          <text-input class="px-3 py-2 w-20 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Pts" :value="composerPoints()" @input="composerPoints.set(readEventText($event))"></text-input>
+        </view>
+        <view class="flex-row flex-wrap gap-1.5">
+          @foreach(mobileCardTypes as ct)
+            <a class="px-2.5 py-1 rounded-lg" :class="composerType() === ct ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="composerType.set(ct)">
+              <text class="capitalize font-medium text-[11px]" :class="composerType() === ct ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="ct"></text>
+            </a>
+          @endforeach
+        </view>
         @if(columns().length > 1)
           <view class="flex-row flex-wrap gap-1.5">
             @foreach(columns() as col)
@@ -1584,7 +1637,7 @@ onMount(() => {
                   <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
                   <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.card_key"></text>
                   <Icon :symbol="columnSymbol(columnById(card.column_id))" class="h-[13px] w-[13px]" :style="{ color: columnSymbolColor(columnById(card.column_id)) }" aria-hidden="true" />
-                  <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id)"></text>
+                  <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="card.column_name || columnName(card.column_id)"></text>
                 </view>
                 <view class="flex-row gap-1.5 items-center">
                   @if(card.github_issue_number)
@@ -1657,13 +1710,19 @@ onMount(() => {
 
                 <view class="gap-1.5">
                   <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Status</text>
-                  <view class="flex-row flex-wrap gap-1.5">
-                    @foreach(columns() as col)
-                      <a class="px-2.5 py-1.5 rounded-lg" :class="Number(card.column_id) === Number(col.id) ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="moveMobileCard(card, col.id)">
-                        <text class="font-medium text-xs" :class="Number(card.column_id) === Number(col.id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="col.name"></text>
-                      </a>
-                    @endforeach
-                  </view>
+                  @if(Number(card.board_id) === Number(activeBoardId()))
+                    <view class="flex-row flex-wrap gap-1.5">
+                      @foreach(columns() as col)
+                        <a class="px-2.5 py-1.5 rounded-lg" :class="Number(card.column_id) === Number(col.id) ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="moveMobileCard(card, col.id)">
+                          <text class="font-medium text-xs" :class="Number(card.column_id) === Number(col.id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="col.name"></text>
+                        </a>
+                      @endforeach
+                    </view>
+                  @else
+                    <a class="self-start px-3 py-1.5 bg-[#5e6ad2]/10 rounded-lg" @click="myIssuesOnly.set(false); void openGlobalResult(card)">
+                      <text class="font-medium text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="'Open in ' + (card.board_name || 'its project') + ' to change status'"></text>
+                    </a>
+                  @endif
                 </view>
 
                 <view class="gap-1.5">
@@ -1920,7 +1979,7 @@ onMount(() => {
   </view>
 </scroll-view>
 @if(profile() && !composerOpen())
-  <a testID="mobile-fab" accessibilityLabel="Create new issue" class="absolute bottom-5 right-5 items-center justify-center h-12 w-12 bg-[#5e6ad2] rounded-full shadow-lg" @click="triggerHaptic('impact'); composerOpen.set(true)">
+  <a testID="mobile-fab" accessibilityLabel="Create new issue" class="absolute bottom-5 right-5 items-center justify-center h-12 w-12 bg-[#5e6ad2] rounded-full shadow-lg" @click="triggerHaptic('impact'); composerOpen.set(true); const p = profile(); const bId = activeBoardId(); if (p && bId) void loadMobileTemplatesAndLabels(p, bId)">
     <Icon symbol="plus" class="h-[20px] w-[20px]" style="color: #ffffff" aria-hidden="true" />
   </a>
 @endif

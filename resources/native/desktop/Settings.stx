@@ -351,6 +351,11 @@ onMount(() => {
       defaultPostGitHub.set(getDefaultPostToGitHub())
       defaultPriority.set(getDefaultCardPriority())
       dockBadgeEnabled.set(getDockBadgeEnabled())
+      dockBadgeSource.set(getDockBadgeSource())
+      sseEnabled.set(getSseEnabled())
+      notificationsEnabled.set(getDesktopNotificationsEnabled())
+      defaultLanding.set(getDefaultLandingSection())
+      hapticsEnabled.set(readCraftStorage('projectshq.haptics') !== '0')
     }
   })
   return () => stopMessages()

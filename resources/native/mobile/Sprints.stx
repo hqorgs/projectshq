@@ -430,9 +430,11 @@ onMount(() => {
           </view>
         @endif
         <view class="flex-row flex-wrap gap-2 mt-1">
-          <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditCycle()">
-            <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="editSprintOpen() ? 'Cancel Edit' : 'Edit'"></text>
-          </a>
+          @if(activeSprint()?.status !== 'completed')
+            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditCycle()">
+              <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="editSprintOpen() ? 'Cancel Edit' : 'Edit'"></text>
+            </a>
+          @endif
           @if(activeSprint()?.status === 'planned')
             <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="changeSprintStatus">
               <text class="font-semibold text-white text-xs">Start Cycle</text>
@@ -443,7 +445,7 @@ onMount(() => {
               <text class="font-medium text-neutral-900 text-xs dark:text-white">Complete Cycle</text>
             </a>
           @endif
-          @if(activeSprint()?.status !== 'active')
+          @if(activeSprint()?.status === 'planned')
             <a class="px-3 py-1.5 bg-red-500/10 rounded-lg" @click="handleDeleteSprint">
               <text class="font-medium text-red-500 text-xs" :text="confirmDeleteSprintId() === activeSprint()?.id ? 'Tap to Confirm Delete' : 'Delete Cycle'"></text>
             </a>
