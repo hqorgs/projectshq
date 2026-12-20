@@ -436,6 +436,9 @@ onMount(() => {
       <SettingsRow label="Switch teams" description="Search for a team or create a project." setting="sc-switcher">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘K'" />
       </SettingsRow>
+      <SettingsRow label="Command menu" description="Jump to commands, projects, and issues from anywhere." setting="sc-command-menu">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘P'" />
+      </SettingsRow>
       <SettingsRow label="Focus search" description="Jump straight to the card or repository search field." setting="sc-search">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘F'" />
       </SettingsRow>

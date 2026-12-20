@@ -98,7 +98,7 @@ export interface ProjectsCard extends CardIdentity {
   assignee_avatar?: string | null
   due_date?: string | null
   position: number
-  labels?: string[]
+  labels?: Array<string | { name: string, color?: string }>
   is_archived?: boolean
   github_repo?: string | null
   github_issue_number?: number | null
@@ -1789,6 +1789,7 @@ export async function updateCard(profile: ProjectsProfile, cardId: number, paylo
   card_type: string
   story_points: number | null
   due_date: string | null
+  labels: Array<{ name: string, color: string }>
   column_id: number
   sprint_id: number | null
   assignee_name: string | null
