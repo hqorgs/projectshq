@@ -24,6 +24,9 @@ export interface PhqInboxItem extends PhqActivity {
   card_board_id?: number | null
   card_priority?: string | null
   board_name?: string | null
+  board_color?: string | null
+  reason?: 'mention' | 'assigned' | 'comment' | 'activity' | null
+  unread?: boolean
 }
 
 export interface PhqBurndownPoint {
@@ -302,12 +305,25 @@ export function priorityLabel(priority: string): string {
   return 'Low'
 }
 
-export type WorkflowStatusKind = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
+export type WorkflowStatusKind = 'triage' | 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
 
-export function columnStatusKind(col: Pick<PhqColumn, 'name' | 'slug' | 'github_state_mapping'> | null | undefined): WorkflowStatusKind {
+export function columnStatusKind(col: Pick<PhqColumn, 'name' | 'slug' | 'github_state_mapping' | 'state_category'> | null | undefined): WorkflowStatusKind {
   if (!col)
     return 'todo'
   const text = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
+  const cat = col.state_category
+  if (cat === 'triage')
+    return 'triage'
+  if (cat === 'backlog')
+    return 'backlog'
+  if (cat === 'unstarted')
+    return 'todo'
+  if (cat === 'started')
+    return /review|qa|test|verify/.test(text) ? 'in_review' : 'in_progress'
+  if (cat === 'completed')
+    return 'done'
+  if (cat === 'canceled')
+    return 'canceled'
   if (/cancel|wont|duplicate|drop|archive/.test(text))
     return 'canceled'
   if (col.github_state_mapping === 'closed' || /\b(done|complete|closed|shipped|resolved)\b/.test(text))
@@ -316,13 +332,18 @@ export function columnStatusKind(col: Pick<PhqColumn, 'name' | 'slug' | 'github_
     return 'in_review'
   if (/progress|doing|active|working|dev|build/.test(text))
     return 'in_progress'
-  if (/backlog|icebox|triage|inbox|later/.test(text))
+  if (/triage|inbox/.test(text))
+    return 'triage'
+  if (/backlog|icebox|later/.test(text))
     return 'backlog'
   return 'todo'
 }
 
-export function statusIconSvg(col: Pick<PhqColumn, 'name' | 'slug' | 'github_state_mapping'> | null | undefined): string {
+export function statusIconSvg(col: Pick<PhqColumn, 'name' | 'slug' | 'github_state_mapping' | 'state_category'> | null | undefined): string {
   const kind = columnStatusKind(col)
+  if (kind === 'triage') {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#f97316" stroke-width="1.35" stroke-dasharray="2.1 2.1"/><circle cx="7" cy="7" r="1.8" fill="#f97316"/></svg>'
+  }
   if (kind === 'done') {
     return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="#5e6ad2"/><path d="M4.5 7.2L6.2 8.9L9.6 5.3" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   }

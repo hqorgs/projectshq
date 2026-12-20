@@ -88,8 +88,14 @@ const colorMode = useColorMode()
 const theme = state(colorMode.mode)
 const isDark = derived(() => theme() === 'dark')
 function toggleTheme(): void {
-  colorMode.set(colorMode.mode === 'dark' ? 'light' : 'dark')
+  const next = colorMode.mode === 'dark' ? 'light' : 'dark'
+  colorMode.set(next)
   theme.set(colorMode.mode)
+  if (typeof document !== 'undefined') {
+    const metaColor = colorMode.mode === 'dark' ? '#101114' : '#ffffff'
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
+      meta.setAttribute('content', metaColor)
+  }
 }
 
 // Navigation & shell state
@@ -231,6 +237,7 @@ const archiveSelection = state<number[] | null>(null)
 // Drag and drop
 const draggingCardId = state<number | null>(null)
 const dragOverColumnId = state<number | null>(null)
+const dragOverSwimlaneCell = state<string | null>(null)
 
 // Inline quick-add card per column
 const quickAddColumnId = state<number | null>(null)
@@ -374,6 +381,7 @@ const roadmapMode = state<'issues' | 'projects'>('issues')
 let globalSearchTimer: ReturnType<typeof setTimeout> | null = null
 let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let sseSource: EventSource | null = null
+const sseReconnecting = state(false)
 
 // GitHub Sync Hub state
 const ghTokenInput = state('')
@@ -890,13 +898,19 @@ const unreadInboxCount = derived(() => inboxItems().filter(isInboxItemUnread).le
 const visibleInboxItems = derived(() => {
   const f = inboxFilter()
   const myFirst = String(user()?.name || '').trim().toLowerCase().split(/\s+/)[0] || ''
+  const myHandle = String(user()?.email || '').trim().toLowerCase().split('@')[0] || ''
   return inboxItems().filter((item) => {
     if (f === 'unread')
       return isInboxItemUnread(item)
-    if (f === 'mentions')
-      return Boolean(myFirst) && String(item.summary || '').toLowerCase().includes(`@${myFirst}`)
+    if (f === 'mentions') {
+      if (item.reason === 'mention')
+        return true
+      const lower = String(item.summary || '').toLowerCase()
+      return (Boolean(myFirst) && lower.includes(`@${myFirst}`))
+        || (Boolean(myHandle) && lower.includes(`@${myHandle}`))
+    }
     if (f === 'assigned')
-      return item.action === 'card.assigned'
+      return item.reason === 'assigned' || item.action === 'card.assigned'
     return true
   })
 })
@@ -1086,6 +1100,11 @@ async function archiveSingleCard(card: PhqCard): Promise<void> {
 function startInlineTitleEdit(card: PhqCard): void {
   inlineEditTitleCardId.set(card.id)
   inlineEditTitleVal.set(card.title)
+  void nextTick(() => {
+    const el = document.querySelector<HTMLInputElement>('[data-inline-title-input]')
+    el?.focus()
+    el?.select()
+  })
 }
 
 async function saveInlineTitleEdit(card: PhqCard, e?: Event): Promise<void> {
@@ -2030,9 +2049,24 @@ function onInsertionDrag(card: PhqCard, e: DragEvent): void {
   insertionTarget.set(card.id)
 }
 
+function onSwimlaneDragOver(laneKey: string, colId: number, e: DragEvent): void {
+  insertionTarget.set(null)
+  e.preventDefault()
+  const cellKey = `${laneKey}::${colId}`
+  if (dragOverSwimlaneCell() !== cellKey)
+    dragOverSwimlaneCell.set(cellKey)
+}
+
+function onSwimlaneDragLeave(laneKey: string, colId: number): void {
+  const cellKey = `${laneKey}::${colId}`
+  if (dragOverSwimlaneCell() === cellKey)
+    dragOverSwimlaneCell.set(null)
+}
+
 function stopDragging(): void {
   draggingCardId.set(null)
   dragOverColumnId.set(null)
+  dragOverSwimlaneCell.set(null)
   insertionTarget.set(null)
 }
 
@@ -2048,19 +2082,20 @@ async function onSwimlaneDrop(laneKey: string, colId: number, e: DragEvent): Pro
     return
   const laneMode = boardSwimlaneBy()
   const patch: Partial<PhqCard> = {}
-  if (laneMode === 'priority' && laneKey.startsWith('prio-')) {
-    const nextPrio = laneKey.slice(5) as PhqCard['priority']
-    if (card.priority !== nextPrio)
-      patch.priority = nextPrio
+  if (laneMode === 'priority') {
+    const normalized = laneKey.startsWith('prio-') ? laneKey.slice(5) : laneKey
+    if (['urgent', 'high', 'medium', 'low'].includes(normalized) && card.priority !== normalized)
+      patch.priority = normalized as PhqCard['priority']
   }
   else if (laneMode === 'assignee') {
-    if (laneKey === 'assignee-none' && card.assignee_user_id != null) {
+    const normalized = laneKey.startsWith('assignee-') ? laneKey.slice(9) : laneKey
+    if ((normalized === 'none' || normalized === 'Unassigned') && card.assignee_user_id != null) {
       patch.assignee_user_id = null
       patch.assignee_name = null
     }
-    else if (laneKey.startsWith('assignee-')) {
-      const targetName = laneKey.slice(9)
-      const member = members().find(m => m.name.toLowerCase() === targetName)
+    else if (normalized !== 'none' && normalized !== 'Unassigned') {
+      const targetLower = normalized.toLowerCase()
+      const member = members().find(m => m.name.toLowerCase() === targetLower)
       if (member && card.assignee_user_id !== member.user_id) {
         patch.assignee_user_id = member.user_id
         patch.assignee_name = member.name
@@ -2516,6 +2551,11 @@ async function deleteChecklistItem(itemId: number): Promise<void> {
 function startEditChecklist(item: PhqChecklistItem): void {
   editingChecklistId.set(item.id)
   editingChecklistTitle.set(item.title)
+  void nextTick(() => {
+    const el = document.querySelector<HTMLInputElement>('[data-inline-chk-input]')
+    el?.focus()
+    el?.select()
+  })
 }
 
 async function saveEditChecklist(item: PhqChecklistItem, e?: Event): Promise<void> {
@@ -3565,12 +3605,48 @@ useEventListener('keydown', (e: Event) => {
     onWorkspaceKeydown(e)
 })
 
+async function refreshOpenDrawerFromSse(cardId: number): Promise<void> {
+  if (selectedCard()?.id !== cardId || drawerSaving())
+    return
+  try {
+    const detail = await apiJson<{
+      card: PhqCard
+      checklists: PhqChecklistItem[]
+      comments: PhqComment[]
+      deployments: Deployment[]
+      activities?: PhqActivity[]
+      relations?: PhqCardRelation[]
+      sub_issues?: PhqCard[]
+    }>(`/api/cards/${cardId}`)
+    if (selectedCard()?.id !== cardId)
+      return
+    drawerChecklists.set(detail.checklists ?? [])
+    drawerComments.set(detail.comments ?? [])
+    drawerActivities.set(detail.activities ?? [])
+    drawerDeployments.set(detail.deployments ?? [])
+    drawerRelations.set(detail.relations ?? [])
+    drawerSubIssues.set(detail.sub_issues ?? [])
+    const cur = selectedCard()
+    if (cur) {
+      const titleUntouched = draftTitle() === cur.title
+      const descUntouched = draftDesc() === (cur.description || '')
+      selectedCard.set(detail.card)
+      if (titleUntouched && descUntouched)
+        writeDraft(detail.card)
+    }
+  }
+  catch {}
+}
+
 function scheduleSseRefresh(rawEvent?: MessageEvent): void {
+  let targetCardId: number | null = null
   if (rawEvent?.data) {
     try {
-      const parsed = JSON.parse(String(rawEvent.data)) as { actorUserId?: number | null }
+      const parsed = JSON.parse(String(rawEvent.data)) as { actorUserId?: number | null, cardId?: number | null }
       if (parsed.actorUserId && user()?.id && Number(parsed.actorUserId) === Number(user()?.id))
         return
+      if (parsed.cardId != null)
+        targetCardId = Number(parsed.cardId)
     }
     catch {}
   }
@@ -3581,6 +3657,9 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
   sseRefreshTimer = setTimeout(() => {
     void loadWorkspace(true)
     void loadInbox()
+    const openId = selectedCard()?.id
+    if (openId && (!targetCardId || targetCardId === openId))
+      void refreshOpenDrawerFromSse(openId)
   }, 450)
 }
 
@@ -3629,7 +3708,9 @@ onMount(() => {
       try {
         const teamSuffix = requestedTeam ? `?team=${encodeURIComponent(requestedTeam)}` : ''
         sseSource = new EventSource(`/api/events/stream${teamSuffix}`)
-        for (const evtName of ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'card.bulk', 'comment.created', 'comment.updated', 'comment.deleted', 'sprint.updated', 'board.updated', 'github.synced'])
+        sseSource.onopen = () => sseReconnecting.set(false)
+        sseSource.onerror = () => sseReconnecting.set(true)
+        for (const evtName of ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'card.bulk', 'comment.created', 'comment.updated', 'comment.deleted', 'checklist.updated', 'column.updated', 'sprint.updated', 'board.updated', 'github.synced'])
           sseSource.addEventListener(evtName, evt => scheduleSseRefresh(evt as MessageEvent))
       }
       catch {
@@ -3967,6 +4048,15 @@ onDestroy(() => {
         </div>
 
         <div class="flex gap-1.5 items-center shrink-0">
+          <span
+            :if="sseReconnecting()"
+            class="hidden sm:inline-flex gap-1.5 items-center px-2 h-6 text-[11px] text-[var(--warn)] bg-[var(--warn)]/10 border border-[var(--warn)]/30 rounded-full"
+            role="status"
+            title="Live sync interrupted; reconnecting automatically"
+          >
+            <span class="h-1.5 w-1.5 bg-[var(--warn)] rounded-full"></span>
+            <span>Reconnecting…</span>
+          </span>
           <button
             :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
             type="button"
@@ -4748,9 +4838,9 @@ onDestroy(() => {
                 <div
                   :for="col in visibleBoardColumns()"
                   class="flex flex-col shrink-0 p-2 w-[280px] bg-recessed/55 border border-subtle rounded-lg transition-colors"
-                  :class="dragOverColumnId() === col.id ? 'phq-col-drop' : ''"
-                  @dragover="onColumnDragOver(col.id, $event)"
-                  @dragleave="onColumnDragLeave(col.id)"
+                  :class="dragOverSwimlaneCell() === (lane.key + '::' + col.id) ? 'phq-col-drop' : ''"
+                  @dragover="onSwimlaneDragOver(lane.key, col.id, $event)"
+                  @dragleave="onSwimlaneDragLeave(lane.key, col.id)"
                   @drop="onSwimlaneDrop(lane.key, col.id, $event)"
                 >
                   <div class="flex gap-1.5 items-center pb-1.5 px-1 text-[12px]">
@@ -4793,6 +4883,18 @@ onDestroy(() => {
                             <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
                             <span :text="lbl.name"></span>
                           </span>
+                          <a
+                            :if="showCardGithub() && card.github_pr_number"
+                            :href="card.github_pr_url || '#'"
+                            target="_blank"
+                            rel="noreferrer"
+                            class="hover:text-ink mono phq-chip"
+                            :title="'PR #' + card.github_pr_number + ' (' + (card.github_pr_state || 'open') + ')'"
+                            @click.stop
+                          >
+                            <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(card.github_pr_state)"></i>
+                            <span :text="'PR #' + card.github_pr_number"></span>
+                          </a>
                           <span :if="showCardGithub() && card.github_issue_number" class="mono phq-chip" :text="'#' + card.github_issue_number"></span>
                           <span :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined" class="mono phq-chip" :text="card.story_points + 'p'"></span>
                           <span :if="showCardDue() && card.due_date" class="mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')" :text="formatShortDate(card.due_date)"></span>
@@ -5017,6 +5119,18 @@ onDestroy(() => {
                       <span :if="showCardLabels() && (card.labels || []).length > 3" class="mono phq-chip" :text="'+' + ((card.labels || []).length - 3)"></span>
 
                       <!-- Quiet Metadata -->
+                      <a
+                        :if="showCardGithub() && card.github_pr_number"
+                        :href="card.github_pr_url || '#'"
+                        target="_blank"
+                        rel="noreferrer"
+                        class="hover:text-ink mono phq-chip"
+                        :title="'PR #' + card.github_pr_number + ' (' + (card.github_pr_state || 'open') + ')'"
+                        @click.stop
+                      >
+                        <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(card.github_pr_state)"></i>
+                        <span :text="'PR #' + card.github_pr_number"></span>
+                      </a>
                       <span :if="showCardGithub() && card.github_issue_number" class="mono phq-chip" :title="card.github_repo || 'GitHub Issue'">
                         <i class="h-3 w-3 i-hugeicons-github"></i>
                         <span :text="'#' + card.github_issue_number"></span>
@@ -5247,6 +5361,7 @@ onDestroy(() => {
               >
                 <input
                   type="text"
+                  data-inline-title-input
                   class="flex-1 px-2 h-6 min-w-0 text-[13px] phq-input"
                   aria-label="Inline edit issue title"
                   :value="inlineEditTitleVal()"
@@ -5280,11 +5395,11 @@ onDestroy(() => {
                   <span :text="lbl.name"></span>
                 </button>
                 <span :if="showCardCounts() && card.checklist_total > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Checklist progress">
-                  <i class="h-3 w-3 i-hugeicons-checkmark-square-02"></i>
+                  <i class="h-3 w-3 i-hugeicons-check-list"></i>
                   <span :text="card.checklist_done + '/' + card.checklist_total"></span>
                 </span>
                 <span :if="showCardCounts() && card.comment_count > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Comments">
-                  <i class="h-3 w-3 i-hugeicons-message-01"></i>
+                  <i class="h-3 w-3 i-hugeicons-comment-01"></i>
                   <span :text="String(card.comment_count)"></span>
                 </span>
                 <a
@@ -5453,7 +5568,7 @@ onDestroy(() => {
               <p :if="sp.goal" class="mt-1 text-muted text-xs" :text="sp.goal || ''"></p>
             </div>
             <div class="flex gap-2 items-center">
-              <button :if="editingSprintId() !== sp.id" type="button" class="px-2 h-7 text-xs btn-subtle" @click="openEditSprint(sp)">Edit</button>
+              <button :if="sp.status !== 'completed' && editingSprintId() !== sp.id" type="button" class="px-2 h-7 text-xs btn-subtle" @click="openEditSprint(sp)">Edit</button>
               <button :if="sp.status === 'planned'" type="button" class="px-2.5 h-7 text-xs btn-primary" @click="startSprint(sp.id)">Start Cycle</button>
               <button :if="sp.status === 'active'" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="completeSprint(sp.id)" :text="completingSprintId() === sp.id ? 'Confirm complete' : 'Complete Cycle'"></button>
               <button :if="sp.status !== 'active'" type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="deleteSprint(sp.id)" :text="deletingSprintId() === sp.id ? 'Confirm delete' : 'Delete'"></button>
@@ -6093,7 +6208,7 @@ onDestroy(() => {
                     <button type="button" class="flex-1 text-left truncate" :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" @click="startEditChecklist(item)" title="Click to rename" :text="item.title"></button>
                   </div>
                   <form :if="editingChecklistId() === item.id" class="flex flex-1 gap-1.5 items-center" @submit="saveEditChecklist(item, $event)">
-                    <input type="text" class="flex-1 px-2 h-6 text-xs phq-input" aria-label="Rename subtask" :value="editingChecklistTitle()" @input="editingChecklistTitle.set(readInputVal($event))" @keydown.escape="editingChecklistId.set(null)">
+                    <input type="text" data-inline-chk-input class="flex-1 px-2 h-6 text-xs phq-input" aria-label="Rename subtask" :value="editingChecklistTitle()" @input="editingChecklistTitle.set(readInputVal($event))" @keydown.escape="editingChecklistId.set(null)">
                     <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
                   </form>
                   <div class="flex gap-1 items-center shrink-0">

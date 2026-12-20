@@ -33,6 +33,9 @@ const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
     const mode = saved === 'dark' || saved === 'light' ? saved : (prefersDark ? 'dark' : 'light')
     document.documentElement.setAttribute('data-theme', mode)
     document.documentElement.classList.toggle('dark', mode === 'dark')
+    const metaColor = mode === 'dark' ? '#101114' : '#ffffff'
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
+      meta.setAttribute('content', metaColor)
   }
   catch {}
 })()

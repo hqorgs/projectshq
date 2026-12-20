@@ -109,10 +109,10 @@ function vars(p: Palette): string {
 }
 
 const themeCss = [
-  `:root { ${vars(light)}; --sans: 'Inter', -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, sans-serif; --display: 'Inter', -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, sans-serif; --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }`,
-  `@media (prefers-color-scheme: dark) { :root { ${vars(dark)}; } }`,
-  `:root[data-theme="dark"] { ${vars(dark)}; }`,
-  `:root[data-theme="light"] { ${vars(light)}; }`,
+  `:root { ${vars(light)}; color-scheme: light; accent-color: var(--accent); --sans: 'Inter', -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, sans-serif; --display: 'Inter', -apple-system, BlinkMacSystemFont, ui-sans-serif, system-ui, sans-serif; --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace; }`,
+  `@media (prefers-color-scheme: dark) { :root { ${vars(dark)}; color-scheme: dark; accent-color: var(--accent); } }`,
+  `:root[data-theme="dark"] { ${vars(dark)}; color-scheme: dark; accent-color: var(--accent); }`,
+  `:root[data-theme="light"] { ${vars(light)}; color-scheme: light; accent-color: var(--accent); }`,
   `body { background: var(--bg); color: var(--text); font-family: var(--sans); font-feature-settings: "cv01", "ss03", "cv11"; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }`,
   `[data-stx-auth-card] input, [data-stx-auth-card] select { background: var(--panel-2) !important; color: var(--text) !important; border-color: var(--border) !important; }`,
   `[data-stx-auth-card] input::placeholder { color: var(--text-3) !important; }`,
@@ -126,6 +126,7 @@ const themeCss = [
   `.text-muted { color: var(--text-2); }`,
   `.text-subtle { color: var(--text-3); }`,
   `.border-line { border-color: var(--border); }`,
+  `.bg-line { background: var(--border); }`,
   `.border-subtle { border-color: var(--border-2); }`,
   `.bg-canvas { background: var(--bg); }`,
   `.bg-sidebar { background: var(--sidebar-bg); }`,
@@ -203,7 +204,7 @@ const themeCss = [
   `@keyframes phq-slide-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: translateX(0); } }`,
   `@keyframes phq-toast { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }`,
   `@keyframes phq-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }`,
-  `@media (prefers-reduced-motion: reduce) { .phq-popover, .phq-drawer-in, .phq-toast-in, .phq-skeleton { animation: none !important; transition: none !important; } }`,
+  `@media (prefers-reduced-motion: reduce) { .phq-popover, .phq-drawer-in, .phq-toast-in, .phq-skeleton, .animate-spin, .phq-switch-thumb { animation: none !important; transition: none !important; } }`,
 ].join('\n')
 
 export default {
