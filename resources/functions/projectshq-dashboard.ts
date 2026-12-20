@@ -1,6 +1,13 @@
 import { sprintPercentage } from '../shared/board'
 import type { BulkResult, SprintHistory } from '../shared/contracts'
-import type { PhqCard } from './projectshq-api'
+import type { PhqCard, PhqColumn, PhqSprint } from './projectshq-api'
+
+export function localToday(now = new Date()): string {
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
 
 export function latestRequest() {
   let controller: AbortController | undefined
@@ -210,11 +217,18 @@ function escapeHtml(text: string): string {
 }
 
 function formatInlineMarkdown(escaped: string): string {
-  return escaped
-    .replace(/`([^`]+)`/g, '<code>$1</code>')
-    .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*([^*]+)\*/g, '<em>$1</em>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+  const codeSpans: string[] = []
+  let out = escaped.replace(/`([^`]+)`/g, (_, code: string) => {
+    const idx = codeSpans.push(`<code>${code}</code>`) - 1
+    return `\u0000CODE${idx}\u0000`
+  })
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
+  out = out.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>')
+  out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+  out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
+  out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
+  out = out.replace(/\b([A-Z]{2,8}-\d+)\b/g, '<button type="button" class="phq-md-issue-link" data-issue-ref="$1">$1</button>')
+  return out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx: string) => codeSpans[Number(idx)] ?? '')
 }
 
 export function renderMarkdownSafe(markdown: string | null | undefined): string {
@@ -224,9 +238,11 @@ export function renderMarkdownSafe(markdown: string | null | undefined): string 
   const lines = raw.split('\n')
   const out: string[] = []
   let inCode = false
+  let codeLang = ''
   let codeLines: string[] = []
   let inUl = false
   let inOl = false
+  let taskIndex = 0
 
   const closeLists = () => {
     if (inUl) {
@@ -239,15 +255,24 @@ export function renderMarkdownSafe(markdown: string | null | undefined): string 
     }
   }
 
-  for (const line of lines) {
+  const flushCode = () => {
+    const codeText = escapeHtml(codeLines.join('\n'))
+    const label = escapeHtml(codeLang || 'code')
+    out.push(`<div class="phq-code-wrap"><div class="phq-code-bar"><span>${label}</span><button type="button" class="hover:text-ink" data-copy-code="1">Copy</button></div><pre><code>${codeText}</code></pre></div>`)
+    codeLines = []
+    codeLang = ''
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? ''
     if (line.trim().startsWith('```')) {
       closeLists()
       if (inCode) {
-        out.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`)
-        codeLines = []
+        flushCode()
         inCode = false
       }
       else {
+        codeLang = line.trim().slice(3).trim()
         inCode = true
       }
       continue
@@ -261,6 +286,27 @@ export function renderMarkdownSafe(markdown: string | null | undefined): string 
       closeLists()
       continue
     }
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      closeLists()
+      out.push('<hr />')
+      continue
+    }
+    const nextLine = (lines[i + 1] ?? '').trim()
+    if (trimmed.includes('|') && /^\|?[\s:-]+\|[\s|:-]+$/.test(nextLine)) {
+      closeLists()
+      const parseCells = (row: string) => row.replace(/^\|/, '').replace(/\|$/, '').split('|').map(cell => formatInlineMarkdown(escapeHtml(cell.trim())))
+      const headers = parseCells(trimmed)
+      i += 1
+      const bodyRows: string[][] = []
+      while (i + 1 < lines.length && (lines[i + 1] ?? '').trim().includes('|')) {
+        i += 1
+        bodyRows.push(parseCells((lines[i] ?? '').trim()))
+      }
+      const thead = `<thead><tr>${headers.map(h => `<th>${h}</th>`).join('')}</tr></thead>`
+      const tbody = bodyRows.length ? `<tbody>${bodyRows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody>` : ''
+      out.push(`<table>${thead}${tbody}</table>`)
+      continue
+    }
     const heading = trimmed.match(/^(#{1,3})\s+(.+)$/)
     if (heading && heading[1] && heading[2]) {
       closeLists()
@@ -271,6 +317,21 @@ export function renderMarkdownSafe(markdown: string | null | undefined): string 
     if (trimmed.startsWith('> ')) {
       closeLists()
       out.push(`<blockquote>${formatInlineMarkdown(escapeHtml(trimmed.slice(2)))}</blockquote>`)
+      continue
+    }
+    const taskMatch = trimmed.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/)
+    if (taskMatch && taskMatch[1] && taskMatch[2]) {
+      if (inOl) {
+        out.push('</ol>')
+        inOl = false
+      }
+      if (!inUl) {
+        out.push('<ul>')
+        inUl = true
+      }
+      const checked = taskMatch[1].toLowerCase() === 'x'
+      const idx = taskIndex++
+      out.push(`<li class="phq-md-task"><input type="checkbox" data-md-task="${idx}"${checked ? ' checked' : ''} /><span>${formatInlineMarkdown(escapeHtml(taskMatch[2]))}</span></li>`)
       continue
     }
     const ulMatch = trimmed.match(/^[-*]\s+(.+)$/)
@@ -303,7 +364,194 @@ export function renderMarkdownSafe(markdown: string | null | undefined): string 
     out.push(`<p>${formatInlineMarkdown(escapeHtml(trimmed))}</p>`)
   }
   if (inCode)
-    out.push(`<pre><code>${escapeHtml(codeLines.join('\n'))}</code></pre>`)
+    flushCode()
   closeLists()
   return out.join('')
+}
+
+export type DashboardOrder = 'manual' | 'priority' | 'due' | 'created' | 'updated' | 'estimate' | 'title'
+export type DashboardGroupBy = 'status' | 'priority' | 'assignee' | 'sprint' | 'none'
+export type DashboardSwimlaneBy = 'none' | 'assignee' | 'priority'
+
+export interface DashboardListGroup {
+  id: string
+  numericColId: number | null
+  label: string
+  column?: PhqColumn
+  priority?: PhqCard['priority']
+  cards: PhqCard[]
+}
+
+export interface DashboardSwimlane {
+  key: string
+  label: string
+  cards: PhqCard[]
+}
+
+const PRIORITY_SORT_RANK: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
+
+export function matchesSmartSearch(card: PhqCard, rawQuery: string, currentUserId: number | null, todayYmd = localToday()): boolean {
+  const tokens = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!tokens.length)
+    return true
+  const labels = (card.labels || []).map(l => l.name.toLowerCase())
+  const hay = `${card.card_key} ${card.title} ${card.description || ''} ${card.github_repo || ''} ${card.assignee_name || ''} ${labels.join(' ')}`.toLowerCase()
+  for (const tok of tokens) {
+    if (tok === 'is:urgent' || tok === 'is:high' || tok === 'is:medium' || tok === 'is:low') {
+      if (card.priority !== tok.slice(3))
+        return false
+      continue
+    }
+    if (tok === 'has:github' || tok === 'is:github') {
+      if (!card.github_issue_number)
+        return false
+      continue
+    }
+    if (tok === 'has:due') {
+      if (!card.due_date)
+        return false
+      continue
+    }
+    if (tok === 'is:overdue') {
+      if (!card.due_date || card.due_date.slice(0, 10) >= todayYmd)
+        return false
+      continue
+    }
+    if (tok === 'assignee:me' || tok === 'is:mine') {
+      if (!currentUserId || card.assignee_user_id !== currentUserId)
+        return false
+      continue
+    }
+    if (tok === 'is:unassigned') {
+      if (card.assignee_user_id)
+        return false
+      continue
+    }
+    if (tok.startsWith('label:')) {
+      const want = tok.slice(6)
+      if (want && !labels.some(l => l.includes(want)))
+        return false
+      continue
+    }
+    if (!hay.includes(tok))
+      return false
+  }
+  return true
+}
+
+export function sortDashboardCards(list: PhqCard[], order: DashboardOrder, dir: 'asc' | 'desc' = 'asc'): PhqCard[] {
+  if (order === 'manual')
+    return dir === 'desc' ? [...list].reverse() : list
+  const mult = dir === 'desc' ? -1 : 1
+  return [...list].sort((a, b) => {
+    let cmp = 0
+    if (order === 'priority')
+      cmp = (PRIORITY_SORT_RANK[a.priority] ?? 2) - (PRIORITY_SORT_RANK[b.priority] ?? 2)
+    else if (order === 'due')
+      cmp = String(a.due_date || '9999-12-31').localeCompare(String(b.due_date || '9999-12-31'))
+    else if (order === 'created')
+      cmp = String(b.created_at || '').localeCompare(String(a.created_at || ''))
+    else if (order === 'updated')
+      cmp = String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''))
+    else if (order === 'estimate')
+      cmp = Number(b.story_points ?? -1) - Number(a.story_points ?? -1)
+    else if (order === 'title')
+      cmp = a.title.localeCompare(b.title)
+    return cmp * mult
+  })
+}
+
+export function buildListGroups(
+  filtered: PhqCard[],
+  columns: PhqColumn[],
+  sprints: PhqSprint[],
+  groupBy: DashboardGroupBy,
+  showEmpty: boolean,
+): DashboardListGroup[] {
+  if (groupBy === 'none') {
+    return [{ id: 'all', numericColId: columns[0]?.id ?? null, label: 'All Issues', cards: filtered }]
+  }
+  if (groupBy === 'priority') {
+    const order: Array<{ key: PhqCard['priority'], label: string }> = [
+      { key: 'urgent', label: 'Urgent' },
+      { key: 'high', label: 'High' },
+      { key: 'medium', label: 'Medium' },
+      { key: 'low', label: 'Low' },
+    ]
+    const groups = order.map(p => ({
+      id: `prio-${p.key}`,
+      numericColId: null,
+      label: p.label,
+      priority: p.key,
+      cards: filtered.filter(c => c.priority === p.key),
+    }))
+    return showEmpty ? groups : groups.filter(g => g.cards.length > 0)
+  }
+  if (groupBy === 'assignee') {
+    const byName = new Map<string, PhqCard[]>()
+    for (const c of filtered) {
+      const key = c.assignee_name || 'Unassigned'
+      const bucket = byName.get(key)
+      if (bucket) bucket.push(c)
+      else byName.set(key, [c])
+    }
+    return [...byName.entries()]
+      .sort(([a], [b]) => (a === 'Unassigned' ? 1 : b === 'Unassigned' ? -1 : a.localeCompare(b)))
+      .map(([name, groupCards]) => ({
+        id: `assignee-${name}`,
+        numericColId: null,
+        label: name,
+        cards: groupCards,
+      }))
+  }
+  if (groupBy === 'sprint') {
+    const groups: DashboardListGroup[] = sprints.map(sp => ({
+      id: `sprint-${sp.id}`,
+      numericColId: null,
+      label: sp.name,
+      cards: filtered.filter(c => c.sprint_id === sp.id),
+    }))
+    groups.push({
+      id: 'sprint-backlog',
+      numericColId: null,
+      label: 'No Cycle (Backlog)',
+      cards: filtered.filter(c => c.sprint_id == null),
+    })
+    return showEmpty ? groups : groups.filter(g => g.cards.length > 0)
+  }
+  const byCol = groupByColumn(filtered)
+  const groups = columns.map(col => ({
+    id: `col-${col.id}`,
+    numericColId: col.id,
+    label: col.name,
+    column: col,
+    cards: byCol.get(col.id) ?? [],
+  }))
+  return showEmpty ? groups : groups.filter(g => g.cards.length > 0)
+}
+
+export function buildBoardSwimlanes(filtered: PhqCard[], swimlaneBy: DashboardSwimlaneBy): DashboardSwimlane[] {
+  if (swimlaneBy === 'none')
+    return [{ key: 'all', label: '', cards: filtered }]
+  if (swimlaneBy === 'priority') {
+    const order: Array<{ key: PhqCard['priority'], label: string }> = [
+      { key: 'urgent', label: 'Urgent' },
+      { key: 'high', label: 'High' },
+      { key: 'medium', label: 'Medium' },
+      { key: 'low', label: 'Low' },
+    ]
+    return order
+      .map(p => ({ key: p.key, label: p.label, cards: filtered.filter(c => c.priority === p.key) }))
+      .filter(lane => lane.cards.length > 0)
+  }
+  const byAssignee = new Map<string, PhqCard[]>()
+  for (const c of filtered) {
+    const label = c.assignee_name || 'Unassigned'
+    const bucket = byAssignee.get(label)
+    if (bucket) bucket.push(c)
+    else byAssignee.set(label, [c])
+  }
+  return [...byAssignee.entries()]
+    .sort(([a], [b]) => (a === 'Unassigned' ? 1 : b === 'Unassigned' ? -1 : a.localeCompare(b)))
+    .map(([label, laneCards]) => ({ key: label, label, cards: laneCards }))
 }

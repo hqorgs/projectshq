@@ -57,9 +57,15 @@ import {
 
 import { loadBoardPages } from '../shared/board'
 import type { BulkResult, Deployment, RepoSync, SyncSummary } from '../shared/contracts'
+import type {
+  DashboardGroupBy,
+  DashboardOrder,
+  DashboardSwimlaneBy,
+} from '../functions/projectshq-dashboard'
 import {
-  bulkUpdate, captureDestination, cardChanges, dashboardFocus, dashboardLogin, focusCard,
-  groupByColumn, indexBoard, insertionIndex, latestRequest, renderMarkdownSafe, roadmapAxis, sprintTotals,
+  buildBoardSwimlanes, buildListGroups, bulkUpdate, captureDestination, cardChanges, dashboardFocus,
+  dashboardLogin, focusCard, groupByColumn, indexBoard, insertionIndex, latestRequest, localToday,
+  matchesSmartSearch, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals,
 } from '../functions/projectshq-dashboard'
 
 // A team link starts a new dashboard lifetime. In-flight edits in another
@@ -82,7 +88,7 @@ function toggleTheme(): void {
 // Navigation & shell state
 const activeSection = state<WorkspaceSection>('board')
 const sidebarOpen = state(false)
-const sidebarCollapsed = state(false)
+const sidebarCollapsed = useLocalStorage('phq_sidebar_collapsed', false)
 const switcherOpen = state(false)
 const commandOpen = state(false)
 const commandQuery = state('')
@@ -115,19 +121,56 @@ const teamAdmin = derived(() => ['owner', 'admin'].includes(team()?.role || ''))
 const canManageGithub = derived(() => !team() || teamAdmin())
 const bulkBusy = state(false)
 const moving = state(false)
-const collapsed = state<number[]>([])
+const collapsed = state<string[]>([])
 const insertionTarget = state<number | null>(null)
+const listQuickAddGroupId = state<string | null>(null)
+const listQuickAddTitle = state('')
+const listQuickAddBusy = state(false)
+const editingColumnId = state<number | null>(null)
+const editColName = state('')
+const editColColor = state('#5e6ad2')
+const editColWip = state('')
+const editColGhMap = state<'open' | 'closed' | 'none'>('open')
+const editColBusy = state(false)
 
-// Display preferences
-const showEmptyColumns = state(true)
-const showCardLabels = state(true)
-const showCardEstimate = state(true)
-const showCardAssignee = state(true)
-const showCardGithub = state(true)
-const boardOrder = state<'manual' | 'priority' | 'due'>('manual')
+// Persisted Display preferences
+const showEmptyColumns = useLocalStorage('phq_disp_empty', true)
+const showCardLabels = useLocalStorage('phq_disp_labels', true)
+const showCardEstimate = useLocalStorage('phq_disp_estimate', true)
+const showCardAssignee = useLocalStorage('phq_disp_assignee', true)
+const showCardGithub = useLocalStorage('phq_disp_github', true)
+const showCardPriority = useLocalStorage('phq_disp_priority', true)
+const showCardId = useLocalStorage('phq_disp_id', true)
+const showCardDue = useLocalStorage('phq_disp_due', true)
+const showCardCounts = useLocalStorage('phq_disp_counts', true)
+const boardOrder = useLocalStorage<DashboardOrder>('phq_disp_order', 'manual')
+const boardOrderDir = useLocalStorage<'asc' | 'desc'>('phq_disp_dir', 'asc')
+const listGroupBy = useLocalStorage<DashboardGroupBy>('phq_disp_group', 'status')
+const boardSwimlaneBy = useLocalStorage<DashboardSwimlaneBy>('phq_disp_swimlane', 'none')
+
+interface SavedViewPreset {
+  id: string
+  name: string
+  section: 'board' | 'list'
+  priority: 'all' | 'urgent' | 'high' | 'medium' | 'low'
+  type: 'all' | 'task' | 'bug' | 'feature' | 'epic' | 'issue'
+  sprint: string
+  label: string
+  assignee: string
+  status: string
+  githubOnly: boolean
+  myIssues: boolean
+  overdueOnly: boolean
+  search: string
+}
+const savedViews = useLocalStorage<SavedViewPreset[]>('phq_saved_views', [])
 
 // Filters
 const myIssuesOnly = state(false)
+const labelFilter = state('all')
+const assigneeFilter = state('all')
+const statusFilter = state('all')
+const overdueOnlyFilter = state(false)
 
 // Workspace data
 const user = state<PhqUser | null>(null)
@@ -275,15 +318,30 @@ const activeBoard = derived(() => boards().find(b => b.id === activeBoardId()) ?
 
 const priorityRank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
 
+const availableLabels = derived(() => {
+  const seen = new Set<string>()
+  for (const c of cards()) {
+    for (const l of (c.labels || [])) {
+      if (l.name)
+        seen.add(l.name)
+    }
+  }
+  return [...seen].sort((a, b) => a.localeCompare(b))
+})
+
 const filteredCards = derived(() => {
-  const q = searchQuery().trim().toLowerCase()
+  const q = searchQuery().trim()
   const prio = priorityFilter()
   const typ = typeFilter()
   const sp = sprintFilter()
+  const lbl = labelFilter()
+  const assignee = assigneeFilter()
+  const status = statusFilter()
+  const overdueOnly = overdueOnlyFilter()
   const ghOnly = githubOnlyFilter()
   const mineOnly = myIssuesOnly()
   const myId = user()?.id ?? null
-  const order = boardOrder()
+  const today = localToday()
 
   const list = cards().filter((c) => {
     if (prio !== 'all' && c.priority !== prio)
@@ -294,24 +352,26 @@ const filteredCards = derived(() => {
       return false
     if (sp !== 'all' && sp !== 'backlog' && String(c.sprint_id ?? '') !== sp)
       return false
+    if (lbl !== 'all' && !(c.labels || []).some(l => l.name === lbl))
+      return false
+    if (assignee === 'unassigned' && c.assignee_user_id)
+      return false
+    if (assignee !== 'all' && assignee !== 'unassigned' && String(c.assignee_user_id ?? '') !== assignee)
+      return false
+    if (status !== 'all' && String(c.column_id) !== status)
+      return false
+    if (overdueOnly && (!c.due_date || c.due_date.slice(0, 10) >= today))
+      return false
     if (ghOnly && !c.github_issue_number)
       return false
     if (mineOnly && myId && c.assignee_user_id !== myId)
       return false
-    if (q) {
-      const labelsText = (c.labels || []).map(l => l.name).join(' ')
-      const hay = `${c.card_key} ${c.title} ${c.description || ''} ${c.github_repo || ''} ${c.assignee_name || ''} ${labelsText}`.toLowerCase()
-      if (!hay.includes(q))
-        return false
-    }
+    if (q && !matchesSmartSearch(c, q, myId, today))
+      return false
     return true
   })
 
-  if (order === 'priority')
-    return [...list].sort((a, b) => (priorityRank[a.priority] ?? 2) - (priorityRank[b.priority] ?? 2))
-  if (order === 'due')
-    return [...list].sort((a, b) => String(a.due_date || '9999-12-31').localeCompare(String(b.due_date || '9999-12-31')))
-  return list
+  return sortDashboardCards(list, boardOrder(), boardOrderDir())
 })
 
 const activeFilterChips = derived(() => {
@@ -320,10 +380,20 @@ const activeFilterChips = derived(() => {
     chips.push({ key: 'q', label: 'Search', value: searchQuery().trim(), remove: () => searchQuery.set('') })
   if (myIssuesOnly())
     chips.push({ key: 'mine', label: 'Assignee', value: 'Me', remove: () => myIssuesOnly.set(false) })
+  if (assigneeFilter() !== 'all') {
+    const label = assigneeFilter() === 'unassigned' ? 'Unassigned' : (members().find(m => String(m.user_id) === assigneeFilter())?.name || 'Member')
+    chips.push({ key: 'assignee', label: 'Assignee', value: label, remove: () => assigneeFilter.set('all') })
+  }
+  if (statusFilter() !== 'all')
+    chips.push({ key: 'status', label: 'Status', value: columnNameById(Number(statusFilter())), remove: () => statusFilter.set('all') })
   if (priorityFilter() !== 'all')
     chips.push({ key: 'prio', label: 'Priority', value: priorityLabel(priorityFilter()), remove: () => priorityFilter.set('all') })
+  if (labelFilter() !== 'all')
+    chips.push({ key: 'label', label: 'Label', value: labelFilter(), remove: () => labelFilter.set('all') })
   if (typeFilter() !== 'all')
     chips.push({ key: 'type', label: 'Type', value: typeFilter(), remove: () => typeFilter.set('all') })
+  if (overdueOnlyFilter())
+    chips.push({ key: 'overdue', label: 'Due', value: 'Overdue', remove: () => overdueOnlyFilter.set(false) })
   if (githubOnlyFilter())
     chips.push({ key: 'gh', label: 'Source', value: 'GitHub', remove: () => githubOnlyFilter.set(false) })
   if (sprintFilter() !== 'all') {
@@ -340,8 +410,53 @@ function clearFilters(): void {
   priorityFilter.set('all')
   typeFilter.set('all')
   sprintFilter.set('all')
+  labelFilter.set('all')
+  assigneeFilter.set('all')
+  statusFilter.set('all')
+  overdueOnlyFilter.set(false)
   githubOnlyFilter.set(false)
   myIssuesOnly.set(false)
+}
+
+function saveCurrentView(): void {
+  const chips = activeFilterChips()
+  const defaultName = chips.length ? chips.map(c => c.value).slice(0, 2).join(' · ') : 'Custom View'
+  const preset: SavedViewPreset = {
+    id: `view-${Date.now()}`,
+    name: defaultName,
+    section: activeSection() === 'board' ? 'board' : 'list',
+    priority: priorityFilter(),
+    type: typeFilter(),
+    sprint: sprintFilter(),
+    label: labelFilter(),
+    assignee: assigneeFilter(),
+    status: statusFilter(),
+    githubOnly: githubOnlyFilter(),
+    myIssues: myIssuesOnly(),
+    overdueOnly: overdueOnlyFilter(),
+    search: searchQuery(),
+  }
+  savedViews.set([...savedViews(), preset])
+  flashNotice(`Saved view "${preset.name}".`)
+}
+
+function applySavedView(v: SavedViewPreset): void {
+  priorityFilter.set(v.priority)
+  typeFilter.set(v.type)
+  sprintFilter.set(v.sprint)
+  labelFilter.set(v.label)
+  assigneeFilter.set(v.assignee)
+  statusFilter.set(v.status)
+  githubOnlyFilter.set(v.githubOnly)
+  myIssuesOnly.set(v.myIssues)
+  overdueOnlyFilter.set(v.overdueOnly)
+  searchQuery.set(v.search)
+  activeSection.set(v.section)
+  sidebarOpen.set(false)
+}
+
+function removeSavedView(id: string): void {
+  savedViews.set(savedViews().filter(v => v.id !== id))
 }
 
 function toggleBoardColumnCollapse(colId: number): void {
@@ -789,13 +904,18 @@ function syncIssueUrl(cardKey: string | null): void {
 
 function visibleOrderedCards(): PhqCard[] {
   const list: PhqCard[] = []
-  const cols = activeSection() === 'board' ? visibleBoardColumns() : visibleGroups()
-  for (const col of cols) {
-    if (activeSection() === 'board' && collapsedBoardCols().includes(col.id))
+  if (activeSection() === 'board') {
+    for (const col of visibleBoardColumns()) {
+      if (collapsedBoardCols().includes(col.id))
+        continue
+      list.push(...cardsInColumn(col.id))
+    }
+    return list
+  }
+  for (const group of visibleGroups()) {
+    if (collapsed().includes(group.id))
       continue
-    if (activeSection() === 'list' && collapsed().includes(col.id))
-      continue
-    list.push(...cardsInColumn(col.id))
+    list.push(...group.cards)
   }
   return list
 }
@@ -957,12 +1077,96 @@ const columnById = derived(() => new Map(columns().map(col => [col.id, col])))
 const boardIndex = derived(() => indexBoard(cards(), new Set(columns().filter(col => col.github_state_mapping === 'closed').map(col => col.id))))
 const visibleColumns = derived(() => groupByColumn(filteredCards()))
 const sprintStats = derived(() => new Map(sprints().map(sp => [sp.id, sprintTotals(sp, boardIndex().totals.get(sp.id))])))
-const visibleGroups = derived(() => showEmptyColumns() ? columns() : columns().filter(col => cardsInColumn(col.id).length > 0))
+const visibleGroups = derived(() => buildListGroups(filteredCards(), columns(), sprints(), listGroupBy(), showEmptyColumns()))
+const boardSwimlanes = derived(() => buildBoardSwimlanes(filteredCards(), boardSwimlaneBy()))
 const visibleBoardColumns = derived(() => showEmptyColumns() ? columns() : columns().filter(col => cardsInColumn(col.id).length > 0))
 const assignableSprints = derived(() => sprints().filter(sp => sp.status !== 'completed' || sp.id === selectedCard()?.sprint_id))
 
-function toggleGroup(id: number): void {
+function toggleGroup(id: string): void {
   collapsed.set(collapsed().includes(id) ? collapsed().filter(value => value !== id) : [...collapsed(), id])
+}
+
+function cardsInSwimlaneColumn(laneCards: PhqCard[], colId: number): PhqCard[] {
+  return laneCards.filter(c => c.column_id === colId)
+}
+
+function openListQuickAdd(groupId: string): void {
+  listQuickAddGroupId.set(groupId)
+  listQuickAddTitle.set('')
+  void nextTick(() => {
+    document.querySelector<HTMLInputElement>('[data-list-quick-add]')?.focus()
+  })
+}
+
+async function submitListQuickAdd(group: { id: string, numericColId: number | null, priority?: PhqCard['priority'] }, e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const title = listQuickAddTitle().trim()
+  const colId = group.numericColId ?? columns()[0]?.id
+  if (!b || !colId || !title || listQuickAddBusy())
+    return
+  listQuickAddBusy.set(true)
+  try {
+    const res = await apiJson<{ card: PhqCard }>(`/api/boards/${b.id}/cards`, {
+      method: 'POST',
+      body: JSON.stringify({
+        column_id: colId,
+        title,
+        priority: group.priority ?? 'medium',
+        sprint_id: group.id.startsWith('sprint-') && group.id !== 'sprint-backlog' ? Number(group.id.slice(7)) : (activeSprint()?.id ?? null),
+        post_to_github: false,
+      }),
+    })
+    cards.set([...cards(), res.card])
+    listQuickAddTitle.set('')
+    flashNotice(`Created ${res.card.card_key}.`)
+    void loadWorkspace(true)
+    void nextTick(() => document.querySelector<HTMLInputElement>('[data-list-quick-add]')?.focus())
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create issue')
+  }
+  finally {
+    listQuickAddBusy.set(false)
+  }
+}
+
+function openEditColumn(col: PhqColumn): void {
+  colMenuId.set(null)
+  editingColumnId.set(col.id)
+  editColName.set(col.name)
+  editColColor.set(col.color || '#5e6ad2')
+  editColWip.set(col.wip_limit ? String(col.wip_limit) : '')
+  editColGhMap.set(col.github_state_mapping || 'open')
+}
+
+async function submitEditColumn(colId: number, e: Event): Promise<void> {
+  e.preventDefault()
+  const name = editColName().trim()
+  if (!name || editColBusy())
+    return
+  editColBusy.set(true)
+  try {
+    const wipVal = editColWip().trim() ? Math.max(0, Number(editColWip().trim())) : null
+    await apiJson(`/api/columns/${colId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name,
+        color: editColColor(),
+        wip_limit: wipVal && !Number.isNaN(wipVal) ? wipVal : null,
+        github_state_mapping: editColGhMap(),
+      }),
+    })
+    editingColumnId.set(null)
+    await loadWorkspace(true)
+    flashNotice(`Updated column "${name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update column')
+  }
+  finally {
+    editColBusy.set(false)
+  }
 }
 
 function cardsInColumn(colId: number): PhqCard[] {
@@ -1260,10 +1464,11 @@ async function submitQuickAdd(e: Event): Promise<void> {
         ...captureDestination(publishRepo(), github().connected, quickAddPostGithub()),
       }),
     })
+    cards.set([...cards(), res.card])
     quickAddTitle.set('')
-    quickAddColumnId.set(null)
     quickAddPostGithub.set('')
-    await loadWorkspace(true)
+    void loadWorkspace(true)
+    void nextTick(() => document.querySelector<HTMLInputElement>('[data-quick-add-input="true"]')?.focus())
     if (res.githubError)
       errorBanner.set(`Card saved locally, but GitHub post failed: ${res.githubError}`)
     else if (res.card.github_issue_number)
@@ -2540,6 +2745,32 @@ onMount(() => {
 
         <div class="mx-1 my-2 h-px bg-[var(--border-2)]"></div>
 
+        <!-- Saved Custom Views -->
+        <div :if="savedViews().length > 0" class="mb-2">
+          <div class="flex items-center justify-between mb-1 px-2">
+            <span class="font-medium text-[11px] text-subtle">Views</span>
+          </div>
+          <div class="flex flex-col gap-0.5">
+            <div :for="sv in savedViews()" class="flex gap-1 items-center group">
+              <button
+                type="button"
+                class="flex-1 text-left phq-nav-item"
+                @click="applySavedView(sv)"
+              >
+                <i class="shrink-0 h-3 w-3 text-subtle i-hugeicons-layers-01"></i>
+                <span class="flex-1 truncate" :text="sv.name"></span>
+              </button>
+              <button
+                type="button"
+                class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+                :aria-label="'Delete view ' + sv.name"
+                @click="removeSavedView(sv.id)"
+              >&times;</button>
+            </div>
+          </div>
+          <div class="mx-1 my-2 h-px bg-[var(--border-2)]"></div>
+        </div>
+
         <!-- Projects List -->
         <div class="flex items-center justify-between mb-1 px-2">
           <span class="font-medium text-[11px] text-subtle">Projects</span>
@@ -2649,37 +2880,68 @@ onMount(() => {
               <i class="h-3.5 w-3.5 i-hugeicons-sliders-horizontal"></i>
               <span class="hidden sm:inline">Display</span>
             </button>
-            <div :if="displayMenuOpen()" class="absolute right-0 top-8 z-30 p-3 w-64 text-xs phq-popover">
+            <div :if="displayMenuOpen()" class="absolute right-0 top-8 z-30 p-3 w-72 text-xs phq-popover">
+              <div class="flex flex-col gap-2">
+                <div :if="activeSection() === 'list'" class="flex gap-2 items-center justify-between">
+                  <span class="font-medium text-muted">Grouping</span>
+                  <select class="px-2 py-1 text-[11px] phq-input" aria-label="Group list by" :value="listGroupBy()" @change="listGroupBy.set(readInputVal($event) as any)">
+                    <option value="status">Status</option>
+                    <option value="priority">Priority</option>
+                    <option value="assignee">Assignee</option>
+                    <option value="sprint">Cycle</option>
+                    <option value="none">No grouping</option>
+                  </select>
+                </div>
+                <div :if="activeSection() === 'board'" class="flex gap-2 items-center justify-between">
+                  <span class="font-medium text-muted">Swimlanes</span>
+                  <select class="px-2 py-1 text-[11px] phq-input" aria-label="Board swimlanes" :value="boardSwimlaneBy()" @change="boardSwimlaneBy.set(readInputVal($event) as any)">
+                    <option value="none">None</option>
+                    <option value="assignee">Assignee</option>
+                    <option value="priority">Priority</option>
+                  </select>
+                </div>
+                <div class="flex gap-2 items-center justify-between">
+                  <span class="font-medium text-muted">Ordering</span>
+                  <div class="flex gap-1 items-center">
+                    <select class="px-2 py-1 text-[11px] phq-input" aria-label="Card ordering" :value="boardOrder()" @change="boardOrder.set(readInputVal($event) as any)">
+                      <option value="manual">Manual</option>
+                      <option value="priority">Priority</option>
+                      <option value="due">Due date</option>
+                      <option value="created">Created</option>
+                      <option value="updated">Updated</option>
+                      <option value="estimate">Estimate</option>
+                      <option value="title">Title</option>
+                    </select>
+                    <button
+                      type="button"
+                      class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink bg-recessed border border-line rounded"
+                      :title="boardOrderDir() === 'asc' ? 'Ascending' : 'Descending'"
+                      aria-label="Toggle sort direction"
+                      @click="boardOrderDir.set(boardOrderDir() === 'asc' ? 'desc' : 'asc')"
+                    >
+                      <i class="h-3 w-3" :class="boardOrderDir() === 'asc' ? 'i-hugeicons-arrow-up-01' : 'i-hugeicons-arrow-down-01'"></i>
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <div class="my-2.5 h-px bg-[var(--border-2)]"></div>
               <div class="flex items-center justify-between mb-2">
-                <span class="font-medium text-muted">Ordering</span>
-                <select class="px-2 py-1 text-[11px] phq-input" aria-label="Card ordering" :value="boardOrder()" @change="boardOrder.set(readInputVal($event) as any)">
-                  <option value="manual">Manual</option>
-                  <option value="priority">Priority</option>
-                  <option value="due">Due date</option>
-                </select>
+                <span class="text-muted">Show empty groups</span>
+                <button type="button" class="phq-switch" role="switch" :aria-checked="showEmptyColumns()" :data-checked="String(showEmptyColumns())" @click="showEmptyColumns.set(!showEmptyColumns())">
+                  <span class="phq-switch-thumb"></span>
+                </button>
               </div>
               <div class="my-2 h-px bg-[var(--border-2)]"></div>
-              <div class="flex flex-col gap-2">
-                <label class="flex items-center justify-between cursor-pointer">
-                  <span class="text-muted">Show empty groups</span>
-                  <input type="checkbox" :checked="showEmptyColumns()" @change="showEmptyColumns.set(readCheckboxVal($event))">
-                </label>
-                <label class="flex items-center justify-between cursor-pointer">
-                  <span class="text-muted">Labels</span>
-                  <input type="checkbox" :checked="showCardLabels()" @change="showCardLabels.set(readCheckboxVal($event))">
-                </label>
-                <label class="flex items-center justify-between cursor-pointer">
-                  <span class="text-muted">Assignee</span>
-                  <input type="checkbox" :checked="showCardAssignee()" @change="showCardAssignee.set(readCheckboxVal($event))">
-                </label>
-                <label class="flex items-center justify-between cursor-pointer">
-                  <span class="text-muted">Estimate</span>
-                  <input type="checkbox" :checked="showCardEstimate()" @change="showCardEstimate.set(readCheckboxVal($event))">
-                </label>
-                <label class="flex items-center justify-between cursor-pointer">
-                  <span class="text-muted">GitHub link</span>
-                  <input type="checkbox" :checked="showCardGithub()" @change="showCardGithub.set(readCheckboxVal($event))">
-                </label>
+              <div class="mb-1.5 font-medium text-[11px] text-subtle">Display properties</div>
+              <div class="flex flex-wrap gap-1.5">
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardPriority() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardPriority.set(!showCardPriority())">Priority</button>
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardId() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardId.set(!showCardId())">ID</button>
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardLabels() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardLabels.set(!showCardLabels())">Labels</button>
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardAssignee() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardAssignee.set(!showCardAssignee())">Assignee</button>
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardEstimate() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardEstimate.set(!showCardEstimate())">Estimate</button>
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardDue() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardDue.set(!showCardDue())">Due date</button>
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardCounts() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardCounts.set(!showCardCounts())">Counts</button>
+                <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardGithub() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardGithub.set(!showCardGithub())">GitHub</button>
               </div>
             </div>
           </div>
@@ -2716,7 +2978,14 @@ onMount(() => {
               <i class="h-3 w-3 i-hugeicons-filter-horizontal"></i>
               <span>Filter</span>
             </button>
-            <div :if="filterMenuOpen()" class="flex absolute left-0 top-7 z-30 flex-col gap-2.5 p-3 w-64 text-xs phq-popover">
+            <div :if="filterMenuOpen()" class="flex absolute left-0 top-7 z-30 flex-col gap-2.5 p-3 w-68 text-xs phq-popover">
+              <div class="flex flex-col gap-1">
+                <span class="text-[11px] text-subtle">Status</span>
+                <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by status" :value="statusFilter()" @change="statusFilter.set(readInputVal($event))">
+                  <option value="all">All statuses</option>
+                  <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
+                </select>
+              </div>
               <div class="flex flex-col gap-1">
                 <span class="text-[11px] text-subtle">Priority</span>
                 <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by priority" :value="priorityFilter()" @change="priorityFilter.set(readInputVal($event) as any)">
@@ -2725,6 +2994,21 @@ onMount(() => {
                   <option value="high">High</option>
                   <option value="medium">Medium</option>
                   <option value="low">Low</option>
+                </select>
+              </div>
+              <div class="flex flex-col gap-1">
+                <span class="text-[11px] text-subtle">Assignee</span>
+                <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by assignee" :value="assigneeFilter()" @change="assigneeFilter.set(readInputVal($event))">
+                  <option value="all">Anyone</option>
+                  <option value="unassigned">Unassigned</option>
+                  <option :for="m in members()" :value="String(m.user_id)" :text="m.name"></option>
+                </select>
+              </div>
+              <div :if="availableLabels().length > 0" class="flex flex-col gap-1">
+                <span class="text-[11px] text-subtle">Label</span>
+                <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by label" :value="labelFilter()" @change="labelFilter.set(readInputVal($event))">
+                  <option value="all">All labels</option>
+                  <option :for="lbl in availableLabels()" :value="lbl" :text="lbl"></option>
                 </select>
               </div>
               <div class="flex flex-col gap-1">
@@ -2751,6 +3035,10 @@ onMount(() => {
                 <span class="text-muted">Assigned to me</span>
               </label>
               <label class="flex gap-2 items-center cursor-pointer">
+                <input type="checkbox" :checked="overdueOnlyFilter()" @change="overdueOnlyFilter.set(readCheckboxVal($event))">
+                <span class="text-muted">Overdue only</span>
+              </label>
+              <label class="flex gap-2 items-center cursor-pointer">
                 <input type="checkbox" :checked="githubOnlyFilter()" @change="githubOnlyFilter.set(readCheckboxVal($event))">
                 <span class="text-muted">Linked to GitHub only</span>
               </label>
@@ -2760,8 +3048,8 @@ onMount(() => {
           <input
             type="search"
             data-view-search="true"
-            class="px-2.5 h-6 w-44 text-xs phq-input"
-            placeholder="Filter issues..."
+            class="px-2.5 h-6 w-52 text-xs phq-input"
+            placeholder="Filter or is:urgent, label:..."
             aria-label="Search cards"
             :value="searchQuery()"
             @input="searchQuery.set(readInputVal($event))"
@@ -2773,6 +3061,7 @@ onMount(() => {
             <span class="text-ink" :text="chip.value"></span>
             <button type="button" class="ml-0.5 text-subtle hover:text-ink" :aria-label="'Remove ' + chip.label + ' filter'" @click="chip.remove()">&times;</button>
           </span>
+          <button :if="activeFilterChips().length > 0" type="button" class="px-2 h-6 text-[11px] text-muted hover:text-ink border border-line rounded-full" @click="saveCurrentView()">Save view</button>
           <button :if="activeFilterChips().length > 1" type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink" @click="clearFilters()">Clear all</button>
         </div>
 
@@ -3162,7 +3451,51 @@ onMount(() => {
         </div>
 
         <!-- Horizontal Kanban Columns -->
-        <div :if="boards().length > 0" class="overflow-x-auto flex-1 p-4 phq-scroll">
+        <div :if="boards().length > 0 && boardSwimlaneBy() !== 'none'" class="overflow-x-auto flex-1 p-4 phq-scroll">
+          <div class="flex flex-col gap-5 min-w-max">
+            <div :for="lane in boardSwimlanes()" class="flex flex-col gap-2">
+              <div class="flex gap-2 items-center px-1 py-1 border-b border-subtle">
+                <span class="font-semibold text-[12px] text-ink" :text="lane.label"></span>
+                <span class="text-[11px] text-subtle mono" :text="String(lane.cards.length)"></span>
+              </div>
+              <div class="flex gap-3 items-start">
+                <div
+                  :for="col in visibleBoardColumns()"
+                  class="flex flex-col shrink-0 p-2 w-[280px] bg-recessed/55 border border-subtle rounded-lg"
+                  @dragover="onColumnDragOver(col.id, $event)"
+                  @dragleave="onColumnDragLeave(col.id)"
+                  @drop="onColumnDrop(col.id, $event)"
+                >
+                  <div class="flex gap-1.5 items-center pb-1.5 px-1 text-[12px]">
+                    <span class="flex items-center" :html="statusIconSvg(col)"></span>
+                    <span class="font-medium text-ink truncate" :text="col.name"></span>
+                    <span class="text-[11px] text-subtle mono" :text="String(cardsInSwimlaneColumn(lane.cards, col.id).length)"></span>
+                  </div>
+                  <div class="flex flex-col gap-1.5 min-h-[44px]">
+                    <div
+                      :for="card in cardsInSwimlaneColumn(lane.cards, col.id)"
+                      :data-card-row="card.id"
+                      draggable="true"
+                      class="flex flex-col gap-1.5 p-2.5 cursor-grab phq-card"
+                      @dragstart="onCardDragStart(card.id, $event)"
+                      @dragend="stopDragging()"
+                      @contextmenu="openContextMenu(card, $event)"
+                      @click="focusedCardId.set(card.id); openCardDrawer(card)"
+                    >
+                      <div class="flex gap-1.5 items-center justify-between text-[11px] text-subtle mono">
+                        <span :if="showCardId()" :text="card.card_key"></span>
+                        <span :if="showCardPriority()" class="flex items-center" :html="priorityIconSvg(card.priority)"></span>
+                      </div>
+                      <div class="font-medium line-clamp-2 text-[13px] text-ink" :text="card.title"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div :if="boards().length > 0 && boardSwimlaneBy() === 'none'" class="overflow-x-auto flex-1 p-4 phq-scroll">
           <div class="flex gap-3 items-start min-h-[calc(100dvh-160px)]">
             <div
               :for="col in visibleBoardColumns()"
@@ -3207,6 +3540,9 @@ onMount(() => {
                       <i class="h-3.5 w-3.5 i-hugeicons-more-horizontal"></i>
                     </button>
                     <div :if="colMenuId() === col.id" class="flex absolute right-0 top-7 z-30 flex-col p-1 w-40 text-xs phq-popover">
+                      <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="openEditColumn(col)">
+                        <span>Edit column</span>
+                      </button>
                       <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="colMenuId.set(null); toggleBoardColumnCollapse(col.id)">
                         <span>Collapse column</span>
                       </button>
@@ -3217,6 +3553,33 @@ onMount(() => {
                     </div>
                   </div>
                 </div>
+
+                <!-- Inline Edit Column Popover Form -->
+                <form :if="editingColumnId() === col.id" class="flex flex-col gap-2 mb-2 p-2.5 text-xs panel" @submit="submitEditColumn(col.id, $event)">
+                  <input type="text" required class="px-2 py-1 w-full text-xs phq-input" aria-label="Column name" placeholder="Column name" :value="editColName()" @input="editColName.set(readInputVal($event))">
+                  <div class="flex gap-1.5 items-center">
+                    <input type="number" min="0" class="px-2 py-1 w-20 text-xs phq-input" aria-label="WIP limit" placeholder="WIP" :value="editColWip()" @input="editColWip.set(readInputVal($event))">
+                    <select class="flex-1 px-2 py-1 text-xs phq-input" aria-label="GitHub state mapping" :value="editColGhMap()" @change="editColGhMap.set(readInputVal($event) as any)">
+                      <option value="open">GH: Open</option>
+                      <option value="closed">GH: Closed</option>
+                      <option value="none">GH: None</option>
+                    </select>
+                  </div>
+                  <div class="flex gap-1.5 items-center">
+                    <button
+                      :for="swatch in PRESET_COLORS"
+                      type="button"
+                      class="h-4 w-4 rounded-full transition-transform"
+                      :style="'background: ' + swatch + (editColColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px ' + swatch : '')"
+                      :aria-label="'Column color ' + swatch"
+                      @click="editColColor.set(swatch)"
+                    ></button>
+                  </div>
+                  <div class="flex gap-1.5 justify-end">
+                    <button type="button" class="px-2 py-1 text-xs btn-ghost" @click="editingColumnId.set(null)">Cancel</button>
+                    <button type="submit" :disabled="editColBusy()" class="px-2.5 py-1 text-xs btn-primary" :text="editColBusy() ? 'Saving...' : 'Save'"></button>
+                  </div>
+                </form>
 
                 <div :if="deletingColumn() === col.id" class="flex flex-wrap gap-2 mb-2 p-2.5 text-xs panel">
                   <span :text="'Remove ' + col.name + ' and move its issues?'"></span>
@@ -3253,7 +3616,7 @@ onMount(() => {
                           :checked="selectedCardIds().includes(card.id)"
                           @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
                         >
-                        <span class="truncate" :text="card.card_key"></span>
+                        <span :if="showCardId()" class="truncate" :text="card.card_key"></span>
                         <span :if="card.github_sync_status === 'error'" class="h-1.5 w-1.5 bg-[#ef4444] rounded-full" :title="'GitHub sync error: ' + (card.github_sync_error || 'Failed')"></span>
                         <span :if="card.github_sync_status === 'pending_push'" class="h-1.5 w-1.5 bg-[#f59e0b] rounded-full" title="Pending GitHub push"></span>
                       </div>
@@ -3272,15 +3635,20 @@ onMount(() => {
                             <i class="h-3 w-3 i-hugeicons-arrow-down-01"></i>
                           </button>
                         </div>
-                        <span
-                          :if="showCardAssignee() && card.assignee_name"
-                          class="flex overflow-hidden items-center justify-center shrink-0 h-[18px] w-[18px] font-semibold text-[9px] text-white rounded-full"
-                          :style="'background: ' + avatarColor(card.assignee_name)"
-                          :title="card.assignee_name || ''"
+                        <button
+                          :if="showCardAssignee()"
+                          type="button"
+                          class="flex overflow-hidden items-center justify-center shrink-0 h-[18px] w-[18px] font-semibold text-[9px] rounded-full transition-opacity"
+                          :class="card.assignee_name ? 'text-white' : 'opacity-0 group-hover:opacity-100 text-subtle border border-dashed border-line'"
+                          :style="card.assignee_name ? ('background: ' + avatarColor(card.assignee_name)) : ''"
+                          :title="card.assignee_name || 'Assign issue (A)'"
+                          :aria-label="'Assign ' + card.card_key"
+                          @click.stop="openQuickPicker('assignee', card.id)"
                         >
                           <img :if="card.assignee_avatar" :src="card.assignee_avatar || ''" :alt="card.assignee_name || ''" class="object-cover h-full w-full" />
-                          <span :if="!card.assignee_avatar" :text="userInitials(card.assignee_name)"></span>
-                        </span>
+                          <span :if="card.assignee_name && !card.assignee_avatar" :text="userInitials(card.assignee_name)"></span>
+                          <i :if="!card.assignee_name" class="h-2.5 w-2.5 i-hugeicons-user"></i>
+                        </button>
                       </div>
                     </div>
 
@@ -3296,7 +3664,7 @@ onMount(() => {
                     <!-- Row 3: Priority Glyph + Hairline Dot-Pill Labels + Quiet Metadata -->
                     <div class="flex flex-wrap gap-1.5 items-center pt-0.5 text-[11px] text-subtle">
                       <!-- Clickable Priority Glyph -->
-                      <div class="relative" data-phq-popover>
+                      <div :if="showCardPriority()" class="relative" data-phq-popover>
                         <button
                           type="button"
                           class="flex items-center justify-center h-[20px] w-[20px] text-muted hover:text-ink border border-subtle rounded hover:border-line transition-colors"
@@ -3334,17 +3702,17 @@ onMount(() => {
                         <i class="h-3 w-3 i-hugeicons-github"></i>
                         <span :text="'#' + card.github_issue_number"></span>
                       </span>
-                      <span :if="card.checklist_total > 0" class="inline-flex gap-1 items-center text-[11px] mono">
+                      <span :if="showCardCounts() && card.checklist_total > 0" class="inline-flex gap-1 items-center text-[11px] mono">
                         <i class="h-3 w-3 i-hugeicons-check-list"></i>
                         <span :text="card.checklist_done + '/' + card.checklist_total"></span>
                       </span>
-                      <span :if="card.comment_count > 0" class="inline-flex gap-1 items-center text-[11px] mono">
+                      <span :if="showCardCounts() && card.comment_count > 0" class="inline-flex gap-1 items-center text-[11px] mono">
                         <i class="h-3 w-3 i-hugeicons-comment-01"></i>
                         <span :text="String(card.comment_count)"></span>
                       </span>
                       <span :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined" class="mono phq-chip" :text="card.story_points + ' pts'"></span>
                       <span
-                        :if="dueDateBadge(card.due_date)"
+                        :if="showCardDue() && dueDateBadge(card.due_date)"
                         class="ml-auto font-medium text-[10px] mono"
                         :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')"
                         :text="dueDateBadge(card.due_date)?.label || ''"
@@ -3418,8 +3786,14 @@ onMount(() => {
       <section :if="!loading() && !boardLoading() && activeSection() === 'list'" class="flex relative flex-1 flex-col min-h-0">
         <div class="overflow-y-auto flex-1 pb-20 phq-scroll">
           <div :for="group in visibleGroups()">
-            <!-- Sticky-Feel Status Group Header -->
-            <div class="flex items-center justify-between px-4 h-9 bg-recessed border-b border-subtle">
+            <!-- Sticky-Feel Dynamic Group Header (supports Drop when grouped by Status) -->
+            <div
+              class="flex items-center justify-between px-4 h-9 bg-recessed border-b border-subtle transition-colors"
+              :class="group.numericColId && dragOverColumnId() === group.numericColId ? 'bg-[var(--selected)]' : ''"
+              @dragover="if (group.numericColId) onColumnDragOver(group.numericColId, $event)"
+              @dragleave="if (group.numericColId) onColumnDragLeave(group.numericColId)"
+              @drop="if (group.numericColId) onColumnDrop(group.numericColId, $event)"
+            >
               <button
                 type="button"
                 class="flex gap-2 items-center min-w-0 text-left"
@@ -3427,29 +3801,56 @@ onMount(() => {
                 @click="toggleGroup(group.id)"
               >
                 <i class="h-3.5 w-3.5 text-subtle" :class="collapsed().includes(group.id) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
-                <span class="flex items-center justify-center" :html="statusIconSvg(group)"></span>
-                <span class="font-medium text-[13px] text-ink" :text="group.name"></span>
-                <span class="text-[12px] text-subtle mono" :text="String(cardsInColumn(group.id).length)"></span>
+                <span :if="group.column" class="flex items-center justify-center" :html="statusIconSvg(group.column)"></span>
+                <span :if="!group.column && group.priority" class="flex items-center justify-center" :html="priorityIconSvg(group.priority)"></span>
+                <span class="font-medium text-[13px] text-ink" :text="group.label"></span>
+                <span class="text-[12px] text-subtle mono" :text="String(group.cards.length)"></span>
               </button>
               <button
                 type="button"
                 class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
-                :title="'Add issue to ' + group.name"
-                @click="activeSection.set('board'); openQuickAdd(group.id)"
+                :title="'Add issue to ' + group.label"
+                @click="openListQuickAdd(group.id)"
               >
                 <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
               </button>
             </div>
 
-            <!-- Locked Single-Line 38px Linear Issue Rows -->
+            <!-- Inline 38px List Quick-Add Row (Enter chains, Esc closes) -->
+            <form
+              :if="listQuickAddGroupId() === group.id"
+              class="flex gap-2.5 items-center px-4 h-[38px] bg-surface border-[var(--accent)] border-b"
+              @submit="submitListQuickAdd(group, $event)"
+            >
+              <i class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-plus-sign"></i>
+              <input
+                type="text"
+                required
+                data-list-quick-add="true"
+                class="flex-1 text-[13px] text-ink bg-transparent outline-none"
+                :placeholder="'New issue in ' + group.label + ' (Enter to add, Esc to close)...'"
+                :value="listQuickAddTitle()"
+                @input="listQuickAddTitle.set(readInputVal($event))"
+                @keydown.escape="listQuickAddGroupId.set(null)"
+              >
+              <button type="submit" :disabled="listQuickAddBusy()" class="px-2.5 h-6 text-[11px] btn-primary" :text="listQuickAddBusy() ? 'Adding...' : 'Add'"></button>
+              <button type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink" @click="listQuickAddGroupId.set(null)">&times;</button>
+            </form>
+
+            <!-- Locked Single-Line 38px Linear Issue Rows (with DnD & Inline Edit) -->
             <div
-              :for="card in (collapsed().includes(group.id) ? [] : cardsInColumn(group.id))"
+              :for="card in (collapsed().includes(group.id) ? [] : group.cards)"
               :data-card-row="card.id"
+              draggable="true"
               class="flex gap-2.5 items-center px-4 h-[38px] group phq-row"
-              :class="(selectedCardIds().includes(card.id) ? 'phq-row-selected ' : '') + (focusedCardId() === card.id ? 'phq-row-focused' : '')"
+              :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'phq-drop-line ' : '') + (selectedCardIds().includes(card.id) ? 'phq-row-selected ' : '') + (focusedCardId() === card.id ? 'phq-row-focused' : '')"
               @mouseenter="hoveredCardId.set(card.id)"
               @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
               @contextmenu="openContextMenu(card, $event)"
+              @dragstart="onCardDragStart(card.id, $event)"
+              @dragend="stopDragging()"
+              @dragover="onInsertionDrag(card, $event)"
+              @drop="onColumnDrop(group.numericColId || card.column_id, $event, card.id)"
             >
               <!-- Hover-Revealed Bulk Select Checkbox -->
               <input
@@ -3463,7 +3864,7 @@ onMount(() => {
               >
 
               <!-- Inline Clickable Priority Glyph -->
-              <div class="relative shrink-0" data-phq-popover>
+              <div :if="showCardPriority()" class="relative shrink-0" data-phq-popover>
                 <button
                   type="button"
                   class="flex items-center justify-center h-6 w-6 text-muted hover:text-ink hover:bg-[var(--hover)] rounded"
@@ -3487,6 +3888,7 @@ onMount(() => {
 
               <!-- Muted Tabular Mono Key (Click to Copy ID) -->
               <button
+                :if="showCardId()"
                 type="button"
                 class="shrink-0 w-[68px] text-[12px] text-left text-subtle truncate hover:text-ink transition-colors mono"
                 :title="'Copy ' + card.card_key"
@@ -3522,20 +3924,23 @@ onMount(() => {
                 type="button"
                 :data-card-id="card.id"
                 class="flex-1 min-w-0 font-medium text-[13px] text-ink text-left truncate"
-                @click="openCardDrawer(card)"
+                @click="focusedCardId.set(card.id); openCardDrawer(card)"
                 :text="card.title"
               ></button>
 
-              <!-- Right Metadata Cluster -->
+              <!-- Right Metadata Cluster (Clickable Filter / Quick Edit) -->
               <div class="hidden md:flex gap-1.5 items-center shrink-0">
-                <span
+                <button
                   :if="showCardLabels()"
                   :for="lbl in (card.labels || []).slice(0, 2)"
-                  class="phq-chip"
+                  type="button"
+                  class="hover:border-[var(--accent)] transition-colors phq-chip"
+                  :title="'Filter by label: ' + lbl.name"
+                  @click.stop="labelFilter.set(lbl.name)"
                 >
                   <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
                   <span :text="lbl.name"></span>
-                </span>
+                </button>
                 <a
                   :if="showCardGithub() && card.github_url"
                   :href="card.github_url"
@@ -3547,13 +3952,23 @@ onMount(() => {
                   <i class="h-3 w-3 i-hugeicons-github"></i>
                   <span :text="'#' + card.github_issue_number"></span>
                 </a>
-                <span :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined" class="px-1.5 text-[11px] text-subtle mono" :text="card.story_points + 'p'"></span>
-                <span
-                  :if="card.due_date"
-                  class="w-14 text-[11px] text-right mono"
+                <button
+                  :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined"
+                  type="button"
+                  class="px-1.5 h-5 text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded mono"
+                  title="Edit estimate (E)"
+                  @click.stop="openQuickPicker('estimate', card.id)"
+                  :text="card.story_points + 'p'"
+                ></button>
+                <button
+                  :if="showCardDue() && card.due_date"
+                  type="button"
+                  class="px-1 h-5 min-w-[54px] text-[11px] text-right hover:bg-[var(--hover)] rounded mono"
+                  title="Edit due date (D)"
                   :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')"
+                  @click.stop="openQuickPicker('due', card.id)"
                   :text="formatShortDate(card.due_date)"
-                ></span>
+                ></button>
               </div>
 
               <!-- Inline Clickable Assignee Avatar -->
