@@ -5,11 +5,14 @@ import type {
   CardSortMode,
   ProjectsActivity,
   ProjectsBoard,
+  ProjectsBoardTemplate,
   ProjectsCard,
+  ProjectsCardRelation,
   ProjectsChecklistItem,
   ProjectsColumn,
   ProjectsComment,
   ProjectsProfile,
+  ProjectsWorkspaceLabel,
   WorkspaceBootstrap,
 } from '../projectshq-client'
 import {
@@ -28,14 +31,20 @@ import {
   buildCardAiPrompt,
   buildTeamRoster,
   cardTypeLabel,
+  createBoard,
   createCard,
+  createColumn,
   DEFAULT_PROJECTSHQ_URL,
   deleteCard,
   deleteCardComment,
   deleteChecklistItem,
+  fetchArchivedCards,
   fetchBoard,
+  fetchBoardTemplates,
   fetchCardDetail,
+  fetchMyIssues,
   fetchWorkspace,
+  fetchWorkspaceLabels,
   filterCards,
   formatCount,
   formatRelativeTime,
@@ -52,6 +61,7 @@ import {
   searchWorkspaceCards,
   sortCards,
   toggleChecklistItem,
+  toggleCommentReaction,
   triggerHaptic,
   updateCard,
   updateCardComment,
@@ -109,6 +119,26 @@ const confirmDeleteCardId = state<number | null>(null)
 const detailChecklists = state<ProjectsChecklistItem[]>([])
 const detailComments = state<ProjectsComment[]>([])
 const detailActivities = state<ProjectsActivity[]>([])
+const detailRelations = state<ProjectsCardRelation[]>([])
+const detailSubIssues = state<ProjectsCard[]>([])
+const workspaceLabels = state<ProjectsWorkspaceLabel[]>([])
+const boardTemplates = state<ProjectsBoardTemplate[]>([])
+const composerTemplateId = state<number | null>(null)
+const composerTemplateLabels = state<Array<{ name: string, color: string }>>([])
+const composerTemplateChecklist = state<string[]>([])
+const crossProjectMyIssues = state<ProjectsCard[]>([])
+const myIssuesLoading = state(false)
+const archivedOpen = state(false)
+const archivedCards = state<ProjectsCard[]>([])
+const archivedLoading = state(false)
+const lastArchivedCard = state<{ id: number, cardKey: string } | null>(null)
+const newProjectOpen = state(false)
+const newProjectName = state('')
+const newProjectBusy = state(false)
+const newColumnOpen = state(false)
+const newColumnName = state('')
+const newColumnBusy = state(false)
+const MOBILE_REACTION_EMOJIS = ['👍', '🚀', '👀', '❤️'] as const
 const editingCommentId = state<number | null>(null)
 const editingCommentBody = state('')
 const detailLoading = state(false)
@@ -186,6 +216,8 @@ function clearDetail(): void {
   detailChecklists.set([])
   detailComments.set([])
   detailActivities.set([])
+  detailRelations.set([])
+  detailSubIssues.set([])
   editingCommentId.set(null)
   newCommentText.set('')
   newChecklistText.set('')
@@ -333,13 +365,15 @@ const activeBoard = derived<ProjectsBoard | null>(() => {
 
 const visibleCards = derived<ProjectsCard[]>(() => {
   const myId = workspace()?.user?.id ?? null
-  const base = myIssuesOnly() && myId != null
-    ? cards().filter(c => Number(c.assignee_user_id) === Number(myId))
+  const base = myIssuesOnly()
+    ? (crossProjectMyIssues().length > 0
+        ? crossProjectMyIssues()
+        : (myId != null ? cards().filter(c => Number(c.assignee_user_id) === Number(myId)) : cards()))
     : cards()
   const list = filterCards(base, {
     query: searchQuery(),
     priority: priorityFilter(),
-    columnId: columnFilter(),
+    columnId: myIssuesOnly() && crossProjectMyIssues().length > 0 ? null : columnFilter(),
     githubOnly: githubOnly(),
   })
   return sortCards(list, sortBy())
@@ -515,6 +549,8 @@ async function toggleCardDetail(card: ProjectsCard, retry = false): Promise<void
     detailChecklists.set(detail.checklists ?? [])
     detailComments.set(detail.comments ?? [])
     detailActivities.set(detail.activities ?? [])
+    detailRelations.set(detail.relations ?? [])
+    detailSubIssues.set(detail.sub_issues ?? [])
   }
   catch (err) {
     if (!signal.aborted)
@@ -542,6 +578,9 @@ async function createMobileCard(): Promise<void> {
       priority: composerPriority(),
       card_type: 'task',
       due_date: composerDueDate().trim() || null,
+      ...(composerTemplateId() ? { template_id: composerTemplateId() } : {}),
+      ...(composerTemplateLabels().length ? { labels: composerTemplateLabels() } : {}),
+      ...(composerTemplateChecklist().length ? { checklist: composerTemplateChecklist() } : {}),
       post_to_github: composerPostGitHub() && !!publishDestination(),
       github_repo: composerPostGitHub() ? publishDestination() || undefined : undefined,
     })
@@ -549,6 +588,9 @@ async function createMobileCard(): Promise<void> {
     composerDescription.set('')
     composerDueDate.set('')
     composerColumnId.set(null)
+    composerTemplateId.set(null)
+    composerTemplateLabels.set([])
+    composerTemplateChecklist.set([])
     composerOpen.set(false)
     await refresh()
     reportSave(p, res.card, `Created ${res.card.card_key}`, res.githubError)
@@ -648,6 +690,161 @@ async function removeMobileCheck(item: ProjectsChecklistItem): Promise<void> {
   }
 }
 
+async function loadMobileTemplatesAndLabels(p: ProjectsProfile, boardId: number): Promise<void> {
+  try {
+    const [tplRes, lblRes] = await Promise.all([
+      fetchBoardTemplates(p, boardId).catch(() => ({ templates: [] })),
+      fetchWorkspaceLabels(p).catch(() => ({ labels: [] })),
+    ])
+    if (Number(activeBoardId()) === Number(boardId))
+      boardTemplates.set(tplRes.templates ?? [])
+    workspaceLabels.set(lblRes.labels ?? [])
+  }
+  catch {}
+}
+
+function applyMobileTemplate(tpl: ProjectsBoardTemplate): void {
+  triggerHaptic('selection')
+  if (composerTemplateId() === tpl.id) {
+    composerTemplateId.set(null)
+    composerTemplateLabels.set([])
+    composerTemplateChecklist.set([])
+    return
+  }
+  composerTemplateId.set(tpl.id)
+  if (tpl.title_prefix && !composerTitle().trim())
+    composerTitle.set(`${tpl.title_prefix} `)
+  if (tpl.description)
+    composerDescription.set(tpl.description)
+  if (['urgent', 'high', 'medium', 'low'].includes(String(tpl.default_priority)))
+    composerPriority.set(tpl.default_priority as CardPriority)
+  composerTemplateLabels.set(tpl.labels ?? [])
+  composerTemplateChecklist.set(tpl.checklist ?? [])
+}
+
+async function toggleMobileMyIssues(): Promise<void> {
+  triggerHaptic('selection')
+  const next = !myIssuesOnly()
+  myIssuesOnly.set(next)
+  if (!next) {
+    crossProjectMyIssues.set([])
+    return
+  }
+  const p = profile()
+  if (!p)
+    return
+  myIssuesLoading.set(true)
+  try {
+    const res = await fetchMyIssues(p, 'assigned')
+    crossProjectMyIssues.set(res.cards ?? [])
+  }
+  catch {
+    crossProjectMyIssues.set([])
+  }
+  finally {
+    myIssuesLoading.set(false)
+  }
+}
+
+async function toggleMobileArchived(): Promise<void> {
+  const next = !archivedOpen()
+  archivedOpen.set(next)
+  if (!next)
+    return
+  const p = profile()
+  const bId = activeBoardId()
+  if (!p || !bId)
+    return
+  archivedLoading.set(true)
+  try {
+    const res = await fetchArchivedCards(p, bId)
+    archivedCards.set(res.cards ?? [])
+  }
+  catch {
+    archivedCards.set([])
+  }
+  finally {
+    archivedLoading.set(false)
+  }
+}
+
+async function restoreArchivedMobileCard(cardId: number, cardKey: string): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('impact')
+  try {
+    await archiveCard(p, cardId, false)
+    archivedCards.set(archivedCards().filter(c => c.id !== cardId))
+    if (lastArchivedCard()?.id === cardId)
+      lastArchivedCard.set(null)
+    await refresh()
+    showToast(`Restored ${cardKey}`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not restore issue.')
+  }
+}
+
+async function createMobileProject(): Promise<void> {
+  const p = profile()
+  const name = newProjectName().trim()
+  if (!p || !name || newProjectBusy())
+    return
+  newProjectBusy.set(true)
+  try {
+    const res = await createBoard(p, { name })
+    newProjectName.set('')
+    newProjectOpen.set(false)
+    updateProfileBoardId(p.id, res.board.id)
+    await refresh()
+    showToast(`Created project ${res.board.name}`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not create project.')
+  }
+  finally {
+    newProjectBusy.set(false)
+  }
+}
+
+async function createMobileColumn(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const name = newColumnName().trim()
+  if (!p || !b || !name || newColumnBusy())
+    return
+  newColumnBusy.set(true)
+  try {
+    await createColumn(p, b.id, { name })
+    newColumnName.set('')
+    newColumnOpen.set(false)
+    await refresh()
+    showToast(`Added column ${name}`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not add column.')
+  }
+  finally {
+    newColumnBusy.set(false)
+  }
+}
+
+async function toggleMobileCommentReaction(cm: ProjectsComment, emoji: string): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('selection')
+  try {
+    const res = await toggleCommentReaction(p, cm.id, emoji)
+    detailComments.set(detailComments().map(c => c.id === cm.id ? { ...c, reactions: res.reactions } : c))
+  }
+  catch {}
+}
+
 async function archiveMobileCard(card: ProjectsCard): Promise<void> {
   const p = profile()
   if (!p)
@@ -659,6 +856,7 @@ async function archiveMobileCard(card: ProjectsCard): Promise<void> {
     const snap = boardData()
     if (snap)
       boardData.set({ ...snap, cards: snap.cards.filter(c => c.id !== card.id) })
+    lastArchivedCard.set({ id: card.id, cardKey: card.card_key })
     showToast(`Archived ${card.card_key}`)
     triggerHaptic('success')
   }
@@ -1099,7 +1297,7 @@ onMount(() => {
       </view>
       <view class="flex-row gap-2">
         @if(profile())
-          <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="composerOpen.set(!composerOpen())">
+          <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="const next = !composerOpen(); composerOpen.set(next); const p = profile(); const bId = activeBoardId(); if (next && p && bId) void loadMobileTemplatesAndLabels(p, bId)">
             <text class="font-semibold text-white text-xs">+ Issue</text>
           </a>
         @endif
@@ -1129,6 +1327,20 @@ onMount(() => {
             <text class="font-medium text-xs" :class="activeBoard()?.id === b.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="b.name"></text>
           </a>
         @endforeach
+        <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/15 border-dashed rounded-lg dark:border-white/15" @click="newProjectOpen.set(!newProjectOpen())">
+          <text class="font-medium text-neutral-600 text-xs dark:text-neutral-300">+ Project</text>
+        </a>
+        <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" @click="void toggleMobileArchived()">
+          <text class="font-medium text-neutral-600 text-xs dark:text-neutral-300">Archived</text>
+        </a>
+      </view>
+    @endif
+    @if(profile() && newProjectOpen())
+      <view class="flex-row gap-2 mt-2.5">
+        <text-input class="flex-1 px-3 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="New project name..." :value="newProjectName()" @input="newProjectName.set(readEventText($event))"></text-input>
+        <a class="items-center justify-center px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="void createMobileProject()">
+          <text class="font-semibold text-white text-xs" :text="newProjectBusy() ? '...' : 'Create'"></text>
+        </a>
       </view>
     @endif
 
@@ -1167,8 +1379,36 @@ onMount(() => {
     @endif
 
     @if(noticeText())
-      <view class="mb-3 p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
-        <text class="font-medium text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="noticeText()"></text>
+      <view class="flex-row gap-2 items-center justify-between mb-3 p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
+        <text class="flex-1 font-medium text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="noticeText()"></text>
+        @if(lastArchivedCard())
+          <a class="px-2.5 py-1 bg-[#5e6ad2] rounded-lg" @click="const a = lastArchivedCard(); if (a) void restoreArchivedMobileCard(a.id, a.cardKey)">
+            <text class="font-semibold text-[11px] text-white">Undo</text>
+          </a>
+        @endif
+      </view>
+    @endif
+    @if(profile() && archivedOpen())
+      <view class="gap-2 mb-3 p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <view class="flex-row items-center justify-between">
+          <text class="font-semibold text-neutral-900 text-xs dark:text-white" :text="'Archived Issues (' + archivedCards().length + ')'"></text>
+          <a @click="archivedOpen.set(false)"><text class="text-neutral-500 text-xs">Close</text></a>
+        </view>
+        @if(archivedLoading())
+          <text class="text-neutral-500 text-xs">Loading archived issues...</text>
+        @endif
+        @if(!archivedLoading() && archivedCards().length === 0)
+          <text class="text-neutral-500 text-xs">No archived issues in this project.</text>
+        @endif
+        @foreach(archivedCards().slice(0, 15) as ac)
+          <view class="flex-row gap-2 items-center justify-between py-1.5 border-black/8 border-t dark:border-white/10">
+            <text class="font-mono text-[11px] text-neutral-500" :text="ac.card_key"></text>
+            <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="ac.title"></text>
+            <a class="px-2 py-1 bg-[#5e6ad2]/15 rounded-lg" @click="void restoreArchivedMobileCard(ac.id, ac.card_key)">
+              <text class="font-medium text-[#5e6ad2] text-[11px] dark:text-[#a5b4fc]">Restore</text>
+            </a>
+          </view>
+        @endforeach
       </view>
     @endif
 
@@ -1185,6 +1425,15 @@ onMount(() => {
     @if(profile() && composerOpen())
       <view class="gap-2.5 mb-4 p-3.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="font-semibold text-neutral-900 text-sm dark:text-white">New Issue</text>
+        @if(boardTemplates().length > 0)
+          <view class="flex-row flex-wrap gap-1.5">
+            @foreach(boardTemplates() as tpl)
+              <a class="px-2.5 py-1 rounded-full" :class="composerTemplateId() === tpl.id ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="applyMobileTemplate(tpl)">
+                <text class="font-medium text-[11px]" :class="composerTemplateId() === tpl.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="tpl.name"></text>
+              </a>
+            @endforeach
+          </view>
+        @endif
         <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Issue title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))"></text-input>
         <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Description (optional)..." :value="composerDescription()" @input="composerDescription.set(readEventText($event))"></text-input>
         <text-input class="px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Due date YYYY-MM-DD (optional)" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))"></text-input>
@@ -1245,14 +1494,25 @@ onMount(() => {
             <text class="font-medium text-xs" :class="columnFilter() === null ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="'All (' + cards().length + ')'"></text>
           </a>
           @foreach(columns() as col)
-            <a class="px-2.5 py-1 border rounded-full" :class="Number(columnFilter()) === Number(col.id) ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="columnFilter.set(col.id)">
-              <text class="font-medium text-xs" :class="Number(columnFilter()) === Number(col.id) ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="col.name + ' (' + columnCount(col.id) + ')'"></text>
+            <a class="px-2.5 py-1 border rounded-full" :class="Number(columnFilter()) === Number(col.id) ? 'bg-[#5e6ad2] border-[#5e6ad2]' : (col.wip_limit && columnCount(col.id) > col.wip_limit ? 'bg-red-500/10 border-red-500/40' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10')" @click="columnFilter.set(col.id)">
+              <text class="font-medium text-xs" :class="Number(columnFilter()) === Number(col.id) ? 'text-white' : (col.wip_limit && columnCount(col.id) > col.wip_limit ? 'text-red-500' : 'text-neutral-700 dark:text-neutral-300')" :text="col.name + ' (' + columnCount(col.id) + (col.wip_limit ? '/' + col.wip_limit : '') + ')'"></text>
             </a>
           @endforeach
+          <a class="px-2.5 py-1 bg-white dark:bg-[#16171b] border border-black/15 border-dashed rounded-full dark:border-white/15" @click="newColumnOpen.set(!newColumnOpen())">
+            <text class="font-medium text-neutral-600 text-xs dark:text-neutral-300">+ Column</text>
+          </a>
         </view>
+        @if(newColumnOpen())
+          <view class="flex-row gap-2">
+            <text-input class="flex-1 px-3 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="New column name..." :value="newColumnName()" @input="newColumnName.set(readEventText($event))"></text-input>
+            <a class="items-center justify-center px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="void createMobileColumn()">
+              <text class="font-semibold text-white text-xs" :text="newColumnBusy() ? '...' : 'Add'"></text>
+            </a>
+          </view>
+        @endif
         <view class="flex-row flex-wrap gap-1.5">
-          <a class="px-2.5 py-1 border rounded-full" :class="myIssuesOnly() ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="triggerHaptic('selection'); myIssuesOnly.set(!myIssuesOnly())">
-            <text class="font-medium text-xs" :class="myIssuesOnly() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'">My Issues</text>
+          <a class="px-2.5 py-1 border rounded-full" :class="myIssuesOnly() ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="void toggleMobileMyIssues()">
+            <text class="font-medium text-xs" :class="myIssuesOnly() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="myIssuesLoading() ? 'My Issues…' : 'My Issues'"></text>
           </a>
           <a testID="mobile-priority-filter" class="px-2.5 py-1 border rounded-full" :class="priorityFilter() !== 'all' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="cyclePriorityFilter">
             <text class="font-medium text-xs" :class="priorityFilter() !== 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="priorityFilter() === 'all' ? 'Priority: All' : ('Priority: ' + priorityTone(priorityFilter()).label)"></text>
@@ -1444,6 +1704,16 @@ onMount(() => {
                       @endforeach
                     </view>
                   @endif
+                  @if(workspaceLabels().length > 0)
+                    <view class="flex-row flex-wrap gap-1">
+                      @foreach(workspaceLabels().slice(0, 8) as wl)
+                        <a class="flex-row gap-1 items-center px-2 py-0.5 border border-black/10 rounded-full dark:border-white/10" @click="updateMobileField(card, { labels: [...normalizedLabels(card).filter(x => x.name.toLowerCase() !== wl.name.toLowerCase()), { name: wl.name, color: wl.color }] }, 'Added ' + wl.name)">
+                          <view class="h-1.5 w-1.5 rounded-full" :style="'background-color: ' + wl.color"></view>
+                          <text class="text-[10px] text-neutral-600 dark:text-neutral-300" :text="'+ ' + wl.name"></text>
+                        </a>
+                      @endforeach
+                    </view>
+                  @endif
                   <view class="flex-row gap-2">
                     <text-input class="flex-1 px-3 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Add label..." :value="newLabelText()" @input="newLabelText.set(readEventText($event))"></text-input>
                     <a class="items-center justify-center px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="addMobileLabel(card)">
@@ -1515,6 +1785,31 @@ onMount(() => {
                   </view>
                 </view>
 
+                <!-- Sub-issues & Relations -->
+                @if(detailSubIssues().length > 0 || detailRelations().length > 0)
+                  <view class="gap-1.5 pt-2 border-black/8 border-t dark:border-white/10">
+                    @if(detailSubIssues().length > 0)
+                      <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Sub-issues (' + detailSubIssues().length + ')'"></text>
+                      @foreach(detailSubIssues() as sub)
+                        <a class="flex-row gap-2 items-center py-1" @click="void openGlobalResult(sub)">
+                          <text class="font-mono text-[11px] text-neutral-500" :text="sub.card_key"></text>
+                          <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="sub.title"></text>
+                        </a>
+                      @endforeach
+                    @endif
+                    @if(detailRelations().length > 0)
+                      <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Relations (' + detailRelations().length + ')'"></text>
+                      @foreach(detailRelations() as rel)
+                        <view class="flex-row gap-1.5 items-center py-0.5">
+                          <text class="text-[10px] text-neutral-500 uppercase" :text="rel.relation_type.replace('_', ' ')"></text>
+                          <text class="font-mono text-[#5e6ad2] text-[11px] dark:text-[#a5b4fc]" :text="rel.card_key"></text>
+                          <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="rel.title"></text>
+                        </view>
+                      @endforeach
+                    @endif
+                  </view>
+                @endif
+
                 <!-- Recent Activity -->
                 @if(detailActivities().length > 0)
                   <view class="gap-1 pt-2 border-black/8 border-t dark:border-white/10">
@@ -1548,6 +1843,18 @@ onMount(() => {
                       </view>
                       @if(editingCommentId() !== cm.id)
                         <text class="text-neutral-700 text-xs dark:text-neutral-300" :text="cm.body"></text>
+                        <view class="flex-row flex-wrap gap-1 pt-1">
+                          @foreach((cm.reactions || []) as rx)
+                            <a class="flex-row gap-1 items-center px-1.5 py-0.5 border rounded-full" :class="rx.reacted ? 'bg-[#5e6ad2]/15 border-[#5e6ad2]' : 'border-black/10 dark:border-white/10'" @click="void toggleMobileCommentReaction(cm, rx.emoji)">
+                              <text class="text-[11px]" :text="rx.emoji + ' ' + rx.count"></text>
+                            </a>
+                          @endforeach
+                          @foreach(MOBILE_REACTION_EMOJIS as em)
+                            <a class="px-1.5 py-0.5 rounded-full" @click="void toggleMobileCommentReaction(cm, em)">
+                              <text class="text-[11px] text-neutral-400" :text="em"></text>
+                            </a>
+                          @endforeach
+                        </view>
                       @endif
                       @if(editingCommentId() === cm.id)
                         <view class="gap-1.5">

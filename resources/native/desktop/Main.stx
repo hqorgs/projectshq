@@ -11,16 +11,19 @@ import type {
   CardType,
   ProjectsActivity,
   ProjectsBoard,
+  ProjectsBoardTemplate,
   ProjectsCard,
   ProjectsCardRelation,
   ProjectsChecklistItem,
   ProjectsColumn,
   ProjectsComment,
+  ProjectsDeployment,
   ProjectsGitHubRepo,
   ProjectsInboxItem,
   ProjectsProfile,
   ProjectsSprint,
   ProjectsStreamEvent,
+  ProjectsWorkspaceLabel,
   TeamMemberBoardEntry,
   TeamMemberInfo,
   WorkspaceBootstrap,
@@ -56,23 +59,30 @@ import {
   computeSprintProgress,
   connectGitHub,
   createBoard,
+  createBoardTemplate,
   createCard,
   createColumn,
   createSprint,
+  createWorkspaceLabel,
   DEFAULT_PROJECTSHQ_URL,
+  deleteBoardTemplate,
   deleteCard,
   deleteCardComment,
   deleteChecklistItem,
   deleteColumn,
   deleteSprint,
+  deleteWorkspaceLabel,
   disconnectGitHub,
   discoverGitHubRepos,
   ensureMemberPersonalBoard,
   fetchArchivedCards,
   fetchBoard,
+  fetchBoardTemplates,
+  fetchCardActivityPage,
   fetchInbox,
   fetchMyIssues,
   fetchSprintBurndown,
+  fetchWorkspaceLabels,
   inspectCard,
   fetchTeamBoards,
   fetchWorkspace,
@@ -92,6 +102,7 @@ import {
   parseDeepLink,
   pushCardToGitHub,
   removeCardRelation,
+  reorderBoardColumns,
   resolveMemberAvatar,
   resolveMissingTeamAvatars,
   searchWorkspaceCards,
@@ -100,6 +111,7 @@ import {
   startSprint,
   subscribeWorkspaceStream,
   syncGitHub,
+  syncSprintMilestone,
   toggleChecklistItem,
   toggleCommentReaction,
   triggerHaptic,
@@ -339,6 +351,36 @@ const composerPoints = state('')
 const composerColumnId = state<number | null>(null)
 const composerAssigneeId = state('')
 const composerSprintId = state('')
+const composerTemplateId = state('')
+const composerTemplateLabels = state<Array<{ name: string, color: string }>>([])
+const composerTemplateChecklist = state<string[]>([])
+const workspaceLabels = state<ProjectsWorkspaceLabel[]>([])
+const newDesktopLabelName = state('')
+const newDesktopLabelColor = state('#5e6ad2')
+const boardTemplates = state<ProjectsBoardTemplate[]>([])
+const editColStateCat = state<'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'>('unstarted')
+const editColGhMap = state<'open' | 'closed' | 'none'>('open')
+const detailDeployments = state<ProjectsDeployment[]>([])
+const detailHasMoreActivity = state(false)
+const detailLoadingMoreActivity = state(false)
+const newDesktopSubIssueTitle = state('')
+const addingDesktopSubIssue = state(false)
+const syncingDesktopMilestone = state(false)
+const bulkDueDateDraft = state('')
+
+const columnStateCatOptions = [
+  { label: 'Triage', value: 'triage' },
+  { label: 'Backlog', value: 'backlog' },
+  { label: 'Unstarted', value: 'unstarted' },
+  { label: 'Started', value: 'started' },
+  { label: 'Completed', value: 'completed' },
+  { label: 'Canceled', value: 'canceled' },
+]
+const columnGhMapOptions = [
+  { label: 'GH: Open', value: 'open' },
+  { label: 'GH: Closed', value: 'closed' },
+  { label: 'GH: None', value: 'none' },
+]
 const composerDueDate = state('')
 const composerPostGitHub = state(getDefaultPostToGitHub())
 const composerBusy = state(false)
@@ -438,7 +480,7 @@ async function handleRemoveDesktopRelation(relId: number): Promise<void> {
 }
 const detailLoading = state(false)
 const detailBusy = state(false)
-type CardFieldPatch = Partial<Pick<ProjectsCard, 'priority' | 'card_type' | 'sprint_id' | 'assignee_user_id' | 'assignee_name' | 'due_date'>> & {
+type CardFieldPatch = Partial<Pick<ProjectsCard, 'priority' | 'card_type' | 'sprint_id' | 'parent_card_id' | 'assignee_user_id' | 'assignee_name' | 'due_date'>> & {
   labels?: Array<{ name: string, color: string }>
 }
 const pendingCardFields = state<CardFieldPatch | null>(null)
@@ -866,6 +908,24 @@ const composerSprintOptions = derived(() => {
     .map(s => ({ label: s.name, value: String(s.id) }))
   return [{ label: 'Backlog', value: '' }, ...options]
 })
+const composerTemplateOptions = derived(() => [
+  { label: 'Template…', value: '' },
+  ...boardTemplates().map(t => ({ label: t.name, value: String(t.id) })),
+])
+const parentCardOptions = derived(() => {
+  const curId = selectedCard()?.id
+  return [
+    { label: 'No parent', value: '' },
+    ...cards()
+      .filter(c => Number(c.id) !== Number(curId))
+      .slice(0, 60)
+      .map(c => ({ label: `${c.card_key} · ${c.title.slice(0, 38)}`, value: String(c.id) })),
+  ]
+})
+const bulkLabelOptions = derived(() => [
+  { label: '+ Label…', value: '' },
+  ...workspaceLabels().map(l => ({ label: l.name, value: l.name })),
+])
 const inspectorRepo = derived(() => {
   const card = selectedCard()
   const name = card?.github_repo || inspectorBoard()?.board.github_repo_full_name
@@ -952,6 +1012,11 @@ function setDuePreset(daysFromToday: number | null): void {
 
 const boardLabelSuggestions = derived(() => {
   const seen = new Map<string, { name: string, color: string }>()
+  for (const wl of workspaceLabels()) {
+    const k = wl.name.toLowerCase()
+    if (!seen.has(k))
+      seen.set(k, { name: wl.name, color: wl.color })
+  }
   for (const c of cards()) {
     for (const lbl of normalizedCardLabels(c)) {
       const k = lbl.name.toLowerCase()
@@ -960,7 +1025,7 @@ const boardLabelSuggestions = derived(() => {
     }
   }
   const cur = new Set(normalizedCardLabels(selectedCard()).map(l => l.name.toLowerCase()))
-  return [...seen.values()].filter(l => !cur.has(l.name.toLowerCase())).slice(0, 8)
+  return [...seen.values()].filter(l => !cur.has(l.name.toLowerCase())).slice(0, 10)
 })
 
 async function quickAddBoardLabel(lbl: { name: string, color: string }): Promise<void> {
@@ -1556,6 +1621,8 @@ function openColumnEditor(col: ProjectsColumn): void {
   editingColId.set(col.id)
   editColName.set(col.name)
   editColWip.set(col.wip_limit ? String(col.wip_limit) : '')
+  editColStateCat.set((col.state_category || 'unstarted') as any)
+  editColGhMap.set((col.github_state_mapping === 'closed' || col.github_state_mapping === 'none' ? col.github_state_mapping : 'open'))
 }
 
 async function handleSaveColumnEdit(col: ProjectsColumn): Promise<void> {
@@ -1566,7 +1633,12 @@ async function handleSaveColumnEdit(col: ProjectsColumn): Promise<void> {
   editColBusy.set(true)
   try {
     const wip = editColWip().trim() ? Math.max(0, Number(editColWip().trim())) : null
-    await updateColumn(p, col.id, { name, wip_limit: wip && Number.isFinite(wip) ? wip : null })
+    await updateColumn(p, col.id, {
+      name,
+      wip_limit: wip && Number.isFinite(wip) ? wip : null,
+      state_category: editColStateCat(),
+      github_state_mapping: editColGhMap(),
+    })
     editingColId.set(null)
     await refresh(true)
     flashNotice(`Updated column "${name}".`)
@@ -1576,6 +1648,203 @@ async function handleSaveColumnEdit(col: ProjectsColumn): Promise<void> {
   }
   finally {
     editColBusy.set(false)
+  }
+}
+
+async function handleReorderDesktopColumn(col: ProjectsColumn, delta: -1 | 1): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  if (!p || !b)
+    return
+  const cols = [...columns()]
+  const idx = cols.findIndex(c => c.id === col.id)
+  const targetIdx = idx + delta
+  if (idx < 0 || targetIdx < 0 || targetIdx >= cols.length)
+    return
+  const [moved] = cols.splice(idx, 1)
+  if (!moved)
+    return
+  cols.splice(targetIdx, 0, moved)
+  try {
+    await reorderBoardColumns(p, b.id, cols.map(c => c.id))
+    await refresh(true)
+    flashNotice(`Moved "${col.name}" ${delta < 0 ? 'left' : 'right'}.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not reorder column.')
+  }
+}
+
+async function loadDesktopWorkspaceLabels(p: ProjectsProfile): Promise<void> {
+  try {
+    const res = await fetchWorkspaceLabels(p, account.signal)
+    if (!account.signal.aborted)
+      workspaceLabels.set(res.labels ?? [])
+  }
+  catch {}
+}
+
+async function loadDesktopBoardTemplates(p: ProjectsProfile, boardId: number): Promise<void> {
+  try {
+    const res = await fetchBoardTemplates(p, boardId, account.signal)
+    if (!account.signal.aborted && Number(activeBoardId()) === Number(boardId))
+      boardTemplates.set(res.templates ?? [])
+  }
+  catch {}
+}
+
+function applyDesktopComposerTemplate(tplId: string): void {
+  composerTemplateId.set(tplId)
+  const tpl = boardTemplates().find(t => String(t.id) === tplId)
+  if (!tpl) {
+    composerTemplateLabels.set([])
+    composerTemplateChecklist.set([])
+    return
+  }
+  if (tpl.title_prefix && !composerTitle().trim())
+    composerTitle.set(`${tpl.title_prefix} `)
+  if (tpl.description)
+    composerDesc.set(tpl.description)
+  if (['urgent', 'high', 'medium', 'low'].includes(String(tpl.default_priority)))
+    composerPriority.set(tpl.default_priority as CardPriority)
+  if (['task', 'bug', 'feature', 'epic', 'issue'].includes(String(tpl.default_card_type)))
+    composerType.set(tpl.default_card_type as CardType)
+  composerTemplateLabels.set(tpl.labels ?? [])
+  composerTemplateChecklist.set(tpl.checklist ?? [])
+}
+
+async function handleCreateDesktopWorkspaceLabel(): Promise<void> {
+  const p = profile()
+  const name = newDesktopLabelName().trim()
+  if (!p || !name)
+    return
+  try {
+    const res = await createWorkspaceLabel(p, { name, color: newDesktopLabelColor() || '#5e6ad2' })
+    workspaceLabels.set([...workspaceLabels(), res.label].sort((a, b) => a.name.localeCompare(b.name)))
+    newDesktopLabelName.set('')
+    flashNotice(`Created label "${res.label.name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not create label.')
+  }
+}
+
+async function handleDeleteDesktopWorkspaceLabel(lbl: ProjectsWorkspaceLabel): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await deleteWorkspaceLabel(p, lbl.id)
+    workspaceLabels.set(workspaceLabels().filter(x => x.id !== lbl.id))
+    flashNotice(`Deleted label "${lbl.name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not delete label.')
+  }
+}
+
+async function handleDeleteDesktopTemplate(tpl: ProjectsBoardTemplate): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await deleteBoardTemplate(p, tpl.id)
+    boardTemplates.set(boardTemplates().filter(t => t.id !== tpl.id))
+    flashNotice(`Deleted template "${tpl.name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not delete template.')
+  }
+}
+
+async function handleSaveInspectorAsTemplate(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const card = selectedCard()
+  if (!p || !b || !card)
+    return
+  try {
+    const res = await createBoardTemplate(p, b.id, {
+      name: card.title.slice(0, 80),
+      description: editDescription(),
+      default_priority: String(card.priority || 'medium'),
+      default_card_type: String(card.card_type || 'task'),
+      labels: normalizedCardLabels(card),
+      checklist: detailChecklists().map(i => i.title),
+    })
+    boardTemplates.set([...boardTemplates(), res.template].sort((a, b2) => a.name.localeCompare(b2.name)))
+    flashNotice(`Saved "${res.template.name}" as a template.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not save template.')
+  }
+}
+
+async function handleAddDesktopSubIssue(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const card = selectedCard()
+  const title = newDesktopSubIssueTitle().trim()
+  if (!p || !b || !card || !title || addingDesktopSubIssue())
+    return
+  addingDesktopSubIssue.set(true)
+  try {
+    const res = await createCard(p, b.id, {
+      title,
+      column_id: card.column_id,
+      priority: card.priority,
+      sprint_id: card.sprint_id ?? null,
+      parent_card_id: card.id,
+      post_to_github: false,
+    })
+    newDesktopSubIssueTitle.set('')
+    detailSubIssues.set([...detailSubIssues(), res.card])
+    appendCreatedCardLocally(res.card)
+    flashNotice(`Added sub-issue ${res.card.card_key}.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not create sub-issue.')
+  }
+  finally {
+    addingDesktopSubIssue.set(false)
+  }
+}
+
+async function handleLoadMoreDesktopActivity(): Promise<void> {
+  const p = profile()
+  const card = selectedCard()
+  const list = detailActivities()
+  const oldestId = list.length ? Math.min(...list.map(a => Number(a.id))) : null
+  if (!p || !card || !oldestId || detailLoadingMoreActivity())
+    return
+  detailLoadingMoreActivity.set(true)
+  try {
+    const res = await fetchCardActivityPage(p, card.id, oldestId, 25, account.signal)
+    const seen = new Set(list.map(a => a.id))
+    detailActivities.set([...list, ...(res.activities ?? []).filter(a => !seen.has(a.id))])
+    detailHasMoreActivity.set(Boolean(res.hasMore))
+  }
+  catch {}
+  finally {
+    detailLoadingMoreActivity.set(false)
+  }
+}
+
+async function handleSyncDesktopMilestone(sprint: ProjectsSprint | null): Promise<void> {
+  const p = profile()
+  if (!p || !sprint || syncingDesktopMilestone())
+    return
+  syncingDesktopMilestone.set(true)
+  try {
+    const res = await syncSprintMilestone(p, sprint.id)
+    await refresh(true)
+    flashNotice(`Synced "${sprint.name}" to GitHub Milestone #${res.milestone.number}.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not sync milestone to GitHub.')
+  }
+  finally {
+    syncingDesktopMilestone.set(false)
   }
 }
 
@@ -2995,6 +3264,8 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
     if (signal.aborted)
       return
     applyBoard(p, snap)
+    void loadDesktopBoardTemplates(p, snap.board.id)
+    void loadDesktopWorkspaceLabels(p)
     announceForAccessibility(`Loaded board ${snap.board.name} with ${snap.cards.length} cards.`)
   }
   catch (err) {
@@ -3166,8 +3437,11 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
     detailChecklists.set(payload.checklists ?? [])
     detailComments.set(payload.comments ?? [])
     detailActivities.set(payload.activities ?? [])
+    detailHasMoreActivity.set((payload.activities ?? []).length >= 25)
+    detailDeployments.set(payload.deployments ?? [])
     detailRelations.set(payload.relations ?? [])
     detailSubIssues.set(payload.sub_issues ?? [])
+    newDesktopSubIssueTitle.set('')
     const latest = payload.card
     if (!preserve || editTitle() === previous.title)
       editTitle.set(latest.title)
@@ -3237,8 +3511,11 @@ function closeCardInspector(remember = true): void {
   detailChecklists.set([])
   detailComments.set([])
   detailActivities.set([])
+  detailDeployments.set([])
+  detailHasMoreActivity.set(false)
   detailRelations.set([])
   detailSubIssues.set([])
+  newDesktopSubIssueTitle.set('')
   editingStepId.set(null)
   editingCommentId.set(null)
   desktopRelationTarget.set('')
@@ -3459,6 +3736,9 @@ async function handleComposerSubmit(): Promise<void> {
       ...(asgId != null ? { assignee_user_id: asgId, assignee_name: asgMember?.name ?? null } : {}),
       ...(spId != null ? { sprint_id: spId } : {}),
       ...(composerDueDate().trim() ? { due_date: composerDueDate().trim() } : {}),
+      ...(composerTemplateId() ? { template_id: Number(composerTemplateId()) } : {}),
+      ...(composerTemplateLabels().length ? { labels: composerTemplateLabels() } : {}),
+      ...(composerTemplateChecklist().length ? { checklist: composerTemplateChecklist() } : {}),
       post_to_github: composerPostGitHub() && !!quickDestination() && githubInfo().connected,
       github_repo: composerPostGitHub() ? quickDestination() || undefined : undefined,
     })
@@ -3468,6 +3748,9 @@ async function handleComposerSubmit(): Promise<void> {
     composerDesc.set('')
     composerPoints.set('')
     composerAssigneeId.set('')
+    composerTemplateId.set('')
+    composerTemplateLabels.set([])
+    composerTemplateChecklist.set([])
     composerSprintId.set('')
     composerDueDate.set('')
     composerOpen.set(false)
@@ -4176,6 +4459,78 @@ async function handleBulkAssignee(val: string): Promise<void> {
   }
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Bulk assignee update failed.')
+  }
+  finally {
+    bulkBusy.set(false)
+  }
+}
+
+async function handleBulkAddLabel(labelName: string): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  if (!p || !ids.length || !labelName || bulkBusy())
+    return
+  const wl = workspaceLabels().find(l => l.name === labelName)
+  bulkBusy.set(true)
+  try {
+    const res = await bulkUpdateCards(p, { card_ids: ids, add_labels: [{ name: labelName, color: wl?.color || '#5e6ad2' }] })
+    await refresh(true)
+    selectedBulkIds.set(res.skippedIds)
+    flashNotice(`Added "${labelName}" to ${res.updated} issue(s).`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk label update failed.')
+  }
+  finally {
+    bulkBusy.set(false)
+  }
+}
+
+async function handleBulkDueDate(): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  const due = bulkDueDateDraft().trim()
+  if (!p || !ids.length || !due || bulkBusy())
+    return
+  bulkBusy.set(true)
+  try {
+    const res = await bulkUpdateCards(p, { card_ids: ids, due_date: due })
+    bulkDueDateDraft.set('')
+    await refresh(true)
+    selectedBulkIds.set(res.skippedIds)
+    flashNotice(`Updated due date on ${res.updated} issue(s).`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk due date update failed.')
+  }
+  finally {
+    bulkBusy.set(false)
+  }
+}
+
+async function handleBulkDelete(): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  if (!p || ids.length === 0 || bulkBusy())
+    return
+  const ok = await confirmNativeAction({
+    title: `Permanently delete ${ids.length} issue${ids.length === 1 ? '' : 's'}?`,
+    message: 'This action cannot be undone.',
+    confirmLabel: 'Delete Permanently',
+    cancelLabel: 'Cancel',
+    destructive: true,
+  })
+  if (!ok)
+    return
+  bulkBusy.set(true)
+  try {
+    const res = await bulkUpdateCards(p, { card_ids: ids, delete: true })
+    await refresh(true)
+    selectedBulkIds.set(res.skippedIds)
+    flashNotice(`Deleted ${res.updated} issue(s).`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk delete failed.')
   }
   finally {
     bulkBusy.set(false)
@@ -5558,6 +5913,34 @@ onMount(() => {
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Description" :value="editProjectDesc()" @input="editProjectDesc.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
           <TextInput class="h-[26px] w-[86px] font-mono text-[11px]" placeholder="#5e6ad2" :value="editProjectColor()" @input="editProjectColor.set(readEventText($event))" />
         </View>
+        <View class="flex-col gap-[6px] pt-[6px] border-t" :style="theme().lineSubtle">
+          <Text class="font-semibold text-[11px]" :style="theme().metadata" text="Workspace Labels" />
+          <View :if="workspaceLabels().length > 0" class="flex-row flex-wrap gap-[5px]">
+            <View :for="wl in workspaceLabels()" :key="'wlm-' + wl.id" class="flex-row gap-[4px] items-center px-[7px] h-[20px] rounded-full" :style="theme().chip">
+              <View class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: wl.color }" />
+              <Text class="text-[11px]" :text="wl.name" />
+              <Pressable :accessibilityLabel="'Delete label ' + wl.name" @click="void handleDeleteDesktopWorkspaceLabel(wl)">
+                <Icon symbol="xmark" class="h-[8px] w-[8px]" style="color: secondaryLabel" />
+              </Pressable>
+            </View>
+          </View>
+          <View class="flex-row gap-[6px] items-center">
+            <TextInput class="flex-1 h-[24px] text-[11px]" placeholder="New workspace label…" :value="newDesktopLabelName()" @input="newDesktopLabelName.set(readEventText($event))" @submit="void handleCreateDesktopWorkspaceLabel()" />
+            <TextInput class="h-[24px] w-[78px] font-mono text-[11px]" placeholder="#5e6ad2" :value="newDesktopLabelColor()" @input="newDesktopLabelColor.set(readEventText($event))" />
+            <Button variant="secondary" class="h-[24px] text-[11px]" style="color: label" :disabled="!newDesktopLabelName().trim()" title="Add Label" @click="void handleCreateDesktopWorkspaceLabel()" />
+          </View>
+          <View :if="boardTemplates().length > 0" class="flex-col gap-[4px] pt-[4px]">
+            <Text class="font-semibold text-[11px]" :style="theme().metadata" text="Issue Templates" />
+            <View class="flex-row flex-wrap gap-[5px]">
+              <View :for="tpl in boardTemplates()" :key="'tplm-' + tpl.id" class="flex-row gap-[4px] items-center px-[7px] h-[20px] rounded-full" :style="theme().chip">
+                <Text class="text-[11px]" :text="tpl.name" />
+                <Pressable :accessibilityLabel="'Delete template ' + tpl.name" @click="void handleDeleteDesktopTemplate(tpl)">
+                  <Icon symbol="xmark" class="h-[8px] w-[8px]" style="color: secondaryLabel" />
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        </View>
         <View class="flex-row gap-[8px] items-center justify-between">
           <Button variant="danger" class="h-[25px] text-[12px]" :style="theme().danger" :disabled="editProjectBusy()" title="Archive Project" @click="void handleArchiveCurrentProject()" />
           <View class="flex-row gap-[6px]">
@@ -5591,6 +5974,7 @@ onMount(() => {
         </View>
         <TextInput class="h-[26px] text-[12px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         <View class="flex-row flex-wrap gap-[8px] items-center">
+          <Picker :if="boardTemplates().length > 0" testID="composer-template" accessibilityLabel="Issue template" class="h-[24px] w-[142px] text-[11px]" :options="composerTemplateOptions()" :value="composerTemplateId()" @change="applyDesktopComposerTemplate($event.value)" />
           <Picker :if="composerAssigneeOptions().length > 1" testID="composer-assignee" accessibilityLabel="Assignee" class="h-[24px] w-[142px] text-[11px]" :options="composerAssigneeOptions()" :value="composerAssigneeId()" @change="composerAssigneeId.set($event.value)" />
           <Picker :if="composerSprintOptions().length > 1" testID="composer-sprint" accessibilityLabel="Cycle" class="h-[24px] w-[142px] text-[11px]" :options="composerSprintOptions()" :value="composerSprintId()" @change="composerSprintId.set($event.value)" />
           <TextInput testID="composer-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="Due YYYY-MM-DD" class="h-[24px] w-[124px] font-mono text-[11px]" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))" @submit="void handleComposerSubmit()" />
@@ -5620,7 +6004,10 @@ onMount(() => {
         <Picker testID="bulk-priority-picker" accessibilityLabel="Set priority on selected issues" class="h-[25px] w-[112px] text-[12px]" :disabled="bulkBusy()" :options="bulkPriorityOptions" value="" @change="if ($event.value) void handleBulkPriority($event.value)" />
         <Picker :if="bulkAssigneeOptions().length > 2" testID="bulk-assignee-picker" accessibilityLabel="Assign selected issues" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkAssigneeOptions()" value="" @change="if ($event.value) void handleBulkAssignee($event.value)" />
         <Picker :if="bulkSprintOptions().length > 2" testID="bulk-sprint-picker" accessibilityLabel="Assign selected issues to cycle" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkSprintOptions()" value="" @change="if ($event.value) void handleBulkSprint($event.value === 'none' ? null : Number($event.value))" />
+        <Picker :if="bulkLabelOptions().length > 1" testID="bulk-label-picker" accessibilityLabel="Add label to selected issues" class="h-[25px] w-[116px] text-[12px]" :disabled="bulkBusy()" :options="bulkLabelOptions()" value="" @change="if ($event.value) void handleBulkAddLabel($event.value)" />
+        <TextInput testID="bulk-due-input" accessibilityLabel="Bulk due date YYYY-MM-DD" placeholder="Due YYYY-MM-DD" class="h-[25px] w-[108px] font-mono text-[11px]" :value="bulkDueDateDraft()" @input="bulkDueDateDraft.set(readEventText($event))" @submit="void handleBulkDueDate()" />
         <Button variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Archive" @click="handleBulkArchive()" />
+        <Button :if="workspace()?.team?.role === 'owner' || workspace()?.team?.role === 'admin' || !workspace()?.team" variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Delete" @click="void handleBulkDelete()" />
         <Button variant="secondary" class="h-[25px] text-[12px]" :disabled="bulkBusy()" style="color: label" title="Clear" @click="selectedBulkIds.set([])" />
       </View>
     </View>
@@ -6004,7 +6391,13 @@ onMount(() => {
       <View :if="!collapsedBoardColIds().includes(col.id) && editingColId() === col.id" class="flex-col gap-[6px] mb-[6px] mx-[7px] p-[8px] border rounded-[7px]" :style="theme().form">
         <TextInput class="h-[24px] text-[12px]" placeholder="Column name" :value="editColName()" @input="editColName.set(readEventText($event))" @submit="void handleSaveColumnEdit(col)" />
         <View class="flex-row gap-[6px] items-center">
-          <TextInput class="h-[24px] w-[62px] text-[11px]" inputMode="numeric" placeholder="WIP" :value="editColWip()" @input="editColWip.set(readEventText($event))" @submit="void handleSaveColumnEdit(col)" />
+          <Picker accessibilityLabel="Workflow category" class="flex-1 h-[24px] text-[11px]" :options="columnStateCatOptions" :value="editColStateCat()" @change="editColStateCat.set($event.value)" />
+          <Picker accessibilityLabel="GitHub state mapping" class="h-[24px] w-[88px] text-[11px]" :options="columnGhMapOptions" :value="editColGhMap()" @change="editColGhMap.set($event.value)" />
+        </View>
+        <View class="flex-row gap-[6px] items-center">
+          <TextInput class="h-[24px] w-[54px] text-[11px]" inputMode="numeric" placeholder="WIP" :value="editColWip()" @input="editColWip.set(readEventText($event))" @submit="void handleSaveColumnEdit(col)" />
+          <Button variant="secondary" iconOnly symbol="arrow.left" title="Move left" class="h-[22px] w-[22px] text-[10px]" style="color: label" :disabled="columns().findIndex(x => x.id === col.id) <= 0" @click="void handleReorderDesktopColumn(col, -1)" />
+          <Button variant="secondary" iconOnly symbol="arrow.right" title="Move right" class="h-[22px] w-[22px] text-[10px]" style="color: label" :disabled="columns().findIndex(x => x.id === col.id) >= columns().length - 1" @click="void handleReorderDesktopColumn(col, 1)" />
           <View class="flex-1" />
           <Button variant="danger" class="h-[22px] text-[11px]" :style="theme().danger" title="Remove" @click="void handleDeleteColumn(col)" />
           <Button variant="primary" style="color: #ffffff" class="h-[22px] text-[11px]" :disabled="editColBusy() || !editColName().trim()" title="Save" @click="void handleSaveColumnEdit(col)" />
@@ -6386,6 +6779,7 @@ onMount(() => {
         </View>
       </View>
       <View class="flex-row gap-[6px] items-center">
+        <Button :if="activeSprint() && activeBoard()?.github_repo_full_name && githubInfo().connected" variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="syncingDesktopMilestone()" :title="syncingDesktopMilestone() ? 'Syncing…' : (activeSprint()?.github_milestone_number ? ('Milestone #' + activeSprint()?.github_milestone_number) : 'Sync Milestone')" @click="void handleSyncDesktopMilestone(activeSprint())" />
         <Button :if="activeSprint() && activeSprint()?.status !== 'completed'" variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Edit" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditActiveSprint()" />
         <Button :if="activeSprint() && activeSprint()?.status === 'planned'" variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Delete" @click="void handleDeleteSprint(activeSprint())" />
         <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
@@ -7086,6 +7480,12 @@ onMount(() => {
             <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Cycle" />
             <Picker testID="inspector-sprint" accessibilityLabel="Card sprint" class="flex-1 h-[26px] text-[12px]" :options="sprintOptions()" :value="String(inspectorFields().sprint_id ?? 'backlog')" :disabled="detailBusy() || editConflict()" @change="setCardField(selectedCard(), { sprint_id: $event.value === 'backlog' ? null : Number($event.value) })" />
           </View>
+          <View class="flex-row gap-[8px] items-center">
+            <Icon symbol="arrow.up.to.line" class="h-[14px] w-[14px]" style="color: secondaryLabel" aria-hidden="true" />
+            <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Parent" />
+            <Picker testID="inspector-parent" accessibilityLabel="Parent issue" class="flex-1 h-[26px] text-[12px]" :options="parentCardOptions()" :value="selectedCard()?.parent_card_id ? String(selectedCard()?.parent_card_id) : ''" :disabled="detailBusy() || editConflict()" @change="setCardField(selectedCard(), { parent_card_id: $event.value ? Number($event.value) : null })" />
+            <Button :if="selectedCard()?.parent_card_id" variant="ghost" iconOnly symbol="arrow.up.right" title="Open parent" class="h-[22px] w-[22px] text-[11px]" style="color: secondaryLabel" @click="selectedCard()?.parent_card_id && void openLinkedCard(Number(selectedCard()?.parent_card_id))" />
+          </View>
           <View class="flex-col gap-[5px]">
             <View class="flex-row gap-[8px] items-center">
               <Icon symbol="calendar" class="h-[14px] w-[14px]" :style="inspectorDeadline()?.tone || theme().metadata" aria-hidden="true" />
@@ -7142,12 +7542,29 @@ onMount(() => {
         <Button :if="selectedCard()?.github_pr_url" variant="secondary" class="h-[24px] text-[11px]" style="color: label" title="Open PR" @click="openExternalUrl(selectedCard()?.github_pr_url || '')" />
       </View>
 
+      <View :if="detailDeployments().length > 0" class="flex-col gap-[6px] p-[10px] rounded-[10px]" :style="theme().panel">
+        <Text class="font-semibold text-[12px]" text="Deployments" />
+        <View :for="dep in detailDeployments()" :key="'dep-' + (dep.id ?? dep.commit_sha ?? dep.environment)" class="flex-row gap-[6px] items-center">
+          <Text class="font-medium text-[11px]" :text="dep.environment || 'preview'" />
+          <Text class="font-mono text-[10px]" :style="theme().metadata" :text="dep.status || 'deployed'" />
+          <View class="flex-1" />
+          <Button :if="dep.preview_url?.startsWith('https://')" variant="secondary" class="h-[22px] text-[10px]" style="color: label" title="Preview" @click="openExternalUrl(dep.preview_url || '')" />
+        </View>
+      </View>
+
       <View class="flex-col gap-[6px] p-[10px] rounded-[10px]" :style="theme().panel">
-        <Text class="font-semibold text-[12px]" text="Relations & Sub-Issues" />
+        <View class="flex-row items-center justify-between">
+          <Text class="font-semibold text-[12px]" text="Relations & Sub-Issues" />
+          <Button variant="ghost" class="h-[20px] text-[10px]" style="color: secondaryLabel" title="Save as Template" @click="void handleSaveInspectorAsTemplate()" />
+        </View>
         <Pressable :for="sub in detailSubIssues()" :key="'sub-' + sub.id" class="flex-row gap-[6px] items-center px-[6px] py-[4px] rounded-[6px]" :style="theme().plain" @click="void openLinkedCard(sub.id)">
           <Text class="font-mono text-[10px]" :style="theme().metadata" :text="sub.card_key" />
           <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="sub.title" />
         </Pressable>
+        <View class="flex-row gap-[6px] items-center">
+          <TextInput class="flex-1 h-[24px] text-[11px]" placeholder="+ Add sub-issue…" :value="newDesktopSubIssueTitle()" @input="newDesktopSubIssueTitle.set(readEventText($event))" @submit="void handleAddDesktopSubIssue()" />
+          <Button variant="secondary" class="h-[24px] text-[11px]" style="color: label" :disabled="addingDesktopSubIssue() || !newDesktopSubIssueTitle().trim()" title="Add" @click="void handleAddDesktopSubIssue()" />
+        </View>
         <View :for="rel in detailRelations()" :key="'rel-' + rel.id" class="flex-row gap-[6px] items-center px-[6px] py-[4px] rounded-[6px]" :style="theme().row">
           <Text class="text-[10px] uppercase" :style="theme().metadata" :text="rel.relation_type.replace('_', ' ')" />
           <Pressable class="flex-1 flex-row gap-[5px] items-center min-w-0" @click="void openLinkedCard(rel.card_id)">
@@ -7217,8 +7634,11 @@ onMount(() => {
       <View :if="inspectorTab() === 'comments'" testID="inspector-comments" class="flex-col gap-[12px]">
         <Text :if="!detailComments().length && !detailActivities().length" class="text-[13px]" style="color: secondaryLabel" text="No activity or comments yet." />
         <View :if="detailActivities().length > 0" class="flex-col gap-[6px] p-[10px] rounded-[8px]" :style="theme().panel">
-          <Text class="font-medium text-[11px]" :style="theme().metadata" text="Recent Activity" />
-          <View :for="act in detailActivities().slice(0, 8)" :key="'act-' + act.id" class="flex-row gap-[6px] items-center">
+          <View class="flex-row items-center justify-between">
+            <Text class="font-medium text-[11px]" :style="theme().metadata" text="Recent Activity" />
+            <Button :if="detailHasMoreActivity()" variant="ghost" class="h-[20px] text-[10px]" style="color: secondaryLabel" :disabled="detailLoadingMoreActivity()" :title="detailLoadingMoreActivity() ? 'Loading…' : 'Load older'" @click="void handleLoadMoreDesktopActivity()" />
+          </View>
+          <View :for="act in detailActivities()" :key="'act-' + act.id" class="flex-row gap-[6px] items-center">
             <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: theme().accent.color }" aria-hidden="true" />
             <Text class="flex-1 text-[11px]" style="color: secondaryLabel" :numberOfLines="2" :text="act.actor_name + ' · ' + (act.summary || act.action)" />
             <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(act.created_at)" />

@@ -73,8 +73,30 @@ export interface ProjectsColumn {
   color?: string | null
   position: number
   wip_limit?: number | null
-  github_state_mapping?: 'open' | 'closed' | string | null
+  state_category?: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled' | null
+  github_state_mapping?: 'open' | 'closed' | 'none' | string | null
   github_label?: string | null
+  github_label_mapping?: string | null
+}
+
+export interface ProjectsWorkspaceLabel {
+  id: number
+  workspace_id: number
+  name: string
+  color: string
+  description?: string | null
+}
+
+export interface ProjectsBoardTemplate {
+  id: number
+  board_id: number
+  name: string
+  title_prefix?: string | null
+  description?: string | null
+  default_priority: CardPriority | string
+  default_card_type: CardType | string
+  labels: Array<{ name: string, color: string }>
+  checklist: string[]
 }
 
 export interface ProjectsSprint extends SprintHistory {
@@ -88,6 +110,7 @@ export interface ProjectsSprint extends SprintHistory {
   starts_at?: string | null
   ends_at?: string | null
   completed_at?: string | null
+  github_milestone_number?: number | null
 }
 
 export interface ProjectsCard extends CardIdentity {
@@ -115,6 +138,9 @@ export interface ProjectsCard extends CardIdentity {
   checklist_total?: number
   checklist_done?: number
   comment_count?: number
+  sub_issue_total?: number
+  sub_issue_done?: number
+  blocked_by_count?: number
   created_at?: string | null
   updated_at?: string | null
 }
@@ -311,6 +337,15 @@ export interface BoardSnapshot {
   fetchedAt: string
 }
 
+export interface ProjectsDeployment {
+  id?: number
+  environment?: string | null
+  status?: string | null
+  preview_url?: string | null
+  commit_sha?: string | null
+  synced_at?: string | null
+}
+
 export interface CardDetailPayload {
   card: ProjectsCard
   checklists: ProjectsChecklistItem[]
@@ -318,6 +353,7 @@ export interface CardDetailPayload {
   activities?: ProjectsActivity[]
   relations?: ProjectsCardRelation[]
   sub_issues?: ProjectsCard[]
+  deployments?: ProjectsDeployment[]
 }
 
 export interface CardFilterOptions {
@@ -1293,6 +1329,9 @@ export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
     checklist_total: c.checklist_total ?? 0,
     checklist_done: c.checklist_done ?? 0,
     comment_count: c.comment_count ?? 0,
+    sub_issue_total: c.sub_issue_total ?? 0,
+    sub_issue_done: c.sub_issue_done ?? 0,
+    blocked_by_count: c.blocked_by_count ?? 0,
     updated_at: c.updated_at ?? null,
   }))
   return {
@@ -1813,12 +1852,16 @@ export async function archiveBoard(profile: ProjectsProfile, boardId: number): P
   return apiRequest(profile, `/api/boards/${boardId}`, { method: 'DELETE' })
 }
 
-export async function createColumn(profile: ProjectsProfile, boardId: number, payload: { name: string, color?: string, wip_limit?: number | null, github_state_mapping?: 'open' | 'closed' | 'none', github_label_mapping?: string | null }): Promise<{ column: ProjectsColumn }> {
+export async function createColumn(profile: ProjectsProfile, boardId: number, payload: { name: string, color?: string, wip_limit?: number | null, state_category?: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled', github_state_mapping?: 'open' | 'closed' | 'none', github_label_mapping?: string | null }): Promise<{ column: ProjectsColumn }> {
   return apiRequest(profile, `/api/boards/${boardId}/columns`, { method: 'POST', body: payload })
 }
 
-export async function updateColumn(profile: ProjectsProfile, columnId: number, payload: { name?: string, color?: string, wip_limit?: number | null, github_state_mapping?: 'open' | 'closed' | 'none', github_label_mapping?: string | null }): Promise<{ column: ProjectsColumn }> {
+export async function updateColumn(profile: ProjectsProfile, columnId: number, payload: { name?: string, color?: string, wip_limit?: number | null, state_category?: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled', github_state_mapping?: 'open' | 'closed' | 'none', github_label_mapping?: string | null }): Promise<{ column: ProjectsColumn }> {
   return apiRequest(profile, `/api/columns/${columnId}`, { method: 'PATCH', body: payload })
+}
+
+export async function reorderBoardColumns(profile: ProjectsProfile, boardId: number, columnIds: number[]): Promise<{ ok: boolean, columns: ProjectsColumn[] }> {
+  return apiRequest(profile, `/api/boards/${boardId}/columns/reorder`, { method: 'POST', body: { column_ids: columnIds } })
 }
 
 export async function deleteColumn(profile: ProjectsProfile, columnId: number): Promise<{ ok: boolean }> {
@@ -1835,6 +1878,9 @@ export async function createCard(profile: ProjectsProfile, boardId: number, payl
   due_date?: string | null
   labels?: Array<{ name: string, color: string }>
   sprint_id?: number | null
+  parent_card_id?: number | null
+  template_id?: number | null
+  checklist?: string[]
   assignee_name?: string | null
   assignee_user_id?: number | null
   post_to_github?: boolean
@@ -1916,6 +1962,7 @@ export async function updateCard(profile: ProjectsProfile, cardId: number, paylo
   labels: Array<{ name: string, color: string }>
   column_id: number
   sprint_id: number | null
+  parent_card_id: number | null
   assignee_name: string | null
   assignee_user_id: number | null
   // Omission follows workspace defaults. True suppresses this edit only.
@@ -1945,7 +1992,11 @@ export async function bulkUpdateCards(profile: ProjectsProfile, payload: {
   sprint_id?: number | null
   assignee_user_id?: number | null
   assignee_name?: string | null
+  due_date?: string | null
+  add_labels?: Array<{ name: string, color?: string }>
+  remove_labels?: string[]
   archive?: boolean
+  delete?: boolean
 }): Promise<BulkResult> {
   const { card_ids, ...patch } = payload
   const unique = [...new Set(card_ids)]
@@ -2185,6 +2236,51 @@ export async function startSprint(profile: ProjectsProfile, sprintId: number): P
 
 export async function completeSprint(profile: ProjectsProfile, sprintId: number): Promise<{ sprint: ProjectsSprint }> {
   return apiRequest(profile, `/api/sprints/${sprintId}/complete`, { method: 'POST', body: {} })
+}
+
+export async function syncSprintMilestone(profile: ProjectsProfile, sprintId: number): Promise<{ ok: boolean, sprint: ProjectsSprint, milestone: { number: number, title: string, state: string } }> {
+  return apiRequest(profile, `/api/sprints/${sprintId}/sync-github`, { method: 'POST', body: {} })
+}
+
+export async function fetchWorkspaceLabels(profile: ProjectsProfile, signal?: AbortSignal): Promise<{ labels: ProjectsWorkspaceLabel[] }> {
+  return apiRequest(profile, '/api/labels', { signal })
+}
+
+export async function createWorkspaceLabel(profile: ProjectsProfile, payload: { name: string, color?: string, description?: string | null }): Promise<{ label: ProjectsWorkspaceLabel }> {
+  return apiRequest(profile, '/api/labels', { method: 'POST', body: payload })
+}
+
+export async function updateWorkspaceLabel(profile: ProjectsProfile, labelId: number, payload: { name?: string, color?: string, description?: string | null }): Promise<{ label: ProjectsWorkspaceLabel }> {
+  return apiRequest(profile, `/api/labels/${labelId}`, { method: 'PATCH', body: payload })
+}
+
+export async function deleteWorkspaceLabel(profile: ProjectsProfile, labelId: number): Promise<{ ok: boolean, id: number }> {
+  return apiRequest(profile, `/api/labels/${labelId}`, { method: 'DELETE' })
+}
+
+export async function fetchBoardTemplates(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<{ templates: ProjectsBoardTemplate[] }> {
+  return apiRequest(profile, `/api/boards/${boardId}/templates`, { signal })
+}
+
+export async function createBoardTemplate(profile: ProjectsProfile, boardId: number, payload: {
+  name: string
+  title_prefix?: string | null
+  description?: string
+  default_priority?: string
+  default_card_type?: string
+  labels?: Array<{ name: string, color: string }>
+  checklist?: string[]
+}): Promise<{ template: ProjectsBoardTemplate }> {
+  return apiRequest(profile, `/api/boards/${boardId}/templates`, { method: 'POST', body: payload })
+}
+
+export async function deleteBoardTemplate(profile: ProjectsProfile, templateId: number): Promise<{ ok: boolean, id: number }> {
+  return apiRequest(profile, `/api/templates/${templateId}`, { method: 'DELETE' })
+}
+
+export async function fetchCardActivityPage(profile: ProjectsProfile, cardId: number, beforeId?: number | null, limit = 25, signal?: AbortSignal): Promise<{ activities: ProjectsActivity[], hasMore: boolean }> {
+  const query = `?limit=${limit}${beforeId ? `&before_id=${beforeId}` : ''}`
+  return apiRequest(profile, `/api/cards/${cardId}/activity${query}`, { signal })
 }
 
 export async function connectGitHub(profile: ProjectsProfile, payload: {
