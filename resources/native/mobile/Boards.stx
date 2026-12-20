@@ -1645,6 +1645,11 @@ onMount(() => {
                       <text class="font-mono text-[10px] text-neutral-600 dark:text-neutral-300" :text="(card.github_is_pr ? 'PR #' : '#') + card.github_issue_number"></text>
                     </view>
                   @endif
+                  @if(card.github_pr_review_state === 'approved' || card.github_ci_status)
+                    <view class="px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/8 rounded-full dark:border-white/10">
+                      <text class="font-mono text-[10px]" :class="card.github_ci_status === 'failure' ? 'text-red-500' : 'text-emerald-500'" :text="(card.github_pr_review_state === 'approved' ? '✓ ' : '') + (card.github_ci_status ? ('CI ' + card.github_ci_status) : 'Approved')"></text>
+                    </view>
+                  @endif
                   @if(card.assignee_name)
                     <view class="items-center justify-center h-[18px] w-[18px] bg-[#5e6ad2] rounded-full">
                       <text class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)"></text>

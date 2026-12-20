@@ -14,6 +14,7 @@ import {
   removeProfile,
   selectProfile,
   testConnection,
+  updateMyProfile,
 } from '../projectshq-client'
 import {
   type DefaultLandingSection,
@@ -58,6 +59,30 @@ const profiles = state<ProjectsProfile[]>(loadProfiles().profiles)
 
 const statusNotice = state('')
 const pingBusy = state(false)
+const profileNameInput = state(profile()?.name || '')
+const profileGhInput = state('')
+const profileBusy = state(false)
+
+async function saveDesktopProfile(): Promise<void> {
+  const p = profile()
+  if (!p || profileBusy())
+    return
+  profileBusy.set(true)
+  try {
+    const res = await updateMyProfile(p, {
+      name: profileNameInput().trim() || undefined,
+      github_login: profileGhInput().trim().replace(/^@/, '') || null,
+    })
+    statusNotice.set(`Saved profile for ${res.user.name}${res.user.github_login ? ' (@' + res.user.github_login + ')' : ''}.`)
+    notifyOtherWindows({ type: 'projectshq:sync', reason: 'profile' })
+  }
+  catch (err) {
+    statusNotice.set(err instanceof Error ? err.message : 'Could not update profile.')
+  }
+  finally {
+    profileBusy.set(false)
+  }
+}
 const pingSummary = state('')
 const copiedToken = state(false)
 const cacheBusy = state(false)
@@ -408,6 +433,13 @@ onMount(() => {
       </SettingsRow>
       <SettingsRow :if="profile() && pingSummary()" label="Connection Health" :description="pingSummary()" setting="connection-health" />
       <SettingsRow :if="profile()" label="Session Token" :description="maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
+      <SettingsRow :if="profile()" label="Profile & GitHub Handle" description="Map your @github_login for automatic assignee sync." setting="profile-github">
+        <View class="flex-row gap-[6px] items-center">
+          <TextInput class="h-[26px] w-[118px] text-[12px]" placeholder="Display name" :value="profileNameInput()" @input="profileNameInput.set(readEventText($event))" />
+          <TextInput class="h-[26px] w-[112px] text-[12px]" placeholder="@github_login" :value="profileGhInput()" @input="profileGhInput.set(readEventText($event))" @submit="void saveDesktopProfile()" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="profileBusy()" :title="profileBusy() ? 'Saving…' : 'Save'" @click="void saveDesktopProfile()" />
+        </View>
+      </SettingsRow>
     </SettingsGroup>
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">
@@ -545,7 +577,12 @@ onMount(() => {
       </SettingsRow>
       <SettingsRow label="Command menu" description="Jump to commands, projects, teams, and workspace-wide issues." setting="sc-command-menu">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘K" />
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘K / ⇧⌘P" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Open Settings" description="Open ProjectsHQ Settings window." setting="sc-settings">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘," />
         </View>
       </SettingsRow>
       <SettingsRow label="Switch teams" description="Open the quick team and project switcher." setting="sc-switcher">

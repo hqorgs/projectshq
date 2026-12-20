@@ -1,5 +1,5 @@
 <script client>
-import type { BoardSnapshot, ProjectsCard, ProjectsColumn, ProjectsProfile, ProjectsSprint, WorkspaceBootstrap } from '../projectshq-client'
+import type { BoardSnapshot, ProjectsCard, ProjectsColumn, ProjectsCycleInsights, ProjectsCycleVelocity, ProjectsProfile, ProjectsSprint, WorkspaceBootstrap } from '../projectshq-client'
 import {
   activeProfile,
   profileScope,
@@ -11,7 +11,9 @@ import {
   createSprint,
   deleteSprint,
   fetchBoard,
+  fetchBoardVelocity,
   fetchSprintBurndown,
+  fetchSprintInsights,
   fetchWorkspace,
   loadCachedBoard,
   loadCachedWorkspace,
@@ -20,6 +22,7 @@ import {
   RequestError,
   sortCards,
   startSprint,
+  syncSprintMilestone,
   triggerHaptic,
   updateCard,
   updateProfileBoardId,
@@ -53,6 +56,10 @@ const editSprintStart = state('')
 const editSprintEnd = state('')
 const burndownPoints = state<Array<{ date: string, ideal: number, scope: number, completed: number | null }>>([])
 const burndownScope = state(0)
+const cycleInsights = state<ProjectsCycleInsights | null>(null)
+const cycleVelocity = state<ProjectsCycleVelocity | null>(null)
+const rolloverSprintId = state<number | null>(null)
+const syncingMilestone = state(false)
 const confirmDeleteSprintId = state<number | null>(null)
 
 function cycleDateSummary(sp: ProjectsSprint | null): string {
@@ -291,6 +298,28 @@ async function handleDeleteSprint(): Promise<void> {
   }
 }
 
+async function handleSyncMilestone(): Promise<void> {
+  const p = profile()
+  const sp = activeSprint()
+  if (!p || !sp || syncingMilestone())
+    return
+  syncingMilestone.set(true)
+  triggerHaptic('impact')
+  try {
+    const res = await syncSprintMilestone(p, sp.id)
+    notice.set(`Synced "${sp.name}" to Milestone #${res.milestone.number}.`)
+    await refresh()
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not sync GitHub milestone.')
+    triggerHaptic('error')
+  }
+  finally {
+    syncingMilestone.set(false)
+  }
+}
+
 async function changeSprintStatus(): Promise<void> {
   const p = profile()
   const sp = activeSprint()
@@ -298,8 +327,11 @@ async function changeSprintStatus(): Promise<void> {
     return
   loading.set(true)
   try {
-    const action = sp.status === 'planned' ? startSprint : completeSprint
-    await action(p, sp.id)
+    if (sp.status === 'planned')
+      await startSprint(p, sp.id)
+    else
+      await completeSprint(p, sp.id, rolloverSprintId())
+    rolloverSprintId.set(null)
     await refresh()
     triggerHaptic('success')
   }
@@ -332,10 +364,16 @@ async function assignSprint(card: ProjectsCard, sprintId: number | null): Promis
 function selectCycle(sprintId: number): void {
   selectedSprintId.set(sprintId)
   confirmDeleteSprintId.set(null)
+  rolloverSprintId.set(null)
   triggerHaptic('selection')
   const p = profile()
-  if (p)
+  if (p) {
     void loadBurndown(p, sprintId)
+    void fetchSprintInsights(p, sprintId).then(i => cycleInsights.set(i)).catch(() => cycleInsights.set(null))
+    const bId = boardData()?.board?.id
+    if (bId)
+      void fetchBoardVelocity(p, bId).then(v => cycleVelocity.set(v)).catch(() => {})
+  }
 }
 
 onMount(() => {
@@ -422,6 +460,16 @@ onMount(() => {
         <view class="overflow-hidden h-1.5 bg-black/10 dark:bg-white/10 rounded-full">
           <view class="h-1.5 bg-[#5e6ad2] rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
         </view>
+        @if(cycleInsights() || cycleVelocity())
+          <view class="flex-row flex-wrap gap-2 pt-0.5">
+            @if(cycleInsights())
+              <text class="font-mono text-[10px] text-neutral-500 dark:text-neutral-400" :text="'Completion ' + (cycleInsights()?.completion_rate ?? 0) + '% · Blocked ' + (cycleInsights()?.blocked_cards ?? 0) + ' · Unassigned ' + (cycleInsights()?.unassigned_cards ?? 0)"></text>
+            @endif
+            @if(cycleVelocity())
+              <text class="font-mono text-[10px] text-neutral-500 dark:text-neutral-400" :text="'Avg ' + (cycleVelocity()?.average_delivered_points ?? 0) + ' pts/cycle'"></text>
+            @endif
+          </view>
+        @endif
         @if(burndownPoints().length > 0)
           <view class="flex-row gap-0.5 items-end mt-1 h-7">
             @foreach(burndownPoints().slice(-14) as pt)
@@ -430,6 +478,11 @@ onMount(() => {
           </view>
         @endif
         <view class="flex-row flex-wrap gap-2 mt-1">
+          @if(boardData()?.board?.github_repo_full_name && workspace()?.github?.connected)
+            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="handleSyncMilestone">
+              <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="syncingMilestone() ? 'Syncing...' : (activeSprint()?.github_milestone_number ? ('Milestone #' + activeSprint()?.github_milestone_number) : 'Sync Milestone')"></text>
+            </a>
+          @endif
           @if(activeSprint()?.status !== 'completed')
             <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditCycle()">
               <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="editSprintOpen() ? 'Cancel Edit' : 'Edit'"></text>

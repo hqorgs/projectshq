@@ -9,6 +9,7 @@ import type {
   CardPriority,
   CardSortMode,
   CardType,
+  MyIssuesTab,
   ProjectsActivity,
   ProjectsBoard,
   ProjectsBoardTemplate,
@@ -17,13 +18,18 @@ import type {
   ProjectsChecklistItem,
   ProjectsColumn,
   ProjectsComment,
+  ProjectsCycleInsights,
+  ProjectsCycleVelocity,
   ProjectsDeployment,
   ProjectsGitHubRepo,
+  ProjectsGitHubWebhookDelivery,
   ProjectsInboxItem,
   ProjectsProfile,
+  ProjectsSavedView,
   ProjectsSprint,
   ProjectsStreamEvent,
   ProjectsWorkspaceLabel,
+  ProjectsWorkspaceWebhook,
   TeamMemberBoardEntry,
   TeamMemberInfo,
   WorkspaceBootstrap,
@@ -55,10 +61,27 @@ import {
   RequestError,
   cleanupLegacyStorageCaches,
   completeSprint,
+  cloneCard,
   computeBoardHealthScore,
   computeSprintProgress,
   isColumnClosed,
   connectGitHub,
+  createSavedView,
+  createWorkspaceWebhook,
+  deleteSavedView as deleteServerSavedViewApi,
+  deleteWorkspaceWebhook,
+  exportBoardIssues,
+  fetchBoardVelocity,
+  fetchGitHubWebhookDeliveries,
+  fetchSavedViews,
+  fetchSprintInsights,
+  fetchTriage,
+  fetchWorkspaceWebhooks,
+  markAllInboxReadServer,
+  testWorkspaceWebhook,
+  triageCardAction,
+  updateInboxItemState,
+  updateWorkspaceWebhook,
   createBoard,
   createBoardTemplate,
   createCard,
@@ -154,16 +177,17 @@ import {
   writeCraftStorage,
 } from '../desktop-sync'
 
-type Section = 'inbox' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'member' | 'github'
+type Section = 'inbox' | 'triage' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'member' | 'github'
 type GitHubRepoFilter = 'all' | 'syncing' | 'paused' | 'issues'
 type GitHubRepoSort = 'issues' | 'synced' | 'name'
 
 const SECTION_LABELS: Record<Section, string> = {
   inbox: 'Inbox',
+  triage: 'Triage',
   'my-issues': 'My Issues',
   overview: 'Overview',
   board: 'Kanban Board',
-  list: 'List & Triage',
+  list: 'List',
   sprints: 'Cycles & Backlog',
   roadmap: 'Roadmap & Timeline',
   team: 'Team Boards',
@@ -316,10 +340,16 @@ function selectSection(next: Section): void {
       void refreshTeamBoards()
     else if (next === 'inbox')
       void loadInbox()
+    else if (next === 'triage')
+      void loadDesktopTriage()
     else if (next === 'my-issues')
       void loadMyIssues()
     else if (next === 'sprints')
       void loadSprintBurndown()
+    else if (next === 'github') {
+      void loadDesktopWebhooks()
+      void loadDesktopGhDeliveries()
+    }
     announceForAccessibility(`Switched to ${SECTION_LABELS[next]}.`)
   }
 }
@@ -1274,17 +1304,22 @@ const desktopUndoBusy = state(false)
 // Inbox, My Issues & Authenticated SSE stream
 const inboxItems = state<ProjectsInboxItem[]>([])
 const inboxLoading = state(false)
-const inboxFilter = state<'all' | 'unread' | 'mention' | 'assigned'>('all')
+const inboxFilter = state<'all' | 'unread' | 'mention' | 'assigned' | 'archived'>('all')
 const inboxReadIds = state<number[]>([])
 const inboxUnreadCount = derived(() => {
   const read = new Set(inboxReadIds())
-  return inboxItems().filter(item => item.unread && !read.has(item.id)).length
+  return inboxItems().filter(item => !item.archived_at && (item.read_at !== undefined ? !item.read_at : (item.unread && !read.has(item.id)))).length
 })
 const filteredInboxItems = derived(() => {
   const read = new Set(inboxReadIds())
   const f = inboxFilter()
   return inboxItems().filter((item) => {
-    const isUnread = Boolean(item.unread) && !read.has(item.id)
+    const isArchived = Boolean(item.archived_at)
+    if (f === 'archived')
+      return isArchived
+    if (isArchived)
+      return false
+    const isUnread = item.read_at !== undefined ? !item.read_at : (Boolean(item.unread) && !read.has(item.id))
     if (f === 'unread')
       return isUnread
     if (f === 'mention')
@@ -1295,10 +1330,23 @@ const filteredInboxItems = derived(() => {
   })
 })
 
-const myIssuesTab = state<'assigned' | 'created' | 'activity'>('assigned')
+const myIssuesTab = state<MyIssuesTab>('assigned')
 const myIssuesCards = state<ProjectsCard[]>([])
-const myIssuesCounts = state<{ assigned: number, created: number, activity: number }>({ assigned: 0, created: 0, activity: 0 })
+const myIssuesCounts = state<{ assigned: number, created: number, activity: number, completed?: number, unassigned?: number }>({ assigned: 0, created: 0, activity: 0, completed: 0, unassigned: 0 })
 const myIssuesLoading = state(false)
+
+// Wave P2: Triage Queue, Server Saved Views, Cycle Velocity/Insights/Rollover, Webhooks & Deliveries
+const desktopTriageItems = state<ProjectsCard[]>([])
+const desktopTriageLoading = state(false)
+const serverSavedViews = state<ProjectsSavedView[]>([])
+const newServerViewShared = state(false)
+const desktopCycleVelocity = state<ProjectsCycleVelocity | null>(null)
+const desktopCycleInsights = state<ProjectsCycleInsights | null>(null)
+const desktopRolloverSprintId = state<string>('')
+const desktopWebhooks = state<ProjectsWorkspaceWebhook[]>([])
+const desktopWebhookName = state('')
+const desktopWebhookUrl = state('')
+const desktopGhDeliveries = state<ProjectsGitHubWebhookDelivery[]>([])
 
 const sseStatus = state<'connecting' | 'connected' | 'disconnected'>('disconnected')
 let stopSseStream: (() => void) | null = null
@@ -1417,7 +1465,7 @@ async function loadInbox(silent = false): Promise<void> {
   if (!silent)
     inboxLoading.set(true)
   try {
-    const data = await fetchInbox(p, 60, account.signal)
+    const data = await fetchInbox(p, 60, account.signal, inboxFilter() === 'archived')
     if (account.signal.aborted)
       return
     inboxItems.set(data.items ?? [])
@@ -1426,6 +1474,232 @@ async function loadInbox(silent = false): Promise<void> {
   catch {}
   finally {
     inboxLoading.set(false)
+  }
+}
+
+async function handleDesktopInboxState(itemId: number, patch: { read?: boolean, archive?: boolean, snooze_until?: string | null }): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await updateInboxItemState(p, itemId, patch)
+    if (patch.read === false)
+      inboxReadIds.set(inboxReadIds().filter(id => id !== itemId))
+    inboxItems.set(inboxItems().map(i => i.id === itemId
+      ? {
+          ...i,
+          unread: patch.read === true ? false : patch.read === false ? true : i.unread,
+          read_at: res.read_at !== undefined ? res.read_at : i.read_at,
+          archived_at: patch.archive === true ? (res.archived_at ?? new Date().toISOString()) : patch.archive === false ? null : i.archived_at,
+          snoozed_until: patch.snooze_until !== undefined ? patch.snooze_until : i.snoozed_until,
+        }
+      : i))
+    syncDockBadge()
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not update inbox notification.')
+  }
+}
+
+async function loadDesktopTriage(): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  desktopTriageLoading.set(true)
+  try {
+    const res = await fetchTriage(p, account.signal)
+    if (!account.signal.aborted)
+      desktopTriageItems.set(res.items ?? [])
+  }
+  catch {}
+  finally {
+    desktopTriageLoading.set(false)
+  }
+}
+
+async function handleDesktopTriageAction(card: ProjectsCard, action: 'accept' | 'decline' | 'snooze'): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await triageCardAction(p, card.id, action, action === 'snooze' ? { until: new Date(Date.now() + 24 * 3600_000).toISOString() } : {})
+    desktopTriageItems.set(desktopTriageItems().filter(i => i.id !== card.id))
+    flashNotice(action === 'accept' ? `Accepted ${card.card_key}.` : action === 'snooze' ? `Snoozed ${card.card_key} for 24h.` : `Declined ${card.card_key}.`)
+    void refresh(true)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Triage action failed.')
+  }
+}
+
+async function loadDesktopSavedViews(p: ProjectsProfile): Promise<void> {
+  try {
+    const res = await fetchSavedViews(p, account.signal)
+    if (!account.signal.aborted)
+      serverSavedViews.set(res.views ?? [])
+  }
+  catch {}
+}
+
+async function saveDesktopServerView(): Promise<void> {
+  const p = profile()
+  const name = newSavedViewName().trim()
+  if (!p || !name)
+    return
+  try {
+    const res = await createSavedView(p, {
+      name,
+      board_id: activeBoardId(),
+      is_shared: newServerViewShared(),
+      filters: {
+        priority: priorityFilter(),
+        cardType: typeFilter(),
+        assignee: assigneeFilter(),
+        githubOnly: githubOnly(),
+      },
+      display: {
+        sortBy: sortBy(),
+        listGroupBy: listGroupBy(),
+        swimlane: boardSwimlane(),
+      },
+    })
+    serverSavedViews.set([...serverSavedViews(), res.view])
+    newSavedViewName.set('')
+    newServerViewShared.set(false)
+    flashNotice(`Saved view "${res.view.name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not save view.')
+  }
+}
+
+function applyDesktopServerView(v: ProjectsSavedView): void {
+  if (v.board_id && activeBoardId() !== v.board_id)
+    void loadBoardById(v.board_id)
+  if (v.filters) {
+    priorityFilter.set((v.filters.priority || 'all') as any)
+    typeFilter.set((v.filters.cardType || v.filters.type || 'all') as any)
+    assigneeFilter.set(String(v.filters.assignee || 'all'))
+    githubOnly.set(Boolean(v.filters.githubOnly))
+  }
+  if (v.display) {
+    if (v.display.sortBy) sortBy.set(v.display.sortBy)
+    if (v.display.listGroupBy || v.display.groupBy) listGroupBy.set(v.display.listGroupBy || v.display.groupBy)
+    if (v.display.swimlane || v.display.swimlaneBy) boardSwimlane.set(v.display.swimlane || v.display.swimlaneBy)
+  }
+  displayOptionsOpen.set(false)
+  flashNotice(`Applied view "${v.name}".`)
+}
+
+async function deleteDesktopServerView(id: number): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await deleteServerSavedViewApi(p, id)
+    serverSavedViews.set(serverSavedViews().filter(v => v.id !== id))
+  }
+  catch {}
+}
+
+async function loadDesktopWebhooks(): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await fetchWorkspaceWebhooks(p, account.signal)
+    if (!account.signal.aborted)
+      desktopWebhooks.set(res.webhooks ?? [])
+  }
+  catch {}
+}
+
+async function handleCreateDesktopWebhook(): Promise<void> {
+  const p = profile()
+  const name = desktopWebhookName().trim()
+  const url = desktopWebhookUrl().trim()
+  if (!p || !name || !url)
+    return
+  try {
+    const res = await createWorkspaceWebhook(p, { name, url, events: ['*'] })
+    desktopWebhooks.set([res.webhook, ...desktopWebhooks()])
+    desktopWebhookName.set('')
+    desktopWebhookUrl.set('')
+    if (res.webhook.secret)
+      await copyToClipboard(res.webhook.secret)
+    flashNotice(`Created webhook "${res.webhook.name}"${res.webhook.secret ? ' (secret copied to clipboard)' : ''}.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not create webhook.')
+  }
+}
+
+async function handleTestDesktopWebhook(hook: ProjectsWorkspaceWebhook): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await testWorkspaceWebhook(p, hook.id)
+    flashNotice(`Webhook "${hook.name}": ${res.status}.`)
+    void loadDesktopWebhooks()
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Webhook test failed.')
+  }
+}
+
+async function handleToggleDesktopWebhook(hook: ProjectsWorkspaceWebhook): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await updateWorkspaceWebhook(p, hook.id, { is_enabled: !hook.is_enabled })
+    desktopWebhooks.set(desktopWebhooks().map(h => h.id === hook.id ? res.webhook : h))
+  }
+  catch {}
+}
+
+async function handleDeleteDesktopWebhook(hook: ProjectsWorkspaceWebhook): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    await deleteWorkspaceWebhook(p, hook.id)
+    desktopWebhooks.set(desktopWebhooks().filter(h => h.id !== hook.id))
+    flashNotice(`Deleted webhook "${hook.name}".`)
+  }
+  catch {}
+}
+
+async function loadDesktopGhDeliveries(): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await fetchGitHubWebhookDeliveries(p, account.signal)
+    if (!account.signal.aborted)
+      desktopGhDeliveries.set(res.deliveries ?? [])
+  }
+  catch {}
+}
+
+async function handleExportDesktopFormat(format: 'csv' | 'json' | 'md'): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  if (!p || !b)
+    return
+  try {
+    const content = await exportBoardIssues(p, b.id, format)
+    const ext = format === 'md' ? 'md' : format
+    const mimeType = format === 'json' ? 'application/json' : format === 'md' ? 'text/markdown' : 'text/csv'
+    const saved = await exportNativeFile({ suggestedName: `${b.slug || 'board'}-issues.${ext}`, content, mimeType })
+    if (saved)
+      flashNotice(`Exported ${b.name} as ${format.toUpperCase()}.`)
+    else if (await copyToClipboard(content))
+      flashNotice(`Copied ${b.name} ${format.toUpperCase()} export to clipboard.`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Export failed.')
   }
 }
 
@@ -1462,17 +1736,24 @@ function markInboxItemRead(id: number): void {
     persistDesktopInboxReadIds(profile(), next)
     syncDockBadge()
   }
+  void handleDesktopInboxState(id, { read: true })
 }
 
 function markAllInboxRead(): void {
-  const next = Array.from(new Set([...inboxReadIds(), ...inboxItems().map(i => i.id)])).slice(-250)
+  const ids = inboxItems().map(i => i.id)
+  const next = Array.from(new Set([...inboxReadIds(), ...ids])).slice(-250)
   inboxReadIds.set(next)
   persistDesktopInboxReadIds(profile(), next)
+  const now = new Date().toISOString()
+  inboxItems.set(inboxItems().map(i => ({ ...i, unread: false, read_at: i.read_at || now })))
   syncDockBadge()
+  const p = profile()
+  if (p)
+    void markAllInboxReadServer(p, ids).catch(() => {})
   flashNotice('Marked all inbox notifications read.')
 }
 
-async function loadMyIssues(tab?: 'assigned' | 'created' | 'activity'): Promise<void> {
+async function loadMyIssues(tab?: MyIssuesTab): Promise<void> {
   const p = profile()
   if (!p)
     return
@@ -1499,18 +1780,34 @@ async function loadMyIssues(tab?: 'assigned' | 'created' | 'activity'): Promise<
 
 async function loadSprintBurndown(): Promise<void> {
   const p = profile()
+  const b = activeBoard()
+  if (p && b) {
+    void fetchBoardVelocity(p, b.id, account.signal)
+      .then((v) => {
+        if (activeBoard()?.id === b.id)
+          desktopCycleVelocity.set(v)
+      })
+      .catch(() => {})
+  }
   const sp = activeSprint()
   if (!p || !sp) {
     sprintBurndown.set(null)
+    desktopCycleInsights.set(null)
     return
   }
   try {
-    const data = await fetchSprintBurndown(p, sp.id)
-    if (activeSprint()?.id === sp.id)
+    const [data, ins] = await Promise.all([
+      fetchSprintBurndown(p, sp.id),
+      fetchSprintInsights(p, sp.id, account.signal).catch(() => null),
+    ])
+    if (activeSprint()?.id === sp.id) {
       sprintBurndown.set(data)
+      desktopCycleInsights.set(ins)
+    }
   }
   catch {
     sprintBurndown.set(null)
+    desktopCycleInsights.set(null)
   }
 }
 
@@ -1544,10 +1841,13 @@ function restartSseStream(p: ProjectsProfile | null): void {
         if (!curProfile)
           return
         void refresh(true)
-        if (activeSection() === 'inbox')
-          void loadInbox(true)
+        void loadInbox(true)
+        if (activeSection() === 'triage')
+          void loadDesktopTriage()
         else if (activeSection() === 'my-issues')
           void loadMyIssues()
+        else if (activeSection() === 'sprints')
+          void loadSprintBurndown()
         const openId = selectedCardId()
         if (openId && !inspectorDirty() && (!ev.cardId || Number(ev.cardId) === Number(openId))) {
           void inspectCard(curProfile, openId, account.signal)
@@ -3416,6 +3716,10 @@ async function refresh(silent = false): Promise<void> {
       applyBoard(p, snap)
       void loadDesktopBoardTemplates(p, snap.board.id)
       void loadDesktopWorkspaceLabels(p)
+      void loadDesktopSavedViews(p)
+      void loadDesktopTriage()
+      if (activeSection() === 'sprints')
+        void loadSprintBurndown()
     }
     lastRefreshAt = Date.now()
   }
@@ -4026,8 +4330,11 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     { id: 'copy-key', title: 'Copy Issue ID', icon: 'number' },
     { id: 'copy-branch', title: 'Copy Git Branch Name', icon: 'arrow.triangle.branch' },
     { id: 'copy-link', title: 'Copy Issue Link', icon: 'link' },
-    { id: 'duplicate', title: 'Duplicate Issue', icon: 'plus.square.on.square' },
+    { id: 'assign-me', title: 'Assign to Me', icon: 'person.crop.circle.badge.checkmark' },
+    { id: 'duplicate', title: 'Clone Issue', icon: 'plus.square.on.square' },
     { id: 'copy-ai', title: 'Copy AI Implementation Prompt', icon: 'sparkles' },
+    ...(card.github_pr_url ? [{ id: 'open-pr', title: `Open PR #${card.github_pr_number}`, icon: 'arrow.triangle.pull' }] : []),
+    ...(card.github_ci_url ? [{ id: 'open-ci', title: `Open CI (${card.github_ci_status || 'checks'})`, icon: 'checkmark.shield' }] : []),
     ...(card.github_url ? [{ id: 'copy-gh', title: 'Copy GitHub Link', icon: 'link' }] : []),
     ...(card.github_url ? [{ id: 'open-gh', title: `Open GitHub #${card.github_issue_number}`, icon: 'safari' }] : []),
     { separator: true },
@@ -4052,8 +4359,28 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     await copyAiPromptForCard(card)
   else if (choice === 'copy-link')
     await copyCardLink(card)
-  else if (choice === 'duplicate')
-    await duplicateDesktopCard(card)
+  else if (choice === 'assign-me') {
+    const me = workspace()?.user
+    if (me)
+      await setCardField(card, { assignee_user_id: me.id, assignee_name: me.name })
+  }
+  else if (choice === 'open-pr' && card.github_pr_url)
+    openExternalUrl(card.github_pr_url)
+  else if (choice === 'open-ci' && card.github_ci_url)
+    openExternalUrl(card.github_ci_url)
+  else if (choice === 'duplicate') {
+    const p = profile()
+    if (p) {
+      try {
+        const res = await cloneCard(p, card.id, { include_checklists: true })
+        await refresh(true)
+        flashNotice(`Cloned ${card.card_key} → ${res.card.card_key}.`)
+      }
+      catch {
+        await duplicateDesktopCard(card)
+      }
+    }
+  }
   else if (choice === 'copy-branch' && await copyToClipboard(desktopBranchName(card)))
     flashNotice('Copied branch name for ' + card.card_key + '.')
   else if (choice === 'copy-key' && await copyToClipboard(card.card_key))
@@ -4734,19 +5061,25 @@ async function handleCompleteSprint(sprint: ProjectsSprint | null): Promise<void
   const p = profile()
   if (!p || !sprint)
     return
+  const rolloverId = desktopRolloverSprintId().trim() ? Number(desktopRolloverSprintId().trim()) : null
+  const rolloverName = rolloverId ? sprints().find(s => s.id === rolloverId)?.name : null
   const context = account.signal
   const ok = await confirmNativeAction({
     title: `Complete ${sprint.name}?`,
-    message: 'Unfinished cards in this sprint will return to the backlog.',
-    confirmLabel: 'Complete Sprint',
+    message: rolloverName
+      ? `Unfinished cards in this cycle will roll over to ${rolloverName}.`
+      : 'Unfinished cards in this cycle will return to the backlog.',
+    confirmLabel: 'Complete Cycle',
     cancelLabel: 'Cancel',
   })
   if (!ok || context.aborted)
     return
   try {
-    await completeSprint(p, sprint.id)
+    await completeSprint(p, sprint.id, rolloverId)
+    desktopRolloverSprintId.set('')
     await refresh(true)
-    flashNotice(`Completed ${sprint.name}.`)
+    void loadSprintBurndown()
+    flashNotice(rolloverName ? `Completed ${sprint.name}; unfinished moved to ${rolloverName}.` : `Completed ${sprint.name}.`)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'Could not complete sprint.')
@@ -5310,10 +5643,11 @@ const navigation = derived(() => {
     header: 'Workspace',
     items: [
       { id: 'inbox', label: 'Inbox', icon: 'tray.fill', badge: inboxUnreadCount() ? formatCount(inboxUnreadCount()) : '', color: inboxUnreadCount() ? theme().accent.color : 'secondaryLabel' },
+      { id: 'triage', label: 'Triage', icon: 'tray.and.arrow.down.fill', badge: desktopTriageItems().length ? formatCount(desktopTriageItems().length) : '', color: desktopTriageItems().length ? theme().warning.color : 'secondaryLabel' },
       { id: 'my-issues', label: 'My Issues', icon: 'person.crop.circle', badge: myIssuesCounts().assigned ? formatCount(myIssuesCounts().assigned) : '', color: 'secondaryLabel' },
       { id: 'overview', label: 'Overview', icon: 'square.grid.2x2', badge: '', color: 'secondaryLabel' },
       { id: 'board', label: 'Board', icon: 'rectangle.3.group', badge: formatCount(cards().length), color: 'secondaryLabel' },
-      { id: 'list', label: 'List & Triage', icon: 'list.bullet', badge: '', color: 'secondaryLabel' },
+      { id: 'list', label: 'List', icon: 'list.bullet', badge: '', color: 'secondaryLabel' },
       { id: 'sprints', label: 'Cycles', icon: 'flag', badge: '', color: 'secondaryLabel' },
       { id: 'roadmap', label: 'Roadmap', icon: 'calendar', badge: '', color: 'secondaryLabel' },
       { id: 'team', label: 'Team', icon: 'person.2', badge: formatCount(teamRoster().length), color: 'secondaryLabel' },
@@ -5338,7 +5672,7 @@ const navigation = derived(() => {
 function chooseNavigation(id: string): void {
   if (id.startsWith('project-'))
     openProject(Number(id.slice(8)))
-  else if (id === 'inbox' || id === 'my-issues' || id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'roadmap' || id === 'team' || id === 'github')
+  else if (id === 'inbox' || id === 'triage' || id === 'my-issues' || id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'roadmap' || id === 'team' || id === 'github')
     selectSection(id)
 }
 
@@ -5592,9 +5926,14 @@ onMount(() => {
     const wasActive = appIsActive
     appIsActive = stateName === 'active'
     if (appIsActive && !wasActive && profile()) {
+      const p = profile()
       const sec = getRefreshIntervalSec()
-      if (sec > 0 && Date.now() - lastRefreshAt >= Math.max(15_000, sec * 1000))
+      if (sec > 0 && Date.now() - lastRefreshAt >= Math.max(15_000, sec * 1000)) {
         void refresh(true)
+        void loadInbox(true)
+      }
+      if (p && sseStatus() !== 'connected' && getSseEnabled())
+        restartSseStream(p)
     }
   })
 
@@ -5618,8 +5957,8 @@ onMount(() => {
       void runDesktopUndo()
       return
     }
-    // Keep editing shortcuts scoped to the active inspector.
-    if (inspecting() && (id === 'new-card' || id === 'switcher' || id === 'focus-search'))
+    // Protect unsaved edits in the active inspector while allowing shortcuts when clean.
+    if (inspecting() && inspectorDirty() && (id === 'new-card' || id === 'switcher' || id === 'focus-search'))
       return
     if (id === 'save-card' && inspecting())
       void saveInspectorCard()
@@ -5961,8 +6300,7 @@ onMount(() => {
         <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="add-column-btn" symbol="plus.rectangle.on.rectangle" title="Add Column" tooltip="Add a new column to this board" :style="newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="newColumnOpen.set(!newColumnOpen())" />
         <Button variant="toolbar" iconOnly testID="archived-cards-btn" symbol="archivebox" title="Archived Issues" tooltip="View & restore archived issues" :style="archivedOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void toggleArchivedDrawer()" />
         <Button variant="toolbar" iconOnly testID="project-settings-btn" symbol="gearshape" title="Project Settings" tooltip="Edit project name, color, or archive" :style="projectSettingsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="projectSettingsOpen() ? projectSettingsOpen.set(false) : openDesktopProjectSettings()" />
-        <Button variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Export Digest" tooltip="Export or copy Markdown board digest (⌘⇧D)" @click="void exportBoardDigestToFile()" />
-        <View :if="getSseEnabled()" class="h-[7px] w-[7px] rounded-full" :tooltip="sseStatus() === 'connected' ? 'Live sync connected' : 'Reconnecting live sync…'" :style="{ backgroundColor: sseStatus() === 'connected' ? '#10b981' : '#f59e0b' }" />
+        <Button variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Export CSV/MD" tooltip="Export board issues to file (⌘⇧D)" @click="void handleExportDesktopFormat('csv')" />
         <Button variant="primary" style="color: #ffffff" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Issue'" tooltip="Create a new issue (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
       </View>
       <!-- Inline Removable Active Filter Chips (Visible even when drawer closed) -->
@@ -6012,6 +6350,14 @@ onMount(() => {
         </View>
         <View class="flex-row flex-wrap gap-[6px] items-center pt-[4px] border-t" :style="theme().lineSubtle">
           <Text class="text-[11px]" :style="theme().metadata" text="Saved views:" />
+          <View :for="sv in serverSavedViews()" :key="'srv-sv-' + sv.id" class="flex-row gap-[4px] items-center px-[7px] h-[22px] rounded-full" :style="theme().chip">
+            <Pressable @click="applyDesktopServerView(sv)">
+              <Text class="text-[11px]" :text="sv.name + (sv.is_shared ? ' (Team)' : '')" />
+            </Pressable>
+            <Pressable :accessibilityLabel="'Delete view ' + sv.name" @click="void deleteDesktopServerView(sv.id)">
+              <Icon symbol="xmark" class="h-[9px] w-[9px]" style="color: secondaryLabel" aria-hidden="true" />
+            </Pressable>
+          </View>
           <View :for="sv in savedViews()" :key="sv.id" class="flex-row gap-[4px] items-center px-[7px] h-[22px] rounded-full" :style="theme().chip">
             <Pressable @click="applySavedView(sv)">
               <Text class="text-[11px]" :text="sv.name" />
@@ -6020,8 +6366,10 @@ onMount(() => {
               <Icon symbol="xmark" class="h-[9px] w-[9px]" style="color: secondaryLabel" aria-hidden="true" />
             </Pressable>
           </View>
-          <TextInput class="h-[22px] w-[138px] text-[11px]" placeholder="Save current view…" :value="newSavedViewName()" @input="newSavedViewName.set(readEventText($event))" @submit="saveCurrentView()" />
-          <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" :disabled="!newSavedViewName().trim()" title="Save View" @click="saveCurrentView()" />
+          <TextInput class="h-[22px] w-[138px] text-[11px]" placeholder="Save current view…" :value="newSavedViewName()" @input="newSavedViewName.set(readEventText($event))" @submit="void saveDesktopServerView()" />
+          <Checkbox accessibilityLabel="Share view with workspace" class="h-[15px] w-[15px]" :checked="newServerViewShared()" @change="newServerViewShared.set($event)" />
+          <Text class="text-[11px]" :style="theme().metadata" text="Team" />
+          <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" :disabled="!newSavedViewName().trim()" title="Save View" @click="void saveDesktopServerView()" />
         </View>
       </View>
 
@@ -6799,10 +7147,10 @@ onMount(() => {
         <NativeSegmentedControl
           testID="inbox-filter"
           accessibilityLabel="Filter inbox"
-          class="h-[26px] w-[264px] text-[12px]"
-          :items="[{ value: 'all', label: 'All' }, { value: 'unread', label: 'Unread' }, { value: 'mention', label: 'Mentions' }, { value: 'assigned', label: 'Assigned' }]"
+          class="h-[26px] w-[320px] text-[12px]"
+          :items="[{ value: 'all', label: 'All' }, { value: 'unread', label: 'Unread' }, { value: 'mention', label: 'Mentions' }, { value: 'assigned', label: 'Assigned' }, { value: 'archived', label: 'Archived' }]"
           :value="inboxFilter()"
-          @change="inboxFilter.set($event.value)"
+          @change="inboxFilter.set($event.value); if ($event.value === 'archived') void loadInbox(true)"
         />
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Mark all read" :disabled="inboxUnreadCount() === 0" @click="markAllInboxRead()" />
       </View>
@@ -6814,23 +7162,57 @@ onMount(() => {
       <Text class="text-[12px]" :style="theme().metadata" text="Mentions, assignments, and updates across your workspace appear here." />
     </View>
     <View :if="filteredInboxItems().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
-      <Pressable
+      <View
         :for="item in filteredInboxItems()"
         :key="'inbox-' + item.id"
-        class="flex-row gap-[10px] items-center px-[12px] py-[9px] border-b"
+        class="flex-row gap-[8px] items-center px-[12px] py-[9px] border-b"
         :style="{ ...theme().plain, ...theme().lineSubtle }"
-        @click="markInboxItemRead(item.id); if (item.card_id) void openLinkedCard(item.card_id)"
       >
-        <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: item.unread && !inboxReadIds().includes(item.id) ? theme().accent.color : 'transparent' }" />
-        <View class="flex-1 flex-col gap-[2px] min-w-0">
-          <View class="flex-row gap-[6px] items-center">
-            <Text :if="item.card_key" class="font-mono text-[11px]" :style="theme().metadata" :text="item.card_key || ''" />
-            <Text class="font-medium text-[12px]" :numberOfLines="1" :text="item.card_title || item.board_name" />
+        <Pressable class="flex-1 flex-row gap-[10px] items-center min-w-0" @click="markInboxItemRead(item.id); if (item.card_id) void openLinkedCard(item.card_id)">
+          <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: (item.read_at !== undefined ? !item.read_at : (item.unread && !inboxReadIds().includes(item.id))) ? theme().accent.color : 'transparent' }" />
+          <View class="flex-1 flex-col gap-[2px] min-w-0">
+            <View class="flex-row gap-[6px] items-center">
+              <Text :if="item.card_key" class="font-mono text-[11px]" :style="theme().metadata" :text="item.card_key || ''" />
+              <Text class="font-medium text-[12px]" :numberOfLines="1" :text="item.card_title || item.board_name" />
+            </View>
+            <Text class="text-[12px]" style="color: secondaryLabel" :numberOfLines="2" :text="item.actor_name + ' · ' + item.summary" />
           </View>
-          <Text class="text-[12px]" style="color: secondaryLabel" :numberOfLines="2" :text="item.actor_name + ' · ' + item.summary" />
-        </View>
+        </Pressable>
         <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(item.created_at)" />
-      </Pressable>
+        <Button :if="inboxFilter() !== 'archived'" variant="ghost" class="h-[22px] text-[11px]" style="color: secondaryLabel" title="Snooze" @click="void handleDesktopInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })" />
+        <Button :if="inboxFilter() !== 'archived'" variant="ghost" class="h-[22px] text-[11px]" style="color: secondaryLabel" title="Dismiss" @click="void handleDesktopInboxState(item.id, { archive: true })" />
+        <Button :if="inboxFilter() === 'archived'" variant="secondary" class="h-[22px] text-[11px]" style="color: label" title="Restore" @click="void handleDesktopInboxState(item.id, { archive: false })" />
+      </View>
+    </View>
+  </View>
+
+  <!-- SECTION 0A-2: TRIAGE QUEUE -->
+  <View :if="!showInspectorList() && activeSection() === 'triage'" testID="section-triage" animationType="fade" class="flex-col gap-[12px]">
+    <View class="flex-row items-center justify-between p-[14px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-col gap-[2px]">
+        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Triage Queue" />
+        <Text class="text-[12px]" style="color: secondaryLabel" :text="desktopTriageItems().length + ' incoming issue' + (desktopTriageItems().length === 1 ? '' : 's') + ' awaiting review'" />
+      </View>
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Refresh" @click="void loadDesktopTriage()" />
+    </View>
+    <Text :if="desktopTriageLoading()" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading triage queue…" />
+    <View :if="!desktopTriageLoading() && desktopTriageItems().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
+      <Icon symbol="tray.and.arrow.down" class="h-[24px] w-[24px]" :style="theme().metadata" />
+      <Text class="font-medium text-[13px]" text="Triage zero" />
+      <Text class="text-[12px]" :style="theme().metadata" text="Issues placed in a Triage column appear here for quick review." />
+    </View>
+    <View :if="desktopTriageItems().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
+      <View :for="item in desktopTriageItems()" :key="'tri-' + item.id" class="flex-row gap-[8px] items-center px-[12px] py-[9px] border-b" :style="theme().lineSubtle">
+        <Pressable class="flex-1 flex-row gap-[8px] items-center min-w-0" @click="void openLinkedCard(item.id)">
+          <Icon :symbol="prioritySymbol(item.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(item.priority)" aria-hidden="true" />
+          <Text class="w-[68px] font-mono text-[11px]" :style="theme().metadata" :text="item.card_key" />
+          <Text class="flex-1 font-medium text-[12px]" :numberOfLines="1" :text="item.title" />
+          <Text :if="item.board_name" class="text-[11px]" :style="theme().metadata" :text="item.board_name || ''" />
+        </Pressable>
+        <Button variant="primary" style="color: #ffffff" class="h-[24px] text-[11px]" title="Accept" @click="void handleDesktopTriageAction(item, 'accept')" />
+        <Button variant="secondary" style="color: label" class="h-[24px] text-[11px]" title="Snooze" @click="void handleDesktopTriageAction(item, 'snooze')" />
+        <Button variant="danger" :style="theme().danger" class="h-[24px] text-[11px]" title="Decline" @click="void handleDesktopTriageAction(item, 'decline')" />
+      </View>
     </View>
   </View>
 
@@ -6844,8 +7226,8 @@ onMount(() => {
       <NativeSegmentedControl
         testID="my-issues-tab"
         accessibilityLabel="My issues tab"
-        class="h-[26px] w-[264px] text-[12px]"
-        :items="[{ value: 'assigned', label: 'Assigned (' + myIssuesCounts().assigned + ')' }, { value: 'created', label: 'Created (' + myIssuesCounts().created + ')' }, { value: 'activity', label: 'Activity (' + myIssuesCounts().activity + ')' }]"
+        class="h-[26px] w-[420px] text-[12px]"
+        :items="[{ value: 'assigned', label: 'Assigned (' + myIssuesCounts().assigned + ')' }, { value: 'created', label: 'Created (' + myIssuesCounts().created + ')' }, { value: 'activity', label: 'Activity (' + myIssuesCounts().activity + ')' }, { value: 'completed', label: 'Done (' + (myIssuesCounts().completed ?? 0) + ')' }, { value: 'unassigned', label: 'Unassigned (' + (myIssuesCounts().unassigned ?? 0) + ')' }]"
         :value="myIssuesTab()"
         @change="void loadMyIssues($event.value)"
       />
@@ -6893,6 +7275,11 @@ onMount(() => {
           </View>
           <Text class="font-mono text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
         </View>
+        <!-- Cycle Insights & Velocity Summary Strip -->
+        <View :if="desktopCycleInsights() || desktopCycleVelocity()" class="flex-row flex-wrap gap-[8px] items-center pt-[6px]">
+          <Text :if="desktopCycleInsights()" class="font-mono text-[11px]" :style="theme().metadata" :text="'Completion: ' + (desktopCycleInsights()?.completion_rate ?? 0) + '% · Blocked: ' + (desktopCycleInsights()?.blocked_cards ?? 0) + ' · Unassigned: ' + (desktopCycleInsights()?.unassigned_cards ?? 0)" />
+          <Text :if="desktopCycleVelocity()" class="font-mono text-[11px]" :style="theme().metadata" :text="'· Avg Velocity: ' + (desktopCycleVelocity()?.average_delivered_points ?? 0) + ' pts / ' + (desktopCycleVelocity()?.average_delivered_cards ?? 0) + ' issues'" />
+        </View>
         <!-- Paired Ideal vs Actual Cycle Burndown Bar Strip -->
         <View :if="sprintBurndown() && (sprintBurndown()?.points?.length ?? 0) > 0" class="flex-col gap-[4px] mt-[6px] p-[8px] rounded-[6px]" :style="theme().column">
           <View class="flex-row items-center justify-between">
@@ -6920,6 +7307,14 @@ onMount(() => {
           :if="activeSprint() && activeSprint()?.status === 'planned'"
           title="Start Cycle"
           @click="handleStartSprint(activeSprint())"
+        />
+        <Picker
+          :if="activeSprint() && activeSprint()?.status === 'active' && sprints().some(s => s.status === 'planned')"
+          accessibilityLabel="Rollover target cycle"
+          class="h-[26px] w-[140px] text-[11px]"
+          :options="[{ value: '', label: 'Rollover → Backlog' }, ...sprints().filter(s => s.status === 'planned').map(s => ({ value: String(s.id), label: '→ ' + s.name }))]"
+          :value="desktopRolloverSprintId()"
+          @change="desktopRolloverSprintId.set($event.value)"
         />
         <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'active'"
@@ -7429,7 +7824,7 @@ onMount(() => {
       <!-- Global Sync Switches -->
       <View class="flex-row gap-[12px] items-center p-[12px] border rounded-[10px]" :style="theme().panel">
         <View class="flex-1 flex-row gap-[6px] items-center justify-between">
-          <Text class="flex-1 font-medium text-[12px]" text="Sync every 5 min" />
+          <Text class="flex-1 font-medium text-[12px]" :text="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' min'" />
           <Switch variant="mac" accessibilityLabel="Auto-sync GitHub repositories every 5 minutes" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
         </View>
         <View class="flex-1 flex-row gap-[6px] items-center justify-between">
@@ -7501,6 +7896,43 @@ onMount(() => {
           :title="'Show more (' + remainingGitHubRepos() + ' more repos)'"
           @click="ghRepoLimit.set(ghRepoLimit() + 25)"
         />
+      </View>
+
+      <!-- Recent GitHub Webhook Deliveries & Outbound Workspace Webhooks -->
+      <View class="flex-col gap-[8px] p-[14px] border rounded-[10px]" :style="theme().panel">
+        <View class="flex-row items-center justify-between">
+          <Text class="font-semibold text-[13px]" text="Recent GitHub Webhook Deliveries" />
+          <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" title="Refresh" @click="void loadDesktopGhDeliveries()" />
+        </View>
+        <Text :if="desktopGhDeliveries().length === 0" class="text-[11px]" :style="theme().metadata" text="No webhook deliveries recorded yet." />
+        <View :for="d in desktopGhDeliveries().slice(0, 8)" :key="'ghd-' + d.id" class="flex-row gap-[8px] items-center py-[4px] border-t" :style="theme().lineSubtle">
+          <Text class="font-mono text-[10px]" :style="d.status === 'processed' ? theme().success : d.status === 'failed' ? theme().danger : theme().metadata" :text="d.status" />
+          <Text class="font-mono text-[11px]" :text="d.event_type" />
+          <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="d.repo_full_name || ''" />
+          <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(d.received_at || '')" />
+        </View>
+      </View>
+
+      <View class="flex-col gap-[8px] p-[14px] border rounded-[10px]" :style="theme().panel">
+        <View class="flex-row items-center justify-between">
+          <Text class="font-semibold text-[13px]" text="Outbound Workspace Webhooks" />
+          <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" title="Refresh" @click="void loadDesktopWebhooks()" />
+        </View>
+        <View class="flex-row gap-[6px] items-center">
+          <TextInput class="h-[26px] w-[140px] text-[12px]" placeholder="Webhook name" :value="desktopWebhookName()" @input="desktopWebhookName.set(readEventText($event))" />
+          <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="https://example.com/hook" :value="desktopWebhookUrl()" @input="desktopWebhookUrl.set(readEventText($event))" @submit="void handleCreateDesktopWebhook()" />
+          <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[11px]" :disabled="!desktopWebhookName().trim() || !desktopWebhookUrl().trim()" title="Add" @click="void handleCreateDesktopWebhook()" />
+        </View>
+        <Text :if="desktopWebhooks().length === 0" class="text-[11px]" :style="theme().metadata" text="No outbound webhooks configured." />
+        <View :for="hook in desktopWebhooks()" :key="'wh-' + hook.id" class="flex-row gap-[8px] items-center py-[6px] border-t" :style="theme().lineSubtle">
+          <View class="flex-1 flex-col gap-[2px] min-w-0">
+            <Text class="font-medium text-[12px]" :text="hook.name + (hook.last_delivery_status ? ' · ' + hook.last_delivery_status : '')" />
+            <Text class="font-mono text-[10px]" :style="theme().metadata" :numberOfLines="1" :text="hook.url" />
+          </View>
+          <Button variant="secondary" class="h-[22px] text-[10px]" style="color: label" title="Test" @click="void handleTestDesktopWebhook(hook)" />
+          <Button variant="secondary" class="h-[22px] text-[10px]" style="color: label" :title="hook.is_enabled ? 'Pause' : 'Enable'" @click="void handleToggleDesktopWebhook(hook)" />
+          <Button variant="danger" class="h-[22px] text-[10px]" :style="theme().danger" title="Delete" @click="void handleDeleteDesktopWebhook(hook)" />
+        </View>
       </View>
     </View>
   </View>
@@ -7681,10 +8113,17 @@ onMount(() => {
           </View>
           </View>
         </View>
-      <View :if="selectedCard()?.github_pr_number" class="flex-row gap-[8px] items-center p-[10px] rounded-[10px]" :style="theme().panel">
-        <Icon symbol="arrow.triangle.pull" class="h-[14px] w-[14px]" :style="{ color: selectedCard()?.github_pr_state === 'merged' ? '#a855f7' : selectedCard()?.github_pr_state === 'draft' ? '#64748b' : '#10b981' }" />
-        <Text class="flex-1 font-mono text-[12px]" :numberOfLines="1" :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open') + (selectedCard()?.github_branch ? ' (' + selectedCard()?.github_branch + ')' : '')" />
-        <Button :if="selectedCard()?.github_pr_url" variant="secondary" class="h-[24px] text-[11px]" style="color: label" title="Open PR" @click="openExternalUrl(selectedCard()?.github_pr_url || '')" />
+      <View :if="selectedCard()?.github_pr_number || selectedCard()?.github_ci_status" class="flex-col gap-[6px] p-[10px] rounded-[10px]" :style="theme().panel">
+        <View :if="selectedCard()?.github_pr_number" class="flex-row gap-[8px] items-center">
+          <Icon symbol="arrow.triangle.pull" class="h-[14px] w-[14px]" :style="{ color: selectedCard()?.github_pr_state === 'merged' ? '#a855f7' : selectedCard()?.github_pr_state === 'draft' ? '#64748b' : '#10b981' }" />
+          <Text class="flex-1 font-mono text-[12px]" :numberOfLines="1" :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open') + (selectedCard()?.github_pr_review_state ? ' · ' + selectedCard()?.github_pr_review_state : '') + (selectedCard()?.github_branch ? ' (' + selectedCard()?.github_branch + ')' : '')" />
+          <Button :if="selectedCard()?.github_pr_url" variant="secondary" class="h-[24px] text-[11px]" style="color: label" title="Open PR" @click="openExternalUrl(selectedCard()?.github_pr_url || '')" />
+        </View>
+        <View :if="selectedCard()?.github_ci_status" class="flex-row gap-[8px] items-center">
+          <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: selectedCard()?.github_ci_status === 'success' ? '#10b981' : selectedCard()?.github_ci_status === 'failure' ? '#ef4444' : '#f59e0b' }" />
+          <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :text="'CI Checks: ' + (selectedCard()?.github_ci_status || 'pending')" />
+          <Button :if="selectedCard()?.github_ci_url" variant="secondary" class="h-[22px] text-[10px]" style="color: label" title="View Checks" @click="openExternalUrl(selectedCard()?.github_ci_url || '')" />
+        </View>
       </View>
 
       <View :if="detailDeployments().length > 0" class="flex-col gap-[6px] p-[10px] rounded-[10px]" :style="theme().panel">

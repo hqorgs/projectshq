@@ -258,7 +258,7 @@ onMount(() => {
     void refresh()
   }
   const stop = onProfileChange(() => {
-    if (!sameAccount(profile(), activeProfile()) || profile()?.activeBoardId !== activeProfile()?.activeBoardId)
+    if (!sameAccount(profile(), activeProfile()))
       void refresh()
   })
   const stopLifecycle = onAppLifecycleChange((stateName) => {

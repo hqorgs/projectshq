@@ -1,14 +1,19 @@
 <script client>
-import type { ProjectsInboxItem, ProjectsProfile } from '../projectshq-client'
+import type { ProjectsCard, ProjectsInboxItem, ProjectsProfile } from '../projectshq-client'
 import {
   activeProfile,
   cancelProfileRequests,
   fetchInbox,
+  fetchTriage,
   formatRelativeTime,
+  markAllInboxReadServer,
   onProfileChange,
   profileScope,
   sameAccount,
+  subscribeWorkspaceStream,
+  triageCardAction,
   triggerHaptic,
+  updateInboxItemState,
 } from '../projectshq-client'
 import {
   navigateMobileTab,
@@ -23,19 +28,26 @@ let controller: AbortController | null = null
 const items = state<ProjectsInboxItem[]>([])
 const loading = state(false)
 const notice = state('')
-const filter = state<'all' | 'unread' | 'mention' | 'assigned'>('all')
+const filter = state<'all' | 'unread' | 'mention' | 'assigned' | 'triage' | 'archived'>('all')
 const readIds = state<number[]>([])
+const triageItems = state<ProjectsCard[]>([])
+let stopSse: (() => void) | null = null
 
 const unreadCount = derived(() => {
   const read = new Set(readIds())
-  return items().filter(i => i.unread && !read.has(i.id)).length
+  return items().filter(i => !i.archived_at && (i.read_at !== undefined ? !i.read_at : (i.unread && !read.has(i.id)))).length
 })
 
 const visibleItems = derived(() => {
   const read = new Set(readIds())
   const f = filter()
   return items().filter((item) => {
-    const isUnread = Boolean(item.unread) && !read.has(item.id)
+    const isArchived = Boolean(item.archived_at)
+    if (f === 'archived')
+      return isArchived
+    if (isArchived)
+      return false
+    const isUnread = item.read_at !== undefined ? !item.read_at : (Boolean(item.unread) && !read.has(item.id))
     if (f === 'unread')
       return isUnread
     if (f === 'mention')
@@ -104,6 +116,44 @@ function markRead(id: number): void {
     persistReadIds(profile(), next)
     triggerHaptic('selection')
   }
+  const p = profile()
+  if (p)
+    void updateInboxItemState(p, id, { read: true }).catch(() => {})
+}
+
+async function handleInboxState(id: number, patch: { read?: boolean, archive?: boolean, snooze_until?: string | null }): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('selection')
+  try {
+    await updateInboxItemState(p, id, patch)
+    if (patch.archive === true || patch.snooze_until)
+      items.set(items().map(i => i.id === id ? { ...i, archived_at: patch.archive ? new Date().toISOString() : i.archived_at, snoozed_until: patch.snooze_until ?? i.snoozed_until } : i))
+    else if (patch.archive === false)
+      items.set(items().map(i => i.id === id ? { ...i, archived_at: null } : i))
+    notice.set(patch.archive === true ? 'Dismissed notification.' : patch.archive === false ? 'Restored notification.' : 'Snoozed 24h.')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not update notification.')
+  }
+}
+
+async function handleMobileTriage(card: ProjectsCard, action: 'accept' | 'decline' | 'snooze'): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('impact')
+  try {
+    await triageCardAction(p, card.id, action, action === 'snooze' ? { until: new Date(Date.now() + 86400_000).toISOString() } : {})
+    triageItems.set(triageItems().filter(t => t.id !== card.id))
+    notice.set(action === 'accept' ? `Accepted ${card.card_key}.` : action === 'snooze' ? `Snoozed ${card.card_key}.` : `Declined ${card.card_key}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Triage action failed.')
+    triggerHaptic('error')
+  }
 }
 
 function openInboxItem(item: ProjectsInboxItem): void {
@@ -119,9 +169,15 @@ function openInboxItem(item: ProjectsInboxItem): void {
 }
 
 function markAllRead(): void {
-  const next = Array.from(new Set([...readIds(), ...items().map(i => i.id)])).slice(-250)
+  const ids = items().map(i => i.id)
+  const next = Array.from(new Set([...readIds(), ...ids])).slice(-250)
   readIds.set(next)
   persistReadIds(profile(), next)
+  const now = new Date().toISOString()
+  items.set(items().map(i => ({ ...i, unread: false, read_at: i.read_at || now })))
+  const p = profile()
+  if (p)
+    void markAllInboxReadServer(p, ids).catch(() => {})
   triggerHaptic('success')
   notice.set('All notifications marked read.')
 }
@@ -145,10 +201,14 @@ async function refresh(): Promise<void> {
   loading.set(true)
   notice.set('')
   try {
-    const res = await fetchInbox(p, 60, signal)
+    const [res, triRes] = await Promise.all([
+      fetchInbox(p, 60, signal, filter() === 'archived'),
+      fetchTriage(p, signal).catch(() => ({ items: [] })),
+    ])
     if (!signal.aborted) {
       const next = res.items ?? []
       items.set(next)
+      triageItems.set(triRes.items ?? [])
       saveCachedInbox(p, next)
     }
   }
@@ -171,15 +231,37 @@ onMount(() => {
       items.set(cached)
     void refresh()
   }
+  const startSse = (cur: ProjectsProfile | null): void => {
+    stopSse?.()
+    stopSse = null
+    if (!cur)
+      return
+    stopSse = subscribeWorkspaceStream(cur, () => {
+      if (!loading())
+        void refresh()
+    })
+  }
+  startSse(p)
   const stop = onProfileChange(() => {
-    if (!sameAccount(profile(), activeProfile()))
+    const nextP = activeProfile()
+    if (!sameAccount(profile(), nextP)) {
+      startSse(nextP)
       void refresh()
+    }
   })
   const stopLifecycle = onAppLifecycleChange((stateName) => {
-    if (stateName === 'active' && profile() && !loading())
-      void refresh()
+    if (stateName === 'active') {
+      startSse(profile())
+      if (profile() && !loading())
+        void refresh()
+    }
+    else {
+      stopSse?.()
+      stopSse = null
+    }
   })
   return () => {
+    stopSse?.()
     stop()
     stopLifecycle()
     controller?.abort()
@@ -219,6 +301,12 @@ onMount(() => {
       <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'assigned' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('assigned'); triggerHaptic('selection')">
         <text class="font-medium text-[11px]" :class="filter() === 'assigned' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Assigned</text>
       </a>
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'triage' ? 'bg-[#f97316] border-[#f97316]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('triage'); triggerHaptic('selection')">
+        <text class="font-medium text-[11px]" :class="filter() === 'triage' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'" :text="'Triage (' + triageItems().length + ')'"></text>
+      </a>
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'archived' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('archived'); triggerHaptic('selection'); void refresh()">
+        <text class="font-medium text-[11px]" :class="filter() === 'archived' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Archived</text>
+      </a>
     </view>
   </view>
 
@@ -238,24 +326,68 @@ onMount(() => {
       </view>
     @endif
 
-    @if(profile() && !loading() && visibleItems().length === 0)
-      <view class="items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Inbox zero</text>
-        <text class="mt-1 text-center text-neutral-500 text-xs dark:text-neutral-400">Mentions, assignments, and comments across your team show up here.</text>
-      </view>
-    @endif
-
-    @foreach(visibleItems() as item)
-      <a class="flex-row gap-2.5 items-start p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="openInboxItem(item)">
-        <view class="mt-1.5 h-2 w-2 rounded-full" :style="'background-color: ' + (item.unread && !readIds().includes(item.id) ? '#5e6ad2' : 'transparent')"></view>
-        <view class="flex-1 gap-1">
-          <view class="flex-row items-center justify-between">
-            <text class="font-medium text-neutral-900 text-xs dark:text-white" :text="(item.card_key ? item.card_key + ' · ' : '') + (item.card_title || item.board_name)"></text>
-            <text class="font-mono text-[10px] text-neutral-400" :text="formatRelativeTime(item.created_at)"></text>
-          </view>
-          <text class="text-neutral-600 text-xs dark:text-neutral-300" :text="item.actor_name + ' · ' + item.summary"></text>
+    @if(filter() === 'triage')
+      @if(triageItems().length === 0)
+        <view class="items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <text class="font-semibold text-neutral-900 text-sm dark:text-white">Triage zero</text>
+          <text class="mt-1 text-center text-neutral-500 text-xs dark:text-neutral-400">Incoming triage issues appear here for quick accept, snooze, or decline.</text>
         </view>
-      </a>
-    @endforeach
+      @endif
+      @foreach(triageItems() as tri)
+        <view class="gap-2 p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <a @click="setPendingMobileTarget({ boardId: tri.board_id, cardId: tri.id, cardKey: tri.card_key }); navigateMobileTab('/')">
+            <text class="font-mono text-[10px] text-neutral-400" :text="tri.card_key + (tri.board_name ? ' · ' + tri.board_name : '')"></text>
+            <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="tri.title"></text>
+          </a>
+          <view class="flex-row gap-2">
+            <a class="px-2.5 py-1 bg-[#5e6ad2] rounded-lg" @click="handleMobileTriage(tri, 'accept')">
+              <text class="font-semibold text-white text-xs">Accept</text>
+            </a>
+            <a class="px-2.5 py-1 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="handleMobileTriage(tri, 'snooze')">
+              <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300">Snooze 24h</text>
+            </a>
+            <a class="px-2.5 py-1 bg-red-500/10 rounded-lg" @click="handleMobileTriage(tri, 'decline')">
+              <text class="font-medium text-red-500 text-xs">Decline</text>
+            </a>
+          </view>
+        </view>
+      @endforeach
+    @else
+      @if(profile() && !loading() && visibleItems().length === 0)
+        <view class="items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <text class="font-semibold text-neutral-900 text-sm dark:text-white">Inbox zero</text>
+          <text class="mt-1 text-center text-neutral-500 text-xs dark:text-neutral-400">Mentions, assignments, and comments across your team show up here.</text>
+        </view>
+      @endif
+
+      @foreach(visibleItems() as item)
+        <view class="gap-2 p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <a class="flex-row gap-2.5 items-start" @click="openInboxItem(item)">
+            <view class="mt-1.5 h-2 w-2 rounded-full" :style="'background-color: ' + ((item.read_at !== undefined ? !item.read_at : (item.unread && !readIds().includes(item.id))) ? '#5e6ad2' : 'transparent')"></view>
+            <view class="flex-1 gap-1">
+              <view class="flex-row items-center justify-between">
+                <text class="font-medium text-neutral-900 text-xs dark:text-white" :text="(item.card_key ? item.card_key + ' · ' : '') + (item.card_title || item.board_name)"></text>
+                <text class="font-mono text-[10px] text-neutral-400" :text="formatRelativeTime(item.created_at)"></text>
+              </view>
+              <text class="text-neutral-600 text-xs dark:text-neutral-300" :text="item.actor_name + ' · ' + item.summary"></text>
+            </view>
+          </a>
+          <view class="flex-row gap-2 pl-4">
+            @if(filter() !== 'archived')
+              <a class="px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded" @click="handleInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })">
+                <text class="text-[10px] text-neutral-600 dark:text-neutral-300">Snooze 24h</text>
+              </a>
+              <a class="px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded" @click="handleInboxState(item.id, { archive: true })">
+                <text class="text-[10px] text-neutral-600 dark:text-neutral-300">Dismiss</text>
+              </a>
+            @else
+              <a class="px-2 py-0.5 bg-[#5e6ad2]/15 rounded" @click="handleInboxState(item.id, { archive: false })">
+                <text class="text-[#5e6ad2] text-[10px] dark:text-[#a5b4fc]">Restore</text>
+              </a>
+            @endif
+          </view>
+        </view>
+      @endforeach
+    @endif
   </view>
 </scroll-view>

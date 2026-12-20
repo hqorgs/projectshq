@@ -16,6 +16,7 @@ import {
   signInWithCredentials,
   testConnection,
   triggerHaptic,
+  updateMyProfile,
 } from '../projectshq-client'
 import {
   copyToClipboard,
@@ -41,6 +42,27 @@ const priorityChoices: CardPriority[] = ['urgent', 'high', 'medium', 'low']
 const mobileThemePref = state<'system' | 'light' | 'dark'>((readCraftStorage('projectshq.mobile.theme') as 'system' | 'light' | 'dark') || 'system')
 const themeChoices: Array<'system' | 'light' | 'dark'> = ['system', 'light', 'dark']
 const confirmSignOutId = state<string | null>(null)
+const profileGhLogin = state('')
+const profileSaving = state(false)
+
+async function saveMobileProfile(): Promise<void> {
+  const p = profile()
+  if (!p || profileSaving())
+    return
+  profileSaving.set(true)
+  try {
+    const res = await updateMyProfile(p, { github_login: profileGhLogin().trim().replace(/^@/, '') || null })
+    notice.set(res.user.github_login ? `Linked GitHub handle @${res.user.github_login}.` : 'Cleared GitHub handle.')
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not update profile.')
+    triggerHaptic('error')
+  }
+  finally {
+    profileSaving.set(false)
+  }
+}
 function chooseMobileTheme(mode: 'system' | 'light' | 'dark'): void {
   mobileThemePref.set(mode)
   writeCraftStorage('projectshq.mobile.theme', mode)
@@ -299,6 +321,15 @@ onMount(() => {
           <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="handleClearCache">
             <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="cacheBusy() ? 'Clearing...' : 'Clear Cache'"></text>
           </a>
+        </view>
+        <view class="gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
+          <text class="text-neutral-800 text-xs dark:text-neutral-200">GitHub username (for auto-assignment)</text>
+          <view class="flex-row gap-2">
+            <text-input class="flex-1 px-3 py-1.5 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="@github_login" :value="profileGhLogin()" @input="profileGhLogin.set(readEventText($event))"></text-input>
+            <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="saveMobileProfile">
+              <text class="font-semibold text-white text-xs" :text="profileSaving() ? '...' : 'Save'"></text>
+            </a>
+          </view>
         </view>
       </view>
     @endif
