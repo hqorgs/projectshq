@@ -355,6 +355,8 @@ const commentPostGitHub = state(true)
 const selectedBulkIds = state<number[]>([])
 type InspectorTab = 'details' | 'checklist' | 'comments'
 const inspectorTab = state<InspectorTab>('details')
+const expandedDescription = state(false)
+const addedStepId = state<number | null>(null)
 const completedChecklistCount = derived(() => detailChecklists().filter(i => i.is_completed).length)
 const inspectorTabs = derived(() => [
   { label: 'Details', value: 'details' },
@@ -363,22 +365,23 @@ const inspectorTabs = derived(() => [
 ])
 function switchInspectorTab(tab: InspectorTab): void {
   inspectorTab.set(tab)
+  addedStepId.set(null)
   inspectorScrollResetKey.set(inspectorScrollResetKey() + 1)
 }
 
-const inspectorDirty = derived(() => {
+const inspectorEdit = derived(() => {
   const base = detailBase()
   if (!base || base.revision == null)
-    return false
+    return { dirty: false, error: '' }
   try {
     const patch = cardEditPatch(base.id, base, { title: editTitle(), description: editDescription(), points: editPoints() })
-    return !!patch && Object.keys(patch).length > 1
+    return { dirty: !!patch && Object.keys(patch).length > 1, error: '' }
   }
-  catch {
-    // Invalid input still counts as a draft. Saving displays the validation error.
-    return true
+  catch (err) {
+    return { dirty: true, error: err instanceof Error ? err.message : 'Check the title and points.' }
   }
 })
+const inspectorDirty = derived(() => inspectorEdit().dirty)
 
 // Keep unsent text in memory only, scoped to the current workspace and board.
 interface InspectorDraft {
@@ -1784,6 +1787,8 @@ function closeCardInspector(remember = true): void {
   if (remember)
     rememberInspectorDraft()
   inspectorTab.set('details')
+  expandedDescription.set(false)
+  addedStepId.set(null)
   detailAbortController?.abort()
   selectedCardId.set(null)
   detailLoading.set(false)
@@ -2125,6 +2130,12 @@ async function saveInspectorCard(): Promise<void> {
   const session = detailAbortController
   if (!p || !card || !session || !detailReady() || detailBusy() || editConflict())
     return
+  if (inspectorEdit().error) {
+    switchInspectorTab('details')
+    announceForAccessibility(inspectorEdit().error)
+    setTimeout(() => focusNativeControl(editTitle().trim() ? 'inspector-points-input' : 'inspector-title-input'), 30)
+    return
+  }
   detailBusy.set(true)
   try {
     const changes = cardEditPatch(card.id, detailBase(), { title: editTitle(), description: editDescription(), points: editPoints() })
@@ -2280,6 +2291,7 @@ async function handleAddChecklist(): Promise<void> {
       return
     const next = [...detailChecklists(), res.item]
     detailChecklists.set(next)
+    addedStepId.set(res.item.id)
     if (newChecklistTitle().trim() === title)
       newChecklistTitle.set('')
     syncCardChecklistCounts(card.id, next)
@@ -4673,7 +4685,7 @@ onMount(() => {
       <TextInput placeholder="Card title" tooltip="Edit the card title" :multiline="true" :bordered="false" :autoGrow="true" class="max-h-[82px] min-h-[36px] font-semibold text-[18px]" testID="inspector-title-input" accessibilityLabel="Card title" :value="editTitle()" @input="editTitle.set(readEventText($event))" @submit="void saveInspectorCard()" />
       <NativeSegmentedControl testID="inspector-tabs" accessibilityLabel="Card sections" class="h-[28px] text-[12px]" :items="inspectorTabs()" :value="inspectorTab()" @change="switchInspectorTab($event.value)" />
     </View>
-    <ScrollView testID="inspector-scroll" class="flex-1" :scrollTarget="inspectorTab() === 'comments' && detailComments().length ? 'comment-' + detailComments()[detailComments().length - 1]?.id : null" :scrollPosition="{ key: inspectorScrollResetKey(), y: 0 }">
+    <ScrollView testID="inspector-scroll" class="flex-1" :scrollTarget="inspectorTab() === 'comments' && detailComments().length ? 'comment-' + detailComments()[detailComments().length - 1]?.id : inspectorTab() === 'checklist' && addedStepId() ? 'step-' + addedStepId() : null" :scrollPosition="{ key: inspectorScrollResetKey(), y: 0 }">
       <Text :if="detailLoading()" class="text-[12px]" text="Loading full card..." />
       <View :if="detailLoaded() && !detailReady()" testID="inspector-read-only" class="flex-col gap-[14px] pb-[18px]">
         <Text class="font-bold text-[19px]" :text="selectedCard()?.title || ''" />
@@ -4697,11 +4709,12 @@ onMount(() => {
       </View>
       <View :if="inspectorTab() === 'details'" testID="inspector-details" class="flex-col gap-[14px]">
         <View class="flex-col gap-[8px]">
-          <View class="flex-row gap-[8px] items-center justify-between">
-            <Text class="font-semibold text-[13px]" text="Description" />
+          <View class="flex-row gap-[8px] items-center">
+            <Text class="flex-1 font-semibold text-[13px]" text="Description" />
             <Text :if="selectedCard()?.updated_at" :style="theme().metadata" class="text-[11px]" :text="'Updated ' + formatRelativeTime(selectedCard()?.updated_at)" />
+            <Button testID="expand-description" iconOnly variant="toolbar" :symbol="expandedDescription() ? 'arrow.down.right.and.arrow.up.left' : 'arrow.up.left.and.arrow.down.right'" :title="expandedDescription() ? 'Shrink description' : 'Expand description'" :tooltip="expandedDescription() ? 'Shrink description' : 'Expand description'" :accessibilityState="{ expanded: expandedDescription() }" class="h-[22px] w-[22px] text-[13px]" :style="theme().metadata" @click="expandedDescription.set(!expandedDescription())" />
           </View>
-          <TextInput :bordered="false" :autoGrow="true" :style="theme().panel" class="max-h-[168px] min-h-[64px] text-[13px] rounded-[9px]" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+          <TextInput :bordered="false" :autoGrow="true" :style="theme().panel" :class="expandedDescription() ? 'max-h-[520px] min-h-[226px] text-[14px] rounded-[9px]' : 'max-h-[168px] min-h-[64px] text-[13px] rounded-[9px]'" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
           <View class="flex-row gap-[8px] items-center">
             <Text class="text-[12px]" :style="theme().metadata" text="Points" />
             <TextInput class="h-[26px] w-[70px] text-[13px]" testID="inspector-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="None" :value="editPoints()" @input="editPoints.set(readEventText($event))" @submit="void saveInspectorCard()" />
@@ -4788,7 +4801,7 @@ onMount(() => {
           </View>
           <Text class="font-medium text-[12px]" style="color: secondaryLabel" :text="completedChecklistCount() + ' of ' + detailChecklists().length + ' complete'" />
         </View>
-        <View :for="item in detailChecklists()" :key="'chk-' + item.id" class="flex-row gap-[8px] items-center pb-[10px] border-b" :style="theme().line">
+        <View :for="item in detailChecklists()" :testID="'step-' + item.id" :key="'chk-' + item.id" class="flex-row gap-[8px] items-center pb-[10px] border-b" :style="theme().line">
           <Checkbox
             :accessibilityLabel="item.title"
             :checked="Boolean(item.is_completed)"
@@ -4799,10 +4812,6 @@ onMount(() => {
             <Text class="text-[13px]" :style="item.is_completed ? theme().metadata : { color: 'label' }" :text="item.title" />
           </Pressable>
           <Button iconOnly title="Remove" variant="ghost" class="h-[24px] w-[24px]" style="color: secondaryLabel" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @click="handleRemoveChecklist(item)" />
-        </View>
-        <View class="flex-row gap-[6px] items-center">
-          <TextInput class="flex-1 h-[26px] text-[13px]" testID="inspector-checklist-input" accessibilityLabel="Add checklist item" placeholder="Add checklist item…" :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" @submit="void handleAddChecklist()" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="addingChecklist() || !newChecklistTitle().trim()" title="Add" accessibilityLabel="Add checklist item" @click="handleAddChecklist()" />
         </View>
       </View>
 
@@ -4823,6 +4832,10 @@ onMount(() => {
       </View>
       </View>
     </ScrollView>
+    <View :if="detailReady() && inspectorTab() === 'checklist'" testID="checklist-composer" class="flex-row gap-[8px] items-center pt-[10px] border-t" :style="theme().line">
+      <TextInput class="flex-1 h-[28px] text-[13px]" testID="inspector-checklist-input" accessibilityLabel="Add checklist item" placeholder="Add checklist item…" :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" @submit="void handleAddChecklist()" />
+      <Button variant="secondary" class="h-[28px] text-[12px]" style="color: label" :disabled="addingChecklist() || !newChecklistTitle().trim()" testID="add-step" :title="addingChecklist() ? 'Adding…' : 'Add'" accessibilityLabel="Add checklist item" @click="handleAddChecklist()" />
+    </View>
     <View :if="detailReady() && inspectorTab() === 'comments'" testID="comment-composer" class="flex-col gap-[8px]">
         <TextInput :multiline="true" :autoGrow="true" :bordered="false" tooltip="Return to post, Shift-Return for a new line" @submit="void handleAddComment()" :style="theme().panel" class="max-h-[98px] min-h-[52px] text-[13px] rounded-[9px]" testID="inspector-comment-input" accessibilityLabel="Write a comment" placeholder="Write a comment…" :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" />
         <View class="flex-row items-center justify-between">
@@ -4833,15 +4846,16 @@ onMount(() => {
             </Pressable>
           </View>
           <View :if="!selectedCard()?.github_issue_number" class="flex-1" />
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" tooltip="Post comment (Return)" :disabled="addingComment() || !newCommentBody().trim()" testID="inspector-post" title="Post Comment" accessibilityLabel="Post comment" @click="handleAddComment()" />
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" tooltip="Post comment (Return)" :disabled="addingComment() || !newCommentBody().trim()" testID="inspector-post" :title="addingComment() ? 'Posting…' : 'Post Comment'" accessibilityLabel="Post comment" @click="handleAddComment()" />
         </View>
     </View>
+    <Text :if="detailReady() && inspectorEdit().error" testID="inspector-validation" accessibilityRole="alert" class="font-medium text-[12px]" :style="theme().danger" :text="inspectorEdit().error" />
     <View :if="detailReady() && (inspectorTab() === 'details' || inspectorDirty())" testID="inspector-footer" class="flex-row gap-[8px] items-center pt-[10px] border-t" :style="theme().line">
       <Button :if="!inspectorDirty()" variant="toolbar" class="h-[26px] text-[12px]" style="color: label" symbol="sparkles" title="Copy AI Prompt" tooltip="Copy AI implementation prompt (⌘⇧C)" @click="copySelectedAiPrompt()" />
       <Text :if="inspectorDirty()" class="font-medium text-[12px]" :style="theme().warning" text="Unsaved changes" />
       <View class="flex-1" />
       <Button :if="inspectorDirty() && !editConflict()" variant="secondary" testID="inspector-revert" title="Revert" tooltip="Revert title, description and points" class="h-[26px] text-[12px]" :disabled="detailBusy()" @click="revertInspectorEdits()" />
-      <Button tooltip="Save card changes (⌘S)" variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
+      <Button tooltip="Save card changes (⌘S)" variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || Boolean(inspectorEdit().error) || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
     </View>
   </View>
   </View>
