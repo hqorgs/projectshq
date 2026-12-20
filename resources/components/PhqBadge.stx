@@ -27,7 +27,7 @@ const palette = derived(() => {
     case 'info':
       return { bg: '#2557b0', fg: '#ffffff' }
     default:
-      return { bg: '#ffffff20', fg: '#ffffff' }
+      return { bg: '#85858f25', fg: 'label' }
   }
 })
 
