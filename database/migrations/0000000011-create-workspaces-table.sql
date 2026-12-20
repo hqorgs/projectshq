@@ -7,9 +7,11 @@ CREATE TABLE IF NOT EXISTS "workspaces" (
   "description" TEXT,
   "accent_color" TEXT default '#2563eb',
   "owner_id" INTEGER not null,
+  "team_id" INTEGER REFERENCES "teams"("id"),
   "default_github_orgs_json" TEXT default '[]',
   "created_at" TEXT not null default CURRENT_TIMESTAMP,
   "updated_at" TEXT
 );
 CREATE INDEX IF NOT EXISTS "workspaces_owner_idx" ON "workspaces" ("owner_id");
+CREATE INDEX IF NOT EXISTS "workspaces_team_idx" ON "workspaces" ("team_id");
 CREATE UNIQUE INDEX IF NOT EXISTS "workspaces_slug_unique" ON "workspaces" ("slug");

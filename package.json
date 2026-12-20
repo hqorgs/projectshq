@@ -79,7 +79,6 @@
     "@stacksjs/actions": "^0.75.837"
   },
   "workspaces": [
-    "storage/framework",
     "storage/framework/libs/*",
     "storage/framework/views/*"
   ],

@@ -134,6 +134,13 @@ const config: PickierOptions & LintConfig = {
     'yaml/no-trailing-spaces': 'warn',
     'yaml/no-duplicate-keys': 'error',
     'yaml/valid-yaml': 'error',
+    // Model-driven migrations — define schemas in ./app/models and generate migrations via buddy
+    'pickier/no-handrolled-migrations': ['error', {
+      allow: [
+        '0000000013-check-project-identities.ts',
+        '0000000038-backfill-project-identities.ts',
+      ],
+    }],
   },
 
   ignores: [
