@@ -433,29 +433,38 @@ onMount(() => {
       <SettingsRow label="Save card changes" setting="sc-save">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⌘S" />
       </SettingsRow>
-      <SettingsRow label="Team switcher" description="Search your teams. Open projects from the sidebar." setting="sc-switcher">
+      <SettingsRow label="Switch teams" description="Search for a team or create a project." setting="sc-switcher">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘K'" />
       </SettingsRow>
       <SettingsRow label="Focus search" description="Jump straight to the card or repository search field." setting="sc-search">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘F'" />
       </SettingsRow>
-      <SettingsRow label="Create new card" description="Open the Kanban new card composer." setting="sc-new-card">
+      <SettingsRow label="Create new card" description="Start a card in the current project." setting="sc-new-card">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘N'" />
       </SettingsRow>
       <SettingsRow label="Navigate cards" description="Move selection to the previous or next card." setting="sc-nav-cards">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘↑ / ⌘↓'" />
       </SettingsRow>
-      <SettingsRow label="Move selected card column" description="Move the inspected card left or right by one Kanban column." setting="sc-move-card">
+      <SettingsRow label="Move card between columns" description="Move the inspected card left or right by one Kanban column." setting="sc-move-card">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘[ / ⌘]'" />
       </SettingsRow>
+      <SettingsRow label="Close inspector or panel" setting="sc-close">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="Esc" />
+      </SettingsRow>
+      <SettingsRow label="Copy link" setting="sc-link">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⇧⌘L" />
+      </SettingsRow>
+      <SettingsRow label="Open in browser" setting="sc-web">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⇧⌘O" />
+      </SettingsRow>
       <SettingsRow label="Sync all GitHub repositories" description="Pull latest GitHub issues across all enabled repositories." setting="sc-github-sync">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘⇧G'" />
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘G'" />
       </SettingsRow>
       <SettingsRow label="Copy AI implementation prompt" description="Copy a structured Markdown engineering prompt for the selected card." setting="sc-ai-prompt">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘⇧C'" />
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘C'" />
       </SettingsRow>
       <SettingsRow label="Copy board Markdown digest" description="Copy a formatted Markdown table of visible cards." setting="sc-digest">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘⇧D'" />
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘D'" />
       </SettingsRow>
       <SettingsRow label="Refresh workspace" description="Fetch latest boards, sprints, and GitHub sync status." setting="sc-refresh">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘R'" />
