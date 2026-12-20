@@ -8,9 +8,27 @@ const canonicalPath = '/register'
 
 <script client>
 const colorMode = useColorMode()
-const isDark = derived(() => colorMode.mode === 'dark')
+const theme = state(colorMode.mode)
+const isDark = derived(() => theme() === 'dark')
+function syncAuthThemeMeta(mode: string): void {
+  if (typeof document === 'undefined')
+    return
+  const metaColor = mode === 'dark' ? '#101114' : '#ffffff'
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
+    meta.setAttribute('content', metaColor)
+}
+onMount(() => {
+  syncAuthThemeMeta(colorMode.mode)
+  return colorMode.subscribe(() => {
+    theme.set(colorMode.mode)
+    syncAuthThemeMeta(colorMode.mode)
+  })
+})
 function toggleAuthTheme(): void {
-  colorMode.set(colorMode.mode === 'dark' ? 'light' : 'dark')
+  const next = colorMode.mode === 'dark' ? 'light' : 'dark'
+  colorMode.set(next)
+  theme.set(next)
+  syncAuthThemeMeta(next)
 }
 </script>
 

@@ -1360,6 +1360,25 @@ async function saveInlineTitleEdit(card: PhqCard, e?: Event): Promise<void> {
   await inlineUpdateCard(card.id, { title: nextTitle })
 }
 
+function resolveLabelColor(name: string, fallbackIndex = 0): string {
+  const catalogMatch = workspaceLabels().find(l => l.name.toLowerCase() === name.toLowerCase())
+  if (catalogMatch?.color)
+    return catalogMatch.color
+  return PRESET_COLORS[fallbackIndex % PRESET_COLORS.length] || '#5e6ad2'
+}
+
+const quickPickerLabelChoices = derived(() => {
+  const seen = new Map<string, { name: string, color: string }>()
+  for (const wl of workspaceLabels())
+    seen.set(wl.name.toLowerCase(), { name: wl.name, color: wl.color || '#5e6ad2' })
+  for (const name of availableLabels()) {
+    const key = name.toLowerCase()
+    if (!seen.has(key))
+      seen.set(key, { name, color: resolveLabelColor(name, seen.size) })
+  }
+  return [...seen.values()]
+})
+
 async function toggleQuickLabel(labelName: string): Promise<void> {
   const card = quickPickerCard()
   if (!card)
@@ -1368,7 +1387,7 @@ async function toggleQuickLabel(labelName: string): Promise<void> {
   const has = existing.some(l => l.name.toLowerCase() === labelName.toLowerCase())
   const next = has
     ? existing.filter(l => l.name.toLowerCase() !== labelName.toLowerCase())
-    : [...existing, { name: labelName, color: PRESET_COLORS[existing.length % PRESET_COLORS.length] || '#5e6ad2' }]
+    : [...existing, { name: labelName, color: resolveLabelColor(labelName, existing.length) }]
   await inlineUpdateCard(card.id, { labels: next })
 }
 
@@ -1805,13 +1824,15 @@ async function loadMoreDrawerActivity(): Promise<void> {
     return
   drawerLoadingMoreActivity.set(true)
   try {
-    const res = await apiJson<{ activities: PhqActivity[], hasMore: boolean }>(`/api/cards/${card.id}/activity?limit=25&before_id=${oldestId}`)
+    const res = await apiJson<{ activities: PhqActivity[], nextBeforeId?: number | null }>(`/api/cards/${card.id}/activities?limit=25&before_id=${oldestId}`)
     const existingIds = new Set(list.map(a => a.id))
     const merged = [...list, ...(res.activities ?? []).filter(a => !existingIds.has(a.id))]
     drawerActivities.set(merged)
-    drawerHasMoreActivity.set(Boolean(res.hasMore))
+    drawerHasMoreActivity.set(Boolean(res.nextBeforeId))
   }
-  catch {}
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not load older activity')
+  }
   finally {
     drawerLoadingMoreActivity.set(false)
   }
@@ -1879,11 +1900,18 @@ const scheduledCards = derived(() => {
 const timeline = derived(() => roadmapAxis(sprints(), scheduledCards(), new Date(), roadmapZoom()))
 const unscheduledCards = derived(() => cards().filter(c => !c.due_date))
 
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
+
 function flashNotice(msg: string, undo?: { label: string, run: () => Promise<void> }): void {
+  if (noticeTimer) {
+    clearTimeout(noticeTimer)
+    noticeTimer = null
+  }
   notice.set(msg)
   undoAction.set(undo ?? null)
   const timeout = undo ? 6000 : 3500
-  setTimeout(() => {
+  noticeTimer = setTimeout(() => {
+    noticeTimer = null
     if (notice() === msg) {
       notice.set('')
       if (undo && undoAction() === undo)
@@ -2205,13 +2233,21 @@ async function submitQuickPickerValue(e: Event): Promise<void> {
     const existing = card.labels ?? []
     if (existing.some(l => l.name.toLowerCase() === raw.toLowerCase()))
       return
-    const color = PRESET_COLORS[existing.length % PRESET_COLORS.length] || '#5e6ad2'
+    const color = resolveLabelColor(raw, existing.length)
     await inlineUpdateCard(card.id, { labels: [...existing, { name: raw, color }] })
   }
 }
 
+function isColClosedState(col?: PhqColumn | null): boolean {
+  if (!col)
+    return false
+  if (col.state_category)
+    return col.state_category === 'completed' || col.state_category === 'canceled'
+  return col.github_state_mapping === 'closed'
+}
+
 const columnById = derived(() => new Map(columns().map(col => [col.id, col])))
-const boardIndex = derived(() => indexBoard(cards(), new Set(columns().filter(col => col.github_state_mapping === 'closed').map(col => col.id))))
+const boardIndex = derived(() => indexBoard(cards(), new Set(columns().filter(col => isColClosedState(col)).map(col => col.id))))
 const visibleColumns = derived(() => groupByColumn(filteredCards()))
 const sprintStats = derived(() => new Map(sprints().map(sp => [sp.id, sprintTotals(sp, boardIndex().totals.get(sp.id))])))
 const visibleGroups = derived(() => buildListGroups(filteredCards(), columns(), sprints(), listGroupBy(), showEmptyColumns()))
@@ -2327,7 +2363,7 @@ function columnColorById(colId: number): string {
 }
 
 function isColumnClosed(colId: number): boolean {
-  return columnById().get(colId)?.github_state_mapping === 'closed'
+  return isColClosedState(columnById().get(colId))
 }
 
 function cardsInSprint(sprintId: number | null): PhqCard[] {
@@ -2409,7 +2445,23 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
       }
       if (!initialIssueHandled && typeof window !== 'undefined') {
         initialIssueHandled = true
-        const requestedIssue = new URLSearchParams(window.location.search).get('issue')
+        const params = new URLSearchParams(window.location.search)
+        const requestedView = params.get('view') as WorkspaceSection | null
+        const validSections: WorkspaceSection[] = ['inbox', 'triage', 'my-issues', 'team', 'overview', 'board', 'list', 'sprints', 'roadmap', 'github']
+        if (requestedView && validSections.includes(requestedView)) {
+          activeSection.set(requestedView)
+          if (requestedView === 'inbox')
+            void loadInbox()
+          else if (requestedView === 'triage')
+            void loadTriage()
+          else if (requestedView === 'my-issues')
+            void loadMyIssues()
+          else if (requestedView === 'team')
+            void loadTeamWorkload()
+          else if (requestedView === 'sprints')
+            void loadActiveBurndown()
+        }
+        const requestedIssue = params.get('issue')
         if (requestedIssue) {
           const match = detail?.cards?.find(c => c.card_key.toLowerCase() === requestedIssue.toLowerCase() || String(c.id) === requestedIssue)
           if (match)
@@ -3067,8 +3119,11 @@ async function addLabelToSelected(e: Event): Promise<void> {
   const raw = draftLabelInput().trim()
   if (!card || !raw)
     return
-  const palette = PRESET_COLORS
-  const color = palette[draftLabels().length % palette.length] || '#5e6ad2'
+  if (draftLabels().some(l => l.name.toLowerCase() === raw.toLowerCase())) {
+    draftLabelInput.set('')
+    return
+  }
+  const color = resolveLabelColor(raw, draftLabels().length)
   const nextLabels = [...draftLabels(), { name: raw, color }]
   draftLabels.set(nextLabels)
   draftLabelInput.set('')
@@ -3944,17 +3999,19 @@ const dialogId = derived(() =>
         ? 'quick-picker-dialog'
         : peekCard()
           ? 'peek-dialog'
-          : projectSettingsOpen()
-            ? 'project-settings-dialog'
-            : archivedDrawerOpen()
-              ? 'archived-dialog'
-              : createModalOpen()
-                ? 'create-issue'
-                : newBoardOpen()
-                  ? 'create-board'
-                  : selectedCard() || drawerLoading()
-                    ? 'card-editor'
-                    : '',
+          : labelsModalOpen()
+            ? 'labels-dialog'
+            : projectSettingsOpen()
+              ? 'project-settings-dialog'
+              : archivedDrawerOpen()
+                ? 'archived-dialog'
+                : createModalOpen()
+                  ? 'create-issue'
+                  : newBoardOpen()
+                    ? 'create-board'
+                    : selectedCard() || drawerLoading()
+                      ? 'card-editor'
+                      : '',
 )
 effect(() => {
   const id = dialogId()
@@ -4061,6 +4118,10 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       colMenuId.set(null)
       switcherOpen.set(false)
     }
+    else if (inlineEditTitleCardId() !== null)
+      inlineEditTitleCardId.set(null)
+    else if (editingColumnId() !== null)
+      editingColumnId.set(null)
     else if (quickAddColumnId() !== null)
       quickAddColumnId.set(null)
     else if (newColOpen())
@@ -4078,7 +4139,7 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     return
   }
 
-  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || commandOpen() || createModalOpen() || newBoardOpen() || shortcutsOpen() || quickPicker())
+  if (e.metaKey || e.ctrlKey || e.altKey || isTypingTarget(e.target) || (dialogId() !== '' && dialogId() !== 'card-editor'))
     return
 
   const now = Date.now()
@@ -4119,12 +4180,18 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     const items = visibleInboxItems()
     if ((key === 'j' || e.key === 'ArrowDown') && items.length) {
       e.preventDefault()
-      inboxFocusedIndex.set(Math.min(items.length - 1, inboxFocusedIndex() + 1))
+      const nextIdx = Math.min(items.length - 1, inboxFocusedIndex() + 1)
+      inboxFocusedIndex.set(nextIdx)
+      if (items[nextIdx])
+        selectedInboxId.set(items[nextIdx]!.id)
       return
     }
     if ((key === 'k' || e.key === 'ArrowUp') && items.length) {
       e.preventDefault()
-      inboxFocusedIndex.set(Math.max(0, inboxFocusedIndex() - 1))
+      const nextIdx = Math.max(0, inboxFocusedIndex() - 1)
+      inboxFocusedIndex.set(nextIdx)
+      if (items[nextIdx])
+        selectedInboxId.set(items[nextIdx]!.id)
       return
     }
     if (e.key === 'Enter' && items[inboxFocusedIndex()]) {
@@ -4134,7 +4201,18 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     }
     if (key === 'e' && items[inboxFocusedIndex()]) {
       e.preventDefault()
-      markInboxItemRead(items[inboxFocusedIndex()]!.id)
+      void setServerInboxState(items[inboxFocusedIndex()]!.id, { archive: true })
+      return
+    }
+    if (key === 'u' && items[inboxFocusedIndex()]) {
+      e.preventDefault()
+      const cur = items[inboxFocusedIndex()]!
+      void setServerInboxState(cur.id, { read: isInboxItemUnread(cur) })
+      return
+    }
+    if (key === 'h' && items[inboxFocusedIndex()]) {
+      e.preventDefault()
+      void setServerInboxState(items[inboxFocusedIndex()]!.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })
       return
     }
   }
@@ -4326,10 +4404,20 @@ effect(() => {
     document.title = `${open.card_key} · ${open.title} — ProjectsHQ`
   else if (sec === 'inbox')
     document.title = unreadInboxCount() > 0 ? `(${unreadInboxCount()}) Inbox — ProjectsHQ` : 'Inbox — ProjectsHQ'
+  else if (sec === 'triage')
+    document.title = triageItems().length > 0 ? `(${triageItems().length}) Triage — ProjectsHQ` : 'Triage — ProjectsHQ'
   else if (sec === 'my-issues')
     document.title = 'My Issues — ProjectsHQ'
   else if (sec === 'team')
     document.title = 'Team Workload — ProjectsHQ'
+  else if (sec === 'overview')
+    document.title = 'Overview — ProjectsHQ'
+  else if (sec === 'sprints')
+    document.title = b ? `Cycles · ${b.name} — ProjectsHQ` : 'Cycles — ProjectsHQ'
+  else if (sec === 'roadmap')
+    document.title = b ? `Roadmap · ${b.name} — ProjectsHQ` : 'Roadmap — ProjectsHQ'
+  else if (sec === 'github')
+    document.title = 'GitHub Sync — ProjectsHQ'
   else if (b)
     document.title = `${b.name} — ProjectsHQ`
   else
@@ -4379,6 +4467,8 @@ onDestroy(() => {
     clearTimeout(sseRefreshTimer)
   if (globalSearchTimer)
     clearTimeout(globalSearchTimer)
+  if (noticeTimer)
+    clearTimeout(noticeTimer)
 })
 </script>
 
@@ -4516,7 +4606,7 @@ onDestroy(() => {
           >
             <i class="h-3.5 w-3.5 text-subtle i-hugeicons-kanban"></i>
             <span class="flex-1 truncate">Board</span>
-            <span :if="stats().openCards > 0" class="text-[11px] text-subtle mono" :text="String(stats().openCards)"></span>
+            <span :if="(activeBoard()?.open_count ?? stats().openCards) > 0" class="text-[11px] text-subtle mono" :text="String(activeBoard()?.open_count ?? stats().openCards)"></span>
           </button>
 
           <button
@@ -4699,8 +4789,8 @@ onDestroy(() => {
             <span class="hidden sm:inline max-w-[140px] text-subtle truncate" :text="team()?.name || workspace()?.name || 'Workspace'"></span>
             <span class="hidden sm:inline text-subtle">/</span>
             <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'inbox' ? 'Inbox' : (activeSection() === 'triage' ? 'Triage' : (activeSection() === 'my-issues' ? 'My Issues' : (activeSection() === 'team' ? 'Team Workload' : (activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board'))))))"></h1>
-            <span :if="activeBoard() && activeSection() !== 'inbox' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
-            <a :if="activeBoard()?.github_repo_full_name && activeSection() !== 'inbox' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" :href="'https://github.com/' + activeBoard()?.github_repo_full_name" target="_blank" rel="noreferrer" class="hidden md:inline-flex gap-1 items-center hover:text-ink mono phq-chip">
+            <span :if="activeBoard() && activeSection() !== 'inbox' && activeSection() !== 'triage' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
+            <a :if="activeBoard()?.github_repo_full_name && activeSection() !== 'inbox' && activeSection() !== 'triage' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" :href="'https://github.com/' + activeBoard()?.github_repo_full_name" target="_blank" rel="noreferrer" class="hidden md:inline-flex gap-1 items-center hover:text-ink mono phq-chip">
               <i class="h-3 w-3 i-hugeicons-github"></i>
               <span :text="activeBoard()?.github_repo_full_name || ''"></span>
             </a>
@@ -5036,7 +5126,7 @@ onDestroy(() => {
               class="flex gap-2 items-center justify-between px-4 py-3 phq-row"
               :class="(inboxFocusedIndex() === idx || selectedInboxItem()?.id === item.id) ? 'phq-row-focused' : ''"
             >
-              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="inboxFocusedIndex.set(idx); selectedInboxId.set(item.id); markInboxItemRead(item.id)">
+              <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="inboxFocusedIndex.set(idx); selectedInboxId.set(item.id); markInboxItemRead(item.id); if (typeof window !== 'undefined' && window.innerWidth < 1024) void openInboxItem(item)">
                 <span class="shrink-0 h-2 w-2 rounded-full" :class="isInboxItemUnread(item) ? 'bg-[var(--accent)]' : 'bg-transparent'"></span>
                 <span class="flex items-center justify-center shrink-0 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(item.actor_name)" :text="userInitials(item.actor_name)"></span>
                 <div class="flex flex-1 flex-col min-w-0">
@@ -5053,6 +5143,7 @@ onDestroy(() => {
               <div class="flex gap-1.5 items-center shrink-0">
                 <span :if="item.board_name" class="hidden sm:inline-flex phq-chip" :text="item.board_name || ''"></span>
                 <span class="text-[11px] text-subtle mono" :text="formatRelativeDate(item.created_at)"></span>
+                <button type="button" class="lg:hidden px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void openInboxItem(item)">Open</button>
                 <button type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Snooze 24h" @click.stop="void setServerInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })">Snooze</button>
                 <button type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Dismiss from inbox" @click.stop="void setServerInboxState(item.id, { archive: true })">Dismiss</button>
               </div>
@@ -7259,7 +7350,7 @@ onDestroy(() => {
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
                 <label for="draftPoints" class="text-subtle">Estimate</label>
-                <input id="draftPoints" type="number" min="0" class="px-2 h-7 text-xs phq-input" placeholder="Points" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))">
+                <input id="draftPoints" type="number" min="0" class="px-2 h-7 text-xs phq-input" placeholder="Points" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))" @change="draftPoints.set(readInputVal($event)); void saveCardChanges()">
               </div>
 
               <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
@@ -7723,15 +7814,17 @@ onDestroy(() => {
         </div>
 
         <form :if="quickPicker()?.kind === 'due' || quickPicker()?.kind === 'estimate' || quickPicker()?.kind === 'labels'" class="flex flex-col gap-2.5 p-3 text-xs" @submit="submitQuickPickerValue($event)">
-          <div :if="quickPicker()?.kind === 'labels' && availableLabels().length > 0" class="flex flex-wrap gap-1.5">
+          <div :if="quickPicker()?.kind === 'labels' && quickPickerLabelChoices().length > 0" class="flex flex-wrap gap-1.5">
             <button
-              :for="lbl in availableLabels()"
+              :for="lbl in quickPickerLabelChoices()"
               type="button"
-              class="px-2 py-0.5 text-[11px] border rounded-full transition-colors"
-              :class="(quickPickerCard()?.labels || []).some(l => l.name.toLowerCase() === lbl.toLowerCase()) ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-muted hover:text-ink hover:bg-[var(--hover)]'"
-              @click="toggleQuickLabel(lbl)"
-              :text="lbl"
-            ></button>
+              class="inline-flex gap-1.5 items-center px-2 py-0.5 text-[11px] border rounded-full transition-colors"
+              :class="(quickPickerCard()?.labels || []).some(l => l.name.toLowerCase() === lbl.name.toLowerCase()) ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-muted hover:text-ink hover:bg-[var(--hover)]'"
+              @click="toggleQuickLabel(lbl.name)"
+            >
+              <span class="h-1.5 w-1.5 rounded-full" :style="'background:' + lbl.color"></span>
+              <span :text="lbl.name"></span>
+            </button>
           </div>
           <input
             :type="quickPicker()?.kind === 'due' ? 'date' : quickPicker()?.kind === 'estimate' ? 'number' : 'text'"
@@ -8000,7 +8093,7 @@ onDestroy(() => {
           <button type="button" class="text-subtle hover:text-ink" aria-label="Dismiss notice" @click="notice.set(''); undoAction.set(null)">&times;</button>
         </div>
       </div>
-      <div :if="errorBanner() && !selectedCard()" role="alert" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs border-[#dc2626]/40 phq-popover phq-toast-in">
+      <div :if="errorBanner() && (!selectedCard() || (dialogId() !== '' && dialogId() !== 'card-editor'))" role="alert" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs border-[#dc2626]/40 phq-popover phq-toast-in">
         <span class="flex gap-2 items-center min-w-0">
           <span class="shrink-0 h-2 w-2 bg-[#ef4444] rounded-full"></span>
           <span class="font-medium text-[var(--danger)]" :text="errorBanner()"></span>

@@ -86,13 +86,26 @@ const colorMode = useColorMode()
 const theme = state(colorMode.mode)
 const isDark = derived(() => theme() === 'dark')
 const mobileNavOpen = state(false)
+function syncThemeMeta(mode: string): void {
+  if (typeof document === 'undefined')
+    return
+  const metaColor = mode === 'dark' ? '#101114' : '#ffffff'
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
+    meta.setAttribute('content', metaColor)
+}
 onMount(() => {
-  const stop = colorMode.subscribe(() => theme.set(colorMode.mode))
+  syncThemeMeta(colorMode.mode)
+  const stop = colorMode.subscribe(() => {
+    theme.set(colorMode.mode)
+    syncThemeMeta(colorMode.mode)
+  })
   return stop
 })
 function toggleTheme(): void {
-  colorMode.set(colorMode.mode === 'dark' ? 'light' : 'dark')
-  theme.set(colorMode.mode)
+  const next = colorMode.mode === 'dark' ? 'light' : 'dark'
+  colorMode.set(next)
+  theme.set(next)
+  syncThemeMeta(next)
 }
 </script>
 
