@@ -19,7 +19,7 @@ export default {
     colorMode: {
       storageKey: 'projectshq_theme',
       attribute: 'data-theme',
-      darkClass: null,
+      darkClass: 'dark',
       initialMode: 'auto',
     },
     head: { title: app.name },
