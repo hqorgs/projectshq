@@ -162,10 +162,14 @@ export default defineCommand((cli) => {
           console.error('Error: a valid numeric --id is required')
           process.exit(ExitCode.FatalError)
         }
-        await db.unsafe(
-          'UPDATE oauth_access_tokens SET revoked = 1, updated_at = ? WHERE id = ?',
+        const updated = (await db.unsafe(
+          'UPDATE oauth_access_tokens SET revoked = 1, updated_at = ? WHERE id = ? AND revoked = 0 RETURNING id',
           [new Date().toISOString(), tokenId],
-        )
+        )) as unknown as Array<{ id: number }>
+        if (!updated?.length) {
+          console.error(`Error: token #${tokenId} was not found or is already revoked.`)
+          process.exit(ExitCode.FatalError)
+        }
         console.log(`Revoked token #${tokenId}.`)
         process.exit(ExitCode.Success)
       }

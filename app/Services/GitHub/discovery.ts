@@ -155,6 +155,7 @@ export async function connectGitHubAccount(input: {
     const repos = await reconcile(conn, discovery)
     await recordActivity({
       workspaceId: input.workspaceId,
+      actorUserId: input.userId,
       actorName: input.actorName,
       action: 'github.connected',
       summary: `Connected GitHub account @${user.login} and discovered ${repos.length} repositories.${switched ? ' Enable repositories to resume sync.' : ''}`,

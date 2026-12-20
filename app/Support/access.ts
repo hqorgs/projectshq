@@ -488,6 +488,7 @@ async function seedWorkspace(user: SessionUser, activeTeam: TeamContext['activeT
   await recordActivity({
     workspaceId: created.id,
     boardId: board.id,
+    actorUserId: user.id,
     actorName: user.name,
     action: 'workspace.created',
     summary: `Created workspace ${wsName} with Product Roadmap board.`,

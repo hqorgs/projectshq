@@ -112,6 +112,7 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
     await recordActivity({
       workspaceId: sprint.workspace_id,
       boardId: sprint.board_id,
+      actorUserId: user.id,
       actorName: user.name,
       action: 'sprint.completed',
       summary: rolloverSprintName
