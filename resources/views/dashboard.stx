@@ -420,7 +420,7 @@ const overviewPipeline = derived(() => {
     return {
       id: col.id,
       name: col.name,
-      color: col.color || '#826897',
+      color: col.color || '#5e6ad2',
       count,
       pct: count > 0 ? Math.max(8, Math.round((count / maxCount) * 100)) : 0,
       wip,
@@ -455,7 +455,7 @@ function activityIconClass(summary: string): string {
     return 'i-hugeicons-comment-01 text-[#a78bfa]'
   if (s.includes('moved'))
     return 'i-hugeicons-arrow-right-02 text-[#60a5fa]'
-  return 'i-hugeicons-sparkles text-[#826897]'
+  return 'i-hugeicons-sparkles text-[var(--accent)]'
 }
 
 const publishTargets = derived(() => github().repos.filter(r => r.sync_enabled && !r.is_archived))
@@ -1258,8 +1258,8 @@ async function addLabelToSelected(e: Event): Promise<void> {
   const raw = draftLabelInput().trim()
   if (!card || !raw)
     return
-  const palette = ['#23284F', '#403D6E', '#826897', '#DBA29E', '#F4C99E', '#5c4b7d']
-  const color = palette[draftLabels().length % palette.length] || '#403D6E'
+  const palette = PRESET_COLORS
+  const color = palette[draftLabels().length % palette.length] || '#5e6ad2'
   const nextLabels = [...draftLabels(), { name: raw, color }]
   draftLabels.set(nextLabels)
   draftLabelInput.set('')
@@ -1858,6 +1858,21 @@ function isTypingTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
 }
 
+function closeAllPopovers(): void {
+  if (switcherOpen()) switcherOpen.set(false)
+  if (displayMenuOpen()) displayMenuOpen.set(false)
+  if (filterMenuOpen()) filterMenuOpen.set(false)
+  if (colMenuId() !== null) colMenuId.set(null)
+  if (inlineMenu()) inlineMenu.set(null)
+}
+
+useEventListener('mousedown', (e: MouseEvent) => {
+  const target = e.target as HTMLElement | null
+  if (target?.closest('[data-phq-popover]'))
+    return
+  closeAllPopovers()
+})
+
 function onWorkspaceKeydown(e: KeyboardEvent): void {
   const key = e.key.toLowerCase()
   if ((e.metaKey || e.ctrlKey) && key === 'k') {
@@ -1872,9 +1887,11 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
     void saveCardChanges()
     return
   }
-  if ((e.metaKey || e.ctrlKey) && e.key === '.' && selectedCard()) {
+  if ((e.metaKey || e.ctrlKey) && e.key === '.') {
+    const card = selectedCard()
+    if (!card)
+      return
     e.preventDefault()
-    const card = selectedCard()!
     if (e.shiftKey)
       void copyText(cardBranchName(card), 'branch name')
     else
@@ -2001,7 +2018,7 @@ onMount(() => {
     >
       <div class="flex overflow-y-auto flex-1 flex-col min-h-0 phq-scroll">
         <!-- Top Triad: Workspace Switcher | Search (⌘K) | Compose (C) -->
-        <div class="relative shrink-0 mb-2">
+        <div class="relative shrink-0 mb-2" data-phq-popover>
           <div class="flex gap-1 items-center">
             <button
               type="button"
@@ -2232,7 +2249,7 @@ onMount(() => {
           </div>
 
           <!-- Display Options Popover -->
-          <div :if="activeSection() === 'board' || activeSection() === 'list'" class="relative">
+          <div :if="activeSection() === 'board' || activeSection() === 'list'" class="relative" data-phq-popover>
             <button type="button" class="flex gap-1.5 items-center px-2.5 h-7 text-xs btn-ghost" :aria-expanded="displayMenuOpen()" @click="displayMenuOpen.set(!displayMenuOpen()); filterMenuOpen.set(false)">
               <i class="h-3.5 w-3.5 i-hugeicons-sliders-horizontal"></i>
               <span class="hidden sm:inline">Display</span>
@@ -2291,7 +2308,7 @@ onMount(() => {
             @click="openCreateModal()"
           >
             <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
-            <span>New Card</span>
+            <span>New Issue</span>
           </button>
         </div>
       </header>
@@ -2299,7 +2316,7 @@ onMount(() => {
       <!-- Unified Slim Filter Bar (Board & List) -->
       <div :if="!loading() && (activeSection() === 'board' || activeSection() === 'list')" class="flex flex-wrap gap-2 items-center justify-between px-4 py-1.5 min-h-[36px] bg-canvas border-b border-subtle">
         <div class="flex flex-wrap gap-1.5 items-center">
-          <div class="relative">
+          <div class="relative" data-phq-popover>
             <button type="button" class="flex gap-1.5 items-center px-2 h-6 text-xs btn-ghost" :aria-expanded="filterMenuOpen()" @click="filterMenuOpen.set(!filterMenuOpen()); displayMenuOpen.set(false)">
               <i class="h-3 w-3 i-hugeicons-filter-horizontal"></i>
               <span>Filter</span>
@@ -2390,7 +2407,7 @@ onMount(() => {
         <a class="text-xs underline" href="/dashboard">Return to dashboard</a>
       </section>
       <div :if="fetchError()" role="alert" class="flex gap-3 items-center mx-4 my-3 p-3 text-xs panel">
-        <span class="text-[#f87171]" :text="fetchError()"></span>
+        <span class="text-[var(--danger)]" :text="fetchError()"></span>
         <button type="button" class="px-2.5 py-1 btn-ghost" @click="loadWorkspace()">Retry</button>
       </div>
 
@@ -2514,7 +2531,7 @@ onMount(() => {
           </label>
           <button type="submit" :disabled="overviewCaptureBusy() || !overviewCaptureTitle().trim()" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-primary">
             <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
-            <span :text="overviewCaptureBusy() ? 'Adding...' : 'Add Card'"></span>
+            <span :text="overviewCaptureBusy() ? 'Adding...' : 'Add Issue'"></span>
           </button>
         </form>
 
@@ -2582,7 +2599,7 @@ onMount(() => {
                   </span>
                   <span
                     class="text-[11px] mono"
-                    :style="stage.overWip ? 'color: #f87171' : 'color: var(--text-3)'"
+                    :style="stage.overWip ? 'color: var(--danger)' : 'color: var(--text-3)'"
                     :text="stage.wip > 0 ? (stage.count + ' / ' + stage.wip + ' WIP') : String(stage.count)"
                   ></span>
                 </div>
@@ -2786,8 +2803,8 @@ onMount(() => {
                       :text="col.wip_limit ? (occupancy(col.id) + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)"
                     ></span>
                   </div>
-                  <div class="flex relative gap-0.5 items-center shrink-0">
-                    <span :if="col.github_state_mapping === 'closed'" class="px-1 py-0.5 text-[9px] text-subtle border border-subtle rounded mono" title="Moving a synced card here closes its GitHub issue">closes GH</span>
+                  <div class="flex relative gap-0.5 items-center shrink-0" data-phq-popover>
+                    <span :if="col.github_state_mapping === 'closed'" class="px-1 py-0.5 text-[9px] text-subtle border border-subtle rounded mono" title="Moving a synced issue here closes its GitHub issue">closes GH</span>
                     <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Add issue" aria-label="Add card" @click="openQuickAdd(col.id)">
                       <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
                     </button>
@@ -2798,7 +2815,7 @@ onMount(() => {
                       <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="colMenuId.set(null); toggleBoardColumnCollapse(col.id)">
                         <span>Collapse column</span>
                       </button>
-                      <button :if="columns().length > 1" type="button" class="flex gap-2 items-center px-2 py-1.5 text-[#f87171] text-left hover:bg-[var(--hover)] rounded" aria-label="Remove column" @click="colMenuId.set(null); deletingColumn.set(col.id)">
+                      <button :if="columns().length > 1" type="button" class="flex gap-2 items-center px-2 py-1.5 text-[var(--danger)] text-left hover:bg-[var(--hover)] rounded" aria-label="Remove column" @click="colMenuId.set(null); deletingColumn.set(col.id)">
                         <i class="h-3.5 w-3.5 i-hugeicons-delete-02"></i>
                         <span>Remove column</span>
                       </button>
@@ -2807,8 +2824,8 @@ onMount(() => {
                 </div>
 
                 <div :if="deletingColumn() === col.id" class="flex flex-wrap gap-2 mb-2 p-2.5 text-xs panel">
-                  <span :text="'Remove ' + col.name + ' and move its cards?'"></span>
-                  <button type="button" class="px-2 py-1 text-[#f87171] btn-ghost" @click="deleteColumn(col.id)">Confirm removal</button>
+                  <span :text="'Remove ' + col.name + ' and move its issues?'"></span>
+                  <button type="button" class="px-2 py-1 text-[var(--danger)] btn-ghost" @click="deleteColumn(col.id)">Confirm removal</button>
                   <button type="button" class="px-2 py-1 btn-ghost" @click="deletingColumn.set(null)">Cancel</button>
                 </div>
 
@@ -2871,7 +2888,7 @@ onMount(() => {
                     <!-- Row 3: Priority Glyph + Hairline Dot-Pill Labels + Quiet Metadata -->
                     <div class="flex flex-wrap gap-1.5 items-center pt-0.5 text-[11px] text-subtle">
                       <!-- Clickable Priority Glyph -->
-                      <div class="relative">
+                      <div class="relative" data-phq-popover>
                         <button
                           type="button"
                           class="flex items-center justify-center h-[20px] w-[20px] text-muted hover:text-ink border border-subtle rounded hover:border-line transition-colors"
@@ -2958,7 +2975,7 @@ onMount(() => {
                   </div>
                   <div class="flex gap-1.5 justify-end">
                     <button type="button" class="px-2 py-1 text-xs btn-ghost" @click="quickAddColumnId.set(null)">Cancel</button>
-                    <button type="submit" :disabled="quickAddBusy()" class="px-2.5 py-1 text-xs btn-primary" :text="quickAddBusy() ? 'Adding...' : 'Add Card'"></button>
+                    <button type="submit" :disabled="quickAddBusy()" class="px-2.5 py-1 text-xs btn-primary" :text="quickAddBusy() ? 'Adding...' : 'Add Issue'"></button>
                   </div>
                 </form>
 
@@ -3034,7 +3051,7 @@ onMount(() => {
               >
 
               <!-- Inline Clickable Priority Glyph -->
-              <div class="relative shrink-0">
+              <div class="relative shrink-0" data-phq-popover>
                 <button
                   type="button"
                   class="flex items-center justify-center h-6 w-6 text-muted hover:text-ink hover:bg-[var(--hover)] rounded"
@@ -3060,7 +3077,7 @@ onMount(() => {
               <span class="shrink-0 w-[68px] text-[12px] text-subtle truncate mono" :text="card.card_key"></span>
 
               <!-- Inline Clickable Status Ring -->
-              <div class="relative shrink-0">
+              <div class="relative shrink-0" data-phq-popover>
                 <button
                   type="button"
                   class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded"
@@ -3122,7 +3139,7 @@ onMount(() => {
               </div>
 
               <!-- Inline Clickable Assignee Avatar -->
-              <div :if="showCardAssignee()" class="relative shrink-0">
+              <div :if="showCardAssignee()" class="relative shrink-0" data-phq-popover>
                 <button
                   type="button"
                   class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded-full"
@@ -3185,7 +3202,7 @@ onMount(() => {
             <option value="medium">Medium</option>
             <option value="low">Low</option>
           </select>
-          <button type="button" class="px-2.5 h-7 text-[#f87171] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ archive: true })" :text="archiveSelection() === selectedCardIds() ? ('Confirm archive of ' + selectedCardIds().length) : 'Archive'"></button>
+          <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ archive: true })" :text="archiveSelection() === selectedCardIds() ? ('Confirm archive of ' + selectedCardIds().length) : 'Archive'"></button>
           <button :if="archiveSelection()" type="button" class="px-2 h-7 text-xs btn-ghost" @click="archiveSelection.set(null)">Cancel</button>
           <button type="button" class="px-2 h-7 text-xs btn-subtle" :disabled="bulkBusy()" @click="archiveSelection.set(null); selectedCardIds.set([])">Clear</button>
         </div>
@@ -3234,7 +3251,7 @@ onMount(() => {
                 <span :if="sp.start_date || sp.end_date" class="text-[11px] text-subtle mono" :text="formatShortDate(sp.start_date) + ' → ' + formatShortDate(sp.end_date)"></span>
                 <span :if="sp.status === 'active' && sprintDaysLeft(sp.end_date)" class="mono phq-chip" :text="sprintDaysLeft(sp.end_date)"></span>
               </div>
-              <p :if="sp.status === 'completed' && sp.committed_cards != null" class="mt-1 text-muted text-xs" :text="sp.committed_cards + ' committed · ' + sp.delivered_cards + ' delivered · ' + sp.carried_cards + ' carried over (' + (Number(sp.committed_points) - Number(sp.delivered_points)) + ' pts)'"></p>
+              <p :if="sp.status === 'completed' && sp.committed_cards != null" class="mt-1 text-muted text-xs" :text="sp.committed_cards + ' committed · ' + (sp.delivered_cards ?? 0) + ' delivered · ' + (sp.carried_cards ?? 0) + ' carried over (' + Math.max(0, Number(sp.committed_points || 0) - Number(sp.delivered_points || 0)) + ' pts)'"></p>
               <p :if="sp.goal" class="mt-1 text-muted text-xs" :text="sp.goal || ''"></p>
             </div>
             <div class="flex gap-2 items-center">
@@ -3488,9 +3505,9 @@ onMount(() => {
                 <button type="button" :disabled="ghSyncBusy()" class="px-3 h-7 text-xs btn-primary" @click="syncAllRepos(true)" :text="ghSyncBusy() ? 'Syncing...' : 'Enable & Sync All Repos'"></button>
                 <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="syncAllRepos(false)">Sync Enabled</button>
                 <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="rediscoverRepos()">Re-discover</button>
-                <button type="button" class="px-2.5 h-7 text-[#f87171] text-xs btn-ghost" :disabled="pendingSettings().length > 0" @click="disconnectGitHub()" :text="disconnectConfirm() ? 'Confirm disconnect' : 'Disconnect'"></button>
+                <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="pendingSettings().length > 0" @click="disconnectGitHub()" :text="disconnectConfirm() ? 'Confirm disconnect' : 'Disconnect'"></button>
                 <button :if="disconnectConfirm()" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="disconnectConfirm.set(false)">Cancel</button>
-                <span role="alert" class="text-[#f87171] text-xs" :text="settingsErrors().disconnect || ''"></span>
+                <span role="alert" class="text-[var(--danger)] text-xs" :text="settingsErrors().disconnect || ''"></span>
               </div>
             </div>
 
@@ -3502,21 +3519,21 @@ onMount(() => {
                   <span class="phq-switch-thumb"></span>
                 </button>
                 <span class="text-muted" :text="'Auto-sync every ' + (github().sync_interval_minutes || 5) + 'm'"></span>
-                <span role="alert" class="text-[#f87171]" :text="settingsErrors().auto_sync_enabled || ''"></span>
+                <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().auto_sync_enabled || ''"></span>
               </div>
               <div class="flex gap-2.5 items-center">
                 <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled)" :data-checked="String(pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled))" :disabled="!canManageGithub() || pendingSettings().includes('auto_push_enabled')" @click="toggleGithubSetting('auto_push_enabled')" aria-label="Toggle auto-push">
                   <span class="phq-switch-thumb"></span>
                 </button>
                 <span class="text-muted">Push edits and status changes</span>
-                <span role="alert" class="text-[#f87171]" :text="settingsErrors().auto_push_enabled || ''"></span>
+                <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().auto_push_enabled || ''"></span>
               </div>
               <div class="flex gap-2.5 items-center">
                 <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs)" :data-checked="String(pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs))" :disabled="!canManageGithub() || pendingSettings().includes('sync_prs')" @click="toggleGithubSetting('sync_prs')" aria-label="Toggle Pull Requests sync">
                   <span class="phq-switch-thumb"></span>
                 </button>
                 <span class="text-muted">Include Pull Requests</span>
-                <span role="alert" class="text-[#f87171]" :text="settingsErrors().sync_prs || ''"></span>
+                <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().sync_prs || ''"></span>
               </div>
             </div>
             <form :if="canManageGithub()" class="flex flex-wrap gap-3 items-end text-xs" @submit="saveSyncSettings">
@@ -3529,7 +3546,7 @@ onMount(() => {
                 <input type="password" autocomplete="new-password" placeholder="Leave blank to keep the current secret" class="px-2.5 h-8 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
               </label>
               <button type="submit" class="px-3 h-8 btn-ghost" :disabled="pendingSettings().includes('schedule')">Save settings</button>
-              <span role="alert" class="text-[#f87171]" :text="settingsErrors().schedule || ''"></span>
+              <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().schedule || ''"></span>
             </form>
           </div>
         </div>
@@ -3578,7 +3595,7 @@ onMount(() => {
                     <button type="button" role="switch" class="mx-auto phq-switch" :aria-label="'Sync ' + repo.full_name" :aria-checked="Boolean(repo.sync_enabled)" :data-checked="String(Boolean(repo.sync_enabled))" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" @click="toggleRepoSetting(repo, 'sync_enabled')">
                       <span class="phq-switch-thumb"></span>
                     </button>
-                    <span role="alert" class="text-[#f87171]" :text="settingsErrors()[String(repo.id)] || ''"></span>
+                    <span role="alert" class="text-[var(--danger)]" :text="settingsErrors()[String(repo.id)] || ''"></span>
                   </td>
                   <td class="pl-3 py-2.5 text-right">
                     <button
@@ -3700,7 +3717,7 @@ onMount(() => {
           <span class="sr-only">Loading card...</span>
         </div>
 
-        <div :if="errorBanner()" role="alert" class="flex gap-2 items-center justify-between px-5 py-2.5 text-[#f87171] text-xs bg-[#dc2626]/10 border-[#dc2626]/30 border-b">
+        <div :if="errorBanner()" role="alert" class="flex gap-2 items-center justify-between px-5 py-2.5 text-[var(--danger)] text-xs bg-[#dc2626]/10 border-[#dc2626]/30 border-b">
           <span :text="errorBanner()"></span>
           <button type="button" aria-label="Dismiss error" @click="errorBanner.set('')">&times;</button>
         </div>
@@ -3783,7 +3800,7 @@ onMount(() => {
                     <input type="checkbox" :checked="item.is_completed" @change="toggleChecklistItem(item)">
                     <span :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" :text="item.title"></span>
                   </label>
-                  <button type="button" class="text-subtle hover:text-[#f87171]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
+                  <button type="button" class="text-subtle hover:text-[var(--danger)]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
                 </div>
               </div>
               <form class="flex gap-2" @submit="addChecklistItem">
@@ -3924,12 +3941,12 @@ onMount(() => {
                 </span>
                 <span
                   class="text-[10px] mono"
-                  :style="'color: ' + (selectedCard()?.github_sync_status === 'error' ? '#f87171' : selectedCard()?.github_sync_status === 'synced' ? '#10b981' : 'var(--text-3)')"
+                  :style="'color: ' + (selectedCard()?.github_sync_status === 'error' ? 'var(--danger)' : selectedCard()?.github_sync_status === 'synced' ? 'var(--ok)' : 'var(--text-3)')"
                   :text="selectedCard()?.github_sync_status || 'local'"
                 ></span>
               </div>
 
-              <div :if="selectedCard()?.github_sync_error" class="p-2 text-[#f87171] text-[11px] bg-[#dc2626]/10 border border-[#dc2626]/30 rounded" :text="selectedCard()?.github_sync_error || ''"></div>
+              <div :if="selectedCard()?.github_sync_error" class="p-2 text-[11px] text-[var(--danger)] bg-[#dc2626]/10 border border-[#dc2626]/30 rounded" :text="selectedCard()?.github_sync_error || ''"></div>
 
               <div :if="selectedCard()?.github_issue_number" class="flex flex-col gap-2">
                 <div class="text-[11px] text-muted">
@@ -3955,9 +3972,9 @@ onMount(() => {
               <button
                 type="button"
                 class="px-2.5 h-7 w-full text-xs border rounded-md transition-colors"
-                :style="deleteCardConfirm() ? 'background: #dc2626; color: #fff; border-color: #dc2626' : 'color: #f87171; border-color: var(--border)'"
+                :style="deleteCardConfirm() ? 'background: #dc2626; color: #fff; border-color: #dc2626' : 'color: var(--danger); border-color: var(--border)'"
                 @click="deleteSelectedCard()"
-                :text="deleteCardConfirm() ? 'Click again to delete' : 'Delete Card'"
+                :text="deleteCardConfirm() ? 'Click again to delete' : 'Delete Issue'"
               ></button>
             </div>
           </div>
@@ -4200,7 +4217,7 @@ onMount(() => {
       <div :if="errorBanner() && !selectedCard()" role="alert" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs border-[#dc2626]/40 phq-popover phq-toast-in">
         <span class="flex gap-2 items-center min-w-0">
           <span class="shrink-0 h-2 w-2 bg-[#ef4444] rounded-full"></span>
-          <span class="font-medium text-[#f87171]" :text="errorBanner()"></span>
+          <span class="font-medium text-[var(--danger)]" :text="errorBanner()"></span>
         </span>
         <button type="button" class="text-subtle hover:text-ink" aria-label="Dismiss error" @click="errorBanner.set('')">&times;</button>
       </div>
