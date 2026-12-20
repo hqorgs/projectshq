@@ -186,14 +186,27 @@ export async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T
   return data as T
 }
 
+export const PRESET_COLORS = [
+  '#5e6ad2',
+  '#3b82f6',
+  '#06b6d4',
+  '#10b981',
+  '#f59e0b',
+  '#f97316',
+  '#ef4444',
+  '#ec4899',
+  '#8b5cf6',
+  '#64748b',
+] as const
+
 export function priorityColor(priority: string): string {
   if (priority === 'urgent')
-    return '#e11d48'
+    return '#e5484d'
   if (priority === 'high')
     return '#f97316'
   if (priority === 'medium')
-    return '#826897'
-  return '#64748b'
+    return '#8f95a5'
+  return '#686d7b'
 }
 
 export function priorityLabel(priority: string): string {
@@ -204,6 +217,97 @@ export function priorityLabel(priority: string): string {
   if (priority === 'medium')
     return 'Medium'
   return 'Low'
+}
+
+export type WorkflowStatusKind = 'backlog' | 'todo' | 'in_progress' | 'in_review' | 'done' | 'canceled'
+
+export function columnStatusKind(col: Pick<PhqColumn, 'name' | 'slug' | 'github_state_mapping'> | null | undefined): WorkflowStatusKind {
+  if (!col)
+    return 'todo'
+  const text = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
+  if (/cancel|wont|duplicate|drop|archive/.test(text))
+    return 'canceled'
+  if (col.github_state_mapping === 'closed' || /\b(done|complete|closed|shipped|resolved)\b/.test(text))
+    return 'done'
+  if (/review|qa|test|verify/.test(text))
+    return 'in_review'
+  if (/progress|doing|active|working|dev|build/.test(text))
+    return 'in_progress'
+  if (/backlog|icebox|triage|inbox|later/.test(text))
+    return 'backlog'
+  return 'todo'
+}
+
+export function statusIconSvg(col: Pick<PhqColumn, 'name' | 'slug' | 'github_state_mapping'> | null | undefined): string {
+  const kind = columnStatusKind(col)
+  if (kind === 'done') {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="#5e6ad2"/><path d="M4.5 7.2L6.2 8.9L9.6 5.3" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  }
+  if (kind === 'canceled') {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#878b99" stroke-width="1.3"/><path d="M5 5L9 9M9 5L5 9" stroke="#878b99" stroke-width="1.3" stroke-linecap="round"/></svg>'
+  }
+  if (kind === 'in_review') {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#10b981" stroke-width="1.4"/><path d="M7 3.2A3.8 3.8 0 1 1 3.2 7H7V3.2Z" fill="#10b981"/></svg>'
+  }
+  if (kind === 'in_progress') {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#f59e0b" stroke-width="1.4"/><path d="M7 3.2A3.8 3.8 0 0 1 7 10.8V3.2Z" fill="#f59e0b"/></svg>'
+  }
+  if (kind === 'backlog') {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#878b99" stroke-width="1.4" stroke-dasharray="2.1 2.1"/></svg>'
+  }
+  return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="currentColor" stroke-opacity="0.55" stroke-width="1.4"/></svg>'
+}
+
+export function priorityIconSvg(priority: string): string {
+  if (priority === 'urgent') {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2.5" fill="#e5484d"/><path d="M7 4.2V7.6" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/><circle cx="7" cy="9.9" r="0.9" fill="#ffffff"/></svg>'
+  }
+  const active = priority === 'high' ? 3 : priority === 'medium' ? 2 : priority === 'low' ? 1 : 0
+  if (active === 0) {
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2" y="6.25" width="2.4" height="1.5" rx="0.75" fill="currentColor" fill-opacity="0.35"/><rect x="5.8" y="6.25" width="2.4" height="1.5" rx="0.75" fill="currentColor" fill-opacity="0.35"/><rect x="9.6" y="6.25" width="2.4" height="1.5" rx="0.75" fill="currentColor" fill-opacity="0.35"/></svg>'
+  }
+  const barColor = priority === 'high' ? '#f97316' : 'currentColor'
+  const b1 = active >= 1 ? (priority === 'high' ? '1' : '0.78') : '0.2'
+  const b2 = active >= 2 ? (priority === 'high' ? '1' : '0.78') : '0.2'
+  const b3 = active >= 3 ? (priority === 'high' ? '1' : '0.78') : '0.2'
+  return `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2" y="8" width="2.3" height="4" rx="0.8" fill="${barColor}" fill-opacity="${b1}"/><rect x="5.85" y="5.5" width="2.3" height="6.5" rx="0.8" fill="${barColor}" fill-opacity="${b2}"/><rect x="9.7" y="3" width="2.3" height="9" rx="0.8" fill="${barColor}" fill-opacity="${b3}"/></svg>`
+}
+
+export function userInitials(name: string | null | undefined): string {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean)
+  const first = parts[0]
+  if (!first)
+    return '?'
+  if (parts.length === 1)
+    return first.slice(0, 2).toUpperCase()
+  const last = parts[parts.length - 1] || ''
+  return `${first[0] || ''}${last[0] || ''}`.toUpperCase()
+}
+
+const AVATAR_SWATCHES = ['#5e6ad2', '#3b82f6', '#0ea5e9', '#10b981', '#d97706', '#e11d48', '#8b5cf6', '#64748b'] as const
+
+export function avatarColor(name: string | null | undefined): string {
+  const input = String(name || '')
+  let hash = 0
+  for (let i = 0; i < input.length; i++)
+    hash = ((hash << 5) - hash + input.charCodeAt(i)) | 0
+  return AVATAR_SWATCHES[Math.abs(hash) % AVATAR_SWATCHES.length] ?? '#5e6ad2'
+}
+
+export function formatShortDate(iso: string | null | undefined): string {
+  if (!iso)
+    return ''
+  const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`)
+  if (Number.isNaN(date.getTime()))
+    return iso.slice(0, 10)
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+  return `${months[date.getUTCMonth()]} ${date.getUTCDate()}`
+}
+
+export function cardBranchName(card: Pick<PhqCard, 'card_key' | 'title'>): string {
+  const key = String(card.card_key || 'issue').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
+  const slug = String(card.title || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 42).replace(/-$/, '')
+  return slug ? `${key}-${slug}` : key
 }
 
 export function cardTypeIcon(type: string): string {

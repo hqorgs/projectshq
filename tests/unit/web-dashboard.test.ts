@@ -1,8 +1,17 @@
 import { describe, expect, test } from 'bun:test'
-import { apiJson, dueDateBadge } from '../../resources/functions/projectshq-api'
+import {
+  apiJson,
+  cardBranchName,
+  columnStatusKind,
+  dueDateBadge,
+  formatShortDate,
+  priorityIconSvg,
+  statusIconSvg,
+  userInitials,
+} from '../../resources/functions/projectshq-api'
 import {
   bulkUpdate, cardChanges, captureDestination, dashboardLogin, indexBoard, insertionIndex,
-  latestRequest, sprintTotals,
+  latestRequest, renderMarkdownSafe, roadmapAxis, sprintTotals,
 } from '../../resources/functions/projectshq-dashboard'
 
 describe('web dashboard', () => {
@@ -83,5 +92,30 @@ describe('web dashboard', () => {
     await expect(apiJson('data:text/plain,Oops')).rejects.toThrow('Invalid JSON')
     await expect(apiJson('data:application/json,')).rejects.toThrow('Invalid JSON')
     await expect(apiJson('data:application/json,null')).rejects.toThrow('Invalid JSON')
+  })
+
+  test('Linear status, priority, avatar, branch, and Markdown helpers are safe and consistent', () => {
+    expect(columnStatusKind({ name: 'In Progress', slug: 'in-progress', github_state_mapping: 'open' })).toBe('in_progress')
+    expect(columnStatusKind({ name: 'Done', slug: 'done', github_state_mapping: 'closed' })).toBe('done')
+    expect(columnStatusKind({ name: 'Backlog', slug: 'backlog', github_state_mapping: 'open' })).toBe('backlog')
+    expect(statusIconSvg({ name: 'Done', slug: 'done', github_state_mapping: 'closed' })).toContain('#5e6ad2')
+    expect(priorityIconSvg('urgent')).toContain('#e5484d')
+    expect(userInitials('Chris Breuer')).toBe('CB')
+    expect(formatShortDate('2026-12-20')).toBe('Dec 20')
+    expect(cardBranchName({ card_key: 'PHQ-42', title: 'Fix Two-Way Sync!' })).toBe('phq-42-fix-two-way-sync')
+    const rendered = renderMarkdownSafe('# Title\n\n<script>alert(1)</script> **bold** `code` [docs](https://projectshq.org)')
+    expect(rendered).toContain('<h1>Title</h1>')
+    expect(rendered).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
+    expect(rendered).toContain('<strong>bold</strong>')
+    expect(rendered).toContain('<code>code</code>')
+    expect(rendered).toContain('href="https://projectshq.org"')
+    const axis = roadmapAxis(
+      [{ id: 1, name: 'Cycle 1', start_date: '2026-12-01', end_date: '2026-12-31' }],
+      [],
+      new Date('2026-12-16T12:00:00Z'),
+    )
+    expect(axis.gridTicks.length).toBeGreaterThan(2)
+    expect(axis.todayPct).toBeGreaterThan(40)
+    expect(axis.todayPct).toBeLessThan(60)
   })
 })
