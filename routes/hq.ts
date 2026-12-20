@@ -119,15 +119,17 @@ async function credential(request: Request, write = false) {
 
 route.delete('/api/cli/credentials/{project}', async (request) => {
   const user = await currentUser(request)
-  if (!user || !authorizedOrigin(request))
+  if (!user)
+    return json({ error: 'Unauthorized' }, 401)
+  if (!authorizedOrigin(request))
     return denied()
   const workspace = await ensureUserWorkspace(user, request)
-  if (!await canManageWorkspace(user.id, workspace.id))
+  if (!await canManageWorkspace(user.id, workspace.id, user.selectedTeamId))
     return denied()
   await db.unsafe('UPDATE integration_credentials SET revoked_at = CURRENT_TIMESTAMP WHERE workspace_id = ? AND project_slug = ?',
     [workspace.id, request.params.project])
   return json({ ok: true })
-})
+}).rateLimit(30, 'minute')
 
 function previewUrl(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 2048 || !URL.canParse(value))

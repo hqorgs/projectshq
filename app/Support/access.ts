@@ -477,10 +477,11 @@ async function seedWorkspace(user: SessionUser, activeTeam: TeamContext['activeT
 
   for (const [i, c] of starterCards.entries()) {
     const colId = colBySlug.get(c.col) ?? fallbackColId
+    const completedAt = c.col === 'done' ? now : null
     await db.unsafe(
-      `INSERT INTO cards (board_id, column_id, sprint_id, card_key, title, description, priority, card_type, position, story_points, due_date, assignee_name, assignee_user_id, labels_json, is_archived, github_is_pr, github_sync_status, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'local', ?, ?)`,
-      [board.id, colId, sprint?.id ?? null, c.key, c.title, c.description, c.priority, c.type, i, c.points, c.due, user.name, user.id, c.labels, now, now],
+      `INSERT INTO cards (board_id, column_id, sprint_id, card_key, title, description, priority, card_type, position, story_points, due_date, assignee_name, assignee_user_id, labels_json, completed_at, is_archived, github_is_pr, github_sync_status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'local', ?, ?)`,
+      [board.id, colId, sprint?.id ?? null, c.key, c.title, c.description, c.priority, c.type, i, c.points, c.due, user.name, user.id, c.labels, completedAt, now, now],
     )
   }
 
@@ -522,6 +523,33 @@ export async function recordActivity(input: {
   )
 }
 
+export function isCompletedColumn(col?: { state_category?: string | null, github_state_mapping?: string | null } | null): boolean {
+  if (!col)
+    return false
+  if (col.state_category)
+    return col.state_category === 'completed'
+  return col.github_state_mapping === 'closed'
+}
+
+export function isClosedColumn(col?: { state_category?: string | null, github_state_mapping?: string | null } | null): boolean {
+  if (!col)
+    return false
+  if (col.state_category)
+    return col.state_category === 'completed' || col.state_category === 'canceled'
+  return col.github_state_mapping === 'closed'
+}
+
+export function resolveCompletedAt(
+  destCol: { state_category?: string | null, github_state_mapping?: string | null } | null | undefined,
+  existingCompletedAt: string | null | undefined,
+  now: string,
+  preferredCompletedAt?: string | null,
+): string | null {
+  if (isCompletedColumn(destCol))
+    return existingCompletedAt || preferredCompletedAt || now
+  return null
+}
+
 // Aliased as w in each resource query. Team ownership is never a membership shortcut.
 const workspaceAccess = `(
   (w.team_id IS NULL AND w.owner_id = ?)
@@ -532,13 +560,23 @@ const workspaceAccess = `(
   )
 ) AND (? IS NULL OR w.team_id = ?)`
 
-export async function canManageWorkspace(userId: number, workspaceId: number): Promise<boolean> {
+export async function hasWorkspaceAccess(user: number | SessionUser, workspaceId: number): Promise<boolean> {
+  const found = await db.unsafe(
+    `SELECT 1 FROM workspaces w WHERE w.id = ? AND ${workspaceAccess} LIMIT 1`,
+    [workspaceId, ...accessBindings(user)],
+  ) as unknown as unknown[]
+  return found.length > 0
+}
+
+export async function canManageWorkspace(userId: number, workspaceId: number, selectedTeamId?: number | null): Promise<boolean> {
+  const team = selectedTeamId ?? null
   const rows = await db.unsafe(`SELECT 1 FROM workspaces w
-    WHERE w.id = ? AND ((w.team_id IS NULL AND w.owner_id = ?) OR EXISTS (
-      SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id
-      WHERE t.id = w.team_id AND tm.user_id = ? AND tm.role IN ('owner','admin')
-        AND tm.status = 'active' AND t.status = 'active'
-    ))`, [workspaceId, userId, userId]) as unknown as unknown[]
+    WHERE w.id = ? AND (? IS NULL OR w.team_id = ?)
+      AND ((w.team_id IS NULL AND w.owner_id = ?) OR EXISTS (
+        SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id
+        WHERE t.id = w.team_id AND tm.user_id = ? AND tm.role IN ('owner','admin')
+          AND tm.status = 'active' AND t.status = 'active'
+      ))`, [workspaceId, team, team, userId, userId]) as unknown as unknown[]
   return rows.length > 0
 }
 

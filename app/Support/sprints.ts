@@ -1,5 +1,5 @@
 import { db } from '@stacksjs/database'
-import { currentUser, findOwnedBoard, findOwnedSprint, jsonResponse, readJsonBody } from './access'
+import { currentUser, findOwnedBoard, findOwnedSprint, jsonResponse, readJsonBody, recordActivity } from './access'
 import { first, invalid, validDate } from './cards'
 import { publishWorkspaceEvent } from './events'
 
@@ -22,14 +22,16 @@ export async function createSprint(request: any) {
     return invalid('start_date', 'Enter a valid start date.')
   if (!validDate(body.end_date) || (start && body.end_date && body.end_date < start))
     return invalid('end_date', 'Enter an end date on or after the start date.')
-  return db.transaction(async () => {
+  const res = await db.transaction(async () => {
     if (body.status === 'active' && await activeSprint(board.id))
-      return conflict('Complete the current sprint first.')
+      return { response: conflict('Complete the current sprint first.'), created: false }
     const sprint = await first(`INSERT INTO sprints (board_id, name, goal, status, start_date, end_date, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, [board.id, name, String(body.goal || '').slice(0, 500) || null, body.status || 'planned', start, body.end_date || null, now, now])
-    publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
-    return jsonResponse({ sprint }, 201)
+    return { response: jsonResponse({ sprint }, 201), created: true }
   })
+  if (res.created)
+    publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
+  return res.response
 }
 
 function conflict(error: string) {
@@ -44,50 +46,59 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
   const user = await currentUser(request)
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
-  return db.transaction(async () => {
+  const body = operation === 'complete' ? await readJsonBody(request) : {}
+  const outcome = await db.transaction(async () => {
     const sprint = await findOwnedSprint(user, Number(request.params?.sprintId))
     if (!sprint)
-      return jsonResponse({ error: 'Sprint not found' }, 404)
+      return { response: jsonResponse({ error: 'Sprint not found' }, 404), event: null }
     if (sprint.status === 'completed')
-      return conflict('Completed sprints are read-only.')
+      return { response: conflict('Completed sprints are read-only.'), event: null }
     const now = new Date().toISOString()
     if (operation === 'delete') {
       if (sprint.status !== 'planned')
-        return conflict('Only planned sprints can be deleted.')
+        return { response: conflict('Only planned sprints can be deleted.'), event: null }
       await db.unsafe('UPDATE cards SET sprint_id = NULL, revision = revision + 1 WHERE sprint_id = ?', [sprint.id])
       await db.unsafe('DELETE FROM sprints WHERE id = ?', [sprint.id])
-      publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
-      return jsonResponse({ ok: true })
+      return {
+        response: jsonResponse({ ok: true }),
+        event: { workspaceId: sprint.workspace_id, boardId: sprint.board_id },
+      }
     }
     if (operation === 'start') {
       if (sprint.status !== 'planned' || await activeSprint(sprint.board_id))
-        return conflict('Only one sprint can be active per board.')
+        return { response: conflict('Only one sprint can be active per board.'), event: null }
       if (!sprint.start_date && sprint.end_date && sprint.end_date < now.slice(0, 10))
-        return invalid('end_date', 'The planned end date has passed.')
+        return { response: invalid('end_date', 'The planned end date has passed.'), event: null }
       const started = await first(`UPDATE sprints SET status = 'active', start_date = COALESCE(start_date, ?),
         updated_at = ? WHERE id = ? RETURNING *`, [now.slice(0, 10), now, sprint.id])
-      publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
-      return jsonResponse({ sprint: started })
+      return {
+        response: jsonResponse({ sprint: started }),
+        event: { workspaceId: sprint.workspace_id, boardId: sprint.board_id },
+      }
     }
     if (sprint.status !== 'active')
-      return conflict('Start this sprint before completing it.')
-    const body = await readJsonBody(request)
+      return { response: conflict('Start this sprint before completing it.'), event: null }
     let rolloverSprintId: number | null = null
+    let rolloverSprintName: string | null = null
     if (body.rollover_sprint_id != null && body.rollover_sprint_id !== '') {
       const targetId = Number(body.rollover_sprint_id)
       if (!Number.isSafeInteger(targetId) || targetId <= 0 || targetId === sprint.id)
-        return invalid('rollover_sprint_id', 'Choose a planned cycle on this board for rollover.')
+        return { response: invalid('rollover_sprint_id', 'Choose a planned cycle on this board for rollover.'), event: null }
       const nextSprint = await first(
-        "SELECT id FROM sprints WHERE id = ? AND board_id = ? AND status = 'planned' LIMIT 1",
+        "SELECT id, name FROM sprints WHERE id = ? AND board_id = ? AND status = 'planned' LIMIT 1",
         [targetId, sprint.board_id],
       )
       if (!nextSprint)
-        return invalid('rollover_sprint_id', 'Rollover target must be a planned cycle on the same board.')
+        return { response: invalid('rollover_sprint_id', 'Rollover target must be a planned cycle on the same board.'), event: null }
       rolloverSprintId = Number(nextSprint.id)
+      rolloverSprintName = String(nextSprint.name || '')
     }
-    const totals = await first(`SELECT COUNT(*) AS committed, COALESCE(SUM(c.story_points),0) AS points,
-      COUNT(CASE WHEN col.state_category IN ('completed', 'canceled') OR col.github_state_mapping = 'closed' THEN 1 END) AS delivered,
-      COALESCE(SUM(CASE WHEN col.state_category IN ('completed', 'canceled') OR col.github_state_mapping = 'closed' THEN c.story_points END),0) AS done
+    // Delivered velocity counts completed (not canceled) issues; canceled issues are neither delivered nor carried over.
+    const totals = await first(`SELECT
+      COUNT(CASE WHEN COALESCE(col.state_category, CASE WHEN col.github_state_mapping = 'closed' THEN 'completed' ELSE 'unstarted' END) != 'canceled' THEN 1 END) AS committed,
+      COALESCE(SUM(CASE WHEN COALESCE(col.state_category, CASE WHEN col.github_state_mapping = 'closed' THEN 'completed' ELSE 'unstarted' END) != 'canceled' THEN c.story_points END), 0) AS points,
+      COUNT(CASE WHEN COALESCE(col.state_category, CASE WHEN col.github_state_mapping = 'closed' THEN 'completed' ELSE 'unstarted' END) = 'completed' THEN 1 END) AS delivered,
+      COALESCE(SUM(CASE WHEN COALESCE(col.state_category, CASE WHEN col.github_state_mapping = 'closed' THEN 'completed' ELSE 'unstarted' END) = 'completed' THEN c.story_points END), 0) AS done
       FROM cards c JOIN board_columns col ON col.id = c.column_id
       WHERE c.sprint_id = ? AND c.board_id = ? AND c.is_archived = 0`, [sprint.id, sprint.board_id])
     const completed = await first(`UPDATE sprints SET status = 'completed', end_date = COALESCE(end_date, ?),
@@ -95,10 +106,25 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
       WHERE id = ? RETURNING *`, [now.slice(0, 10), totals.committed, totals.delivered, totals.committed - totals.delivered,
       totals.points, totals.done, totals.points - totals.done, now, sprint.id])
     await db.unsafe(`UPDATE cards SET sprint_id = ?, updated_at = ?, revision = revision + 1
-      WHERE sprint_id = ? AND board_id = ? AND column_id IN
+      WHERE sprint_id = ? AND board_id = ? AND is_archived = 0 AND column_id IN
       (SELECT id FROM board_columns WHERE board_id = ? AND COALESCE(state_category, CASE WHEN github_state_mapping = 'closed' THEN 'completed' ELSE 'unstarted' END) NOT IN ('completed', 'canceled'))`,
     [rolloverSprintId, now, sprint.id, sprint.board_id, sprint.board_id])
-    publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
-    return jsonResponse({ sprint: completed, rollover_sprint_id: rolloverSprintId })
+    await recordActivity({
+      workspaceId: sprint.workspace_id,
+      boardId: sprint.board_id,
+      actorName: user.name,
+      action: 'sprint.completed',
+      summary: rolloverSprintName
+        ? `Completed cycle ${sprint.name} (${totals.delivered}/${totals.committed} delivered; unfinished moved to ${rolloverSprintName}).`
+        : `Completed cycle ${sprint.name} (${totals.delivered}/${totals.committed} delivered).`,
+      metadata: { sprint_id: sprint.id, rollover_sprint_id: rolloverSprintId, delivered: totals.delivered, committed: totals.committed },
+    })
+    return {
+      response: jsonResponse({ sprint: completed, rollover_sprint_id: rolloverSprintId }),
+      event: { workspaceId: sprint.workspace_id, boardId: sprint.board_id },
+    }
   })
+  if (outcome.event)
+    publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: outcome.event.workspaceId, boardId: outcome.event.boardId, actorUserId: user.id, actorName: user.name })
+  return outcome.response
 }

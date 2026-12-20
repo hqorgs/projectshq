@@ -1,17 +1,101 @@
 import { createHmac } from 'node:crypto'
+import { lookup } from 'node:dns/promises'
+import { isIP } from 'node:net'
 import { db } from '@stacksjs/database'
 import { decryptSecret } from './crypto'
 import type { WorkspaceRealtimeEvent } from './events'
 
-const PRIVATE_IPV4 = [
-  /^10\./,
-  /^127\./,
-  /^169\.254\./,
-  /^192\.168\./,
-  /^172\.(1[6-9]|2\d|3[0-1])\./,
-  /^0\./,
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
-]
+export const MAX_WORKSPACE_WEBHOOKS = 10
+
+export const ALLOWED_WEBHOOK_EVENTS = new Set<string>([
+  '*',
+  'card.created',
+  'card.updated',
+  'card.moved',
+  'card.deleted',
+  'card.bulk',
+  'comment.created',
+  'comment.updated',
+  'comment.deleted',
+  'board.updated',
+  'column.updated',
+  'checklist.updated',
+  'sprint.updated',
+  'github.synced',
+  'webhook.test',
+])
+
+export function sanitizeWebhookEvents(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length === 0)
+    return ['*']
+  const filtered = [...new Set(raw.map(v => String(v || '').trim()).filter(v => ALLOWED_WEBHOOK_EVENTS.has(v)))].slice(0, 20)
+  return filtered.length ? filtered : ['*']
+}
+
+function isPrivateIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255))
+    return true
+  const [a, b] = parts as [number, number, number, number]
+  if (a === 0 || a === 10 || a === 127)
+    return true
+  if (a === 169 && b === 254)
+    return true
+  if (a === 172 && b >= 16 && b <= 31)
+    return true
+  if (a === 192 && b === 168)
+    return true
+  if (a === 100 && b >= 64 && b <= 127)
+    return true
+  if (a === 192 && b === 0)
+    return true
+  if (a === 198 && (b === 18 || b === 19))
+    return true
+  if (a >= 224)
+    return true
+  return false
+}
+
+function decodeIpv4MappedIpv6(host: string): string | null {
+  const lower = host.toLowerCase()
+  if (!lower.startsWith('::ffff:'))
+    return null
+  const tail = lower.slice(7)
+  if (isIP(tail) === 4)
+    return tail
+  const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+  if (!hexMatch)
+    return null
+  const hi = Number.parseInt(hexMatch[1]!, 16)
+  const lo = Number.parseInt(hexMatch[2]!, 16)
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+}
+
+export function isBlockedIpAddress(rawIp: string): boolean {
+  const ip = rawIp.toLowerCase().replace(/^\[|\]$/g, '').split('%')[0] || ''
+  const version = isIP(ip)
+  if (version === 4)
+    return isPrivateIpv4(ip)
+  if (version === 6) {
+    const mappedV4 = decodeIpv4MappedIpv6(ip)
+    if (mappedV4)
+      return isPrivateIpv4(mappedV4)
+    if (ip === '::' || ip === '::1' || ip === '0:0:0:0:0:0:0:0' || ip === '0:0:0:0:0:0:0:1')
+      return true
+    if (ip.startsWith('fc') || ip.startsWith('fd'))
+      return true
+    if (/^fe[89ab][0-9a-f]:/i.test(ip) || /^fe[89ab][0-9a-f]$/i.test(ip))
+      return true
+    if (ip.startsWith('ff'))
+      return true
+    if (ip.startsWith('64:ff9b:'))
+      return true
+    if (ip.startsWith('2001:db8:'))
+      return true
+    return false
+  }
+  return false
+}
 
 export function validateWebhookUrl(rawUrl: string): { ok: true, url: string } | { ok: false, error: string } {
   let parsed: URL
@@ -23,18 +107,47 @@ export function validateWebhookUrl(rawUrl: string): { ok: true, url: string } | 
   }
   if (parsed.protocol !== 'https:')
     return { ok: false, error: 'Webhook URLs must use https://.' }
+  if (parsed.username || parsed.password)
+    return { ok: false, error: 'Webhook URLs must not include embedded credentials.' }
   const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '')
   if (!host || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal'))
     return { ok: false, error: 'Local and internal webhook hosts are not allowed.' }
-  if (host === '::1' || host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('::ffff:127.') || host.startsWith('::ffff:10.'))
+  if (isBlockedIpAddress(host))
     return { ok: false, error: 'Private network webhook targets are not allowed.' }
-  if (PRIVATE_IPV4.some(re => re.test(host)))
-    return { ok: false, error: 'Private IPv4 webhook targets are not allowed.' }
   return { ok: true, url: parsed.toString() }
+}
+
+export async function assertSafeResolvedHost(
+  hostname: string,
+  resolver: (host: string) => Promise<Array<{ address: string }>> = host => lookup(host, { all: true }),
+): Promise<boolean> {
+  const clean = hostname.toLowerCase().replace(/^\[|\]$/g, '')
+  if (isIP(clean))
+    return !isBlockedIpAddress(clean)
+  try {
+    const records = await resolver(clean)
+    if (!records.length)
+      return false
+    return records.every(r => !isBlockedIpAddress(r.address))
+  }
+  catch {
+    return false
+  }
 }
 
 export function signWebhookPayload(secret: string, body: string): string {
   return `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
+}
+
+const inFlightDeliveries = new Set<Promise<unknown>>()
+
+export async function drainWorkspaceWebhooks(timeoutMs = 3000): Promise<void> {
+  if (!inFlightDeliveries.size)
+    return
+  await Promise.race([
+    Promise.allSettled([...inFlightDeliveries]),
+    new Promise(resolve => setTimeout(resolve, timeoutMs)),
+  ])
 }
 
 export async function deliverWebhookOnce(
@@ -42,10 +155,25 @@ export async function deliverWebhookOnce(
   eventType: string,
   payload: Record<string, unknown>,
   fetcher: typeof fetch = fetch,
+  options?: { resolver?: (host: string) => Promise<Array<{ address: string }>>, skipDnsCheck?: boolean },
 ): Promise<{ ok: boolean, status: string }> {
   const checked = validateWebhookUrl(hook.url)
   if (!checked.ok)
     return { ok: false, status: 'blocked_url' }
+  if (!options?.skipDnsCheck) {
+    const parsedHost = new URL(checked.url).hostname
+    const safeDns = await assertSafeResolvedHost(parsedHost, options?.resolver)
+    if (!safeDns) {
+      try {
+        await db.unsafe(
+          'UPDATE workspace_webhooks SET last_delivery_status = ?, last_delivered_at = ?, updated_at = ? WHERE id = ?',
+          ['blocked_dns', new Date().toISOString(), new Date().toISOString(), hook.id],
+        )
+      }
+      catch {}
+      return { ok: false, status: 'blocked_dns' }
+    }
+  }
   const secret = decryptSecret(hook.secret_encrypted) || ''
   const deliveryId = crypto.randomUUID()
   const body = JSON.stringify({ id: deliveryId, event: eventType, timestamp: new Date().toISOString(), data: payload })
@@ -69,6 +197,7 @@ export async function deliverWebhookOnce(
     })
     ok = res.ok
     status = `http_${res.status}`
+    await res.body?.cancel().catch(() => {})
   }
   catch {
     status = controller.signal.aborted ? 'timeout' : 'network_error'
@@ -87,13 +216,13 @@ export async function deliverWebhookOnce(
 }
 
 export function dispatchWorkspaceWebhooks(event: WorkspaceRealtimeEvent): void {
-  void (async () => {
+  const job = (async () => {
     try {
       const hooks = ((await db.unsafe(
-        'SELECT id, url, secret_encrypted, events_json FROM workspace_webhooks WHERE workspace_id = ? AND is_enabled = 1 LIMIT 10',
-        [event.workspaceId],
+        'SELECT id, url, secret_encrypted, events_json FROM workspace_webhooks WHERE workspace_id = ? AND is_enabled = 1 LIMIT ?',
+        [event.workspaceId, MAX_WORKSPACE_WEBHOOKS],
       )) as unknown as Array<{ id: number, url: string, secret_encrypted: string, events_json: string }>) ?? []
-      for (const hook of hooks) {
+      const matching = hooks.filter((hook) => {
         let subscribed: string[] = []
         try {
           const parsed = JSON.parse(hook.events_json || '[]')
@@ -101,18 +230,22 @@ export function dispatchWorkspaceWebhooks(event: WorkspaceRealtimeEvent): void {
             subscribed = parsed.map(String)
         }
         catch {}
-        if (subscribed.length > 0 && !subscribed.includes('*') && !subscribed.includes(event.type))
-          continue
-        await deliverWebhookOnce(hook, event.type, {
-          workspaceId: event.workspaceId,
-          boardId: event.boardId ?? null,
-          cardId: event.cardId ?? null,
-          actorUserId: event.actorUserId ?? null,
-          actorName: event.actorName ?? null,
-          at: event.at,
-        })
+        return subscribed.length === 0 || subscribed.includes('*') || subscribed.includes(event.type)
+      })
+      if (!matching.length)
+        return
+      const data = {
+        workspaceId: event.workspaceId,
+        boardId: event.boardId ?? null,
+        cardId: event.cardId ?? null,
+        actorUserId: event.actorUserId ?? null,
+        actorName: event.actorName ?? null,
+        at: event.at,
       }
+      await Promise.allSettled(matching.map(hook => deliverWebhookOnce(hook, event.type, data)))
     }
     catch {}
   })()
+  inFlightDeliveries.add(job)
+  void job.finally(() => inFlightDeliveries.delete(job))
 }

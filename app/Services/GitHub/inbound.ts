@@ -2,6 +2,8 @@ import type { ColumnRow } from '../../Support/access'
 import type { GitHubComment, GitHubIssue } from './client'
 import type { RepositoryJob } from './repository'
 import { db } from '@stacksjs/database/runtime'
+import { resolveCompletedAt } from '../../Support/access'
+import { compactLane } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 import { boardColumns, ensureBoardForRepo, inferCardTypeFromLabels, inferPriorityFromLabels, normalizeLabels, pickColumnForIssue } from './boards'
 import { rows, withRepository } from './repository'
@@ -23,12 +25,14 @@ async function findCard(job: RepositoryJob, number: number) {
   const [card] = await rows<{
     id: number
     board_id: number
+    column_id: number
     workspace_id: number
+    completed_at: string | null
     github_issue_id: string | null
     github_updated_at: string | null
     github_sync_status: string
   }>(
-    `SELECT c.id, c.board_id, c.github_issue_id, c.github_updated_at, c.github_sync_status, b.workspace_id FROM cards c JOIN boards b ON b.id = c.board_id
+    `SELECT c.id, c.board_id, c.column_id, c.completed_at, c.github_issue_id, c.github_updated_at, c.github_sync_status, b.workspace_id FROM cards c JOIN boards b ON b.id = c.board_id
      WHERE c.github_workspace_id = ? AND c.github_repo_id = ? AND c.github_issue_number = ?`,
     [job.conn.workspace_id, job.repo.github_repo_id, number],
   )
@@ -117,13 +121,14 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
     if (metadata.length)
       return { id: current.id, change: 'skipped' }
 
+    const nextCompletedAt = resolveCompletedAt(column, current.completed_at, now, issue.closed_at || now)
     const changed = await rows(
       `UPDATE cards SET title = ?, description = ?, priority = ?, card_type = ?, labels_json = ?,
        github_assignee = ?,
        assignee_user_id = CASE WHEN assignee_user_id IS NULL AND ? IS NOT NULL THEN ? ELSE assignee_user_id END,
        assignee_name = CASE WHEN assignee_user_id IS NULL THEN COALESCE(?, ?) ELSE assignee_name END,
        assignee_avatar = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_avatar END,
-       column_id = ?, github_state = ?, github_url = ?, github_updated_at = ?, github_synced_at = ?, updated_at = ?,
+       column_id = ?, completed_at = ?, github_state = ?, github_url = ?, github_updated_at = ?, github_synced_at = ?, updated_at = ?,
        sprint_id = CASE WHEN ? IS NOT NULL THEN ? ELSE sprint_id END,
        github_sync_status = 'synced', github_sync_error = NULL, revision = revision + 1
        WHERE id = ? AND board_id = ? AND github_sync_status NOT IN ('pending_push', 'error')
@@ -131,25 +136,30 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
       [
         content[0], content[1], content[2], content[3], content[4], content[5],
         matchedUser?.id ?? null, matchedUser?.id ?? null,
-        matchedUser?.name ?? null, content[6], content[7], content[8], content[9], content[10],
+        matchedUser?.name ?? null, content[6], content[7], content[8], nextCompletedAt, content[9], content[10],
         issue.updated_at, now, now,
         matchedSprintId, matchedSprintId, current.id, column.board_id, issue.updated_at,
       ],
     )
+    if (changed.length && Number(current.column_id) !== Number(column.id)) {
+      await compactLane(current.column_id)
+      await compactLane(column.id)
+    }
     return { id: current.id, change: changed.length ? 'updated' : 'skipped' }
   }
 
+  const initialCompletedAt = resolveCompletedAt(column, null, now, issue.closed_at || now)
   const [inserted] = await rows<{ id: number }>(
     `INSERT INTO cards (title, description, priority, card_type, labels_json, github_assignee, assignee_user_id, assignee_name,
-      assignee_avatar, column_id, github_state, github_url, github_updated_at, github_synced_at, updated_at,
+      assignee_avatar, column_id, completed_at, github_state, github_url, github_updated_at, github_synced_at, updated_at,
       board_id, sprint_id, card_key, github_workspace_id, github_repo_id, github_repo, github_issue_number, github_issue_id,
       github_is_pr, created_at, github_sync_status, position)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
       (SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?)) RETURNING id`,
     [
       content[0], content[1], content[2], content[3], content[4], content[5],
       matchedUser?.id ?? null, matchedUser?.name ?? content[6], content[7],
-      content[8], content[9], content[10], issue.updated_at, now, now,
+      content[8], initialCompletedAt, content[9], content[10], issue.updated_at, now, now,
       column.board_id, matchedSprintId, `${repo.name.slice(0, 8).toUpperCase()}#${issue.number}`,
       conn.workspace_id, repo.github_repo_id, repo.full_name, issue.number, String(issue.id),
       issue.pull_request ? 1 : 0, issue.created_at || now, column.id,
@@ -247,13 +257,15 @@ async function handlePullRequestWebhook(
     const now = new Date().toISOString()
     const moving = Boolean(target && Number(target.id) !== Number(card.column_id))
     const nextColId = moving && target ? target.id : card.column_id
-    const nextCompletedAt = merged ? (card.completed_at || now) : card.completed_at ?? null
+    const nextCompletedAt = moving && target ? resolveCompletedAt(target, card.completed_at, now) : (card.completed_at ?? null)
     await db.unsafe(
       `UPDATE cards SET column_id = ?, github_pr_number = ?, github_pr_url = ?, github_pr_state = ?, github_branch = ?,
        completed_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
       [nextColId, prNumber, prUrl, prState, prBranch, nextCompletedAt, now, card.id],
     )
     if (moving && target) {
+      await compactLane(card.column_id)
+      await compactLane(target.id)
       await db.unsafe(
         `INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, metadata_json, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
