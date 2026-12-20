@@ -3,7 +3,7 @@ import { db } from '@stacksjs/database/runtime'
 import { recordActivity } from '../../Support/access'
 import { decryptSecret } from '../../Support/crypto'
 import { boardColumns, normalizeLabels } from './boards'
-import { createGitHubComment, createGitHubIssue, type FetchLike, type GitHubIssue, GitHubRequestError, listIssueComments, listRepoIssues, syncGitHubMilestone, updateGitHubIssue } from './client'
+import { createGitHubComment, createGitHubIssue, type FetchLike, type GitHubIssue, GitHubRequestError, listIssueComments, listRepoIssues, syncGitHubMilestone, updateGitHubComment, updateGitHubIssue } from './client'
 import { marker } from './inbound'
 import { message, type RepositoryJob, rows, withRepository } from './repository'
 
@@ -26,6 +26,7 @@ interface Card extends CardIdentity {
   github_state: string | null
   sprint_id?: number | null
   sprint_milestone_number?: number | null
+  assignee_github_login?: string | null
 }
 
 interface Comment {
@@ -41,10 +42,12 @@ async function cardForPush(id: number): Promise<Card> {
   const [card] = await rows<Card>(
     `SELECT c.*, b.workspace_id, b.github_repo_full_name AS board_github_repo,
             col.color AS column_color, col.github_state_mapping, col.github_label_mapping,
-            sp.github_milestone_number AS sprint_milestone_number
+            sp.github_milestone_number AS sprint_milestone_number,
+            u.github_login AS assignee_github_login
        FROM cards c JOIN boards b ON b.id = c.board_id
        JOIN board_columns col ON col.id = c.column_id AND col.board_id = b.id
        LEFT JOIN sprints sp ON sp.id = c.sprint_id
+       LEFT JOIN users u ON u.id = c.assignee_user_id
       WHERE c.id = ? AND b.is_archived = 0 AND c.is_archived = 0`,
     [id],
   )
@@ -120,10 +123,12 @@ export async function pushCardToGitHub(
     if (card.github_label_mapping)
       labels.push({ name: card.github_label_mapping, color: card.column_color || '#64748b' })
     const milestone = card.sprint_milestone_number != null ? Number(card.sprint_milestone_number) : undefined
+    const assignees = card.assignee_github_login ? [String(card.assignee_github_login).trim()] : undefined
     const payload = {
       title: card.title,
       body: card.description || '',
       labels: labels.map(label => label.name),
+      ...(assignees ? { assignees } : {}),
       ...(milestone !== undefined ? { milestone } : {}),
     }
     const state = card.github_state_mapping === 'open' || card.github_state_mapping === 'closed' ? card.github_state_mapping : undefined
@@ -261,6 +266,30 @@ export async function pushCommentToGitHub(commentId: number, options: { fetcher?
         `UPDATE card_comments SET posted_to_github = 1, github_comment_id = ?, github_url = ?, github_updated_at = ?,
           github_push_id = NULL, updated_at = ? WHERE id = ? AND github_push_id = ?`,
         [String(sent.id), sent.html_url, sent.updated_at || null, new Date().toISOString(), commentId, operation],
+      )
+      return readComment(commentId)
+    })
+  })
+  delete result.github_push_id
+  return result
+}
+
+export async function pushCommentEditToGitHub(commentId: number, options: { fetcher?: FetchLike } = {}): Promise<Comment> {
+  const initial = await readComment(commentId)
+  if (!initial.posted_to_github || !initial.github_comment_id)
+    return initial
+  const result = await withCard(initial.card_id, null, async ({ conn, repo, lease }) => {
+    const row = await readComment(commentId)
+    if (!row.github_comment_id)
+      return row
+    const token = decryptSecret(conn.access_token)
+    if (!token)
+      throw new Error('Could not open the stored GitHub token. Check APP_KEY.')
+    const remote = await updateGitHubComment(token, repo.full_name, row.github_comment_id, row.body, options.fetcher)
+    return lease.commit(async () => {
+      await db.unsafe(
+        'UPDATE card_comments SET github_updated_at = ?, updated_at = ? WHERE id = ?',
+        [remote.updated_at || new Date().toISOString(), new Date().toISOString(), commentId],
       )
       return readComment(commentId)
     })

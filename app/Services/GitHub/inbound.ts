@@ -69,6 +69,23 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
   const column = pickColumnForIssue(columns, issue.state, labels)
   const assignee = issue.assignee ?? issue.assignees?.[0]
   const login = assignee?.login ?? null
+  let matchedUser: { id: number, name: string } | null = null
+  if (login) {
+    const [u] = await rows<{ id: number, name: string }>(
+      `SELECT u.id, u.name
+         FROM users u
+         JOIN workspaces w ON w.id = ?
+        WHERE LOWER(u.github_login) = LOWER(?)
+          AND (
+            (w.team_id IS NULL AND w.owner_id = u.id)
+            OR EXISTS (SELECT 1 FROM team_members tm WHERE tm.team_id = w.team_id AND tm.user_id = u.id AND tm.status = 'active')
+          )
+        LIMIT 1`,
+      [conn.workspace_id, login],
+    )
+    if (u)
+      matchedUser = { id: Number(u.id), name: String(u.name || login) }
+  }
   let matchedSprintId: number | null = null
   if (issue.milestone?.number) {
     const [sp] = await rows<{ id: number }>(
@@ -84,8 +101,7 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
     inferPriorityFromLabels(labels), inferCardTypeFromLabels(labels), JSON.stringify(labels),
     login, login, assignee?.avatar_url || null, column.id,
     issue.state, issue.html_url,
-  ]
-  const fields = [...content, issue.updated_at, now, now]
+  ] as const
 
   if (current) {
     // Comments also advance an issue's timestamp. Remember that revision so
@@ -103,27 +119,38 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
 
     const changed = await rows(
       `UPDATE cards SET title = ?, description = ?, priority = ?, card_type = ?, labels_json = ?,
-       github_assignee = ?, assignee_name = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_name END,
+       github_assignee = ?,
+       assignee_user_id = CASE WHEN assignee_user_id IS NULL AND ? IS NOT NULL THEN ? ELSE assignee_user_id END,
+       assignee_name = CASE WHEN assignee_user_id IS NULL THEN COALESCE(?, ?) ELSE assignee_name END,
        assignee_avatar = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_avatar END,
        column_id = ?, github_state = ?, github_url = ?, github_updated_at = ?, github_synced_at = ?, updated_at = ?,
        sprint_id = CASE WHEN ? IS NOT NULL THEN ? ELSE sprint_id END,
        github_sync_status = 'synced', github_sync_error = NULL, revision = revision + 1
        WHERE id = ? AND board_id = ? AND github_sync_status NOT IN ('pending_push', 'error')
          AND (github_updated_at IS NULL OR julianday(github_updated_at) < julianday(?)) RETURNING id`,
-      [...fields, matchedSprintId, matchedSprintId, current.id, column.board_id, issue.updated_at],
+      [
+        content[0], content[1], content[2], content[3], content[4], content[5],
+        matchedUser?.id ?? null, matchedUser?.id ?? null,
+        matchedUser?.name ?? null, content[6], content[7], content[8], content[9], content[10],
+        issue.updated_at, now, now,
+        matchedSprintId, matchedSprintId, current.id, column.board_id, issue.updated_at,
+      ],
     )
     return { id: current.id, change: changed.length ? 'updated' : 'skipped' }
   }
 
   const [inserted] = await rows<{ id: number }>(
-    `INSERT INTO cards (title, description, priority, card_type, labels_json, github_assignee, assignee_name,
+    `INSERT INTO cards (title, description, priority, card_type, labels_json, github_assignee, assignee_user_id, assignee_name,
       assignee_avatar, column_id, github_state, github_url, github_updated_at, github_synced_at, updated_at,
       board_id, sprint_id, card_key, github_workspace_id, github_repo_id, github_repo, github_issue_number, github_issue_id,
       github_is_pr, created_at, github_sync_status, position)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
       (SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?)) RETURNING id`,
     [
-      ...fields, column.board_id, matchedSprintId, `${repo.name.slice(0, 8).toUpperCase()}#${issue.number}`,
+      content[0], content[1], content[2], content[3], content[4], content[5],
+      matchedUser?.id ?? null, matchedUser?.name ?? content[6], content[7],
+      content[8], content[9], content[10], issue.updated_at, now, now,
+      column.board_id, matchedSprintId, `${repo.name.slice(0, 8).toUpperCase()}#${issue.number}`,
       conn.workspace_id, repo.github_repo_id, repo.full_name, issue.number, String(issue.id),
       issue.pull_request ? 1 : 0, issue.created_at || now, column.id,
     ],
@@ -257,6 +284,71 @@ async function handlePullRequestWebhook(
   return touchedCount
 }
 
+async function handlePullRequestReviewWebhook(
+  workspaceId: number,
+  payload: Record<string, any>,
+): Promise<number> {
+  if (payload.action !== 'submitted' || !payload.review || !payload.pull_request)
+    return 0
+  const rawState = String(payload.review.state || '').toLowerCase()
+  const reviewState = rawState === 'approved' ? 'approved' : rawState === 'changes_requested' ? 'changes_requested' : 'commented'
+  const prNumber = Number(payload.pull_request.number) || null
+  const keys = extractCardKeysFromText(`${payload.pull_request.title || ''} ${payload.pull_request.body || ''} ${payload.pull_request.head?.ref || ''}`)
+  const matched = prNumber
+    ? await rows<{ id: number, board_id: number, card_key: string }>(
+        `SELECT c.id, c.board_id, c.card_key FROM cards c JOIN boards b ON b.id = c.board_id
+          WHERE b.workspace_id = ? AND c.is_archived = 0
+            AND (c.github_pr_number = ? OR UPPER(c.card_key) IN (SELECT value FROM json_each(?)))`,
+        [workspaceId, prNumber, JSON.stringify(keys)],
+      )
+    : []
+  const now = new Date().toISOString()
+  const reviewer = String(payload.review.user?.login || 'github')
+  for (const card of matched) {
+    await db.unsafe('UPDATE cards SET github_pr_review_state = ?, updated_at = ? WHERE id = ?', [reviewState, now, card.id])
+    await db.unsafe(
+      'INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [workspaceId, card.board_id, card.id, reviewer, 'github.pr_review', `PR #${prNumber} ${reviewState.replace('_', ' ')} by @${reviewer}`, now],
+    )
+    publishWorkspaceEvent({ type: 'card.updated', workspaceId, boardId: card.board_id, cardId: card.id, actorName: reviewer })
+  }
+  return matched.length
+}
+
+async function handleCheckWebhook(
+  workspaceId: number,
+  eventName: 'check_suite' | 'check_run',
+  payload: Record<string, any>,
+): Promise<number> {
+  const obj = eventName === 'check_suite' ? payload.check_suite : payload.check_run
+  if (!obj)
+    return 0
+  const statusStr = String(obj.status || '').toLowerCase()
+  const conclusion = String(obj.conclusion || '').toLowerCase()
+  const ciStatus = statusStr !== 'completed'
+    ? 'pending'
+    : (['success', 'neutral', 'skipped'].includes(conclusion) ? 'success' : 'failure')
+  const ciUrl = typeof obj.html_url === 'string' && obj.html_url.trim() ? obj.html_url.trim() : null
+  const branch = String(obj.head_branch || obj.check_suite?.head_branch || '').trim()
+  const prNums: number[] = Array.isArray(obj.pull_requests)
+    ? obj.pull_requests.map((p: any) => Number(p?.number)).filter((n: number) => Number.isFinite(n) && n > 0)
+    : []
+  if (!branch && prNums.length === 0)
+    return 0
+  const matched = await rows<{ id: number, board_id: number }>(
+    `SELECT c.id, c.board_id FROM cards c JOIN boards b ON b.id = c.board_id
+      WHERE b.workspace_id = ? AND c.is_archived = 0
+        AND ((? != '' AND c.github_branch = ?) OR c.github_pr_number IN (SELECT value FROM json_each(?)))`,
+    [workspaceId, branch, branch, JSON.stringify(prNums)],
+  )
+  const now = new Date().toISOString()
+  for (const card of matched) {
+    await db.unsafe('UPDATE cards SET github_ci_status = ?, github_ci_url = COALESCE(?, github_ci_url), updated_at = ? WHERE id = ?', [ciStatus, ciUrl, now, card.id])
+    publishWorkspaceEvent({ type: 'card.updated', workspaceId, boardId: card.board_id, cardId: card.id, actorName: 'github' })
+  }
+  return matched.length
+}
+
 /** HTTP callers pass the verified connection IDs. An empty set never matches. */
 export async function processGitHubWebhook(
   eventName: string,
@@ -287,11 +379,50 @@ export async function processGitHubWebhook(
     return { handled: transitioned > 0, summary: `Processed pull_request (${transitioned} issue transition(s)).` }
   }
 
+  if (eventName === 'pull_request_review' && payload.review && payload.pull_request) {
+    const repos = await rows<{ id: number, connection_id: number }>(
+      `SELECT id, connection_id FROM github_repos WHERE sync_enabled = 1 AND is_archived = 0
+       AND ${repoId ? 'github_repo_id = ?' : 'full_name = ? COLLATE NOCASE'}`,
+      [repoId ? String(repoId) : name],
+    )
+    let updated = 0
+    for (const row of repos) {
+      if (connectionIds && !connectionIds.includes(row.connection_id))
+        continue
+      await withRepository(row.connection_id, row.id, job => job.lease.commit(async () => {
+        if (!job.repo.sync_enabled)
+          return
+        updated += await handlePullRequestReviewWebhook(job.conn.workspace_id, payload)
+      }))
+    }
+    return { handled: updated > 0, summary: `Processed pull_request_review (${updated} card(s) updated).` }
+  }
+
+  if ((eventName === 'check_suite' || eventName === 'check_run')) {
+    const repos = await rows<{ id: number, connection_id: number }>(
+      `SELECT id, connection_id FROM github_repos WHERE sync_enabled = 1 AND is_archived = 0
+       AND ${repoId ? 'github_repo_id = ?' : 'full_name = ? COLLATE NOCASE'}`,
+      [repoId ? String(repoId) : name],
+    )
+    let updated = 0
+    for (const row of repos) {
+      if (connectionIds && !connectionIds.includes(row.connection_id))
+        continue
+      await withRepository(row.connection_id, row.id, job => job.lease.commit(async () => {
+        if (!job.repo.sync_enabled)
+          return
+        updated += await handleCheckWebhook(job.conn.workspace_id, eventName, payload)
+      }))
+    }
+    return { handled: updated > 0, summary: `Processed ${eventName} (${updated} card(s) updated).` }
+  }
+
   const issue = payload.issue as GitHubIssue
   const comment = payload.comment as GitHubComment
-  const issueEvent = eventName === 'issues' && !['deleted', 'transferred'].includes(payload.action)
+  const issueDeletedOrTransferred = eventName === 'issues' && ['deleted', 'transferred'].includes(payload.action)
+  const issueEvent = eventName === 'issues' && !issueDeletedOrTransferred
   const commentEvent = eventName === 'issue_comment' && comment?.id && ['created', 'edited', 'deleted'].includes(payload.action)
-  if (!issue?.number || (!issueEvent && !commentEvent))
+  if (!issue?.number || (!issueEvent && !issueDeletedOrTransferred && !commentEvent))
     return { handled: false, summary: 'Ignored unsupported GitHub event' }
 
   const repos = await rows<{ id: number, connection_id: number }>(
@@ -306,7 +437,40 @@ export async function processGitHubWebhook(
     await withRepository(row.connection_id, row.id, job => job.lease.commit(async () => {
       if (!job.repo.sync_enabled || (issue.pull_request && !job.conn.sync_prs))
         return
-      if (issueEvent) {
+      if (issueDeletedOrTransferred) {
+        const card = await findCard(job, issue.number)
+        if (!card)
+          return
+        const now = new Date().toISOString()
+        if (payload.action === 'deleted') {
+          await db.unsafe(
+            "UPDATE cards SET is_archived = 1, github_state = 'closed', github_sync_status = 'local', revision = revision + 1, updated_at = ? WHERE id = ?",
+            [now, card.id],
+          )
+          await db.unsafe(
+            'INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [job.conn.workspace_id, card.board_id, card.id, String(payload.sender?.login || 'github'), 'github.issue_deleted', `Archived after GitHub issue #${issue.number} was deleted`, now],
+          )
+        }
+        else {
+          const newIssue = payload.changes?.new_issue
+          const newRepo = payload.changes?.new_repository
+          if (newIssue?.number && newRepo?.full_name) {
+            await db.unsafe(
+              'UPDATE cards SET github_repo = ?, github_repo_id = ?, github_issue_number = ?, github_issue_id = ?, github_url = ?, revision = revision + 1, updated_at = ? WHERE id = ?',
+              [String(newRepo.full_name), String(newRepo.id || ''), Number(newIssue.number), String(newIssue.id || ''), String(newIssue.html_url || ''), now, card.id],
+            )
+          }
+          else {
+            await db.unsafe(
+              "UPDATE cards SET github_sync_status = 'local', github_sync_error = 'Issue was transferred on GitHub', revision = revision + 1, updated_at = ? WHERE id = ?",
+              [now, card.id],
+            )
+          }
+        }
+        publishWorkspaceEvent({ type: 'card.updated', workspaceId: job.conn.workspace_id, boardId: card.board_id, cardId: card.id, actorName: String(payload.sender?.login || 'github') })
+      }
+      else if (issueEvent) {
         const destination = await ensureBoardForRepo(job.conn.workspace_id, job.repo)
         const imported = await importIssue(job, destination, issue)
         if (imported.change !== 'skipped') {

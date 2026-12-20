@@ -13,7 +13,7 @@ export type { RepoSync as SyncRepoResult } from '../../../resources/shared/contr
 export { type CardLabel, ensureBoardForRepo, inferCardTypeFromLabels, inferPriorityFromLabels, pickColumnForIssue, remapRepository } from './boards'
 export { connectGitHubAccount, discoverRepositories } from './discovery'
 export { processGitHubWebhook } from './inbound'
-export { pushCardToGitHub, pushCommentToGitHub, syncSprintToGitHubMilestone } from './push'
+export { pushCardToGitHub, pushCommentEditToGitHub, pushCommentToGitHub, syncSprintToGitHubMilestone } from './push'
 export { getWorkspaceConnection, type GithubConnectionRow, type GithubRepoRow } from './repository'
 
 interface SyncOptions {

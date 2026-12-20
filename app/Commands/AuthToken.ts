@@ -121,5 +121,56 @@ export default defineCommand((cli) => {
       }
     })
 
+  cli
+    .command('auth:list-tokens', 'List personal access tokens for a user')
+    .option('--email <email>', 'User email address')
+    .option('--json', 'Output machine-readable JSON', { default: false })
+    .action(async (options: { email?: string, json?: boolean }) => {
+      try {
+        const email = normalizeAuthEmail(String(options.email || '').trim())
+        if (!email) {
+          console.error('Error: --email is required')
+          process.exit(ExitCode.FatalError)
+        }
+        const rows = (await db.unsafe(
+          `SELECT t.id, t.name, t.scopes, t.last_used_at, t.expires_at, t.created_at
+             FROM personal_access_tokens t
+             JOIN users u ON u.id = t.user_id
+            WHERE LOWER(u.email) = LOWER(?)
+            ORDER BY t.id DESC`,
+          [email],
+        )) as unknown as Array<Record<string, unknown>>
+        if (options.json)
+          console.log(JSON.stringify({ email, tokens: rows ?? [] }))
+        else
+          console.table(rows ?? [])
+        process.exit(ExitCode.Success)
+      }
+      catch (error) {
+        console.error(`Error: ${error instanceof Error ? error.message : String(error)}`)
+        process.exit(ExitCode.FatalError)
+      }
+    })
+
+  cli
+    .command('auth:revoke-token', 'Revoke a personal access token by ID')
+    .option('--id <id>', 'Token ID to revoke')
+    .action(async (options: { id?: string | number }) => {
+      try {
+        const tokenId = Number(options.id)
+        if (!Number.isSafeInteger(tokenId) || tokenId <= 0) {
+          console.error('Error: a valid numeric --id is required')
+          process.exit(ExitCode.FatalError)
+        }
+        await db.unsafe('DELETE FROM personal_access_tokens WHERE id = ?', [tokenId])
+        console.log(`Revoked token #${tokenId}.`)
+        process.exit(ExitCode.Success)
+      }
+      catch (error) {
+        console.error(`Error: ${error instanceof Error ? error.message : String(error)}`)
+        process.exit(ExitCode.FatalError)
+      }
+    })
+
   return cli
 })

@@ -237,7 +237,7 @@ export async function listIssueComments(
 export async function createGitHubIssue(
   token: string,
   fullName: string,
-  payload: { title: string, body?: string | null, labels?: string[], milestone?: number | null },
+  payload: { title: string, body?: string | null, labels?: string[], assignees?: string[], milestone?: number | null },
   fetcher?: FetchLike,
 ): Promise<GitHubIssue> {
   const res = await githubRequest<GitHubIssue>(`/repos/${fullName}/issues`, token, {
@@ -246,6 +246,7 @@ export async function createGitHubIssue(
       title: payload.title,
       body: payload.body ?? '',
       labels: payload.labels && payload.labels.length > 0 ? payload.labels : undefined,
+      assignees: payload.assignees && payload.assignees.length > 0 ? payload.assignees : undefined,
       ...(payload.milestone != null ? { milestone: payload.milestone } : {}),
     },
     fetcher,
@@ -260,7 +261,7 @@ export async function updateGitHubIssue(
   token: string,
   fullName: string,
   issueNumber: number,
-  payload: { title?: string, body?: string | null, state?: 'open' | 'closed', labels?: string[], milestone?: number | null },
+  payload: { title?: string, body?: string | null, state?: 'open' | 'closed', labels?: string[], assignees?: string[], milestone?: number | null },
   fetcher?: FetchLike,
 ): Promise<GitHubIssue> {
   const res = await githubRequest<GitHubIssue>(`/repos/${fullName}/issues/${issueNumber}`, token, {
@@ -318,6 +319,28 @@ export async function createGitHubComment(
   )
   if (!res.data?.id)
     throw new Error(`GitHub did not return comment id for ${fullName}#${issueNumber}`)
+  return res.data
+}
+
+/** Update an existing comment on a GitHub Issue. */
+export async function updateGitHubComment(
+  token: string,
+  fullName: string,
+  commentId: string | number,
+  body: string,
+  fetcher?: FetchLike,
+): Promise<GitHubComment> {
+  const res = await githubRequest<GitHubComment>(
+    `/repos/${fullName}/issues/comments/${commentId}`,
+    token,
+    {
+      method: 'PATCH',
+      body: { body },
+      fetcher,
+    },
+  )
+  if (!res.data?.id)
+    throw new Error(`GitHub did not return updated comment ${commentId} for ${fullName}`)
   return res.data
 }
 

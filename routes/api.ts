@@ -23,6 +23,7 @@ import {
   processGitHubWebhook,
   remapRepository,
   pushCardToGitHub,
+  pushCommentEditToGitHub,
   pushCommentToGitHub,
   syncAllEnabledRepos,
   syncSingleRepo,
@@ -1588,8 +1589,18 @@ route.patch('/comments/:commentId', async (request: any) => {
     'UPDATE card_comments SET body = ?, updated_at = ?, github_updated_at = COALESCE(github_updated_at, ?) WHERE id = ? RETURNING *',
     [text, now, now, comment.id],
   )
+  let finalComment = updated
+  let githubError: string | null = null
+  if (comment.posted_to_github && comment.github_comment_id) {
+    try {
+      finalComment = await pushCommentEditToGitHub(comment.id)
+    }
+    catch (err) {
+      githubError = err instanceof Error ? err.message : 'Could not update GitHub comment'
+    }
+  }
   publishWorkspaceEvent({ type: 'comment.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
-  return jsonResponse({ comment: publicComment(updated) })
+  return jsonResponse({ comment: publicComment(finalComment), ...(githubError ? { githubError } : {}) })
 })
 
 route.delete('/comments/:commentId', async (request: any) => {
@@ -3150,6 +3161,43 @@ route.post('/github/sync', async (request: any) => {
 })
 
 // Verify the exact delivered bytes, then restrict fan-out to matching connections.
+route.patch('/me/profile', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const body = await readJsonBody(request)
+  const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : user.name
+  const githubLogin = body.github_login === undefined
+    ? undefined
+    : (String(body.github_login ?? '').trim().replace(/^@/, '').slice(0, 80) || null)
+  const now = new Date().toISOString()
+  if (githubLogin !== undefined) {
+    await db.unsafe('UPDATE users SET name = ?, github_login = ?, updated_at = ? WHERE id = ?', [name, githubLogin, now, user.id])
+  }
+  else {
+    await db.unsafe('UPDATE users SET name = ?, updated_at = ? WHERE id = ?', [name, now, user.id])
+  }
+  const updated = await first('SELECT id, name, email, github_login FROM users WHERE id = ?', [user.id])
+  return jsonResponse({ user: updated })
+})
+
+route.get('/github/webhooks/deliveries', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const workspace = await ensureUserWorkspace(user, request)
+  if (!await canManageWorkspace(user.id, workspace.id))
+    return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+  const conn = await getWorkspaceConnection(workspace.id)
+  if (!conn)
+    return jsonResponse({ deliveries: [] })
+  const deliveries = await rows<any>(
+    'SELECT * FROM github_webhook_deliveries WHERE connection_id = ? ORDER BY id DESC LIMIT 50',
+    [conn.id],
+  )
+  return jsonResponse({ deliveries })
+})
+
 route.post('/webhooks/github', async (request) => {
   const signature = request.headers.get('x-hub-signature-256')
   if (!signature)
@@ -3178,6 +3226,43 @@ route.post('/webhooks/github', async (request) => {
   const eventName = request.headers.get('x-github-event') || ''
   if (eventName === 'ping')
     return jsonResponse({ ok: true, event: 'ping' })
-  const result = await processGitHubWebhook(eventName, payload, ids)
-  return jsonResponse({ ok: true, ...result })
+  const deliveryId = (request.headers.get('x-github-delivery') || '').trim().slice(0, 120)
+  const now = new Date().toISOString()
+  if (deliveryId) {
+    try {
+      const existing = await first('SELECT id FROM github_webhook_deliveries WHERE delivery_id = ? LIMIT 1', [deliveryId])
+      if (existing)
+        return jsonResponse({ ok: true, duplicate: true, delivery_id: deliveryId })
+      await db.unsafe(
+        'INSERT INTO github_webhook_deliveries (connection_id, delivery_id, event_type, repo_full_name, status, received_at) VALUES (?, ?, ?, ?, ?, ?)',
+        [ids[0] ?? null, deliveryId, eventName || 'unknown', fullName || null, 'received', now],
+      )
+    }
+    catch {}
+  }
+  try {
+    const result = await processGitHubWebhook(eventName, payload, ids)
+    if (deliveryId) {
+      try {
+        await db.unsafe(
+          'UPDATE github_webhook_deliveries SET status = ?, processed_at = ? WHERE delivery_id = ?',
+          [result.handled ? 'processed' : 'ignored', new Date().toISOString(), deliveryId],
+        )
+      }
+      catch {}
+    }
+    return jsonResponse({ ok: true, ...result })
+  }
+  catch (err) {
+    if (deliveryId) {
+      try {
+        await db.unsafe(
+          'UPDATE github_webhook_deliveries SET status = ?, error = ?, processed_at = ? WHERE delivery_id = ?',
+          ['error', err instanceof Error ? err.message.slice(0, 500) : 'webhook_error', new Date().toISOString(), deliveryId],
+        )
+      }
+      catch {}
+    }
+    throw err
+  }
 }).parseBody(false).maxBodySize(2 * 1024 * 1024).skipCsrf().rateLimit(120, 'minute')

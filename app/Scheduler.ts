@@ -16,6 +16,18 @@ export default function (): void {
   new Schedule(async () => {
     await db.unsafe('DELETE FROM cli_connect_sessions WHERE expires_at <= ?', [Date.now()])
   }).withName('expire-cli-connect-sessions').withoutOverlapping().everyFiveMinutes()
+
+  new Schedule(async () => {
+    const now = new Date().toISOString()
+    const cutoff30d = new Date(Date.now() - 30 * 86400_000).toISOString()
+    try {
+      await db.unsafe('DELETE FROM github_webhook_deliveries WHERE received_at < ?', [cutoff30d])
+      await db.unsafe('DELETE FROM magic_link_tokens WHERE expires_at < ?', [now])
+      await db.unsafe('UPDATE cards SET snoozed_until = NULL WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?', [now])
+      await db.unsafe('UPDATE inbox_item_states SET snoozed_until = NULL WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?', [now])
+    }
+    catch {}
+  }).withName('projectshq-maintenance-sweep').withoutOverlapping().hourly()
 }
 
 process.on('SIGINT', () => {
