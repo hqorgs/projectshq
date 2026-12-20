@@ -230,6 +230,8 @@ const sortLabel = derived(() => {
     return 'Sort: Recent'
   if (s === 'points')
     return 'Sort: Points'
+  if (s === 'due')
+    return 'Sort: Due Date'
   return 'Sort: Board'
 })
 
@@ -243,9 +245,16 @@ function columnCount(colId: number): number {
 
 function cycleSort(): void {
   triggerHaptic('selection')
-  const order: CardSortMode[] = ['position', 'priority', 'updated', 'points']
+  const order: CardSortMode[] = ['position', 'priority', 'due', 'updated', 'points']
   const next = order[(order.indexOf(sortBy()) + 1) % order.length] ?? 'position'
   sortBy.set(next)
+}
+
+function cyclePriorityFilter(): void {
+  triggerHaptic('selection')
+  const order: Array<CardPriority | 'all'> = ['all', 'urgent', 'high', 'medium', 'low']
+  const next = order[(order.indexOf(priorityFilter()) + 1) % order.length] ?? 'all'
+  priorityFilter.set(next)
 }
 
 function switchTeam(id?: number): void {
@@ -766,7 +775,10 @@ onMount(() => {
           @endforeach
         </view>
         <view class="flex-row flex-wrap gap-1.5">
-          <a class="px-2.5 py-1 border rounded-full" :class="githubOnly() ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="githubOnly.set(!githubOnly())">
+          <a testID="mobile-priority-filter" class="px-2.5 py-1 border rounded-full" :class="priorityFilter() !== 'all' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="cyclePriorityFilter">
+            <text class="font-medium text-xs" :class="priorityFilter() !== 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="priorityFilter() === 'all' ? 'Priority: All' : ('Priority: ' + priorityTone(priorityFilter()).label)"></text>
+          </a>
+          <a class="px-2.5 py-1 border rounded-full" :class="githubOnly() ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="triggerHaptic('selection'); githubOnly.set(!githubOnly())">
             <text class="font-medium text-xs" :class="githubOnly() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'">GitHub Only</text>
           </a>
           <a class="px-2.5 py-1 bg-white dark:bg-[#16171b] border border-black/10 rounded-full dark:border-white/10" @click="cycleSort">
@@ -778,8 +790,17 @@ onMount(() => {
         </view>
       </view>
 
+      <!-- Loading Skeleton -->
+      @if(loading() && !boardData())
+        <view class="gap-2">
+          <view class="h-16 bg-white dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/8"></view>
+          <view class="h-16 bg-white dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/8"></view>
+          <view class="h-16 bg-white dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/8"></view>
+        </view>
+      @endif
+
       <!-- Cards List -->
-      @if(visibleCards().length === 0)
+      @if(!loading() && visibleCards().length === 0)
         <view class="items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
           <text class="font-medium text-neutral-900 text-sm dark:text-white">No issues match this filter</text>
           <text class="mt-1 text-neutral-500 text-xs dark:text-neutral-400">Tap + Issue above or sync your GitHub repositories.</text>

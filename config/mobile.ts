@@ -80,6 +80,7 @@ export default {
     darkMode: true,
     backgroundColor: '#f6f7f9',
     backgroundColorDark: '#0b0c0e',
+    notificationColor: '#5e6ad2',
     appIcon: 'resources/desktop/icon.png',
     splash: {
       accent: '#5e6ad2',

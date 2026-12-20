@@ -23,10 +23,13 @@ const palette = derived(() => {
   switch (tone()) {
     case 'danger':
     case 'urgent':
-      return { bg: '#dc26261e', fg: '#f87171', border: '#dc262644' }
+      return { bg: '#dc26261a', fg: '#dc2626', border: '#dc262640' }
     case 'accent':
     case 'info':
-      return { bg: '#5e6ad222', fg: '#6e7bf2', border: '#5e6ad248' }
+      return { bg: '#5e6ad21e', fg: '#5e6ad2', border: '#5e6ad244' }
+    case 'glass':
+    case 'subtle':
+      return { bg: '#85858f14', fg: 'secondaryLabel', border: '#85858f28' }
     case 'outline':
     case 'hairline':
       return { bg: '#00000000', fg: 'secondaryLabel', border: '#85858f36' }

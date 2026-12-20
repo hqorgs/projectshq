@@ -2011,6 +2011,7 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
       editDescription.set(latest.description ?? '')
     if (!preserve || editPoints() === String(previous.story_points ?? ''))
       editPoints.set(String(latest.story_points ?? ''))
+    if (!preserve || editDueDate() === (previous.due_date ? previous.due_date.slice(0, 10) : ''))
       editDueDate.set(latest.due_date ? latest.due_date.slice(0, 10) : '')
     detailBase.set(latest)
     editConflict.set(false)
@@ -2062,11 +2063,13 @@ function closeCardInspector(remember = true): void {
   editTitle.set('')
   editDescription.set('')
   editPoints.set('')
+  editDueDate.set('')
+  newLabelInput.set('')
   newChecklistTitle.set('')
   newCommentBody.set('')
   addingChecklist.set(false)
   addingComment.set(false)
-  commentPostGitHub.set(false)
+  commentPostGitHub.set(true)
   detailChecklists.set([])
   detailComments.set([])
 }
@@ -3691,10 +3694,10 @@ onMount(() => {
 <View class="relative flex-1">
 <View testID="projectshq-main" class="flex-1 flex-row" :style="rootCanvasStyle()" @escape="handleEscapeDismiss()">
   <View :if="!profile()" testID="auth-stage" class="flex-1 flex-col items-center justify-center">
-    <View class="flex-col gap-[18px] w-[380px]">
+    <View class="flex-col gap-[18px] p-[24px] w-[404px] border rounded-[12px]" :style="theme().panel">
       <View class="flex-col gap-[10px] items-center">
         <Image testID="auth-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" :class="shortWindow() ? 'h-[52px] w-[52px] rounded-[12px]' : 'h-[76px] w-[76px] rounded-[18px]'" />
-        <Text accessibilityRole="header" class="font-bold text-[26px] text-center" style="color: label" text="ProjectsHQ" />
+        <Text accessibilityRole="header" class="font-bold text-[24px] text-center" style="color: label" text="ProjectsHQ" />
       </View>
       <NativeSegmentedControl testID="auth-mode" accessibilityLabel="Authentication mode" class="h-[34px] text-[13px]" controlSize="large"
         :items="authOptions" :value="authMode()" :disabled="authBusy()" @change="selectAuthMode($event.value)" />
@@ -3710,7 +3713,7 @@ onMount(() => {
         <View :if="authMode() !== 'token'" class="flex-col gap-[5px]">
           <View class="flex-row items-center justify-between h-[20px]">
             <Text class="font-medium text-[13px]" style="color: label" text="Password" />
-            <Button :if="authMode() === 'login'" testID="auth-forgot" variant="ghost" class="h-[22px] text-[12px]" :style="darkMode() ? 'color: #91baff' : 'color: #2654b7'" title="Forgot password?" accessibilityLabel="Reset password on the web" @click="openExternalUrl(normalizeBaseUrl(authUrl()) + '/forgot-password')" />
+            <Button :if="authMode() === 'login'" testID="auth-forgot" variant="ghost" class="h-[22px] text-[12px]" :style="theme().link" title="Forgot password?" accessibilityLabel="Reset password on the web" @click="openExternalUrl(normalizeBaseUrl(authUrl()) + '/forgot-password')" />
           </View>
           <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-password-input" :disabled="authBusy()" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" :placeholder="authMode() === 'register' ? 'Create a password' : 'Enter password'" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
         </View>
@@ -3718,8 +3721,8 @@ onMount(() => {
           <Text class="font-medium text-[13px]" style="color: label" text="Access token" />
           <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-token-input" :disabled="authBusy()" :autoFocus="true" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
         </View>
-        <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[8px] bg-[#e04444]/10 rounded-[8px]">
-          <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[16px] w-[16px]" :style="darkMode() ? 'color: #ff9d9a' : 'color: #ba2929'" />
+        <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[8px] border rounded-[8px]" :style="theme().error">
+          <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[16px] w-[16px]" :style="theme().danger" />
           <Text class="flex-1 text-[13px]" style="color: label" :numberOfLines="3" :tooltip="errorText()" :text="errorText()" />
           <Button testID="dismiss-auth-error" variant="ghost" symbol="xmark.circle.fill" iconOnly title="Dismiss error" class="h-[22px] w-[22px] text-[14px]" style="color: secondaryLabel" @click="errorText.set('')" />
         </View>
@@ -3731,7 +3734,7 @@ onMount(() => {
         <View class="flex-row gap-[6px] items-center">
           <Icon aria-hidden="true" symbol="globe" class="h-[14px] w-[14px]" style="color: secondaryLabel" />
           <Text class="flex-1 text-[12px]" style="color: secondaryLabel" :numberOfLines="1" :text="editServer() ? 'Server URL' : normalizeBaseUrl(authUrl()).replace('https://', '')" />
-          <Button testID="auth-server" variant="ghost" :disabled="authBusy()" :title="editServer() ? 'Done' : 'Change Server…'" :accessibilityLabel="editServer() ? 'Close server settings' : 'Edit server URL'" :accessibilityState="{ expanded: editServer() }" class="h-[24px] text-[12px]" :style="darkMode() ? 'color: #91baff' : 'color: #2654b7'" @click="editServer.set(!editServer())" />
+          <Button testID="auth-server" variant="ghost" :disabled="authBusy()" :title="editServer() ? 'Done' : 'Change Server…'" :accessibilityLabel="editServer() ? 'Close server settings' : 'Edit server URL'" :accessibilityState="{ expanded: editServer() }" class="h-[24px] text-[12px]" :style="theme().link" @click="editServer.set(!editServer())" />
         </View>
         <TextInput :if="editServer()" class="h-[30px] text-[13px]" type="url" testID="auth-url-input" :disabled="authBusy()" :autoFocus="true" :selectTextOnFocus="true" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" @submit="editServer.set(false)" />
       </View>
@@ -3854,12 +3857,12 @@ onMount(() => {
       <Text :if="!desktopCommandItems().length" class="py-[8px] text-[12px] text-center" :style="theme().metadata" text="No matching commands, projects, or issues." />
     </View>
 
-    <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mt-[6px] mx-[18px] p-[8px] rounded-[7px]" style="background-color: #f59e0b1a">
+    <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mt-[6px] mx-[14px] p-[8px] rounded-[7px]" style="background-color: #f59e0b1a">
       <Text class="flex-1 text-[12px]" :text="pendingGitHub()[0]?.message" />
       <Button variant="secondary" class="h-[24px] text-[11px]" style="color: label" :disabled="retryBusy()" title="Dismiss" @click="pendingGitHub.set(pendingGitHub().slice(1))" />
       <Button variant="secondary" class="h-[24px] text-[11px]" style="color: label" :disabled="retryBusy()" title="Retry GitHub" @click="retryGitHubSave()" />
     </View>
-    <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[6px] mx-[18px] px-[12px] py-[8px] border rounded-[8px]" :style="theme().error">
+    <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[6px] mx-[14px] px-[12px] py-[8px] border rounded-[8px]" :style="theme().error">
       <Text class="flex-1 font-medium text-[12px]" :style="theme().danger" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
         <Button variant="primary" style="color: #ffffff" class="h-[24px] text-[11px]" :if="needsSignIn()" title="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @click="openProjectsSettings('connect')" />
@@ -3948,7 +3951,7 @@ onMount(() => {
       </View>
     </View>
   </View>
-  <div data-native="SplitView" testID="detail-split" dividerStyle="thin" class="flex-1 min-h-0"
+  <div data-native="SplitView" testID="detail-split" dividerStyle="thin" autosaveName="projectshq-inspector" class="flex-1 min-h-0"
     @resize="contentWidth.set($event.sizes[0])"
     @collapse-change="if (inspecting()) inspectorCollapsed.set($event.collapsed)">
   <View minSize="310" class="flex-col min-w-0">
@@ -5179,7 +5182,7 @@ onMount(() => {
         <Text :if="!detailComments().length" class="text-[13px]" style="color: secondaryLabel" text="No comments yet." />
         <View :for="cm in detailComments()" :key="'cm-' + cm.id" :testID="'comment-' + cm.id" class="flex-row gap-[9px] items-start pb-[12px] border-b" :style="theme().line">
           <View class="items-center justify-center h-[28px] w-[28px] rounded-full" :style="{ backgroundColor: theme().link.color }">
-            <Text class="font-semibold text-[11px]" :style="{ color: theme().workspace.backgroundColor }" :text="memberInitials(cm.author_name)" />
+            <Text class="font-semibold text-[11px] text-white" :text="memberInitials(cm.author_name)" />
           </View>
           <View class="flex-1 flex-col gap-[5px]">
             <View class="flex-row gap-[8px] items-center">

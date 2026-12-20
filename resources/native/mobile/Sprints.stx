@@ -85,7 +85,8 @@ async function refresh(): Promise<void> {
     if (signal.aborted)
       return
     workspace.set(ws)
-    const boardId = ws.boards.find(b => b.id === p.activeBoardId)?.id ?? ws.boards[0]?.id
+    const teamBoards = ws.boards.filter(b => b.member_user_id == null)
+    const boardId = teamBoards.find(b => b.id === p.activeBoardId)?.id ?? teamBoards[0]?.id
     if (boardId !== boardData()?.board.id)
       boardData.set(null)
     const snapshot = boardId ? await fetchBoard(p, boardId, signal) : null
