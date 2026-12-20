@@ -71,6 +71,20 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
     }
     if (sprint.status !== 'active')
       return conflict('Start this sprint before completing it.')
+    const body = await readJsonBody(request)
+    let rolloverSprintId: number | null = null
+    if (body.rollover_sprint_id != null && body.rollover_sprint_id !== '') {
+      const targetId = Number(body.rollover_sprint_id)
+      if (!Number.isSafeInteger(targetId) || targetId <= 0 || targetId === sprint.id)
+        return invalid('rollover_sprint_id', 'Choose a planned cycle on this board for rollover.')
+      const nextSprint = await first(
+        "SELECT id FROM sprints WHERE id = ? AND board_id = ? AND status = 'planned' LIMIT 1",
+        [targetId, sprint.board_id],
+      )
+      if (!nextSprint)
+        return invalid('rollover_sprint_id', 'Rollover target must be a planned cycle on the same board.')
+      rolloverSprintId = Number(nextSprint.id)
+    }
     const totals = await first(`SELECT COUNT(*) AS committed, COALESCE(SUM(c.story_points),0) AS points,
       COUNT(CASE WHEN col.state_category IN ('completed', 'canceled') OR col.github_state_mapping = 'closed' THEN 1 END) AS delivered,
       COALESCE(SUM(CASE WHEN col.state_category IN ('completed', 'canceled') OR col.github_state_mapping = 'closed' THEN c.story_points END),0) AS done
@@ -80,11 +94,11 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
       committed_cards = ?, delivered_cards = ?, carried_cards = ?, committed_points = ?, delivered_points = ?, carried_points = ?, updated_at = ?
       WHERE id = ? RETURNING *`, [now.slice(0, 10), totals.committed, totals.delivered, totals.committed - totals.delivered,
       totals.points, totals.done, totals.points - totals.done, now, sprint.id])
-    await db.unsafe(`UPDATE cards SET sprint_id = NULL, updated_at = ?, revision = revision + 1
+    await db.unsafe(`UPDATE cards SET sprint_id = ?, updated_at = ?, revision = revision + 1
       WHERE sprint_id = ? AND board_id = ? AND column_id IN
       (SELECT id FROM board_columns WHERE board_id = ? AND COALESCE(state_category, CASE WHEN github_state_mapping = 'closed' THEN 'completed' ELSE 'unstarted' END) NOT IN ('completed', 'canceled'))`,
-    [now, sprint.id, sprint.board_id, sprint.board_id])
+    [rolloverSprintId, now, sprint.id, sprint.board_id, sprint.board_id])
     publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
-    return jsonResponse({ sprint: completed })
+    return jsonResponse({ sprint: completed, rollover_sprint_id: rolloverSprintId })
   })
 }

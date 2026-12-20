@@ -25,7 +25,40 @@ export interface WorkspaceRealtimeEvent {
 type Listener = (event: WorkspaceRealtimeEvent) => void
 
 const listenersByWorkspace = new Map<number, Set<Listener>>()
+const recentEventsByWorkspace = new Map<number, WorkspaceRealtimeEvent[]>()
+const activeStreamsByUser = new Map<number, number>()
+const MAX_RECENT_EVENTS = 200
 let nextEventId = 1
+let webhookFanout: ((event: WorkspaceRealtimeEvent) => void) | null = null
+
+export function setWorkspaceWebhookFanout(fn: ((event: WorkspaceRealtimeEvent) => void) | null): void {
+  webhookFanout = fn
+}
+
+export function acquireUserStreamSlot(userId: number, maxPerUser = 5): boolean {
+  const cur = activeStreamsByUser.get(userId) ?? 0
+  if (cur >= maxPerUser)
+    return false
+  activeStreamsByUser.set(userId, cur + 1)
+  return true
+}
+
+export function releaseUserStreamSlot(userId: number): void {
+  const cur = activeStreamsByUser.get(userId) ?? 0
+  if (cur <= 1)
+    activeStreamsByUser.delete(userId)
+  else
+    activeStreamsByUser.set(userId, cur - 1)
+}
+
+export function getWorkspaceEventsSince(workspaceId: number, lastEventId: number): WorkspaceRealtimeEvent[] {
+  if (!Number.isFinite(lastEventId) || lastEventId <= 0)
+    return []
+  const ring = recentEventsByWorkspace.get(workspaceId)
+  if (!ring || ring.length === 0)
+    return []
+  return ring.filter(ev => ev.id > lastEventId)
+}
 
 export function subscribeWorkspaceEvents(workspaceId: number, listener: Listener): () => void {
   let set = listenersByWorkspace.get(workspaceId)
@@ -47,10 +80,26 @@ export function subscribeWorkspaceEvents(workspaceId: number, listener: Listener
 export function publishWorkspaceEvent(event: Omit<WorkspaceRealtimeEvent, 'id' | 'at'>): void {
   if (!Number.isFinite(event.workspaceId) || event.workspaceId <= 0)
     return
+  const full: WorkspaceRealtimeEvent = { ...event, id: nextEventId++, at: new Date().toISOString() }
+  let ring = recentEventsByWorkspace.get(event.workspaceId)
+  if (!ring) {
+    ring = []
+    recentEventsByWorkspace.set(event.workspaceId, ring)
+  }
+  ring.push(full)
+  if (ring.length > MAX_RECENT_EVENTS)
+    ring.splice(0, ring.length - MAX_RECENT_EVENTS)
+
+  if (webhookFanout) {
+    try {
+      webhookFanout(full)
+    }
+    catch {}
+  }
+
   const set = listenersByWorkspace.get(event.workspaceId)
   if (!set || set.size === 0)
     return
-  const full: WorkspaceRealtimeEvent = { ...event, id: nextEventId++, at: new Date().toISOString() }
   for (const listener of set) {
     try {
       listener(full)
