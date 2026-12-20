@@ -452,6 +452,7 @@ const ghBusyRepoId = state<number | null>(null)
 let ghSearchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 function setGhRepoSearchInput(next: string): void {
   ghRepoSearch.set(next)
+  ghRepoLimit.set(18)
   if (ghSearchDebounceTimer)
     clearTimeout(ghSearchDebounceTimer)
   if (!next.trim()) {
@@ -4603,18 +4604,18 @@ onMount(() => {
       </View>
 
       <!-- Global Sync Switches -->
-      <View class="flex-row gap-[10px]">
-        <View class="flex-1 flex-row gap-[6px] items-center justify-between p-[12px] rounded-[12px]" :style="theme().track">
-          <Text class="flex-1 font-medium text-[12px]" text="Auto-sync every 5m" />
+      <View class="flex-row gap-[12px] items-center p-[12px] rounded-[12px]" :style="theme().panel">
+        <View class="flex-1 flex-row gap-[6px] items-center justify-between">
+          <Text class="flex-1 font-medium text-[12px]" text="Sync every 5 min" />
           <Switch variant="mac" accessibilityLabel="Auto-sync GitHub repositories every 5 minutes" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
         </View>
-        <View class="flex-1 flex-row gap-[6px] items-center justify-between p-[12px] rounded-[12px]" :style="theme().track">
-          <Text class="flex-1 font-medium text-[12px]" text="Push card moves to GitHub" />
-          <Switch variant="mac" accessibilityLabel="Push card moves to GitHub" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
+        <View class="flex-1 flex-row gap-[6px] items-center justify-between">
+          <Text class="flex-1 font-medium text-[12px]" text="Push card moves" />
+          <Switch variant="mac" accessibilityLabel="Push card moves" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
         </View>
-        <View class="flex-1 flex-row gap-[6px] items-center justify-between p-[12px] rounded-[12px]" :style="theme().track">
-          <Text class="flex-1 font-medium text-[12px]" text="Include Pull Requests" />
-          <Switch variant="mac" accessibilityLabel="Include Pull Requests in GitHub sync" :checked="Boolean(githubInfo().sync_prs)" @change="handleToggleGitHubSetting('sync_prs')" />
+        <View class="flex-1 flex-row gap-[6px] items-center justify-between">
+          <Text class="flex-1 font-medium text-[12px]" text="Include pull requests" />
+          <Switch variant="mac" accessibilityLabel="Include pull requests in GitHub sync" :checked="Boolean(githubInfo().sync_prs)" @change="handleToggleGitHubSetting('sync_prs')" />
         </View>
       </View>
 
@@ -4623,7 +4624,7 @@ onMount(() => {
         <View class="flex-row gap-[10px] items-center">
           <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
           <Picker testID="gh-repo-sort" class="h-[26px] w-[140px] text-[12px]" accessibilityLabel="Sort repositories by" :options="repoSortOptions" :value="ghRepoSort()" @change="ghRepoSort.set($event.value); ghRepoLimit.set(18)" />
-          <PhqBadge :label="filteredGitHubRepos().length + ' repos'" tone="info" />
+          <Text class="font-medium text-[12px]" :style="theme().metadata" :text="filteredGitHubRepos().length + (filteredGitHubRepos().length === 1 ? ' repository' : ' repositories')" />
         </View>
 
         <View class="flex-row items-center">
@@ -4631,16 +4632,23 @@ onMount(() => {
         </View>
       </View>
 
-      <View class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="GitHub repositories">
+      <View :if="!filteredGitHubRepos().length" testID="empty-repositories" class="flex-col gap-[10px] items-center py-[28px] rounded-[12px]" :style="theme().panel">
+        <Icon :symbol="ghRepoCounts().total ? 'magnifyingglass' : 'tray'" class="h-[24px] w-[24px]" :style="theme().metadata" />
+        <Text class="font-semibold text-[15px]" :text="ghRepoCounts().total ? 'No matching repositories' : 'No repositories found'" />
+        <Button :if="ghRepoCounts().total" testID="reset-repositories" variant="secondary" title="Show All Repositories" class="h-[26px] text-[12px]" @click="setGhRepoSearchInput(''); ghRepoFilter.set('all')" />
+        <Text :if="!ghRepoCounts().total" class="text-[13px]" :style="theme().metadata" text="Use Discover Repos to look for repositories you can access." />
+      </View>
+      <View :if="filteredGitHubRepos().length" class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="GitHub repositories">
         <View
           :for="row in visibleGitHubRepoRows()"
           :key="'gh-r-' + row.repo.id"
-          class="flex-row gap-[10px] items-center justify-between p-[11px] rounded-[12px]"
-          :style="theme().item"
+          class="flex-row gap-[10px] items-center justify-between px-[14px] py-[11px] rounded-[10px]"
+          :style="theme().panel"
         >
+          <Icon symbol="arrow.triangle.branch" class="h-[16px] w-[16px]" :style="row.syncEnabled ? theme().link : theme().metadata" />
           <View class="flex-1 flex-col gap-[2px] min-w-0">
-            <Text class="font-semibold text-[13px]" :numberOfLines="1" :text="row.repo.full_name" />
-            <Text class="text-[11px]" style="color: secondaryLabel" :numberOfLines="1" :text="row.metaText" />
+            <Text class="font-semibold text-[13px]" :numberOfLines="1" :tooltip="row.repo.full_name" :text="row.repo.full_name" />
+            <Text class="text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="row.metaText" />
           </View>
           <View class="flex-row gap-[6px] items-center shrink-0">
             <Switch
@@ -4650,7 +4658,8 @@ onMount(() => {
               :disabled="ghBusyRepoId() === row.repo.id"
               @change="handleToggleRepoSync(row.repo)"
             />
-            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+            <Button variant="secondary" class="h-[26px] w-[94px] text-[12px]" style="color: label"
+              :tooltip="row.ownBoard ? 'Switch to the shared board' : 'Use a separate board for this repository'"
               :title="row.ownBoard ? 'Own Board' : 'Unified'"
               :accessibilityLabel="'Toggle board mode for ' + row.repo.full_name"
               :disabled="ghBusyRepoId() === row.repo.id"
