@@ -321,6 +321,21 @@ export function onAppLifecycleChange(handler: (state: string) => void): () => vo
   return () => {}
 }
 
+export type DesktopAppearance = 'system' | 'light' | 'dark'
+
+export async function appAppearance(value?: DesktopAppearance): Promise<DesktopAppearance | null> {
+  const preference = craftHandle()?.desktop?.appearance
+  if (!preference)
+    return null
+  try {
+    const result = value ? await preference.set(value) : await preference.get()
+    return result === 'light' || result === 'dark' || result === 'system' ? result : null
+  }
+  catch {
+    return null
+  }
+}
+
 export async function getLaunchAtLogin(): Promise<boolean> {
   try {
     const desktop = craftHandle()?.desktop

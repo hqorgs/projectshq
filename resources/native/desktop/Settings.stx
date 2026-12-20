@@ -1,22 +1,23 @@
 <script client>
+import type { AuthMode } from './auth'
+import { authOptions, connectAccount, submitLabel } from './auth'
 import type { CardPriority, ProjectsProfile } from '../projectshq-client'
 import {
   activeProfile,
   clearProfileCaches,
-  connectWithBearerToken,
   DEFAULT_PROJECTSHQ_URL,
   loadProfiles,
   maskToken,
   openExternalUrl,
   readEventText,
-  registerAccount,
   removeProfile,
   selectProfile,
-  signInWithCredentials,
   testConnection,
 } from '../projectshq-client'
 import {
+  type DesktopAppearance,
   announceForAccessibility,
+  appAppearance,
   confirmNativeAction,
   copyToClipboard,
   getAppVersionLabel,
@@ -44,6 +45,7 @@ const pingSummary = state('')
 const copiedToken = state(false)
 const cacheBusy = state(false)
 
+const connectMode = state<AuthMode>('login')
 const formUrl = state(profile()?.url || DEFAULT_PROJECTSHQ_URL)
 const formName = state('')
 const formEmail = state('')
@@ -56,6 +58,14 @@ const refreshIntervalSec = state(getRefreshIntervalSec())
 const defaultPostGitHub = state(getDefaultPostToGitHub())
 const defaultPriority = state<CardPriority>(getDefaultCardPriority())
 const dockBadgeEnabled = state(getDockBadgeEnabled())
+const appearance = state<DesktopAppearance | null>(null)
+const appearanceBusy = state(false)
+const appearanceError = state('')
+const appearanceOptions = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
 const launchAtLogin = state(false)
 const appVersion = getAppVersionLabel()
 
@@ -167,87 +177,40 @@ async function handleClearLocalCache(): Promise<void> {
   }
 }
 
-async function signInAccount(): Promise<void> {
-  if (connectBusy())
+function chooseMode(mode: AuthMode): void {
+  if (connectBusy() || connectMode() === mode)
     return
-  connectBusy.set(true)
   connectNotice.set('')
-  try {
-    const res = await signInWithCredentials({
-      url: formUrl(),
-      email: formEmail(),
-      password: formPassword(),
-      name: formName(),
-    })
-    profile.set(res.profile)
-    profiles.set(loadProfiles().profiles)
-    formPassword.set('')
-    const msg = `Connected to ${res.workspace.workspace.name}.`
-    connectNotice.set(msg)
-    announceForAccessibility(msg)
-    currentPane.set('workspaces')
-  }
-  catch (err) {
-    const msg = err instanceof Error ? err.message : 'Sign-in failed.'
-    connectNotice.set(msg)
-    announceForAccessibility(msg)
-  }
-  finally {
-    connectBusy.set(false)
-  }
+  formPassword.set('')
+  formToken.set('')
+  connectMode.set(mode)
 }
 
-async function createAccount(): Promise<void> {
+async function submitAccount(): Promise<void> {
   if (connectBusy())
     return
   connectBusy.set(true)
   connectNotice.set('')
   try {
-    const res = await registerAccount({
+    const res = await connectAccount(connectMode(), {
       url: formUrl(),
       name: formName(),
       email: formEmail(),
       password: formPassword(),
-    })
-    profile.set(res.profile)
-    profiles.set(loadProfiles().profiles)
-    formPassword.set('')
-    const msg = `Created account for ${res.workspace.user.email}.`
-    connectNotice.set(msg)
-    announceForAccessibility(msg)
-    currentPane.set('workspaces')
-  }
-  catch (err) {
-    const msg = err instanceof Error ? err.message : 'Registration failed.'
-    connectNotice.set(msg)
-    announceForAccessibility(msg)
-  }
-  finally {
-    connectBusy.set(false)
-  }
-}
-
-async function saveManualToken(): Promise<void> {
-  if (connectBusy())
-    return
-  connectBusy.set(true)
-  connectNotice.set('')
-  try {
-    const res = await connectWithBearerToken({
-      url: formUrl(),
       token: formToken(),
-      name: formName(),
     })
     profile.set(res.profile)
     profiles.set(loadProfiles().profiles)
+    formPassword.set('')
     formToken.set('')
+    formName.set('')
     const msg = `Connected to ${res.workspace.workspace.name}.`
-    connectNotice.set(msg)
+    statusNotice.set(msg)
     announceForAccessibility(msg)
     currentPane.set('workspaces')
   }
   catch (err) {
-    const msg = err instanceof Error ? err.message : 'Invalid token or server URL.'
+    const msg = err instanceof Error ? err.message : 'Could not connect to this server.'
     connectNotice.set(msg)
     announceForAccessibility(msg)
   }
@@ -287,7 +250,22 @@ async function toggleLaunchAtLogin(nextVal: boolean): Promise<void> {
   announceForAccessibility(confirmed ? 'Launch at login enabled.' : 'Launch at login disabled.')
 }
 
+async function changeAppearance(value: DesktopAppearance): Promise<void> {
+  if (appearanceBusy())
+    return
+  appearanceBusy.set(true)
+  appearanceError.set('')
+  const previous = appearance()
+  appearance.set(value)
+  const saved = await appAppearance(value)
+  appearance.set(saved ?? previous)
+  if (!saved)
+    appearanceError.set('Could not save the appearance. Please try again.')
+  appearanceBusy.set(false)
+}
+
 onMount(() => {
+  void appAppearance().then(value => appearance.set(value))
   void getLaunchAtLogin().then(val => launchAtLogin.set(val))
   const stopMessages = onDesktopMessage((msg) => {
     if (msg.type === 'projectshq:settings-pane' && typeof msg.pane === 'string' && msg.pane)
@@ -313,7 +291,7 @@ onMount(() => {
       <SettingsSidebarItem id="sync" label="Sync & Defaults" symbol="arrow.triangle.2.circlepath" tone="green" keywords="refresh interval github push priority cache" />
     </SettingsSidebarGroup>
     <SettingsSidebarGroup>
-      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="shortcuts startup dock badge version about" />
+      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="appearance system light dark shortcuts startup dock badge version about" />
     </SettingsSidebarGroup>
   </template>
 
@@ -353,7 +331,7 @@ onMount(() => {
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
-        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="settings-open-signin" title="Sign In" accessibilityLabel="Open Sign In pane" @click="currentPane.set('connect')" />
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="settings-open-signin" title="Sign In" accessibilityLabel="Open Sign In pane" @click="currentPane.set('connect')" />
       </SettingsRow>
 
       <SettingsRow
@@ -380,37 +358,27 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="connect" title="Sign In" keywords="login register token host">
-    <SettingsGroup header="Email & Password" :footer="connectNotice() || 'Sign in to projectshq.org or a self-hosted ProjectsHQ server.'">
+    <SettingsGroup header="Connect an account" :footer="connectNotice() || 'Use projectshq.org or enter your own server URL.'">
+      <SettingsRow label="Method" setting="connect-method">
+        <NativeSegmentedControl testID="settings-auth-mode" accessibilityLabel="Authentication mode" class="h-[28px] w-[326px] text-[12px]" :items="authOptions" :value="connectMode()" :disabled="connectBusy()" @change="chooseMode($event.value)" />
+      </SettingsRow>
       <SettingsRow label="Server URL" setting="connect-url">
-        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-url-input" accessibilityLabel="ProjectsHQ Server URL" type="url" returnKeyType="next" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
+        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-url-input" :disabled="connectBusy()" accessibilityLabel="Server URL" type="url" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
       </SettingsRow>
-      <SettingsRow label="Name (for new accounts)" setting="connect-name">
-        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-name-input" accessibilityLabel="Display name for new accounts" returnKeyType="next" placeholder="Optional display name" :value="formName()" @input="formName.set(readEventText($event))" />
+      <SettingsRow :if="connectMode() !== 'login'" :label="connectMode() === 'register' ? 'Full name' : 'Account label'" setting="connect-name">
+        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-name-input" :disabled="connectBusy()" :accessibilityLabel="connectMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="connectMode() === 'register' ? 'Your name' : 'Optional account name'" :value="formName()" @input="formName.set(readEventText($event))" />
       </SettingsRow>
-      <SettingsRow label="Email" setting="connect-email">
-        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-email-input" accessibilityLabel="Email address" type="email" returnKeyType="next" placeholder="you@company.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
+      <SettingsRow :if="connectMode() !== 'token'" label="Email" setting="connect-email">
+        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-email-input" :disabled="connectBusy()" accessibilityLabel="Email address" type="email" placeholder="name@example.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
       </SettingsRow>
-      <SettingsRow label="Password" setting="connect-password">
-        <TextInput class="h-[26px] w-[240px] text-[13px]" testID="settings-password-input" accessibilityLabel="Account password" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void signInAccount()" />
+      <SettingsRow :if="connectMode() !== 'token'" label="Password" setting="connect-password">
+        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-password-input" :disabled="connectBusy()" accessibilityLabel="Account password" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void submitAccount()" />
       </SettingsRow>
-      <SettingsRow label="Authenticate" setting="connect-actions">
-        <View class="flex-row gap-[6px]">
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Register"
-            accessibilityLabel="Register new ProjectsHQ account"
-            :disabled="connectBusy()"
-            @click="createAccount()"
-          />
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="settings-signin-btn" :disabled="connectBusy()" :title="connectBusy() ? 'Signing in...' : 'Sign In'" accessibilityLabel="Sign in to ProjectsHQ" @click="signInAccount()" />
-        </View>
+      <SettingsRow :if="connectMode() === 'token'" label="Access token" setting="manual-token">
+        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-token-input" :disabled="connectBusy()" accessibilityLabel="Personal access token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste a personal access token" :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void submitAccount()" />
       </SettingsRow>
-    </SettingsGroup>
-
-    <SettingsGroup header="Manual Bearer Token" footer="Verified directly against /api/workspace before saving.">
-      <SettingsRow label="Access Token" setting="manual-token">
-        <View class="flex-row gap-[6px]">
-          <TextInput class="h-[26px] w-[180px] text-[13px]" testID="settings-token-input" accessibilityLabel="Personal access bearer token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste bearer token..." :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void saveManualToken()" />
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="settings-token-connect-btn" :disabled="connectBusy()" title="Connect" accessibilityLabel="Connect with bearer token" @click="saveManualToken()" />
-        </View>
+      <SettingsRow label="" setting="connect-actions">
+        <Button variant="primary" style="color: #ffffff" class="h-[28px] text-[13px]" testID="settings-signin-btn" :disabled="connectBusy()" :title="submitLabel(connectMode(), connectBusy())" @click="submitAccount()" />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
@@ -440,7 +408,12 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="general" title="General" keywords="login startup dock badge shortcuts about version">
+  <SettingsPane id="general" title="General" keywords="appearance light dark login startup dock badge shortcuts about version">
+    <SettingsGroup :if="appearance()" header="Appearance" :footer="appearanceError()">
+      <SettingsRow label="Window appearance" description="System follows the appearance of your Mac." setting="appearance">
+        <NativeSegmentedControl testID="settings-appearance" accessibilityLabel="Window appearance" class="h-[28px] w-[216px] text-[12px]" :items="appearanceOptions" :value="appearance()" :disabled="appearanceBusy()" @change="changeAppearance($event.value)" />
+      </SettingsRow>
+    </SettingsGroup>
     <SettingsGroup header="Startup & Dock">
       <SettingsRow label="Launch ProjectsHQ at login" description="Start ProjectsHQ automatically when you sign in to macOS." setting="launch-at-login">
         <Switch variant="mac" accessibilityLabel="Launch ProjectsHQ at login" :checked="launchAtLogin()" @change="toggleLaunchAtLogin($event)" />
@@ -453,6 +426,12 @@ onMount(() => {
     <SettingsGroup header="Keyboard Shortcuts">
       <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Sprints, Team, and GitHub Sync (hold ⌘ to preview)." setting="sc-sections">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘1 to ⌘6'" />
+      </SettingsRow>
+      <SettingsRow label="Show or hide sidebar" setting="sc-sidebar">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⌃⌘S" />
+      </SettingsRow>
+      <SettingsRow label="Save card changes" setting="sc-save">
+        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⌘S" />
       </SettingsRow>
       <SettingsRow label="Team switcher" description="Search your teams. Open projects from the sidebar." setting="sc-switcher">
         <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘K'" />
