@@ -2,6 +2,7 @@ import type { RepoSync, SyncSummary } from '../../../resources/shared/contracts'
 import { db } from '@stacksjs/database/runtime'
 import { log } from '@stacksjs/logging'
 import { recordActivity } from '../../Support/access'
+import { publishWorkspaceEvent } from '../../Support/events'
 import { decryptSecret } from '../../Support/crypto'
 import { ensureBoardForRepo } from './boards'
 import { type FetchLike, listIssueComments, listRepoIssues } from './client'
@@ -158,6 +159,13 @@ export async function syncAllEnabledRepos(
     action: 'github.synced',
     summary,
   })
+  if (total.changed > 0 || total.commentsSynced > 0) {
+    publishWorkspaceEvent({
+      type: 'github.synced',
+      workspaceId: conn.workspace_id,
+      actorName: options.actorName || `@${conn.account_login}`,
+    })
+  }
   return total
 }
 

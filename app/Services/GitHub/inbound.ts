@@ -272,13 +272,31 @@ export async function processGitHubWebhook(
         return
       if (issueEvent) {
         const destination = await ensureBoardForRepo(job.conn.workspace_id, job.repo)
-        await importIssue(job, destination, issue)
+        const imported = await importIssue(job, destination, issue)
+        if (imported.change !== 'skipped') {
+          publishWorkspaceEvent({
+            type: imported.change === 'created' ? 'card.created' : 'card.updated',
+            workspaceId: job.conn.workspace_id,
+            boardId: destination.board.id,
+            cardId: imported.id,
+            actorName: String(payload.sender?.login || 'github'),
+          })
+        }
       }
       else {
         const card = await findCard(job, issue.number)
         if (!card)
           return
-        await importComment(card.id, comment, payload.action)
+        const changed = await importComment(card.id, comment, payload.action)
+        if (changed) {
+          publishWorkspaceEvent({
+            type: payload.action === 'deleted' ? 'comment.deleted' : payload.action === 'edited' ? 'comment.updated' : 'comment.created',
+            workspaceId: job.conn.workspace_id,
+            boardId: card.board_id,
+            cardId: card.id,
+            actorName: String(comment.user?.login || 'github'),
+          })
+        }
       }
       handled++
     }))

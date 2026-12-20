@@ -1,6 +1,7 @@
 import { db } from '@stacksjs/database'
 import { currentUser, findOwnedBoard, findOwnedSprint, jsonResponse, readJsonBody } from './access'
 import { first, invalid, validDate } from './cards'
+import { publishWorkspaceEvent } from './events'
 
 export async function createSprint(request: any) {
   const user = await currentUser(request)
@@ -26,6 +27,7 @@ export async function createSprint(request: any) {
       return conflict('Complete the current sprint first.')
     const sprint = await first(`INSERT INTO sprints (board_id, name, goal, status, start_date, end_date, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, [board.id, name, String(body.goal || '').slice(0, 500) || null, body.status || 'planned', start, body.end_date || null, now, now])
+    publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ sprint }, 201)
   })
 }
@@ -54,6 +56,7 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
         return conflict('Only planned sprints can be deleted.')
       await db.unsafe('UPDATE cards SET sprint_id = NULL, revision = revision + 1 WHERE sprint_id = ?', [sprint.id])
       await db.unsafe('DELETE FROM sprints WHERE id = ?', [sprint.id])
+      publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
       return jsonResponse({ ok: true })
     }
     if (operation === 'start') {
@@ -63,6 +66,7 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
         return invalid('end_date', 'The planned end date has passed.')
       const started = await first(`UPDATE sprints SET status = 'active', start_date = COALESCE(start_date, ?),
         updated_at = ? WHERE id = ? RETURNING *`, [now.slice(0, 10), now, sprint.id])
+      publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
       return jsonResponse({ sprint: started })
     }
     if (sprint.status !== 'active')
@@ -80,6 +84,7 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
       WHERE sprint_id = ? AND board_id = ? AND column_id IN
       (SELECT id FROM board_columns WHERE board_id = ? AND github_state_mapping != 'closed')`,
     [now, sprint.id, sprint.board_id, sprint.board_id])
+    publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ sprint: completed })
   })
 }

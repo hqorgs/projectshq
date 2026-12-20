@@ -1,8 +1,23 @@
 export interface WorkspaceRealtimeEvent {
-  type: 'card.created' | 'card.updated' | 'card.moved' | 'card.deleted' | 'card.bulk' | 'comment.created' | 'comment.updated' | 'comment.deleted' | 'sprint.updated' | 'github.synced'
+  id: number
+  type:
+    | 'card.created'
+    | 'card.updated'
+    | 'card.moved'
+    | 'card.deleted'
+    | 'card.bulk'
+    | 'comment.created'
+    | 'comment.updated'
+    | 'comment.deleted'
+    | 'checklist.updated'
+    | 'sprint.updated'
+    | 'board.updated'
+    | 'column.updated'
+    | 'github.synced'
   workspaceId: number
   boardId?: number | null
   cardId?: number | null
+  actorUserId?: number | null
   actorName?: string
   at: string
 }
@@ -10,6 +25,7 @@ export interface WorkspaceRealtimeEvent {
 type Listener = (event: WorkspaceRealtimeEvent) => void
 
 const listenersByWorkspace = new Map<number, Set<Listener>>()
+let nextEventId = 1
 
 export function subscribeWorkspaceEvents(workspaceId: number, listener: Listener): () => void {
   let set = listenersByWorkspace.get(workspaceId)
@@ -28,11 +44,13 @@ export function subscribeWorkspaceEvents(workspaceId: number, listener: Listener
   }
 }
 
-export function publishWorkspaceEvent(event: Omit<WorkspaceRealtimeEvent, 'at'>): void {
+export function publishWorkspaceEvent(event: Omit<WorkspaceRealtimeEvent, 'id' | 'at'>): void {
+  if (!Number.isFinite(event.workspaceId) || event.workspaceId <= 0)
+    return
   const set = listenersByWorkspace.get(event.workspaceId)
   if (!set || set.size === 0)
     return
-  const full: WorkspaceRealtimeEvent = { ...event, at: new Date().toISOString() }
+  const full: WorkspaceRealtimeEvent = { ...event, id: nextEventId++, at: new Date().toISOString() }
   for (const listener of set) {
     try {
       listener(full)

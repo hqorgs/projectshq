@@ -123,10 +123,18 @@ export async function sessionUser(token: string | null | undefined): Promise<Ses
 
 function requestedTeam(request: any): number | undefined {
   const headers = request?.headers
-  const value = headers?.get?.('x-projectshq-team') ?? headers?.['x-projectshq-team']
+  let value = headers?.get?.('x-projectshq-team') ?? headers?.['x-projectshq-team']
+  if (value == null && typeof request?.url === 'string' && request.url.includes('team=')) {
+    try {
+      const parsed = new URL(request.url, 'http://localhost')
+      if (parsed.pathname.endsWith('/events/stream'))
+        value = parsed.searchParams.get('team') ?? undefined
+    }
+    catch {}
+  }
   if (value == null)
     return undefined
-  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : 0
+  return /^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value)) ? Number(value) : 0
 }
 
 /** Extract bearer or HttpOnly auth-token cookie from a Request or Stacks EnhancedRequest. */
@@ -569,7 +577,7 @@ export async function findOwnedChecklistItem(user: number | SessionUser, itemId:
 
 export async function findOwnedSprint(user: number | SessionUser, sprintId: number): Promise<any | null> {
   const rows = (await db.unsafe(
-    `SELECT s.*
+    `SELECT s.*, b.workspace_id
        FROM sprints s
        JOIN boards b ON b.id = s.board_id
        JOIN workspaces w ON w.id = b.workspace_id
