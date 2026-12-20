@@ -71,8 +71,10 @@ import {
   copyToClipboard,
   getDefaultCardPriority,
   getDefaultPostToGitHub,
+  navigateMobileTab,
   onAppLifecycleChange,
   onNativeOpenUrl,
+  shareNativeContent,
   takePendingMobileTarget,
 } from '../desktop-sync'
 
@@ -1183,6 +1185,28 @@ async function pushMobileGitHub(card: ProjectsCard): Promise<void> {
   }
 }
 
+function clearMobileFilters(): void {
+  triggerHaptic('selection')
+  columnFilter.set(null)
+  priorityFilter.set('all')
+  myIssuesOnly.set(false)
+  crossProjectMyIssues.set([])
+  githubOnly.set(false)
+  searchQuery.set('')
+}
+
+async function shareMobileCard(card: ProjectsCard): Promise<void> {
+  const ok = await shareNativeContent({
+    title: `${card.card_key}: ${card.title}`,
+    text: `${card.card_key} · ${card.title}`,
+    url: mobileCardUrl(card),
+  })
+  if (ok) {
+    triggerHaptic('success')
+    showToast(`Shared ${card.card_key}`)
+  }
+}
+
 async function copyCardPrompt(card: ProjectsCard): Promise<void> {
   const prompt = buildCardAiPrompt({
     card,
@@ -1283,7 +1307,7 @@ onMount(() => {
 </script>
 
 <div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
-<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
+<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]" :refreshing="loading()" @refresh="refresh">
   <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
@@ -1415,9 +1439,9 @@ onMount(() => {
     @if(!profile())
       <view class="gap-2.5 p-5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="font-semibold text-base text-neutral-900 dark:text-white">Sign in to ProjectsHQ</text>
-        <text class="text-neutral-500 text-sm dark:text-neutral-400">Open the Settings tab to sign in with your account or paste a bearer token from projectshq.org.</text>
-        <a class="items-center mt-2 py-2.5 bg-[#5e6ad2] rounded-lg" @click="openExternalUrl(DEFAULT_PROJECTSHQ_URL)">
-          <text class="font-semibold text-sm text-white">Open projectshq.org</text>
+        <text class="text-neutral-500 text-sm dark:text-neutral-400">Open Settings to sign in with your account or paste a bearer token.</text>
+        <a class="items-center mt-2 py-2.5 bg-[#5e6ad2] rounded-lg" @click="navigateMobileTab('/settings')">
+          <text class="font-semibold text-sm text-white">Open Settings</text>
         </a>
       </view>
     @endif
@@ -1540,9 +1564,14 @@ onMount(() => {
 
       <!-- Cards List -->
       @if(!loading() && visibleCards().length === 0)
-        <view class="items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <view class="gap-2 items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
           <text class="font-medium text-neutral-900 text-sm dark:text-white">No issues match this filter</text>
-          <text class="mt-1 text-neutral-500 text-xs dark:text-neutral-400">Tap + Issue above or sync your GitHub repositories.</text>
+          <text class="text-center text-neutral-500 text-xs dark:text-neutral-400">Tap + Issue above, sync GitHub, or reset active filters.</text>
+          @if(columnFilter() !== null || priorityFilter() !== 'all' || myIssuesOnly() || githubOnly() || searchQuery().trim())
+            <a class="mt-1 px-3 py-1.5 bg-[#5e6ad2]/15 rounded-lg" @click="clearMobileFilters()">
+              <text class="font-medium text-[#5e6ad2] text-xs dark:text-[#a5b4fc]">Clear All Filters</text>
+            </a>
+          @endif
         </view>
       @endif
 
@@ -1733,6 +1762,9 @@ onMount(() => {
                       <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">GitHub</text>
                     </a>
                   @endif
+                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="void shareMobileCard(card)">
+                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Share</text>
+                  </a>
                   <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(card.card_key, card.card_key)">
                     <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy ID</text>
                   </a>

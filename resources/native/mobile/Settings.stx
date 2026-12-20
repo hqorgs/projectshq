@@ -22,8 +22,10 @@ import {
   getAppVersionLabel,
   getDefaultCardPriority,
   getDefaultPostToGitHub,
+  readCraftStorage,
   setDefaultCardPriority,
   setDefaultPostToGitHub,
+  writeCraftStorage,
 } from '../desktop-sync'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
@@ -36,6 +38,14 @@ const tokenInput = state('')
 const defaultPushGh = state(getDefaultPostToGitHub())
 const defaultPriority = state<CardPriority>(getDefaultCardPriority())
 const priorityChoices: CardPriority[] = ['urgent', 'high', 'medium', 'low']
+const mobileThemePref = state<'system' | 'light' | 'dark'>((readCraftStorage('projectshq.mobile.theme') as 'system' | 'light' | 'dark') || 'system')
+const themeChoices: Array<'system' | 'light' | 'dark'> = ['system', 'light', 'dark']
+function chooseMobileTheme(mode: 'system' | 'light' | 'dark'): void {
+  mobileThemePref.set(mode)
+  writeCraftStorage('projectshq.mobile.theme', mode)
+  triggerHaptic('selection')
+  notice.set(`Appearance preference set to ${mode}.`)
+}
 const cacheBusy = state(false)
 const appVersion = getAppVersionLabel()
 
@@ -256,6 +266,16 @@ onMount(() => {
             @foreach(priorityChoices as pr)
               <a class="flex-1 items-center py-1.5 rounded-lg" :class="defaultPriority() === pr ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseDefaultPriority(pr)">
                 <text class="capitalize font-medium text-xs" :class="defaultPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
+              </a>
+            @endforeach
+          </view>
+        </view>
+        <view class="gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
+          <text class="text-neutral-800 text-xs dark:text-neutral-200">Appearance</text>
+          <view class="flex-row gap-1.5">
+            @foreach(themeChoices as mode)
+              <a class="flex-1 items-center py-1.5 rounded-lg" :class="mobileThemePref() === mode ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseMobileTheme(mode)">
+                <text class="capitalize font-medium text-xs" :class="mobileThemePref() === mode ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="mode"></text>
               </a>
             @endforeach
           </view>

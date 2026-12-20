@@ -12,6 +12,7 @@ import {
 } from '../projectshq-client'
 import {
   navigateMobileTab,
+  onAppLifecycleChange,
   readCraftStorage,
   setPendingMobileTarget,
   writeCraftStorage,
@@ -44,6 +45,31 @@ const visibleItems = derived(() => {
     return true
   })
 })
+
+function inboxCacheKey(p: ProjectsProfile | null): string {
+  return p ? `projectshq.mobile.inboxCache.${profileScope(p)}` : ''
+}
+
+function loadCachedInbox(p: ProjectsProfile | null): ProjectsInboxItem[] {
+  const key = inboxCacheKey(p)
+  if (!key)
+    return []
+  try {
+    const raw = readCraftStorage(key)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  }
+  catch {
+    return []
+  }
+}
+
+function saveCachedInbox(p: ProjectsProfile | null, list: ProjectsInboxItem[]): void {
+  const key = inboxCacheKey(p)
+  if (!key)
+    return
+  writeCraftStorage(key, JSON.stringify(list.slice(0, 60)))
+}
 
 function inboxReadKey(p: ProjectsProfile | null): string {
   return p ? `projectshq.inbox.read.${profileScope(p)}` : ''
@@ -120,8 +146,11 @@ async function refresh(): Promise<void> {
   notice.set('')
   try {
     const res = await fetchInbox(p, 60, signal)
-    if (!signal.aborted)
-      items.set(res.items ?? [])
+    if (!signal.aborted) {
+      const next = res.items ?? []
+      items.set(next)
+      saveCachedInbox(p, next)
+    }
   }
   catch (err) {
     if (!signal.aborted)
@@ -137,20 +166,28 @@ onMount(() => {
   const p = activeProfile()
   if (p) {
     readIds.set(loadPersistedReadIds(p))
+    const cached = loadCachedInbox(p)
+    if (cached.length > 0)
+      items.set(cached)
     void refresh()
   }
   const stop = onProfileChange(() => {
     if (!sameAccount(profile(), activeProfile()))
       void refresh()
   })
+  const stopLifecycle = onAppLifecycleChange((stateName) => {
+    if (stateName === 'active' && profile() && !loading())
+      void refresh()
+  })
   return () => {
     stop()
+    stopLifecycle()
     controller?.abort()
   }
 })
 </script>
 
-<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
+<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]" :refreshing="loading()" @refresh="refresh">
   <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
@@ -193,8 +230,11 @@ onMount(() => {
     @endif
 
     @if(!profile())
-      <view class="p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+      <view class="gap-2.5 p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in under Settings to view workspace notifications.</text>
+        <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="navigateMobileTab('/settings')">
+          <text class="font-semibold text-white text-xs">Open Settings</text>
+        </a>
       </view>
     @endif
 

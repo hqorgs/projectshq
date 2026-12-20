@@ -19,6 +19,7 @@ import {
   updateGitHubRepo,
   updateGitHubSettings,
 } from '../projectshq-client'
+import { navigateMobileTab, onAppLifecycleChange } from '../desktop-sync'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
 let controller: AbortController | null = null
@@ -260,15 +261,20 @@ onMount(() => {
     if (!sameAccount(profile(), activeProfile()) || profile()?.activeBoardId !== activeProfile()?.activeBoardId)
       void refresh()
   })
+  const stopLifecycle = onAppLifecycleChange((stateName) => {
+    if (stateName === 'active' && profile() && !refreshing())
+      void refresh()
+  })
   return () => {
     stop()
+    stopLifecycle()
     controller?.abort()
   }
 })
 </script>
 
 <div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
-<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
+<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]" :refreshing="refreshing()" @refresh="refresh">
   <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
@@ -316,8 +322,11 @@ onMount(() => {
     @endif
 
     @if(!profile())
-      <view class="p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+      <view class="gap-2.5 p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in under Settings to connect GitHub repositories.</text>
+        <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="navigateMobileTab('/settings')">
+          <text class="font-semibold text-white text-xs">Open Settings</text>
+        </a>
       </view>
     @endif
 
@@ -336,23 +345,41 @@ onMount(() => {
     @if(profile() && github().connected)
       <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="Filter repositories..." :value="search()" @input="search.set(readEventText($event))"></text-input>
 
+      @if(filteredRepos().length === 0)
+        <view class="items-center p-5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <text class="font-medium text-neutral-900 text-sm dark:text-white">No repositories match</text>
+          <text class="mt-1 text-neutral-500 text-xs dark:text-neutral-400">Tap Discover above or clear your search filter.</text>
+        </view>
+      @endif
       @foreach(filteredRepos() as repo)
-        <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-          <view class="flex-1 pr-3">
-            <text class="font-medium font-mono text-neutral-900 text-xs dark:text-white" :text="repo.full_name"></text>
-            <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · ' + formatRelativeTime(repo.last_synced_at)) : '')"></text>
+        <view class="gap-1.5 p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <view class="flex-row items-center justify-between">
+            <view class="flex-1 pr-3">
+              <view class="flex-row gap-1.5 items-center">
+                <text class="font-medium font-mono text-neutral-900 text-xs dark:text-white" :text="repo.full_name"></text>
+                @if(repo.is_private)
+                  <text class="px-1.5 py-0.5 text-[10px] text-neutral-500 bg-[#f6f7f9] dark:bg-[#1f2128] rounded">Private</text>
+                @endif
+              </view>
+              <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · ' + formatRelativeTime(repo.last_synced_at)) : '')"></text>
+            </view>
+            <view class="flex-row gap-1.5">
+              <a class="px-2 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="toggleRepoBoardMode(repo)">
+                <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300" :text="repo.auto_create_board ? 'Own Board' : 'Unified'"></text>
+              </a>
+              <a class="px-2.5 py-1.5 rounded-lg" :class="repo.sync_enabled ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleRepo(repo)">
+                <text class="font-medium text-xs" :class="repo.sync_enabled ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="repo.sync_enabled ? 'On' : 'Off'"></text>
+              </a>
+              <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="syncOne(repo)">
+                <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="busyRepoId() === repo.id ? '...' : 'Sync'"></text>
+              </a>
+            </view>
           </view>
-          <view class="flex-row gap-1.5">
-            <a class="px-2 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="toggleRepoBoardMode(repo)">
-              <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300" :text="repo.auto_create_board ? 'Own Board' : 'Unified'"></text>
-            </a>
-            <a class="px-2.5 py-1.5 rounded-lg" :class="repo.sync_enabled ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleRepo(repo)">
-              <text class="font-medium text-xs" :class="repo.sync_enabled ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="repo.sync_enabled ? 'On' : 'Off'"></text>
-            </a>
-            <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="syncOne(repo)">
-              <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="busyRepoId() === repo.id ? '...' : 'Sync'"></text>
-            </a>
-          </view>
+          @if(repo.last_sync_error)
+            <view class="px-2.5 py-1.5 bg-red-500/10 border border-red-500/30 rounded-lg">
+              <text class="text-[11px] text-red-500" :text="repo.last_sync_error"></text>
+            </view>
+          @endif
         </view>
       @endforeach
     @endif

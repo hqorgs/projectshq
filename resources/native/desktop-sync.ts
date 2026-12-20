@@ -702,6 +702,23 @@ export function openExternalUrl(url: string): void {
   catch {}
 }
 
+export async function shareNativeContent(options: { title?: string, text?: string, url?: string }): Promise<boolean> {
+  try {
+    const share = craftHandle()?.share
+    if (typeof share?.share === 'function') {
+      await share.share(options)
+      return true
+    }
+    if (typeof share === 'function') {
+      await share(options)
+      return true
+    }
+  }
+  catch {}
+  const fallback = options.url || options.text || options.title || ''
+  return fallback ? copyToClipboard(fallback) : false
+}
+
 export function triggerHaptic(kind: 'selection' | 'impact' | 'success' | 'warning' | 'error' = 'selection'): void {
   try {
     const haptics = craftHandle()?.haptics

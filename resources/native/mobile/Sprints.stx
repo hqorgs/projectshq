@@ -28,6 +28,12 @@ import {
   selectSprint,
 } from '../projectshq-client'
 
+import {
+  navigateMobileTab,
+  onAppLifecycleChange,
+  setPendingMobileTarget,
+} from '../desktop-sync'
+
 const profile = state<ProjectsProfile | null>(activeProfile())
 let controller: AbortController | null = null
 const workspace = state<WorkspaceBootstrap | null>(null)
@@ -147,9 +153,20 @@ const sprintCards = derived<ProjectsCard[]>(() => {
   return sortCards(cards().filter(c => !c.is_archived && Number(c.sprint_id) === Number(sp.id)), 'priority')
 })
 
+const backlogQuery = state('')
 const backlogCards = derived<ProjectsCard[]>(() => {
-  return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id), 'priority')
+  const q = backlogQuery().trim().toLowerCase()
+  const base = sortCards(cards().filter(c => !c.is_archived && !c.sprint_id), 'priority')
+  if (!q)
+    return base
+  return base.filter(c => `${c.card_key} ${c.title}`.toLowerCase().includes(q))
 })
+
+function openCycleIssue(card: ProjectsCard): void {
+  triggerHaptic('selection')
+  setPendingMobileTarget({ boardId: card.board_id, cardId: card.id, cardKey: card.card_key })
+  navigateMobileTab('/')
+}
 
 function columnName(colId: number): string {
   return columns().find(c => Number(c.id) === Number(colId))?.name || 'Column'
@@ -341,15 +358,20 @@ onMount(() => {
     if (!sameAccount(profile(), activeProfile()) || profile()?.activeBoardId !== activeProfile()?.activeBoardId)
       void refresh()
   })
+  const stopLifecycle = onAppLifecycleChange((stateName) => {
+    if (stateName === 'active' && profile() && !loading())
+      void refresh()
+  })
   return () => {
     stop()
+    stopLifecycle()
     controller?.abort()
   }
 })
 </script>
 
 <div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
-<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
+<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]" :refreshing="loading()" @refresh="refresh">
   <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
@@ -477,13 +499,13 @@ onMount(() => {
       @endif
       @foreach(sprintCards() as card)
         <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-          <view class="flex-1 flex-row gap-2.5 items-center pr-3">
+          <a class="flex-1 flex-row gap-2.5 items-center pr-3" @click="openCycleIssue(card)">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
             <view class="flex-1">
               <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
               <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
             </view>
-          </view>
+          </a>
           @if(activeSprint()?.status !== 'completed')
           <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="assignSprint(card, null)">
             <text class="font-medium text-neutral-700 text-xs dark:text-neutral-200">Backlog</text>
@@ -495,15 +517,16 @@ onMount(() => {
 
     <view class="gap-2">
       <text class="px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400" :text="'Backlog (' + backlogCards().length + ')'"></text>
+      <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="Filter backlog issues..." :value="backlogQuery()" @input="backlogQuery.set(readEventText($event))"></text-input>
       @foreach(backlogCards() as card)
         <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-          <view class="flex-1 flex-row gap-2.5 items-center pr-3">
+          <a class="flex-1 flex-row gap-2.5 items-center pr-3" @click="openCycleIssue(card)">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
             <view class="flex-1">
               <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
               <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="priorityTone(card.priority).label"></text>
             </view>
-          </view>
+          </a>
           @if(activeSprint() && activeSprint()?.status !== 'completed')
             <a class="px-2.5 py-1.5 bg-[#5e6ad2] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
               <text class="font-semibold text-white text-xs">+ Cycle</text>
