@@ -220,6 +220,44 @@ export interface TeamBoardsPayload {
   failed?: number[]
 }
 
+export interface ProjectsInboxItem {
+  id: number
+  board_id: number
+  board_name: string
+  board_color?: string | null
+  card_id?: number | null
+  card_key?: string | null
+  card_title?: string | null
+  action: string
+  actor_name: string
+  summary: string
+  created_at: string
+  unread?: boolean
+  reason?: 'mention' | 'assigned' | 'comment' | 'activity'
+}
+
+export interface ProjectsInboxResponse {
+  items: ProjectsInboxItem[]
+  unreadCount: number
+  lastSeenAt: string | null
+}
+
+export interface ProjectsMyIssuesResponse {
+  tab: 'assigned' | 'created' | 'activity'
+  cards: ProjectsCard[]
+  counts: { assigned: number, created: number, activity: number }
+}
+
+export interface ProjectsStreamEvent {
+  id?: number
+  type: string
+  workspaceId: number
+  boardId?: number
+  cardId?: number
+  actorUserId?: number
+  timestamp: string
+}
+
 export interface WorkspaceBootstrap {
   user: { id: number, name: string, email: string, avatar?: string | null }
   workspace: ProjectsWorkspaceSummary
@@ -1717,6 +1755,26 @@ export async function createBoard(profile: ProjectsProfile, payload: { name: str
   return apiRequest(profile, '/api/boards', { method: 'POST', body: payload })
 }
 
+export async function updateBoard(profile: ProjectsProfile, boardId: number, payload: { name?: string, description?: string | null, color?: string, default_view?: string, github_repo_full_name?: string | null }): Promise<{ board: ProjectsBoard }> {
+  return apiRequest(profile, `/api/boards/${boardId}`, { method: 'PATCH', body: payload })
+}
+
+export async function archiveBoard(profile: ProjectsProfile, boardId: number): Promise<{ ok: boolean }> {
+  return apiRequest(profile, `/api/boards/${boardId}`, { method: 'DELETE' })
+}
+
+export async function createColumn(profile: ProjectsProfile, boardId: number, payload: { name: string, color?: string, wip_limit?: number | null, github_state_mapping?: 'open' | 'closed' | 'none', github_label_mapping?: string | null }): Promise<{ column: ProjectsColumn }> {
+  return apiRequest(profile, `/api/boards/${boardId}/columns`, { method: 'POST', body: payload })
+}
+
+export async function updateColumn(profile: ProjectsProfile, columnId: number, payload: { name?: string, color?: string, wip_limit?: number | null, github_state_mapping?: 'open' | 'closed' | 'none', github_label_mapping?: string | null }): Promise<{ column: ProjectsColumn }> {
+  return apiRequest(profile, `/api/columns/${columnId}`, { method: 'PATCH', body: payload })
+}
+
+export async function deleteColumn(profile: ProjectsProfile, columnId: number): Promise<{ ok: boolean }> {
+  return apiRequest(profile, `/api/columns/${columnId}`, { method: 'DELETE' })
+}
+
 export async function createCard(profile: ProjectsProfile, boardId: number, payload: {
   title: string
   description?: string
@@ -1862,6 +1920,130 @@ export async function bulkUpdateCards(profile: ProjectsProfile, payload: {
 
 export async function deleteCard(profile: ProjectsProfile, cardId: number): Promise<{ ok: boolean }> {
   return apiRequest(profile, `/api/cards/${cardId}`, { method: 'DELETE' })
+}
+
+export async function archiveCard(profile: ProjectsProfile, cardId: number, archive = true): Promise<{ ok: boolean, card: ProjectsCard }> {
+  return apiRequest(profile, `/api/cards/${cardId}/archive`, { method: 'POST', body: { archive } })
+}
+
+export async function fetchArchivedCards(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<{ cards: ProjectsCard[] }> {
+  const data = await apiRequest<{ cards?: ProjectsCard[] }>(profile, `/api/boards/${boardId}?archived=1&limit=200`, { signal })
+  return { cards: Array.isArray(data.cards) ? data.cards.filter(c => c.is_archived) : [] }
+}
+
+export async function fetchInbox(profile: ProjectsProfile, limit = 60, signal?: AbortSignal): Promise<ProjectsInboxResponse> {
+  return apiRequest(profile, `/api/inbox?limit=${limit}`, { signal })
+}
+
+export async function fetchMyIssues(profile: ProjectsProfile, tab: 'assigned' | 'created' | 'activity' = 'assigned', signal?: AbortSignal): Promise<ProjectsMyIssuesResponse> {
+  return apiRequest(profile, `/api/me/issues?tab=${encodeURIComponent(tab)}`, { signal })
+}
+
+export function subscribeWorkspaceStream(
+  profile: ProjectsProfile,
+  onEvent: (event: ProjectsStreamEvent) => void,
+  onStatus?: (status: 'connecting' | 'connected' | 'disconnected') => void,
+  signal?: AbortSignal,
+): () => void {
+  const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (signal) {
+    if (signal.aborted)
+      controller.abort()
+    else
+      signal.addEventListener('abort', onAbort, { once: true })
+  }
+
+  let retryMs = 1500
+  let retryTimer: ReturnType<typeof setTimeout> | null = null
+
+  const connect = async (): Promise<void> => {
+    if (controller.signal.aborted)
+      return
+    onStatus?.('connecting')
+    const base = normalizeBaseUrl(profile.url)
+    const registered = matchingProfile(profile)
+    const source = registered ?? profile
+    const teamQuery = profile.activeTeamId ? `?team=${encodeURIComponent(String(profile.activeTeamId))}` : ''
+    try {
+      const res = await fetch(`${base}/api/events/stream${teamQuery}`, {
+        method: 'GET',
+        headers: {
+          'Accept': 'text/event-stream',
+          'Authorization': `Bearer ${source.token}`,
+          ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
+        },
+        signal: controller.signal,
+      })
+      if (!res.ok || !res.body) {
+        onStatus?.('disconnected')
+        scheduleReconnect()
+        return
+      }
+      retryMs = 1500
+      onStatus?.('connected')
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (!controller.signal.aborted) {
+        const { done, value } = await reader.read()
+        if (done)
+          break
+        buffer += decoder.decode(value, { stream: true })
+        let splitIdx = buffer.indexOf('\n\n')
+        while (splitIdx !== -1) {
+          const chunk = buffer.slice(0, splitIdx)
+          buffer = buffer.slice(splitIdx + 2)
+          let dataLine = ''
+          for (const line of chunk.split('\n')) {
+            if (line.startsWith('data:'))
+              dataLine += line.slice(5).trim()
+          }
+          if (dataLine) {
+            try {
+              const parsed = JSON.parse(dataLine) as ProjectsStreamEvent
+              if (parsed && typeof parsed.type === 'string')
+                onEvent(parsed)
+            }
+            catch {}
+          }
+          splitIdx = buffer.indexOf('\n\n')
+        }
+      }
+      if (!controller.signal.aborted) {
+        onStatus?.('disconnected')
+        scheduleReconnect()
+      }
+    }
+    catch {
+      if (!controller.signal.aborted) {
+        onStatus?.('disconnected')
+        scheduleReconnect()
+      }
+    }
+  }
+
+  const scheduleReconnect = (): void => {
+    if (controller.signal.aborted)
+      return
+    retryTimer = setTimeout(() => {
+      retryTimer = null
+      void connect()
+    }, retryMs)
+    retryMs = Math.min(30_000, Math.round(retryMs * 1.8))
+  }
+
+  void connect()
+
+  return () => {
+    if (retryTimer) {
+      clearTimeout(retryTimer)
+      retryTimer = null
+    }
+    if (signal)
+      signal.removeEventListener('abort', onAbort)
+    controller.abort()
+  }
 }
 
 export async function addChecklistItem(profile: ProjectsProfile, cardId: number, title: string): Promise<{ item: ProjectsChecklistItem }> {

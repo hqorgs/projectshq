@@ -16,8 +16,10 @@ import type {
   ProjectsColumn,
   ProjectsComment,
   ProjectsGitHubRepo,
+  ProjectsInboxItem,
   ProjectsProfile,
   ProjectsSprint,
+  ProjectsStreamEvent,
   TeamMemberBoardEntry,
   TeamMemberInfo,
   WorkspaceBootstrap,
@@ -29,6 +31,8 @@ import {
   cancelProfileRequests,
   addCardComment,
   addChecklistItem,
+  archiveBoard,
+  archiveCard,
   buildBoardDigestMarkdown,
   buildCardAiPrompt,
   buildTeamRoster,
@@ -51,15 +55,22 @@ import {
   connectGitHub,
   createBoard,
   createCard,
+  createColumn,
   createSprint,
   DEFAULT_PROJECTSHQ_URL,
   deleteCard,
   deleteCardComment,
   deleteChecklistItem,
+  deleteColumn,
+  deleteSprint,
   disconnectGitHub,
   discoverGitHubRepos,
   ensureMemberPersonalBoard,
+  fetchArchivedCards,
   fetchBoard,
+  fetchInbox,
+  fetchMyIssues,
+  fetchSprintBurndown,
   inspectCard,
   fetchTeamBoards,
   fetchWorkspace,
@@ -80,15 +91,22 @@ import {
   pushCardToGitHub,
   resolveMemberAvatar,
   resolveMissingTeamAvatars,
+  searchWorkspaceCards,
   selectTeam,
   sortCards,
   startSprint,
+  subscribeWorkspaceStream,
   syncGitHub,
   toggleChecklistItem,
+  updateBoard,
   updateCard,
+  updateCardComment,
+  updateChecklistItemTitle,
+  updateColumn,
   updateGitHubRepo,
   updateGitHubSettings,
   updateProfileBoardId,
+  updateSprint,
 } from '../projectshq-client'
 import {
   announceForAccessibility,
@@ -105,15 +123,19 @@ import {
   onDesktopModifiers,
   onNativeOpenUrl,
   openNativeContextMenu,
+  readCraftStorage,
   setNativeAppMenus,
   setNativeDockBadge,
+  writeCraftStorage,
 } from '../desktop-sync'
 
-type Section = 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'member' | 'github'
+type Section = 'inbox' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'member' | 'github'
 type GitHubRepoFilter = 'all' | 'syncing' | 'paused' | 'issues'
 type GitHubRepoSort = 'issues' | 'synced' | 'name'
 
 const SECTION_LABELS: Record<Section, string> = {
+  inbox: 'Inbox',
+  'my-issues': 'My Issues',
   overview: 'Overview',
   board: 'Kanban Board',
   list: 'List & Triage',
@@ -267,6 +289,12 @@ function selectSection(next: Section): void {
     resetMainScroll()
     if (next === 'team')
       void refreshTeamBoards()
+    else if (next === 'inbox')
+      void loadInbox()
+    else if (next === 'my-issues')
+      void loadMyIssues()
+    else if (next === 'sprints')
+      void loadSprintBurndown()
     announceForAccessibility(`Switched to ${SECTION_LABELS[next]}.`)
   }
 }
@@ -304,6 +332,9 @@ const composerPriority = state<CardPriority>(getDefaultCardPriority())
 const composerType = state<CardType>('task')
 const composerPoints = state('')
 const composerColumnId = state<number | null>(null)
+const composerAssigneeId = state('')
+const composerSprintId = state('')
+const composerDueDate = state('')
 const composerPostGitHub = state(getDefaultPostToGitHub())
 const composerBusy = state(false)
 
@@ -950,8 +981,117 @@ const showBoardAssignee = state(true)
 const bulkBusy = state(false)
 const lastBulkAnchorId = state<number | null>(null)
 let shiftKeyHeld = false
-const desktopUndo = state<{ label: string, run: () => Promise<void> } | null>(null)
+let commandKeyHeld = false
+const desktopUndoStack = state<Array<{ label: string, run: () => Promise<void> }>>([])
+const desktopUndo = derived(() => desktopUndoStack()[0] ?? null)
 const desktopUndoBusy = state(false)
+
+// Inbox, My Issues & Authenticated SSE stream
+const inboxItems = state<ProjectsInboxItem[]>([])
+const inboxLoading = state(false)
+const inboxFilter = state<'all' | 'unread' | 'mention' | 'assigned'>('all')
+const inboxReadIds = state<number[]>([])
+const inboxUnreadCount = derived(() => {
+  const read = new Set(inboxReadIds())
+  return inboxItems().filter(item => item.unread && !read.has(item.id)).length
+})
+const filteredInboxItems = derived(() => {
+  const read = new Set(inboxReadIds())
+  const f = inboxFilter()
+  return inboxItems().filter((item) => {
+    const isUnread = Boolean(item.unread) && !read.has(item.id)
+    if (f === 'unread')
+      return isUnread
+    if (f === 'mention')
+      return item.reason === 'mention'
+    if (f === 'assigned')
+      return item.reason === 'assigned'
+    return true
+  })
+})
+
+const myIssuesTab = state<'assigned' | 'created' | 'activity'>('assigned')
+const myIssuesCards = state<ProjectsCard[]>([])
+const myIssuesCounts = state<{ assigned: number, created: number, activity: number }>({ assigned: 0, created: 0, activity: 0 })
+const myIssuesLoading = state(false)
+
+const sseStatus = state<'connecting' | 'connected' | 'disconnected'>('disconnected')
+let stopSseStream: (() => void) | null = null
+let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+// Cross-board remote search inside Desktop Command Menu (⌘K)
+const cmdRemoteResults = state<ProjectsCard[]>([])
+const cmdRemoteSearching = state(false)
+let cmdSearchTimer: ReturnType<typeof setTimeout> | null = null
+
+// Board swimlanes & saved views
+const boardSwimlane = state<'none' | 'priority' | 'assignee'>('none')
+const boardSwimlaneOptions = [
+  { value: 'none', label: 'Swimlane: None' },
+  { value: 'priority', label: 'Swimlane: Priority' },
+  { value: 'assignee', label: 'Swimlane: Assignee' },
+]
+interface DesktopSavedView {
+  id: string
+  name: string
+  priority: 'all' | CardPriority
+  cardType: 'all' | CardType
+  assignee: string
+  githubOnly: boolean
+  sortBy: CardSortMode
+  listGroupBy: 'status' | 'priority' | 'assignee' | 'sprint' | 'none'
+  swimlane: 'none' | 'priority' | 'assignee'
+}
+const SAVED_VIEWS_KEY = 'projectshq.desktop.saved_views.v1'
+function loadSavedViews(): DesktopSavedView[] {
+  try {
+    const raw = readCraftStorage(SAVED_VIEWS_KEY)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed : []
+  }
+  catch {
+    return []
+  }
+}
+const savedViews = state<DesktopSavedView[]>(loadSavedViews())
+const newSavedViewName = state('')
+
+// Column CRUD, Project Settings & Archived Cards Drawer
+const newColumnOpen = state(false)
+const newColumnName = state('')
+const newColumnWip = state('')
+const newColumnBusy = state(false)
+const editingColId = state<number | null>(null)
+const editColName = state('')
+const editColWip = state('')
+const editColBusy = state(false)
+
+const projectSettingsOpen = state(false)
+const editProjectName = state('')
+const editProjectDesc = state('')
+const editProjectColor = state('#5e6ad2')
+const editProjectBusy = state(false)
+
+const archivedOpen = state(false)
+const archivedCards = state<ProjectsCard[]>([])
+const archivedLoading = state(false)
+
+// Cycle Burndown & Cycle Edit/Dates
+const newSprintStart = state('')
+const newSprintEnd = state('')
+const editSprintOpen = state(false)
+const editSprintName = state('')
+const editSprintGoal = state('')
+const editSprintStart = state('')
+const editSprintEnd = state('')
+const editSprintBusy = state(false)
+const sprintBurndown = state<{ sprint_id: number, total_scope: number, points: Array<{ date: string, ideal: number, scope: number, completed: number | null }> } | null>(null)
+
+// Inspector Inline Edit for Checklist Steps & Comments
+const editingStepId = state<number | null>(null)
+const editingStepTitle = state('')
+const editingCommentId = state<number | null>(null)
+const editingCommentBody = state('')
 
 const listGroupOptions = [
   { value: 'status', label: 'Group: Status' },
@@ -962,15 +1102,16 @@ const listGroupOptions = [
 ]
 
 function pushDesktopUndo(label: string, run: () => Promise<void>): void {
-  desktopUndo.set({ label, run })
+  desktopUndoStack.set([{ label, run }, ...desktopUndoStack()].slice(0, 10))
 }
 
 async function runDesktopUndo(): Promise<void> {
-  const act = desktopUndo()
+  const stack = desktopUndoStack()
+  const act = stack[0]
   if (!act || desktopUndoBusy())
     return
   desktopUndoBusy.set(true)
-  desktopUndo.set(null)
+  desktopUndoStack.set(stack.slice(1))
   try {
     await act.run()
     flashNotice(`Undid ${act.label}.`)
@@ -980,6 +1121,506 @@ async function runDesktopUndo(): Promise<void> {
   }
   finally {
     desktopUndoBusy.set(false)
+  }
+}
+
+async function loadInbox(silent = false): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  if (!silent)
+    inboxLoading.set(true)
+  try {
+    const data = await fetchInbox(p, 60, account.signal)
+    if (account.signal.aborted)
+      return
+    inboxItems.set(data.items ?? [])
+  }
+  catch {}
+  finally {
+    inboxLoading.set(false)
+  }
+}
+
+function markInboxItemRead(id: number): void {
+  const cur = inboxReadIds()
+  if (!cur.includes(id))
+    inboxReadIds.set([...cur, id])
+}
+
+function markAllInboxRead(): void {
+  inboxReadIds.set(inboxItems().map(i => i.id))
+  flashNotice('Marked all inbox notifications read.')
+}
+
+async function loadMyIssues(tab?: 'assigned' | 'created' | 'activity'): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  const targetTab = tab ?? myIssuesTab()
+  if (tab)
+    myIssuesTab.set(tab)
+  myIssuesLoading.set(true)
+  try {
+    const data = await fetchMyIssues(p, targetTab, account.signal)
+    if (account.signal.aborted)
+      return
+    myIssuesCards.set(data.cards ?? [])
+    if (data.counts)
+      myIssuesCounts.set(data.counts)
+  }
+  catch (err) {
+    if (!account.signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not load My Issues.')
+  }
+  finally {
+    myIssuesLoading.set(false)
+  }
+}
+
+async function loadSprintBurndown(): Promise<void> {
+  const p = profile()
+  const sp = activeSprint()
+  if (!p || !sp) {
+    sprintBurndown.set(null)
+    return
+  }
+  try {
+    const data = await fetchSprintBurndown(p, sp.id)
+    if (activeSprint()?.id === sp.id)
+      sprintBurndown.set(data)
+  }
+  catch {
+    sprintBurndown.set(null)
+  }
+}
+
+function restartSseStream(p: ProjectsProfile | null): void {
+  stopSseStream?.()
+  stopSseStream = null
+  if (sseRefreshTimer) {
+    clearTimeout(sseRefreshTimer)
+    sseRefreshTimer = null
+  }
+  if (!p) {
+    sseStatus.set('disconnected')
+    return
+  }
+  stopSseStream = subscribeWorkspaceStream(
+    p,
+    (ev: ProjectsStreamEvent) => {
+      if (ev.actorUserId && workspace()?.user?.id && Number(ev.actorUserId) === Number(workspace()?.user?.id))
+        return
+      if (sseRefreshTimer)
+        clearTimeout(sseRefreshTimer)
+      sseRefreshTimer = setTimeout(() => {
+        sseRefreshTimer = null
+        if (!profile())
+          return
+        void refresh(true)
+        if (activeSection() === 'inbox')
+          void loadInbox(true)
+        else if (activeSection() === 'my-issues')
+          void loadMyIssues()
+      }, 450)
+    },
+    status => sseStatus.set(status),
+    account.signal,
+  )
+}
+
+function setCommandMenuQueryInput(val: string): void {
+  commandMenuQuery.set(val)
+  commandMenuIndex.set(0)
+  if (cmdSearchTimer)
+    clearTimeout(cmdSearchTimer)
+  const q = val.trim()
+  if (q.length < 2 || !profile()) {
+    cmdRemoteResults.set([])
+    cmdRemoteSearching.set(false)
+    return
+  }
+  cmdRemoteSearching.set(true)
+  cmdSearchTimer = setTimeout(async () => {
+    const p = profile()
+    if (!p || !commandMenuOpen()) {
+      cmdRemoteSearching.set(false)
+      return
+    }
+    try {
+      const res = await searchWorkspaceCards(p, q, 12)
+      if (commandMenuQuery().trim() === q)
+        cmdRemoteResults.set(res.results ?? [])
+    }
+    catch {
+      cmdRemoteResults.set([])
+    }
+    finally {
+      cmdRemoteSearching.set(false)
+    }
+  }, 220)
+}
+
+function saveCurrentView(): void {
+  const name = newSavedViewName().trim()
+  if (!name)
+    return
+  const entry: DesktopSavedView = {
+    id: 'view_' + Date.now(),
+    name,
+    priority: priorityFilter(),
+    cardType: typeFilter(),
+    assignee: assigneeFilter(),
+    githubOnly: githubOnly(),
+    sortBy: sortBy(),
+    listGroupBy: listGroupBy(),
+    swimlane: boardSwimlane(),
+  }
+  const next = [...savedViews().filter(v => v.name.toLowerCase() !== name.toLowerCase()), entry].slice(-8)
+  savedViews.set(next)
+  writeCraftStorage(SAVED_VIEWS_KEY, JSON.stringify(next))
+  newSavedViewName.set('')
+  flashNotice(`Saved view "${name}".`)
+}
+
+function applySavedView(view: DesktopSavedView): void {
+  priorityFilter.set(view.priority)
+  typeFilter.set(view.cardType)
+  assigneeFilter.set(view.assignee)
+  githubOnly.set(view.githubOnly)
+  sortBy.set(view.sortBy)
+  listGroupBy.set(view.listGroupBy)
+  boardSwimlane.set(view.swimlane)
+  resetMainScroll()
+  flashNotice(`Applied view "${view.name}".`)
+}
+
+function deleteSavedView(viewId: string): void {
+  const next = savedViews().filter(v => v.id !== viewId)
+  savedViews.set(next)
+  writeCraftStorage(SAVED_VIEWS_KEY, JSON.stringify(next))
+}
+
+const boardSwimlanes = derived(() => {
+  const mode = boardSwimlane()
+  if (mode === 'none')
+    return [{ id: 'all', label: '', filter: (_c: ProjectsCard) => true }]
+  if (mode === 'priority') {
+    return (['urgent', 'high', 'medium', 'low'] as const).map(p => ({
+      id: 'prio-' + p,
+      label: priorityTone(p).label + ' Priority',
+      filter: (c: ProjectsCard) => String(c.priority || 'medium') === p,
+    }))
+  }
+  const lanes: Array<{ id: string, label: string, filter: (c: ProjectsCard) => boolean }> = []
+  const seen = new Set<string>()
+  for (const m of teamRoster()) {
+    const key = String(m.user_id)
+    if (!seen.has(key)) {
+      seen.add(key)
+      lanes.push({ id: 'asg-' + key, label: m.name, filter: (c: ProjectsCard) => Number(c.assignee_user_id) === Number(m.user_id) })
+    }
+  }
+  lanes.push({ id: 'asg-none', label: 'Unassigned', filter: (c: ProjectsCard) => !c.assignee_user_id })
+  return lanes.filter(lane => filteredCards().some(lane.filter))
+})
+
+function handleBoardCardClick(card: ProjectsCard): void {
+  if (commandKeyHeld || shiftKeyHeld) {
+    toggleBulkSelect(card.id)
+    return
+  }
+  void openCardInspector(card)
+}
+
+async function handleCreateColumn(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const name = newColumnName().trim()
+  if (!p || !b || !name || newColumnBusy())
+    return
+  newColumnBusy.set(true)
+  try {
+    const wip = newColumnWip().trim() ? Math.max(0, Number(newColumnWip().trim())) : null
+    await createColumn(p, b.id, { name, wip_limit: wip && Number.isFinite(wip) ? wip : null })
+    newColumnName.set('')
+    newColumnWip.set('')
+    newColumnOpen.set(false)
+    await refresh(true)
+    flashNotice(`Added column "${name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not create column.')
+  }
+  finally {
+    newColumnBusy.set(false)
+  }
+}
+
+function openColumnEditor(col: ProjectsColumn): void {
+  editingColId.set(col.id)
+  editColName.set(col.name)
+  editColWip.set(col.wip_limit ? String(col.wip_limit) : '')
+}
+
+async function handleSaveColumnEdit(col: ProjectsColumn): Promise<void> {
+  const p = profile()
+  const name = editColName().trim()
+  if (!p || !name || editColBusy())
+    return
+  editColBusy.set(true)
+  try {
+    const wip = editColWip().trim() ? Math.max(0, Number(editColWip().trim())) : null
+    await updateColumn(p, col.id, { name, wip_limit: wip && Number.isFinite(wip) ? wip : null })
+    editingColId.set(null)
+    await refresh(true)
+    flashNotice(`Updated column "${name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not update column.')
+  }
+  finally {
+    editColBusy.set(false)
+  }
+}
+
+async function handleDeleteColumn(col: ProjectsColumn): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  const ok = await confirmNativeAction({
+    title: `Remove column "${col.name}"?`,
+    message: 'Cards in this column will be moved to the first remaining column.',
+    confirmLabel: 'Remove',
+    cancelLabel: 'Cancel',
+    destructive: true,
+  })
+  if (!ok)
+    return
+  try {
+    await deleteColumn(p, col.id)
+    editingColId.set(null)
+    await refresh(true)
+    flashNotice(`Removed column "${col.name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not remove column.')
+  }
+}
+
+function openDesktopProjectSettings(): void {
+  const b = activeBoard()
+  if (!b)
+    return
+  editProjectName.set(b.name)
+  editProjectDesc.set(b.description || '')
+  editProjectColor.set(b.color || '#5e6ad2')
+  projectSettingsOpen.set(true)
+}
+
+async function handleSaveProjectSettings(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  const name = editProjectName().trim()
+  if (!p || !b || !name || editProjectBusy())
+    return
+  editProjectBusy.set(true)
+  try {
+    await updateBoard(p, b.id, { name, description: editProjectDesc().trim() || null, color: editProjectColor() })
+    projectSettingsOpen.set(false)
+    await refresh(true)
+    flashNotice(`Updated project "${name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not update project.')
+  }
+  finally {
+    editProjectBusy.set(false)
+  }
+}
+
+async function handleArchiveCurrentProject(): Promise<void> {
+  const p = profile()
+  const b = activeBoard()
+  if (!p || !b || editProjectBusy())
+    return
+  const ok = await confirmNativeAction({
+    title: `Archive project "${b.name}"?`,
+    message: 'This hides the project and disables its linked GitHub sync.',
+    confirmLabel: 'Archive Project',
+    cancelLabel: 'Cancel',
+    destructive: true,
+  })
+  if (!ok)
+    return
+  editProjectBusy.set(true)
+  try {
+    await archiveBoard(p, b.id)
+    projectSettingsOpen.set(false)
+    await refresh(true)
+    flashNotice(`Archived project "${b.name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not archive project.')
+  }
+  finally {
+    editProjectBusy.set(false)
+  }
+}
+
+async function toggleArchivedDrawer(): Promise<void> {
+  const next = !archivedOpen()
+  archivedOpen.set(next)
+  if (!next)
+    return
+  const p = profile()
+  const b = activeBoard()
+  if (!p || !b)
+    return
+  archivedLoading.set(true)
+  try {
+    const res = await fetchArchivedCards(p, b.id, account.signal)
+    archivedCards.set(res.cards)
+  }
+  catch {
+    archivedCards.set([])
+  }
+  finally {
+    archivedLoading.set(false)
+  }
+}
+
+async function handleArchiveCard(card: ProjectsCard | null, archive = true): Promise<void> {
+  const p = profile()
+  if (!p || !card)
+    return
+  try {
+    await archiveCard(p, card.id, archive)
+    if (archive) {
+      const snap = boardData()
+      if (snap)
+        boardData.set({ ...snap, cards: snap.cards.filter(c => c.id !== card.id) })
+      if (selectedCardId() === card.id)
+        closeCardInspector()
+      pushDesktopUndo(`archive ${card.card_key}`, async () => {
+        await archiveCard(p, card.id, false)
+        await refresh(true)
+      })
+      flashNotice(`Archived ${card.card_key}. Press ⇧⌘Z to undo.`)
+    }
+    else {
+      archivedCards.set(archivedCards().filter(c => c.id !== card.id))
+      await refresh(true)
+      flashNotice(`Restored ${card.card_key}.`)
+    }
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : archive ? 'Could not archive issue.' : 'Could not restore issue.')
+  }
+}
+
+async function handleSaveStepRename(item: ProjectsChecklistItem): Promise<void> {
+  const p = profile()
+  const title = editingStepTitle().trim()
+  if (!p || !title) {
+    editingStepId.set(null)
+    return
+  }
+  const prev = detailChecklists()
+  detailChecklists.set(prev.map(s => s.id === item.id ? { ...s, title } : s))
+  editingStepId.set(null)
+  try {
+    await updateChecklistItemTitle(p, item.id, title)
+    flashNotice('Renamed checklist item.')
+  }
+  catch {
+    detailChecklists.set(prev)
+    flashNotice('Could not rename checklist item.')
+  }
+}
+
+async function handleSaveCommentEdit(comment: ProjectsComment): Promise<void> {
+  const p = profile()
+  const body = editingCommentBody().trim()
+  if (!p || !body) {
+    editingCommentId.set(null)
+    return
+  }
+  const prev = detailComments()
+  detailComments.set(prev.map(c => c.id === comment.id ? { ...c, body } : c))
+  editingCommentId.set(null)
+  try {
+    const res = await updateCardComment(p, comment.id, body)
+    detailComments.set(detailComments().map(c => c.id === comment.id ? res.comment : c))
+    flashNotice('Updated comment.')
+  }
+  catch {
+    detailComments.set(prev)
+    flashNotice('Could not update comment.')
+  }
+}
+
+function openEditActiveSprint(): void {
+  const sp = activeSprint()
+  if (!sp)
+    return
+  editSprintName.set(sp.name)
+  editSprintGoal.set(sp.goal || '')
+  editSprintStart.set((sp.start_date || sp.starts_at || '').slice(0, 10))
+  editSprintEnd.set((sp.end_date || sp.ends_at || '').slice(0, 10))
+  editSprintOpen.set(true)
+}
+
+async function handleSaveSprintEdit(): Promise<void> {
+  const p = profile()
+  const sp = activeSprint()
+  const name = editSprintName().trim()
+  if (!p || !sp || !name || editSprintBusy())
+    return
+  editSprintBusy.set(true)
+  try {
+    const res = await updateSprint(p, sp.id, {
+      name,
+      goal: editSprintGoal().trim() || null,
+      start_date: editSprintStart().trim() || null,
+      end_date: editSprintEnd().trim() || null,
+    })
+    const snap = boardData()
+    if (snap)
+      boardData.set({ ...snap, sprints: snap.sprints.map(s => s.id === sp.id ? res.sprint : s) })
+    editSprintOpen.set(false)
+    void loadSprintBurndown()
+    flashNotice(`Updated cycle "${name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not update cycle.')
+  }
+  finally {
+    editSprintBusy.set(false)
+  }
+}
+
+async function handleDeleteSprint(sprint: ProjectsSprint | null): Promise<void> {
+  const p = profile()
+  if (!p || !sprint)
+    return
+  const ok = await confirmNativeAction({
+    title: `Delete cycle "${sprint.name}"?`,
+    message: 'Assigned cards will return to the backlog.',
+    confirmLabel: 'Delete Cycle',
+    cancelLabel: 'Cancel',
+    destructive: true,
+  })
+  if (!ok)
+    return
+  try {
+    await deleteSprint(p, sprint.id)
+    selectedSprintId.set(null)
+    await refresh(true)
+    flashNotice(`Deleted cycle "${sprint.name}".`)
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not delete cycle.')
   }
 }
 
@@ -1008,6 +1649,8 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
         ]
       : []),
     { id: 'cmd-new', group: 'Actions', label: 'Create New Issue', meta: '⌘N', symbol: 'plus.circle', run: () => { selectSection('board'); openComposer() } },
+    { id: 'cmd-inbox', group: 'Navigation', label: 'Go to Inbox', meta: '⌘8', symbol: 'tray.fill', run: () => selectSection('inbox') },
+    { id: 'cmd-my-issues', group: 'Navigation', label: 'Go to My Issues', meta: '⌘9', symbol: 'person.crop.circle', run: () => selectSection('my-issues') },
     { id: 'cmd-board', group: 'Navigation', label: 'Go to Board', meta: '⌘2', symbol: 'rectangle.3.group', run: () => selectSection('board') },
     { id: 'cmd-list', group: 'Navigation', label: 'Go to List & Triage', meta: '⌘3', symbol: 'list.bullet', run: () => selectSection('list') },
     { id: 'cmd-cycles', group: 'Navigation', label: 'Go to Cycles', meta: '⌘4', symbol: 'flag', run: () => selectSection('sprints') },
@@ -1015,6 +1658,13 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
     { id: 'cmd-overview', group: 'Navigation', label: 'Go to Overview', meta: '⌘1', symbol: 'square.grid.2x2', run: () => selectSection('overview') },
     { id: 'cmd-team', group: 'Navigation', label: 'Go to Team Boards', meta: '⌘5', symbol: 'person.2', run: () => selectSection('team') },
     { id: 'cmd-github', group: 'Navigation', label: 'Go to GitHub Sync', meta: '⌘6', symbol: 'arrow.triangle.2.circlepath', run: () => selectSection('github') },
+    ...(activeBoard()
+      ? [
+          { id: 'cmd-proj-settings', group: 'Actions', label: `Project Settings (${activeBoard()?.name || ''})`, symbol: 'slider.horizontal.3', run: () => openDesktopProjectSettings() },
+          { id: 'cmd-archived', group: 'Actions', label: 'Show Archived Issues', symbol: 'archivebox', run: () => { void toggleArchivedDrawer() } },
+          { id: 'cmd-add-col', group: 'Actions', label: 'Add Board Column', symbol: 'plus.rectangle.on.rectangle', run: () => { selectSection('board'); newColumnOpen.set(true) } },
+        ]
+      : []),
     { id: 'cmd-compact', group: 'View', label: compactCards() ? 'Switch to Full Cards' : 'Switch to Compact Cards', symbol: 'rectangle.compress.vertical', run: () => compactCards.set(!compactCards()) },
     ...(githubInfo().connected
       ? [{ id: 'cmd-sync', group: 'Actions', label: 'Sync All GitHub Repositories', meta: '⌘⇧G', symbol: 'arrow.triangle.2.circlepath', run: () => { void handleSyncAllGitHub(false) } }]
@@ -1051,12 +1701,14 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
       })
     }
   }
+  const seenCardIds = new Set<number>()
   let addedCards = 0
   for (const card of cards()) {
     if (addedCards >= 8)
       break
     if (!q || `${card.card_key} ${card.title}`.toLowerCase().includes(q)) {
       addedCards++
+      seenCardIds.add(card.id)
       const col = columnByIdMap().get(Number(card.column_id))
       items.push({
         id: 'card-' + card.id,
@@ -1068,6 +1720,21 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
         run: () => { void openCardInspector(card) },
       })
     }
+  }
+  for (const rCard of cmdRemoteResults()) {
+    if (seenCardIds.has(rCard.id))
+      continue
+    seenCardIds.add(rCard.id)
+    const boardName = boards().find(b => b.id === rCard.board_id)?.name || ''
+    items.push({
+      id: 'rcard-' + rCard.id,
+      group: 'Workspace Issues',
+      label: rCard.title,
+      meta: boardName ? `${rCard.card_key} · ${boardName}` : rCard.card_key,
+      symbol: 'magnifyingglass',
+      color: theme().accent.color,
+      run: () => { void openLinkedCard(rCard.id) },
+    })
   }
   return items
 })
@@ -2011,6 +2678,9 @@ function resetBoard(): void {
   composerTitle.set('')
   composerDesc.set('')
   composerPoints.set('')
+  composerAssigneeId.set('')
+  composerSprintId.set('')
+  composerDueDate.set('')
   composerOpen.set(false)
   quickCaptureTitle.set('')
   quickPublish.set(false)
@@ -2068,8 +2738,17 @@ function changeAccount(next: ProjectsProfile | null): void {
   noticeText.set('')
   pendingGitHub.set([])
   setNativeDockBadge(0)
+  inboxItems.set([])
+  inboxReadIds.set([])
+  myIssuesCards.set([])
+  desktopUndoStack.set([])
+  cmdRemoteResults.set([])
+  projectSettingsOpen.set(false)
+  archivedOpen.set(false)
+  archivedCards.set([])
   if (next)
     hydrateFromCache(next)
+  restartSseStream(next)
 }
 
 function beginBoardLoad(): AbortSignal {
@@ -2533,6 +3212,9 @@ async function handleComposerSubmit(): Promise<void> {
   const context = account.signal
   composerBusy.set(true)
   try {
+    const asgId = composerAssigneeId() ? Number(composerAssigneeId()) : null
+    const asgMember = asgId != null ? teamRoster().find(m => m.user_id === asgId) : null
+    const spId = composerSprintId() ? Number(composerSprintId()) : null
     const res = await createCard(p, b.id, {
       title,
       description: composerDesc().trim(),
@@ -2540,6 +3222,9 @@ async function handleComposerSubmit(): Promise<void> {
       priority: composerPriority(),
       card_type: composerType(),
       story_points: parseStoryPoints(composerPoints()),
+      ...(asgId != null ? { assignee_user_id: asgId, assignee_name: asgMember?.name ?? null } : {}),
+      ...(spId != null ? { sprint_id: spId } : {}),
+      ...(composerDueDate().trim() ? { due_date: composerDueDate().trim() } : {}),
       post_to_github: composerPostGitHub() && !!quickDestination() && githubInfo().connected,
       github_repo: composerPostGitHub() ? quickDestination() || undefined : undefined,
     })
@@ -2548,6 +3233,9 @@ async function handleComposerSubmit(): Promise<void> {
     composerTitle.set('')
     composerDesc.set('')
     composerPoints.set('')
+    composerAssigneeId.set('')
+    composerSprintId.set('')
+    composerDueDate.set('')
     composerOpen.set(false)
     appendCreatedCardLocally(res.card)
     reportCardSave(res, `Created ${res.card.card_key}.`)
@@ -2580,7 +3268,12 @@ async function moveCardToColumn(card: ProjectsCard | null, targetColId: number):
       return
     patchCardLocally(card.id, res.card)
     const targetName = columnNameById(targetColId)
-    reportCardSave(res, `Moved ${card.card_key} to ${targetName}.`)
+    const prevColName = columnNameById(prevColumnId)
+    pushDesktopUndo(`move ${card.card_key} to ${targetName}`, async () => {
+      const latest = cards().find(c => c.id === card.id) ?? res.card
+      await moveCardToColumn(latest, prevColumnId)
+    })
+    reportCardSave(res, `Moved ${card.card_key} to ${targetName} (was ${prevColName}).`)
   }
   catch (err) {
     if (context.aborted)
@@ -2664,6 +3357,7 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     ...(card.github_url ? [{ id: 'copy-gh', title: 'Copy GitHub Link', icon: 'link' }] : []),
     ...(card.github_url ? [{ id: 'open-gh', title: `Open GitHub #${card.github_issue_number}`, icon: 'safari' }] : []),
     { separator: true },
+    { id: 'archive', title: 'Archive Issue', icon: 'archivebox' },
     { id: 'delete', title: 'Delete Card...', icon: 'trash' },
   ])
   if (!choice || context.aborted)
@@ -2692,6 +3386,8 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     flashNotice('Copied GitHub link.')
   else if (choice === 'open-gh' && card.github_url)
     openExternalUrl(card.github_url)
+  else if (choice === 'archive')
+    await handleArchiveCard(card, true)
   else if (choice === 'delete')
     await handleDeleteCard(card)
 }
@@ -2759,11 +3455,31 @@ async function setCardField(card: ProjectsCard | null, patch: CardFieldPatch): P
     pendingCardFields.set(patch)
     detailBusy.set(true)
   }
+  const prevPatch: CardFieldPatch = {}
+  if ('priority' in patch)
+    prevPatch.priority = card.priority
+  if ('card_type' in patch)
+    prevPatch.card_type = card.card_type
+  if ('sprint_id' in patch)
+    prevPatch.sprint_id = card.sprint_id ?? null
+  if ('assignee_user_id' in patch) {
+    prevPatch.assignee_user_id = card.assignee_user_id ?? null
+    prevPatch.assignee_name = card.assignee_name ?? null
+  }
+  if ('due_date' in patch)
+    prevPatch.due_date = card.due_date ?? null
   try {
     const res = await updateCard(p, card.id, { ...patch, revision: cardRevision(card) })
     if (context.aborted)
       return
     patchCardLocally(card.id, res.card)
+    if (Object.keys(prevPatch).length > 0) {
+      pushDesktopUndo(`update ${card.card_key}`, async () => {
+        const latest = cards().find(c => c.id === card.id) ?? res.card
+        const reverted = await updateCard(p, card.id, { ...prevPatch, revision: cardRevision(latest) })
+        patchCardLocally(card.id, reverted.card)
+      })
+    }
     if ('assignee_user_id' in patch) {
       void refreshTeamBoards()
       reportCardSave(res, patch.assignee_name ? `Assigned ${card.card_key} to ${patch.assignee_name}.` : `Unassigned ${card.card_key}.`)
@@ -3130,6 +3846,49 @@ const bulkSprintOptions = derived(() => [
   { value: 'none', label: 'Remove from cycle' },
   ...sprints().filter(sp => sp.status !== 'completed').map(sp => ({ value: String(sp.id), label: sp.name })),
 ])
+const bulkAssigneeOptions = derived(() => [
+  { value: '', label: 'Assignee...' },
+  { value: 'none', label: 'Unassigned' },
+  ...teamRoster().map(m => ({ value: String(m.user_id), label: m.name })),
+])
+
+async function handleBulkAssignee(val: string): Promise<void> {
+  const p = profile()
+  const ids = selectedBulkIds()
+  if (!p || ids.length === 0 || bulkBusy() || !val)
+    return
+  const member = val === 'none' ? null : teamRoster().find(m => String(m.user_id) === val) ?? null
+  bulkBusy.set(true)
+  try {
+    const res = await bulkUpdateCards(p, {
+      card_ids: ids,
+      assignee_user_id: member ? member.user_id : null,
+      assignee_name: member ? member.name : null,
+    })
+    if (!sameAccount(profile(), p))
+      return
+    const changed = new Set(res.changedIds)
+    const snap = boardData()
+    if (snap) {
+      boardData.set({
+        ...snap,
+        cards: snap.cards.map(c => changed.has(Number(c.id)) ? { ...c, assignee_user_id: member?.user_id ?? null, assignee_name: member?.name ?? null } : c),
+      })
+    }
+    selectedBulkIds.set(res.skippedIds)
+    if (!res.ok)
+      setError([`${res.updated} updated, ${res.skippedIds.length} remaining.`, ...res.errors].join(' '))
+    if (res.ok)
+      void refresh(true)
+    flashNotice(member ? `Assigned ${res.updated} issue${res.updated === 1 ? '' : 's'} to ${member.name}.` : `Unassigned ${res.updated} issue${res.updated === 1 ? '' : 's'}.`)
+  }
+  catch (err) {
+    flashNotice(err instanceof Error ? err.message : 'Bulk assignee update failed.')
+  }
+  finally {
+    bulkBusy.set(false)
+  }
+}
 
 async function handleBulkArchive(): Promise<void> {
   const p = profile()
@@ -3179,9 +3938,16 @@ async function handleCreateSprint(): Promise<void> {
   if (!p || !b || !name)
     return
   try {
-    const res = await createSprint(p, b.id, { name, goal: newSprintGoal().trim() || undefined })
+    const res = await createSprint(p, b.id, {
+      name,
+      goal: newSprintGoal().trim() || undefined,
+      start_date: newSprintStart().trim() || null,
+      end_date: newSprintEnd().trim() || null,
+    })
     newSprintName.set('')
     newSprintGoal.set('')
+    newSprintStart.set('')
+    newSprintEnd.set('')
     newSprintOpen.set(false)
     const snap = boardData()
     if (snap && res.sprint && snap.board.id === b.id) {
@@ -3793,6 +4559,8 @@ const navigation = derived(() => {
   const sections = [{
     header: 'Workspace',
     items: [
+      { id: 'inbox', label: 'Inbox', icon: 'tray.fill', badge: inboxUnreadCount() ? formatCount(inboxUnreadCount()) : '', color: inboxUnreadCount() ? theme().accent.color : 'secondaryLabel' },
+      { id: 'my-issues', label: 'My Issues', icon: 'person.crop.circle', badge: myIssuesCounts().assigned ? formatCount(myIssuesCounts().assigned) : '', color: 'secondaryLabel' },
       { id: 'overview', label: 'Overview', icon: 'square.grid.2x2', badge: '', color: 'secondaryLabel' },
       { id: 'board', label: 'Board', icon: 'rectangle.3.group', badge: formatCount(cards().length), color: 'secondaryLabel' },
       { id: 'list', label: 'List & Triage', icon: 'list.bullet', badge: '', color: 'secondaryLabel' },
@@ -3810,7 +4578,7 @@ const navigation = derived(() => {
         label: project.name,
         icon: 'folder.fill',
         color: project.color || '#6e7bf2',
-        badge: activeBoardId() === project.id ? '•' : '',
+        badge: project.open_count ? formatCount(project.open_count) : (activeBoardId() === project.id ? '•' : ''),
       })),
     })
   }
@@ -3820,7 +4588,7 @@ const navigation = derived(() => {
 function chooseNavigation(id: string): void {
   if (id.startsWith('project-'))
     openProject(Number(id.slice(8)))
-  else if (id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'roadmap' || id === 'team' || id === 'github')
+  else if (id === 'inbox' || id === 'my-issues' || id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'roadmap' || id === 'team' || id === 'github')
     selectSection(id)
 }
 
@@ -3891,6 +4659,18 @@ function handleDeepLinks(urls: string[]): void {
     }
     if (link.kind === 'card' && link.cardId) {
       void openLinkedCard(link.cardId)
+      return
+    }
+    if (link.kind === 'card' && link.cardKey && profile()) {
+      const p = profile()
+      const key = link.cardKey.toUpperCase()
+      if (p) {
+        void searchWorkspaceCards(p, key, 10).then((res) => {
+          const match = (res.results ?? []).find(c => String(c.card_key || '').toUpperCase() === key) ?? res.results?.[0]
+          if (match)
+            void openLinkedCard(match.id)
+        }).catch(() => {})
+      }
       return
     }
   }
@@ -3964,26 +4744,50 @@ onMount(() => {
         { id: 'nav-team', label: 'Team Boards', shortcut: 'cmd+5', icon: 'person.2.fill' },
         { id: 'nav-github', label: 'GitHub Sync', shortcut: 'cmd+6', icon: 'arrow.triangle.2.circlepath.circle.fill' },
         { id: 'nav-roadmap', label: 'Roadmap & Timeline', shortcut: 'cmd+7', icon: 'calendar' },
+        { id: 'nav-inbox', label: 'Inbox', shortcut: 'cmd+8', icon: 'tray.fill' },
+        { id: 'nav-my-issues', label: 'My Issues', shortcut: 'cmd+9', icon: 'person.crop.circle' },
         { separator: true },
         { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+k', icon: 'command' },
         { id: 'command-menu-alt', label: 'Command Palette...', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
         { id: 'switcher', label: 'Switch Team...', shortcut: 'cmd+shift+t', icon: 'folder.fill' },
+      ],
+    },
+    {
+      label: 'Issue',
+      items: [
+        { id: 'new-card', label: 'New Issue', shortcut: 'cmd+n', icon: 'plus.circle.fill' },
+        { id: 'save-card', label: 'Save Changes', shortcut: 'cmd+s', icon: 'checkmark.circle' },
+        { id: 'assign-to-me', label: 'Assign to Me', shortcut: 'cmd+shift+m', icon: 'person.fill.checkmark' },
+        { separator: true },
+        { id: 'prev-card', label: 'Previous Issue', shortcut: 'cmd+up', icon: 'chevron.up' },
+        { id: 'next-card', label: 'Next Issue', shortcut: 'cmd+down', icon: 'chevron.down' },
+        { id: 'move-card-left', label: 'Move Left', shortcut: 'cmd+[', icon: 'arrow.left' },
+        { id: 'move-card-right', label: 'Move Right', shortcut: 'cmd+]', icon: 'arrow.right' },
+        { separator: true },
         { id: 'undo-action', label: 'Undo Last Issue Change', shortcut: 'cmd+shift+z', icon: 'arrow.uturn.backward' },
-        { id: 'focus-search', label: 'Search Cards or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
-        { id: 'save-card', label: 'Save Card Changes', shortcut: 'cmd+s', icon: 'checkmark.circle' },
-        { id: 'new-card', label: 'New Card', shortcut: 'cmd+n', icon: 'plus.circle.fill' },
-        { id: 'prev-card', label: 'Previous Card', shortcut: 'cmd+up', icon: 'chevron.up' },
-        { id: 'next-card', label: 'Next Card', shortcut: 'cmd+down', icon: 'chevron.down' },
-        { id: 'move-card-left', label: 'Move Selected Card Left', shortcut: 'cmd+[', icon: 'arrow.left' },
-        { id: 'move-card-right', label: 'Move Selected Card Right', shortcut: 'cmd+]', icon: 'arrow.right' },
-        { id: 'close-overlay', label: 'Close Inspector / Panel', shortcut: 'escape', icon: 'xmark.circle' },
+        { id: 'archive-card', label: 'Archive Issue', shortcut: 'cmd+backspace', icon: 'archivebox' },
         { separator: true },
-        { id: 'sync-github', label: 'Sync All GitHub Repos', shortcut: 'cmd+shift+g', icon: 'arrow.triangle.2.circlepath' },
         { id: 'copy-ai-prompt', label: 'Copy AI Implementation Prompt', shortcut: 'cmd+shift+c', icon: 'sparkles' },
-        { id: 'copy-digest', label: 'Copy Markdown Board Digest', shortcut: 'cmd+shift+d', icon: 'doc.on.clipboard' },
         { id: 'copy-link', label: 'Copy Link', shortcut: 'cmd+shift+l', icon: 'link' },
+      ],
+    },
+    {
+      label: 'View',
+      items: [
+        { id: 'focus-search', label: 'Search Cards or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
+        { id: 'toggle-archived', label: 'Archived Issues', icon: 'archivebox' },
+        { id: 'project-settings', label: 'Project Settings...', icon: 'slider.horizontal.3' },
         { separator: true },
+        { id: 'close-overlay', label: 'Close Inspector / Panel', shortcut: 'escape', icon: 'xmark.circle' },
+      ],
+    },
+    {
+      label: 'Sync',
+      items: [
+        { id: 'sync-github', label: 'Sync All GitHub Repos', shortcut: 'cmd+shift+g', icon: 'arrow.triangle.2.circlepath' },
         { id: 'refresh', label: 'Refresh Workspace', shortcut: 'cmd+r', icon: 'arrow.clockwise' },
+        { separator: true },
+        { id: 'copy-digest', label: 'Copy Markdown Board Digest', shortcut: 'cmd+shift+d', icon: 'doc.on.clipboard' },
         { id: 'open-web', label: 'Open in Web', shortcut: 'cmd+shift+o', icon: 'safari' },
       ],
     },
@@ -3993,6 +4797,8 @@ onMount(() => {
   if (initial) {
     hydrateFromCache(initial)
     void refresh()
+    void loadInbox(true)
+    restartSseStream(initial)
   }
   else {
     setNativeDockBadge(0)
@@ -4011,7 +4817,10 @@ onMount(() => {
   })
 
   const stopOpenUrls = onNativeOpenUrl(handleDeepLinks)
-  const stopModifiers = onDesktopModifiers((mods) => { shiftKeyHeld = Boolean(mods.shift) })
+  const stopModifiers = onDesktopModifiers((mods) => {
+    shiftKeyHeld = Boolean(mods.shift)
+    commandKeyHeld = Boolean(mods.command)
+  })
 
   const stopCommands = onDesktopCommand((id) => {
     if (id === 'command-menu' || id === 'command-menu-alt') {
@@ -4091,6 +4900,25 @@ onMount(() => {
       selectSection('github')
     else if (id === 'nav-roadmap')
       selectSection('roadmap')
+    else if (id === 'nav-inbox')
+      selectSection('inbox')
+    else if (id === 'nav-my-issues')
+      selectSection('my-issues')
+    else if (id === 'assign-to-me') {
+      const card = selectedCard()
+      const me = workspace()?.user
+      if (card && me)
+        void setCardField(card, { assignee_user_id: me.id, assignee_name: me.name })
+    }
+    else if (id === 'archive-card') {
+      const card = selectedCard()
+      if (card)
+        void handleArchiveCard(card, true)
+    }
+    else if (id === 'toggle-archived')
+      void toggleArchivedDrawer()
+    else if (id === 'project-settings')
+      openDesktopProjectSettings()
   })
 
   const stopMessages = onDesktopMessage((msg) => {
@@ -4124,6 +4952,12 @@ onMount(() => {
       clearTimeout(searchDebounceTimer)
     if (ghSearchDebounceTimer)
       clearTimeout(ghSearchDebounceTimer)
+    if (cmdSearchTimer)
+      clearTimeout(cmdSearchTimer)
+    if (sseRefreshTimer)
+      clearTimeout(sseRefreshTimer)
+    stopSseStream?.()
+    stopSseStream = null
     boardAbortController?.abort()
     memberBoardAbortController?.abort()
     detailAbortController?.abort()
@@ -4230,6 +5064,11 @@ onMount(() => {
       <Button testID="nav-settings" variant="ghost" symbol="gearshape" title="Settings" tooltip="Settings (⌘,)" class="h-[26px] text-[12px] text-left" style="color: secondaryLabel" @click="openProjectsSettings('workspaces')" />
       <View class="my-[3px] h-[1px]" style="background-color: separator" />
       <View class="flex-row gap-[6px] items-center px-[6px]">
+        <View
+          class="h-[7px] w-[7px] rounded-full"
+          :tooltip="sseStatus() === 'connected' ? 'Live updates connected' : sseStatus() === 'connecting' ? 'Connecting live stream…' : 'Live stream offline'"
+          :style="{ backgroundColor: sseStatus() === 'connected' ? '#10b981' : sseStatus() === 'connecting' ? '#f59e0b' : '#64748b' }"
+        />
         <Icon :symbol="profile()?.url.startsWith('https:') ? 'lock.fill' : 'network'" class="h-[11px] w-[11px]" style="color: secondaryLabel" />
         <Text class="flex-1 text-[11px]" style="color: secondaryLabel" :numberOfLines="1" :text="profileHost()" />
       </View>
@@ -4282,7 +5121,8 @@ onMount(() => {
     <View :if="commandMenuOpen()" testID="desktop-command-menu" animationType="fade-scale" class="flex-col gap-[8px] shrink-0 mt-[8px] mx-[14px] p-[10px] rounded-[8px]" :style="theme().popover">
       <View class="flex-row gap-[8px] items-center">
         <Icon symbol="magnifyingglass" class="h-[13px] w-[13px]" :style="theme().metadata" aria-hidden="true" />
-        <TextInput testID="command-menu-input" :autoFocus="true" class="flex-1 h-[26px] text-[13px]" type="search" accessibilityLabel="Command menu search" placeholder="Type a command, team, project, or issue key…" :value="commandMenuQuery()" @input="commandMenuQuery.set(readEventText($event)); commandMenuIndex.set(0)" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
+        <TextInput testID="command-menu-input" :autoFocus="true" class="flex-1 h-[26px] text-[13px]" type="search" accessibilityLabel="Command menu search" placeholder="Type a command, team, project, or issue key…" :value="commandMenuQuery()" @input="setCommandMenuQueryInput(readEventText($event))" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
+        <Text :if="cmdRemoteSearching()" class="text-[11px]" :style="theme().metadata" text="Searching…" />
         <Button variant="ghost" symbol="xmark" iconOnly title="Close command menu" class="h-[24px] w-[24px] text-[12px]" style="color: secondaryLabel" @click="commandMenuOpen.set(false); commandMenuQuery.set(''); commandMenuIndex.set(0)" />
       </View>
       <ScrollView :if="desktopCommandItems().length" :scrollTarget="desktopCommandItems()[commandMenuIndex()] ? 'cmd-item-' + desktopCommandItems()[commandMenuIndex()]?.id : null" :style="'height: ' + Math.min(260, desktopCommandItems().length * 32) + 'px'">
@@ -4328,8 +5168,11 @@ onMount(() => {
         <Button testID="toggle-filters" :tooltip="resultCount()" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[26px] text-[12px]" :style="filterCount() ? theme().link : { color: 'label' }" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
         <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
-        <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display & grouping options" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
+        <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display, swimlanes & saved views" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
         <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="compactCards.set(!compactCards())" />
+        <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="add-column-btn" symbol="plus.rectangle.on.rectangle" title="Add Column" tooltip="Add a new column to this board" :style="newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="newColumnOpen.set(!newColumnOpen())" />
+        <Button variant="toolbar" iconOnly testID="archived-cards-btn" symbol="archivebox" title="Archived Issues" tooltip="View & restore archived issues" :style="archivedOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void toggleArchivedDrawer()" />
+        <Button variant="toolbar" iconOnly testID="project-settings-btn" symbol="gearshape" title="Project Settings" tooltip="Edit project name, color, or archive" :style="projectSettingsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="projectSettingsOpen() ? projectSettingsOpen.set(false) : openDesktopProjectSettings()" />
         <Button variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
         <Button variant="primary" style="color: #ffffff" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
       </View>
@@ -4360,20 +5203,79 @@ onMount(() => {
         <Button :if="hasActiveFilters()" testID="filter-clear-all" variant="ghost" symbol="xmark.circle.fill" title="Clear" accessibilityLabel="Clear all filters" style="color: label" class="h-[26px] text-[12px]" @click="clearAllFilters()" />
       </View>
 
-      <!-- Desktop Display Options Strip -->
-      <View :if="displayOptionsOpen()" testID="desktop-display-options" class="flex-row flex-wrap gap-[10px] items-center px-[10px] py-[7px] rounded-[8px]" :style="theme().popover">
-        <Picker :if="activeSection() === 'list'" testID="list-group-by" accessibilityLabel="Group list by" class="h-[24px] w-[142px] text-[12px]" :options="listGroupOptions" :value="listGroupBy()" @change="listGroupBy.set($event.value)" />
-        <View class="flex-row gap-[4px] items-center">
-          <Checkbox accessibilityLabel="Show labels" class="h-[16px] w-[16px]" :checked="showBoardLabels()" @change="showBoardLabels.set($event)" />
-          <Text class="text-[12px]" text="Labels" />
+      <!-- Desktop Display Options, Swimlanes & Saved Views Strip -->
+      <View :if="displayOptionsOpen()" testID="desktop-display-options" class="flex-col gap-[8px] px-[10px] py-[8px] rounded-[8px]" :style="theme().popover">
+        <View class="flex-row flex-wrap gap-[10px] items-center">
+          <Picker :if="activeSection() === 'list'" testID="list-group-by" accessibilityLabel="Group list by" class="h-[24px] w-[142px] text-[12px]" :options="listGroupOptions" :value="listGroupBy()" @change="listGroupBy.set($event.value)" />
+          <Picker :if="activeSection() === 'board'" testID="board-swimlane-picker" accessibilityLabel="Board swimlanes" class="h-[24px] w-[150px] text-[12px]" :options="boardSwimlaneOptions" :value="boardSwimlane()" @change="boardSwimlane.set($event.value)" />
+          <View class="flex-row gap-[4px] items-center">
+            <Checkbox accessibilityLabel="Show labels" class="h-[16px] w-[16px]" :checked="showBoardLabels()" @change="showBoardLabels.set($event)" />
+            <Text class="text-[12px]" text="Labels" />
+          </View>
+          <View class="flex-row gap-[4px] items-center">
+            <Checkbox accessibilityLabel="Show due dates" class="h-[16px] w-[16px]" :checked="showBoardDue()" @change="showBoardDue.set($event)" />
+            <Text class="text-[12px]" text="Due dates" />
+          </View>
+          <View class="flex-row gap-[4px] items-center">
+            <Checkbox accessibilityLabel="Show assignees" class="h-[16px] w-[16px]" :checked="showBoardAssignee()" @change="showBoardAssignee.set($event)" />
+            <Text class="text-[12px]" text="Assignee" />
+          </View>
         </View>
-        <View class="flex-row gap-[4px] items-center">
-          <Checkbox accessibilityLabel="Show due dates" class="h-[16px] w-[16px]" :checked="showBoardDue()" @change="showBoardDue.set($event)" />
-          <Text class="text-[12px]" text="Due dates" />
+        <View class="flex-row flex-wrap gap-[6px] items-center pt-[4px] border-t" :style="theme().lineSubtle">
+          <Text class="text-[11px]" :style="theme().metadata" text="Saved views:" />
+          <View :for="sv in savedViews()" :key="sv.id" class="flex-row gap-[4px] items-center px-[7px] h-[22px] rounded-full" :style="theme().chip">
+            <Pressable @click="applySavedView(sv)">
+              <Text class="text-[11px]" :text="sv.name" />
+            </Pressable>
+            <Pressable :accessibilityLabel="'Delete view ' + sv.name" @click="deleteSavedView(sv.id)">
+              <Icon symbol="xmark" class="h-[9px] w-[9px]" style="color: secondaryLabel" aria-hidden="true" />
+            </Pressable>
+          </View>
+          <TextInput class="h-[22px] w-[138px] text-[11px]" placeholder="Save current view…" :value="newSavedViewName()" @input="newSavedViewName.set(readEventText($event))" @submit="saveCurrentView()" />
+          <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" :disabled="!newSavedViewName().trim()" title="Save View" @click="saveCurrentView()" />
         </View>
-        <View class="flex-row gap-[4px] items-center">
-          <Checkbox accessibilityLabel="Show assignees" class="h-[16px] w-[16px]" :checked="showBoardAssignee()" @change="showBoardAssignee.set($event)" />
-          <Text class="text-[12px]" text="Assignee" />
+      </View>
+
+      <!-- Add Column Inline Form -->
+      <View :if="newColumnOpen() && activeSection() === 'board'" testID="new-column-form" animationType="fade-scale" class="flex-row gap-[8px] items-center p-[10px] border rounded-[8px]" :style="theme().form">
+        <TextInput class="flex-1 h-[26px] text-[12px]" :autoFocus="true" placeholder="New column name (e.g. QA Review)" :value="newColumnName()" @input="newColumnName.set(readEventText($event))" @submit="void handleCreateColumn()" />
+        <TextInput class="h-[26px] w-[72px] text-[12px]" inputMode="numeric" placeholder="WIP" :value="newColumnWip()" @input="newColumnWip.set(readEventText($event))" @submit="void handleCreateColumn()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Cancel" @click="newColumnOpen.set(false)" />
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :disabled="newColumnBusy() || !newColumnName().trim()" :title="newColumnBusy() ? 'Adding…' : 'Add Column'" @click="void handleCreateColumn()" />
+      </View>
+
+      <!-- Project Settings Panel -->
+      <View :if="projectSettingsOpen() && activeBoard()" testID="project-settings-panel" animationType="fade-scale" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
+        <View class="flex-row items-center justify-between">
+          <Text class="font-semibold text-[13px]" text="Project Settings" />
+          <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px]" @click="projectSettingsOpen.set(false)" />
+        </View>
+        <View class="flex-row gap-[8px] items-center">
+          <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Project name" :value="editProjectName()" @input="editProjectName.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
+          <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Description" :value="editProjectDesc()" @input="editProjectDesc.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
+          <TextInput class="h-[26px] w-[86px] font-mono text-[11px]" placeholder="#5e6ad2" :value="editProjectColor()" @input="editProjectColor.set(readEventText($event))" />
+        </View>
+        <View class="flex-row gap-[8px] items-center justify-between">
+          <Button variant="danger" class="h-[25px] text-[12px]" :style="theme().danger" :disabled="editProjectBusy()" title="Archive Project" @click="void handleArchiveCurrentProject()" />
+          <View class="flex-row gap-[6px]">
+            <Button variant="secondary" class="h-[25px] text-[12px]" style="color: label" title="Cancel" @click="projectSettingsOpen.set(false)" />
+            <Button variant="primary" style="color: #ffffff" class="h-[25px] text-[12px]" :disabled="editProjectBusy() || !editProjectName().trim()" :title="editProjectBusy() ? 'Saving…' : 'Save Project'" @click="void handleSaveProjectSettings()" />
+          </View>
+        </View>
+      </View>
+
+      <!-- Archived Issues Drawer -->
+      <View :if="archivedOpen()" testID="archived-issues-panel" animationType="fade-scale" class="flex-col gap-[6px] p-[10px] border rounded-[8px]" :style="theme().popover">
+        <View class="flex-row items-center justify-between">
+          <Text class="font-semibold text-[12px]" :text="'Archived Issues (' + archivedCards().length + ')'" />
+          <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px]" @click="archivedOpen.set(false)" />
+        </View>
+        <Text :if="archivedLoading()" class="text-[12px]" :style="theme().metadata" text="Loading archived issues…" />
+        <Text :if="!archivedLoading() && archivedCards().length === 0" class="text-[12px]" :style="theme().metadata" text="No archived issues in this project." />
+        <View :for="ac in archivedCards().slice(0, 12)" :key="'arch-' + ac.id" class="flex-row gap-[8px] items-center py-[4px] border-t" :style="theme().lineSubtle">
+          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="ac.card_key" />
+          <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="ac.title" />
+          <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" title="Restore" @click="void handleArchiveCard(ac, false)" />
         </View>
       </View>
 
@@ -4385,6 +5287,11 @@ onMount(() => {
           <TextInput class="h-[26px] w-[88px] text-[12px]" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
         <TextInput class="h-[26px] text-[12px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+        <View class="flex-row flex-wrap gap-[8px] items-center">
+          <Picker :if="assigneeOptions().length > 1" testID="composer-assignee" accessibilityLabel="Assignee" class="h-[24px] w-[142px] text-[11px]" :options="assigneeOptions()" :value="composerAssigneeId() || 'unassigned'" @change="composerAssigneeId.set($event.value === 'unassigned' ? '' : $event.value)" />
+          <Picker :if="sprintOptions().length > 1" testID="composer-sprint" accessibilityLabel="Cycle" class="h-[24px] w-[142px] text-[11px]" :options="sprintOptions()" :value="composerSprintId() || 'backlog'" @change="composerSprintId.set($event.value === 'backlog' ? '' : $event.value)" />
+          <TextInput testID="composer-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="Due YYYY-MM-DD" class="h-[24px] w-[124px] font-mono text-[11px]" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+        </View>
         <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[8px]' : 'flex-row gap-[8px] items-center justify-between'">
           <View class="flex-row flex-wrap gap-[6px] items-center">
             <NativeSegmentedControl testID="composer-priority" accessibilityLabel="Card priority" class="h-[24px] w-[240px] text-[11px]" :items="priorityOptions" :value="composerPriority()" @change="composerPriority.set($event.value)" />
@@ -4408,6 +5315,7 @@ onMount(() => {
       <View class="flex-row flex-wrap gap-[6px] items-center">
         <Picker testID="bulk-move-picker" accessibilityLabel="Move selected issues to column" class="h-[25px] w-[132px] text-[12px]" :disabled="bulkBusy()" :options="bulkMoveOptions()" value="" @change="if ($event.value) void handleBulkMove(Number($event.value))" />
         <Picker testID="bulk-priority-picker" accessibilityLabel="Set priority on selected issues" class="h-[25px] w-[112px] text-[12px]" :disabled="bulkBusy()" :options="bulkPriorityOptions" value="" @change="if ($event.value) void handleBulkPriority($event.value)" />
+        <Picker :if="bulkAssigneeOptions().length > 2" testID="bulk-assignee-picker" accessibilityLabel="Assign selected issues" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkAssigneeOptions()" value="" @change="if ($event.value) void handleBulkAssignee($event.value)" />
         <Picker :if="bulkSprintOptions().length > 2" testID="bulk-sprint-picker" accessibilityLabel="Assign selected issues to cycle" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkSprintOptions()" value="" @change="if ($event.value) void handleBulkSprint($event.value === 'none' ? null : Number($event.value))" />
         <Button variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Archive" @click="handleBulkArchive()" />
         <Button variant="secondary" class="h-[25px] text-[12px]" :disabled="bulkBusy()" style="color: label" title="Clear" @click="selectedBulkIds.set([])" />
@@ -4741,7 +5649,7 @@ onMount(() => {
     <Button testID="reset-results" variant="secondary" title="Clear Search and Filters" class="h-[28px] text-[13px]" @click="clearAllFilters()" />
   </View>
   <View
-    :if="profile() && activeSection() === 'board' && !noMatches()"
+    :if="profile() && activeSection() === 'board' && !noMatches() && boardSwimlane() === 'none'"
     testID="section-board"
     animationType="fade"
     class="flex-1 flex-row gap-[10px] items-stretch"
@@ -4784,8 +5692,19 @@ onMount(() => {
         <Icon :if="isColumnOverWip(col)" symbol="exclamationmark.triangle.fill" class="h-[11px] w-[11px]" :style="theme().danger" />
         <Icon :if="focusedColumnId() === col.id" symbol="arrow.down.right.and.arrow.up.left" class="h-[11px] w-[11px]" :style="theme().link" />
       </Pressable>
+      <Button variant="toolbar" iconOnly symbol="pencil" :title="'Edit ' + col.name" :tooltip="'Edit column ' + col.name" class="h-[22px] w-[20px] text-[11px]" style="color: secondaryLabel" @click="editingColId() === col.id ? editingColId.set(null) : openColumnEditor(col)" />
       <Button variant="toolbar" iconOnly symbol="chevron.left" :title="'Collapse ' + col.name" :tooltip="'Collapse ' + col.name" class="h-[22px] w-[20px] text-[10px]" style="color: secondaryLabel" @click="toggleCollapsedBoardColumn(col.id)" />
       <Button variant="toolbar" iconOnly symbol="plus" :testID="'add-column-card-' + col.id" :title="'Add card to ' + col.name" :tooltip="'Add card to ' + col.name" class="h-[24px] w-[24px] text-[13px]" style="color: secondaryLabel" @click="openComposer(col.id)" />
+      </View>
+
+      <View :if="!collapsedBoardColIds().includes(col.id) && editingColId() === col.id" class="flex-col gap-[6px] mb-[6px] mx-[7px] p-[8px] border rounded-[7px]" :style="theme().form">
+        <TextInput class="h-[24px] text-[12px]" placeholder="Column name" :value="editColName()" @input="editColName.set(readEventText($event))" @submit="void handleSaveColumnEdit(col)" />
+        <View class="flex-row gap-[6px] items-center">
+          <TextInput class="h-[24px] w-[62px] text-[11px]" inputMode="numeric" placeholder="WIP" :value="editColWip()" @input="editColWip.set(readEventText($event))" @submit="void handleSaveColumnEdit(col)" />
+          <View class="flex-1" />
+          <Button variant="danger" class="h-[22px] text-[11px]" :style="theme().danger" title="Remove" @click="void handleDeleteColumn(col)" />
+          <Button variant="primary" style="color: #ffffff" class="h-[22px] text-[11px]" :disabled="editColBusy() || !editColName().trim()" title="Save" @click="void handleSaveColumnEdit(col)" />
+        </View>
       </View>
 
       <ScrollView :if="!collapsedBoardColIds().includes(col.id)" :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
@@ -4805,8 +5724,8 @@ onMount(() => {
           :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
           :tooltip="card.title + (cardLabels(card) ? ' · ' + cardLabels(card) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '') + (boardDeadlines().get(card.id) ? ' · ' + boardDeadlines().get(card.id)?.hint : '')"
           :class="wideCards() ? 'flex-row gap-[12px] items-center px-[11px] py-[8px] rounded-[7px]' : compactCards() ? 'flex-col gap-[4px] px-[9px] py-[7px] rounded-[7px]' : compactBoardGrid() ? 'flex-col gap-[6px] px-[10px] py-[8px] rounded-[7px]' : 'flex-col gap-[7px] p-[11px] rounded-[7px]'"
-          :style="kanbanCardStyle(card.id)"
-          @click="openCardInspector(card)"
+          :style="selectedBulkIds().includes(card.id) ? theme().selected : kanbanCardStyle(card.id)"
+          @click="handleBoardCardClick(card)"
           @contextmenu="void openCardActionsMenu(card)"
           @dragstart="draggingCardId.set(card.id)"
           @dragend="draggingCardId.set(null); dragOverColId.set(null)"
@@ -4876,6 +5795,58 @@ onMount(() => {
         </View>
       </View>
       </ScrollView>
+    </View>
+  </View>
+
+  <!-- SECTION 2B: BOARD SWIMLANES (PRIORITY / ASSIGNEE) -->
+  <View
+    :if="profile() && activeSection() === 'board' && !noMatches() && boardSwimlane() !== 'none'"
+    testID="section-board-swimlanes"
+    animationType="fade"
+    class="flex-col gap-[12px]"
+  >
+    <View :for="lane in boardSwimlanes()" :key="lane.id" class="flex-col gap-[8px] p-[10px] border rounded-[8px]" :style="theme().panel">
+      <View class="flex-row gap-[8px] items-center">
+        <Text class="font-semibold text-[12px]" :text="lane.label" />
+        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="String(filteredCards().filter(lane.filter).length)" />
+      </View>
+      <View class="flex-row gap-[8px] items-stretch">
+        <View
+          :for="col in visibleColumns()"
+          :key="lane.id + '-' + col.id"
+          drop-inside
+          class="flex-1 flex-col gap-[6px] p-[6px] min-w-0 rounded-[7px]"
+          :style="kanbanColumnStyle(col.id)"
+          @drag-over="dragOverColId.set(col.id)"
+          @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
+          @drop="handleCardDropOnColumn(col.id, $event)"
+        >
+          <View class="flex-row gap-[5px] items-center px-[4px]">
+            <Icon :symbol="columnSymbol(col)" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
+            <Text class="flex-1 font-medium text-[11px]" :numberOfLines="1" :text="col.name" />
+            <Text class="font-mono text-[10px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).filter(lane.filter).length)" />
+          </View>
+          <Pressable
+            :for="card in cardsInColumn(col.id).filter(lane.filter)"
+            :key="'sw-' + card.id"
+            draggable
+            :drag-data="String(card.id)"
+            class="flex-col gap-[4px] p-[8px] rounded-[6px]"
+            :style="selectedBulkIds().includes(card.id) ? theme().selected : kanbanCardStyle(card.id)"
+            @click="handleBoardCardClick(card)"
+            @contextmenu="void openCardActionsMenu(card)"
+            @dragstart="draggingCardId.set(card.id)"
+            @dragend="draggingCardId.set(null); dragOverColId.set(null)"
+          >
+            <View class="flex-row gap-[5px] items-center">
+              <Icon :symbol="prioritySymbol(card.priority)" class="h-[11px] w-[11px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
+              <Text class="flex-1 font-mono text-[10px]" :style="theme().metadata" :text="card.card_key" />
+              <Text :if="card.story_points != null" class="font-mono text-[10px]" :style="theme().metadata" :text="card.story_points + 'p'" />
+            </View>
+            <Text class="font-medium text-[12px]" :numberOfLines="2" :text="card.title" />
+          </Pressable>
+        </View>
+      </View>
     </View>
   </View>
 
@@ -4972,13 +5943,97 @@ onMount(() => {
     </View>
   </View>
 
+  <!-- SECTION 0A: INBOX -->
+  <View :if="!showInspectorList() && activeSection() === 'inbox'" testID="section-inbox" animationType="fade" class="flex-col gap-[12px]">
+    <View class="flex-row items-center justify-between p-[14px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-col gap-[2px]">
+        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Inbox" />
+        <Text class="text-[12px]" style="color: secondaryLabel" :text="inboxUnreadCount() + ' unread · ' + inboxItems().length + ' recent updates'" />
+      </View>
+      <View class="flex-row gap-[8px] items-center">
+        <NativeSegmentedControl
+          testID="inbox-filter"
+          accessibilityLabel="Filter inbox"
+          class="h-[26px] w-[264px] text-[12px]"
+          :items="[{ value: 'all', label: 'All' }, { value: 'unread', label: 'Unread' }, { value: 'mention', label: 'Mentions' }, { value: 'assigned', label: 'Assigned' }]"
+          :value="inboxFilter()"
+          @change="inboxFilter.set($event.value)"
+        />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Mark all read" :disabled="inboxUnreadCount() === 0" @click="markAllInboxRead()" />
+      </View>
+    </View>
+    <Text :if="inboxLoading()" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading inbox…" />
+    <View :if="!inboxLoading() && filteredInboxItems().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
+      <Icon symbol="tray" class="h-[24px] w-[24px]" :style="theme().metadata" />
+      <Text class="font-medium text-[13px]" text="Inbox zero" />
+      <Text class="text-[12px]" :style="theme().metadata" text="Mentions, assignments, and updates across your workspace appear here." />
+    </View>
+    <View :if="filteredInboxItems().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
+      <Pressable
+        :for="item in filteredInboxItems()"
+        :key="'inbox-' + item.id"
+        class="flex-row gap-[10px] items-center px-[12px] py-[9px] border-b"
+        :style="{ ...theme().plain, ...theme().lineSubtle }"
+        @click="markInboxItemRead(item.id); if (item.card_id) void openLinkedCard(item.card_id)"
+      >
+        <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: item.unread && !inboxReadIds().includes(item.id) ? theme().accent.color : 'transparent' }" />
+        <View class="flex-1 flex-col gap-[2px] min-w-0">
+          <View class="flex-row gap-[6px] items-center">
+            <Text :if="item.card_key" class="font-mono text-[11px]" :style="theme().metadata" :text="item.card_key || ''" />
+            <Text class="font-medium text-[12px]" :numberOfLines="1" :text="item.card_title || item.board_name" />
+          </View>
+          <Text class="text-[12px]" style="color: secondaryLabel" :numberOfLines="2" :text="item.actor_name + ' · ' + item.summary" />
+        </View>
+        <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(item.created_at)" />
+      </Pressable>
+    </View>
+  </View>
+
+  <!-- SECTION 0B: CROSS-PROJECT MY ISSUES -->
+  <View :if="!showInspectorList() && activeSection() === 'my-issues'" testID="section-my-issues" animationType="fade" class="flex-col gap-[12px]">
+    <View class="flex-row items-center justify-between p-[14px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-col gap-[2px]">
+        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="My Issues" />
+        <Text class="text-[12px]" style="color: secondaryLabel" text="Issues assigned to you, created by you, or recently active across every project." />
+      </View>
+      <NativeSegmentedControl
+        testID="my-issues-tab"
+        accessibilityLabel="My issues tab"
+        class="h-[26px] w-[264px] text-[12px]"
+        :items="[{ value: 'assigned', label: 'Assigned (' + myIssuesCounts().assigned + ')' }, { value: 'created', label: 'Created (' + myIssuesCounts().created + ')' }, { value: 'activity', label: 'Activity (' + myIssuesCounts().activity + ')' }]"
+        :value="myIssuesTab()"
+        @change="void loadMyIssues($event.value)"
+      />
+    </View>
+    <Text :if="myIssuesLoading()" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading your issues…" />
+    <View :if="!myIssuesLoading() && myIssuesCards().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
+      <Icon symbol="checkmark.circle" class="h-[24px] w-[24px]" :style="theme().metadata" />
+      <Text class="font-medium text-[13px]" text="No matching issues" />
+    </View>
+    <View :if="myIssuesCards().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
+      <Pressable
+        :for="card in myIssuesCards()"
+        :key="'my-' + card.id"
+        class="flex-row gap-[8px] items-center px-[12px] py-[8px] border-b"
+        :style="{ ...theme().plain, ...theme().lineSubtle }"
+        @click="void openLinkedCard(card.id)"
+      >
+        <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
+        <Text class="w-[68px] font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
+        <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
+        <Text :if="card.due_date" class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="(card.due_date || '').slice(0, 10)" />
+        <Text class="text-[11px]" :style="theme().metadata" :text="boards().find(b => b.id === card.board_id)?.name || ''" />
+      </Pressable>
+    </View>
+  </View>
+
   <!-- SECTION 4: CYCLES / SPRINTS & BACKLOG -->
   <View :if="!showInspectorList() && activeSection() === 'sprints'" testID="section-sprints" animationType="fade" class="flex-col gap-[14px]">
     <View class="flex-row items-center justify-between p-[16px] border rounded-[8px]" :style="theme().panel">
       <View class="flex-1 flex-col gap-[4px] pr-[12px]">
         <View class="flex-row gap-[8px] items-center">
           <Text accessibilityRole="header" class="font-semibold text-[18px]" :text="activeSprint()?.name || 'No active cycle yet'" />
-          <Picker :if="sprintSelectorOptions().length > 1" testID="sprint-selector" accessibilityLabel="Switch cycle" class="h-[24px] w-[170px] text-[12px]" :options="sprintSelectorOptions()" :value="String(activeSprint()?.id ?? '')" @change="selectedSprintId.set(Number($event.value))" />
+          <Picker :if="sprintSelectorOptions().length > 1" testID="sprint-selector" accessibilityLabel="Switch cycle" class="h-[24px] w-[170px] text-[12px]" :options="sprintSelectorOptions()" :value="String(activeSprint()?.id ?? '')" @change="selectedSprintId.set(Number($event.value)); void loadSprintBurndown()" />
         </View>
         <Text :if="!activeSprint() || activeSprint()?.goal" class="text-[12px]" style="color: secondaryLabel" :text="activeSprint()?.goal || 'Create a cycle, then add issues from the backlog.'" />
         <View
@@ -4993,8 +6048,26 @@ onMount(() => {
           </View>
           <Text class="font-mono text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
         </View>
+        <!-- Compact Cycle Burndown Bar Strip -->
+        <View :if="sprintBurndown() && (sprintBurndown()?.points?.length ?? 0) > 0" class="flex-col gap-[4px] mt-[6px] p-[8px] rounded-[6px]" :style="theme().column">
+          <View class="flex-row items-center justify-between">
+            <Text class="font-medium text-[11px]" :style="theme().metadata" text="Cycle Burndown" />
+            <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'Scope: ' + (sprintBurndown()?.total_scope ?? 0) + ' pts · ' + (sprintBurndown()?.points?.length ?? 0) + ' days'" />
+          </View>
+          <View class="flex-row gap-[3px] items-end h-[36px]">
+            <View
+              :for="pt in (sprintBurndown()?.points ?? []).slice(-14)"
+              :key="'bd-' + pt.date"
+              class="flex-1 rounded-t-[2px]"
+              :tooltip="pt.date + ' · Ideal: ' + Math.round(pt.ideal) + ' · Completed: ' + (pt.completed ?? '—')"
+              :style="'height: ' + Math.max(4, Math.min(34, Math.round(((pt.completed ?? pt.ideal) / Math.max(1, sprintBurndown()?.total_scope || 1)) * 34))) + 'px; background-color: ' + (pt.completed != null ? theme().accent.color : '#64748b44')"
+            />
+          </View>
+        </View>
       </View>
-      <View class="flex-row gap-[8px] items-center">
+      <View class="flex-row gap-[6px] items-center">
+        <Button :if="activeSprint()" variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Edit" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditActiveSprint()" />
+        <Button :if="activeSprint() && activeSprint()?.status !== 'active'" variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Delete" @click="void handleDeleteSprint(activeSprint())" />
         <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'planned'"
           title="Start Cycle"
@@ -5014,9 +6087,20 @@ onMount(() => {
       </View>
     </View>
 
-    <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
-      <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[210px] text-[13px]" accessibilityLabel="Sprint name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
+    <View :if="editSprintOpen() && activeSprint()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
+      <TextInput class="h-[26px] w-[170px] text-[12px]" placeholder="Cycle name" :value="editSprintName()" @input="editSprintName.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
+      <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Cycle goal" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
+      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))" />
+      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))" />
+      <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :disabled="editSprintBusy() || !editSprintName().trim()" title="Save" @click="void handleSaveSprintEdit()" />
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Cancel" @click="editSprintOpen.set(false)" />
+    </View>
+
+    <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
+      <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[180px] text-[13px]" accessibilityLabel="Sprint name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
       <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Sprint goal" placeholder="Cycle goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" accessibilityLabel="Start date" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
+      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" accessibilityLabel="End date" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))" />
       <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="!newSprintName().trim()" title="Create" @click="handleCreateSprint()" />
     </View>
 
@@ -5747,9 +6831,15 @@ onMount(() => {
             class="h-[22px] w-[20px]"
             @change="handleToggleChecklist(item)"
           />
-          <Pressable class="flex-1" @click="handleToggleChecklist(item)">
+          <Pressable :if="editingStepId() !== item.id" class="flex-1" @click="handleToggleChecklist(item)">
             <Text class="text-[13px]" :style="item.is_completed ? theme().metadata : { color: 'label' }" :text="item.title" />
           </Pressable>
+          <View :if="editingStepId() === item.id" class="flex-1 flex-row gap-[6px] items-center">
+            <TextInput class="flex-1 h-[24px] text-[12px]" :autoFocus="true" :value="editingStepTitle()" @input="editingStepTitle.set(readEventText($event))" @submit="void handleSaveStepRename(item)" />
+            <Button variant="primary" style="color: #ffffff" class="h-[22px] text-[11px]" title="Save" @click="void handleSaveStepRename(item)" />
+            <Button variant="ghost" class="h-[22px] text-[11px]" title="Cancel" @click="editingStepId.set(null)" />
+          </View>
+          <Button :if="editingStepId() !== item.id" iconOnly title="Rename" variant="ghost" class="h-[24px] w-[24px]" style="color: secondaryLabel" symbol="pencil" :accessibilityLabel="'Rename checklist item ' + item.title" @click="editingStepId.set(item.id); editingStepTitle.set(item.title)" />
           <Button iconOnly title="Remove" variant="ghost" class="h-[24px] w-[24px]" style="color: secondaryLabel" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @click="handleRemoveChecklist(item)" />
         </View>
       </View>
@@ -5772,9 +6862,17 @@ onMount(() => {
             <View class="flex-row gap-[8px] items-center">
               <Text class="flex-1 font-semibold text-[13px]" :numberOfLines="1" :text="cm.author_name" />
               <Text class="text-[11px]" style="color: secondaryLabel" :text="formatRelativeTime(cm.created_at)" />
+              <Button :if="editingCommentId() !== cm.id" iconOnly variant="ghost" symbol="pencil" class="h-[20px] w-[20px] text-[11px]" style="color: secondaryLabel" title="Edit comment" :accessibilityLabel="'Edit comment by ' + cm.author_name" @click="editingCommentId.set(cm.id); editingCommentBody.set(cm.body)" />
               <Button iconOnly variant="ghost" symbol="trash" class="h-[20px] w-[20px] text-[11px]" style="color: secondaryLabel" title="Delete comment" :accessibilityLabel="'Delete comment by ' + cm.author_name" @click="void handleDeleteComment(cm)" />
             </View>
-            <Text class="text-[13px]" :text="cm.body" />
+            <Text :if="editingCommentId() !== cm.id" class="text-[13px]" :text="cm.body" />
+            <View :if="editingCommentId() === cm.id" class="flex-col gap-[6px]">
+              <TextInput :multiline="true" :autoGrow="true" class="min-h-[42px] text-[12px]" :value="editingCommentBody()" @input="editingCommentBody.set(readEventText($event))" @submit="void handleSaveCommentEdit(cm)" />
+              <View class="flex-row gap-[6px] justify-end">
+                <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" title="Cancel" @click="editingCommentId.set(null)" />
+                <Button variant="primary" style="color: #ffffff" class="h-[22px] text-[11px]" title="Save" @click="void handleSaveCommentEdit(cm)" />
+              </View>
+            </View>
           </View>
         </View>
       </View>
