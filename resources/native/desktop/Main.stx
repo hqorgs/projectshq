@@ -1,4 +1,6 @@
 <script client>
+import type { AuthMode } from './auth'
+import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
 import type {
   BoardSnapshot,
@@ -46,7 +48,6 @@ import {
   computeBoardHealthScore,
   computeSprintProgress,
   connectGitHub,
-  connectWithBearerToken,
   createBoard,
   createCard,
   createSprint,
@@ -70,16 +71,15 @@ import {
   memberAvatarGradient,
   memberInitials,
   moveCard,
+  normalizeBaseUrl,
   openExternalUrl,
   openProjectsSettings,
   parseDeepLink,
   priorityToneOnDark,
   pushCardToGitHub,
-  registerAccount,
   resolveMemberAvatar,
   resolveMissingTeamAvatars,
   selectTeam,
-  signInWithCredentials,
   sortCards,
   startSprint,
   syncGitHub,
@@ -111,66 +111,6 @@ type Section = 'overview' | 'board' | 'list' | 'sprints' | 'team' | 'member' | '
 type GitHubRepoFilter = 'all' | 'syncing' | 'paused' | 'issues'
 type GitHubRepoSort = 'issues' | 'synced' | 'name'
 
-interface SectionTheme {
-  canvasFrom: string
-  canvasVia: string
-  canvasTo: string
-  accent: string
-  badgeText: string
-}
-
-const SECTION_THEMES: Record<Section, SectionTheme> = {
-  overview: {
-    canvasFrom: '#0c0d18',
-    canvasVia: '#1c2359',
-    canvasTo: '#3942a3',
-    accent: '#818cf8',
-    badgeText: '#1e1b4b',
-  },
-  board: {
-    canvasFrom: '#0a0f1c',
-    canvasVia: '#142c5c',
-    canvasTo: '#2458a8',
-    accent: '#60a5fa',
-    badgeText: '#1e3a8a',
-  },
-  list: {
-    canvasFrom: '#0f0c1d',
-    canvasVia: '#2c1861',
-    canvasTo: '#5b2ba6',
-    accent: '#a78bfa',
-    badgeText: '#3b0764',
-  },
-  sprints: {
-    canvasFrom: '#071415',
-    canvasVia: '#0e3c3c',
-    canvasTo: '#166e63',
-    accent: '#34d399',
-    badgeText: '#064e3b',
-  },
-  team: {
-    canvasFrom: '#130b16',
-    canvasVia: '#471538',
-    canvasTo: '#8f265d',
-    accent: '#f472b6',
-    badgeText: '#500724',
-  },
-  member: {
-    canvasFrom: '#110b1c',
-    canvasVia: '#38154f',
-    canvasTo: '#6d2587',
-    accent: '#e879f9',
-    badgeText: '#4a044e',
-  },
-  github: {
-    canvasFrom: '#0a0f18',
-    canvasVia: '#122945',
-    canvasTo: '#1f4f7d',
-    accent: '#38bdf8',
-    badgeText: '#0c4a6e',
-  },
-}
-
 const SECTION_LABELS: Record<Section, string> = {
   overview: 'Overview',
   board: 'Kanban Board',
@@ -186,14 +126,14 @@ const EMPTY_CARDS: ProjectsCard[] = []
 const activeSection = state<Section>('overview')
 const shortWindow = useMediaQuery('(max-height: 690px)')
 const narrowWindow = useMediaQuery('(max-width: 1219px)')
-const activeTheme = derived(() => SECTION_THEMES[activeSection()])
-
+const darkMode = useMediaQuery('(prefers-color-scheme: dark)')
 const profile = state<ProjectsProfile | null>(activeProfile())
 const rootCanvasStyle = derived(() => {
-  if (!profile())
-    return 'gradient-direction: to-br; gradient-from: #0b1221; gradient-via: #192541; gradient-to: #252453'
-  const t = activeTheme()
-  return `gradient-direction: to-br; gradient-from: ${t.canvasFrom}; gradient-via: ${t.canvasVia}; gradient-to: ${t.canvasTo}`
+  if (profile())
+    return 'background-color: #111522'
+  return darkMode()
+    ? 'gradient-direction: to-br; gradient-from: #151721; gradient-via: #1d2031; gradient-to: #242741'
+    : 'gradient-direction: to-br; gradient-from: #f8f9fe; gradient-via: #eef1fa; gradient-to: #e3e7f9'
 })
 
 const workspace = state<WorkspaceBootstrap | null>(null)
@@ -257,12 +197,7 @@ const newBoardPrefix = state('')
 
 // Onboarding auth form
 const editServer = state(false)
-const authOptions = [
-  { label: 'Sign In', value: 'login' },
-  { label: 'Create Account', value: 'register' },
-  { label: 'Token', value: 'token' },
-]
-const authMode = state<'login' | 'register' | 'token'>('login')
+const authMode = state<AuthMode>('login')
 const authUrl = state(DEFAULT_PROJECTSHQ_URL)
 const authName = state('')
 const authEmail = state('')
@@ -565,7 +500,7 @@ const syncStatusLabel = derived(() => {
 
 const overviewSubtitle = derived(() => {
   const count = projects().length
-  return `${teamName()} · ${count} ${count === 1 ? 'project' : 'projects'} · ${profileHost()}`
+  return `${teamName()} · ${count} ${count === 1 ? 'project' : 'projects'}`
 })
 
 function formatActivityLine(act: ProjectsActivity): string {
@@ -758,19 +693,11 @@ const visibleGitHubRepoRows = derived<GitHubRepoRowView[]>(() => {
 
 const remainingGitHubRepos = derived<number>(() => Math.max(0, filteredGitHubRepos().length - ghRepoLimit()))
 
-function cycleGitHubRepoSort(): void {
-  const order: GitHubRepoSort[] = ['issues', 'synced', 'name']
-  const next = order[(order.indexOf(ghRepoSort()) + 1) % order.length] ?? 'issues'
-  ghRepoSort.set(next)
-  ghRepoLimit.set(18)
-}
-
-function ghRepoSortLabel(): string {
-  const s = ghRepoSort()
-  if (s === 'synced') return 'Sort: Recent'
-  if (s === 'name') return 'Sort: A-Z'
-  return 'Sort: Open Issues'
-}
+const repoSortOptions = [
+  { label: 'Open issues', value: 'issues' },
+  { label: 'Recent sync', value: 'synced' },
+  { label: 'Name', value: 'name' },
+]
 
 // Team Board roster & computed lanes
 const teamRoster = derived<TeamMemberInfo[]>(() => buildTeamRoster(workspace()))
@@ -1117,27 +1044,10 @@ function activityVisual(act: ProjectsActivity): { symbol: string, color: string,
   return { symbol: 'sparkles', color: '#fde68a', bg: '#ffffff18' }
 }
 
-const overviewHeroStyle = {
-  gradientDirection: 'to-br',
-  gradientFrom: '#ffffff14',
-  gradientVia: '#6366f118',
-  gradientTo: '#090d1ed4',
-  borderColor: '#ffffff26',
-  borderWidth: 1,
-  shadowColor: '#000000',
-  shadowOpacity: 0.28,
-  shadowRadius: 18,
-  shadowOffset: { width: 0, height: 8 },
-}
-
 const overviewGlassPanelStyle = {
-  backgroundColor: '#090d1eb8',
-  borderColor: '#ffffff1e',
+  backgroundColor: '#191f2e',
+  borderColor: '#ffffff14',
   borderWidth: 1,
-  shadowColor: '#000000',
-  shadowOpacity: 0.2,
-  shadowRadius: 12,
-  shadowOffset: { width: 0, height: 4 },
 }
 
 const overviewPipelineRowStyle = {
@@ -1165,17 +1075,6 @@ const overviewTeamChipStyle = {
   transitionDuration: 120,
   hoverStyle: { backgroundColor: '#ffffff1a', borderColor: '#ffffff36' },
   pressStyle: { backgroundColor: '#ffffff24', borderColor: '#f472b688', transform: [{ scale: 0.985 }] },
-}
-
-function quickCaptureChipStyle(color: string): Record<string, unknown> {
-  return {
-    backgroundColor: '#ffffff12',
-    borderColor: color + '55',
-    borderWidth: 1,
-    transitionDuration: 110,
-    hoverStyle: { backgroundColor: '#ffffff1f', borderColor: color + '99' },
-    pressStyle: { backgroundColor: '#ffffff2a', transform: [{ scale: 0.97 }] },
-  }
 }
 
 function priorityMixChipStyle(color: string, hasItems: boolean): Record<string, unknown> {
@@ -1223,7 +1122,7 @@ function overviewBoardRowStyle(boardId: number): Record<string, unknown> {
 function kanbanColumnStyle(colId: number): Record<string, unknown> {
   const isOver = Number(dragOverColId()) === Number(colId)
   return {
-    backgroundColor: isOver ? '#6366f128' : '#090d1eb8',
+    backgroundColor: isOver ? '#6366f128' : '#171c29',
     borderColor: isOver ? '#818cf8' : '#ffffff1c',
     borderWidth: 1,
     transitionDuration: 120,
@@ -1271,25 +1170,12 @@ function kanbanCardStyle(cardId: number): Record<string, unknown> {
     }
   }
   return {
-    backgroundColor: '#ffffff0d',
-    borderColor: '#ffffff1a',
+    backgroundColor: '#232a3b',
+    borderColor: '#ffffff14',
     borderWidth: 1,
     transitionDuration: 120,
     hoverStyle: { backgroundColor: '#ffffff16', borderColor: '#ffffff38' },
     pressStyle: { backgroundColor: '#ffffff20', borderColor: '#818cf880', transform: [{ scale: 0.985 }] },
-  }
-}
-
-function cardMoreBtnStyle(cardId: number): Record<string, unknown> {
-  const isSel = Number(selectedCardId()) === Number(cardId)
-  return {
-    backgroundColor: isSel ? '#ffffff22' : '#ffffff0a',
-    borderColor: isSel ? '#ffffff2e' : '#00000000',
-    borderWidth: 1,
-    opacity: isSel ? 1 : 0.6,
-    transitionDuration: 110,
-    hoverStyle: { backgroundColor: '#ffffff30', borderColor: '#ffffff44', opacity: 1 },
-    pressStyle: { backgroundColor: '#ffffff42', borderColor: '#ffffff5c', opacity: 1 },
   }
 }
 
@@ -1670,10 +1556,12 @@ function scheduleAutoRefresh(): void {
   }, intervalMs)
 }
 
-function selectAuthMode(mode: 'login' | 'register' | 'token'): void {
+function selectAuthMode(mode: AuthMode): void {
   if (authBusy() || mode === authMode())
     return
   errorText.set('')
+  authPassword.set('')
+  authToken.set('')
   authMode.set(mode)
 }
 
@@ -1683,16 +1571,13 @@ async function handleAuthSubmit(): Promise<void> {
   errorText.set('')
   authBusy.set(true)
   try {
-    let result: { profile: ProjectsProfile, workspace: WorkspaceBootstrap }
-    if (authMode() === 'token') {
-      result = await connectWithBearerToken({ url: authUrl(), token: authToken(), name: authName() })
-    }
-    else if (authMode() === 'register') {
-      result = await registerAccount({ url: authUrl(), name: authName(), email: authEmail(), password: authPassword() })
-    }
-    else {
-      result = await signInWithCredentials({ url: authUrl(), email: authEmail(), password: authPassword() })
-    }
+    const result = await connectAccount(authMode(), {
+      url: authUrl(),
+      name: authName(),
+      email: authEmail(),
+      password: authPassword(),
+      token: authToken(),
+    })
     changeAccount(result.profile)
     workspace.set(result.workspace)
     syncDockBadge()
@@ -1708,6 +1593,8 @@ async function handleAuthSubmit(): Promise<void> {
   }
   finally {
     authBusy.set(false)
+    if (errorText() && authMode() !== 'token' && (!authEmail().trim() || !authPassword()))
+      focusNativeControl(authEmail().trim() ? 'auth-password-input' : 'auth-email-input')
   }
 }
 
@@ -1807,6 +1694,11 @@ function toggleSwitcher(): void {
 }
 
 function handleEscapeDismiss(): void {
+  if (!profile()) {
+    errorText.set('')
+    editServer.set(false)
+    return
+  }
   if (selectedCardId() != null) {
     closeCardInspector()
     return
@@ -2953,21 +2845,67 @@ async function copySelectedLink(): Promise<void> {
     flashNotice('Copied link to clipboard.')
 }
 
-function cycleSortMode(): void {
-  const order: CardSortMode[] = ['position', 'priority', 'updated', 'points', 'due']
-  const idx = order.indexOf(sortBy())
-  const next = order[(idx + 1) % order.length] ?? 'position'
-  sortBy.set(next)
-  announceForAccessibility(`Sorted cards by ${next}.`)
+const memberColumnOptions = derived(() => [
+  { value: 'all', label: 'All columns (' + memberFilteredCards().length + ')' },
+  ...memberColumns().map(col => ({ value: String(col.id), label: col.name + ' (' + memberCardsInColumn(col.id).length + ')' })),
+])
+const repositoryFilters = derived(() => [
+  { value: 'all', label: 'All (' + ghRepoCounts().total + ')' },
+  { value: 'issues', label: 'With issues (' + ghRepoCounts().withIssues + ')' },
+  { value: 'syncing', label: 'Syncing (' + ghRepoCounts().syncing + ')' },
+  { value: 'paused', label: 'Paused (' + ghRepoCounts().paused + ')' },
+])
+const sortOptions = [
+  { label: 'Board order', value: 'position' },
+  { label: 'Priority', value: 'priority' },
+  { label: 'Last updated', value: 'updated' },
+  { label: 'Story points', value: 'points' },
+  { label: 'Due date', value: 'due' },
+]
+const filterPriorities = [{ label: 'All priorities', value: 'all' }, ...priorityOptions]
+const filterTypes = [{ label: 'All types', value: 'all' }, ...typeOptions]
+const filterColumns = derived(() => [
+  { label: 'All columns', value: 'all' },
+  ...columns().map(col => ({ label: col.name, value: String(col.id) })),
+])
+
+function filterColumn(value: string): void {
+  focusedColumnId.set(value === 'all' ? null : Number(value))
+  resetMainScroll()
 }
 
-function sortLabel(): string {
-  const s = sortBy()
-  if (s === 'priority') return 'Sort: Priority'
-  if (s === 'updated') return 'Sort: Updated'
-  if (s === 'points') return 'Sort: Points'
-  if (s === 'due') return 'Sort: Due Date'
-  return 'Sort: Board Order'
+const navigation = derived(() => {
+  const sections = [{
+    header: 'Workspace',
+    items: [
+      { id: 'overview', label: 'Overview', icon: 'square.grid.2x2', badge: '⌘1', color: '#8997f8' },
+      { id: 'board', label: 'Board', icon: 'rectangle.3.group', badge: formatCount(cards().length), color: '#60a5fa' },
+      { id: 'list', label: 'List & Triage', icon: 'list.bullet', badge: '⌘3', color: '#ac92ed' },
+      { id: 'sprints', label: 'Sprints', icon: 'flag', badge: '⌘4', color: '#36b99d' },
+      { id: 'team', label: 'Team', icon: 'person.2', badge: formatCount(teamRoster().length), color: '#e58aab' },
+      { id: 'github', label: 'GitHub Sync', icon: 'arrow.triangle.2.circlepath', badge: stats().syncedReposCount ? formatCount(stats().syncedReposCount) : '⌘6', color: '#8496ad' },
+    ],
+  }]
+  if (projects().length) {
+    sections.push({
+      header: 'Projects',
+      items: projects().map(project => ({
+        id: 'project-' + project.id,
+        label: project.name,
+        icon: 'folder.fill',
+        color: project.color || '#818cf8',
+        badge: activeBoardId() === project.id ? '✓' : '',
+      })),
+    })
+  }
+  return sections
+})
+
+function chooseNavigation(id: string): void {
+  if (id.startsWith('project-'))
+    openProject(Number(id.slice(8)))
+  else if (id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'team' || id === 'github')
+    selectSection(id)
 }
 
 function stepSelectedCard(delta: -1 | 1): void {
@@ -3252,17 +3190,56 @@ onMount(() => {
 
 <View class="relative flex-1">
 <View testID="projectshq-main" class="flex-1 flex-row" :style="rootCanvasStyle()" @escape="handleEscapeDismiss()">
-  <!-- Same window inset, row rhythm, icon tiles and footer as BugHQ. -->
-  <View :if="profile()" class="flex-col justify-between shrink-0 pb-[14px] pt-[46px] px-[12px] w-[220px]">
-    <Pressable testID="team-switcher" accessibilityRole="button" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" class="flex-row gap-[8px] items-center shrink-0 mb-[10px] px-[10px] h-[36px] border rounded-[10px]" style="background-color: #ffffff1c; border-color: #ffffff2e" @click="toggleSwitcher()">
-      <View class="items-center justify-center h-[20px] w-[20px] rounded-[6px]" style="background-color: #ffffff26">
-        <Icon symbol="person.2.fill" class="h-[12px] w-[12px] text-white" />
+  <View :if="!profile()" testID="auth-stage" class="flex-1 flex-col items-center justify-center">
+    <View class="flex-col gap-[18px] w-[380px]">
+      <View class="flex-col gap-[10px] items-center">
+        <Image testID="auth-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" :class="shortWindow() ? 'h-[52px] w-[52px] rounded-[12px]' : 'h-[76px] w-[76px] rounded-[18px]'" />
+        <Text accessibilityRole="header" class="font-bold text-[26px] text-center" style="color: label" text="ProjectsHQ" />
       </View>
-      <Text class="flex-1 font-semibold text-[12px] text-white" :numberOfLines="1" :text="teamName()" />
-      <Text class="font-medium text-[10px]" style="color: #ffffffaa" text="⌘K" />
-      <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.up.chevron.down'" class="h-[10px] w-[10px]" style="color: #ffffffbf" />
-    </Pressable>
-    <View :if="switcherOpen()" testID="team-switcher-panel" class="flex-col gap-[8px] shrink-0 mb-[10px] p-[8px] border rounded-[12px]" style="background-color: #0000004d; border-color: #ffffff26">
+      <NativeSegmentedControl testID="auth-mode" accessibilityLabel="Authentication mode" class="h-[34px] text-[13px]" controlSize="large"
+        :items="authOptions" :value="authMode()" :disabled="authBusy()" @change="selectAuthMode($event.value)" />
+      <View class="flex-col gap-[12px]">
+        <View :if="authMode() !== 'login'" class="flex-col gap-[5px]">
+          <Text class="font-medium text-[13px]" style="color: label" :text="authMode() === 'register' ? 'Full name' : 'Account label (optional)'" />
+          <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-name-input" :disabled="authBusy()" :autoFocus="authMode() === 'register'" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Your name' : 'Account name'" :value="authName()" @input="authName.set(readEventText($event))" @submit="focusNativeControl(authMode() === 'register' ? 'auth-email-input' : 'auth-token-input')" />
+        </View>
+        <View :if="authMode() !== 'token'" class="flex-col gap-[5px]">
+          <Text class="font-medium text-[13px]" style="color: label" text="Email" />
+          <TextInput class="h-[34px] text-[14px]" controlSize="large" type="email" testID="auth-email-input" :disabled="authBusy()" :autoFocus="authMode() === 'login'" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" @submit="focusNativeControl('auth-password-input')" />
+        </View>
+        <View :if="authMode() !== 'token'" class="flex-col gap-[5px]">
+          <View class="flex-row items-center justify-between h-[20px]">
+            <Text class="font-medium text-[13px]" style="color: label" text="Password" />
+            <Button :if="authMode() === 'login'" testID="auth-forgot" variant="ghost" class="h-[22px] text-[12px]" :style="darkMode() ? 'color: #91baff' : 'color: #2654b7'" title="Forgot password?" accessibilityLabel="Reset password on the web" @click="openExternalUrl(normalizeBaseUrl(authUrl()) + '/forgot-password')" />
+          </View>
+          <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-password-input" :disabled="authBusy()" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" :placeholder="authMode() === 'register' ? 'Create a password' : 'Enter password'" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
+        </View>
+        <View :if="authMode() === 'token'" class="flex-col gap-[5px]">
+          <Text class="font-medium text-[13px]" style="color: label" text="Access token" />
+          <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-token-input" :disabled="authBusy()" :autoFocus="true" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
+        </View>
+        <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[8px] bg-[#e04444]/10 rounded-[8px]">
+          <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[16px] w-[16px]" :style="darkMode() ? 'color: #ff9d9a' : 'color: #ba2929'" />
+          <Text class="flex-1 text-[13px]" style="color: label" :numberOfLines="3" :tooltip="errorText()" :text="errorText()" />
+          <Button testID="dismiss-auth-error" variant="ghost" symbol="xmark.circle.fill" iconOnly title="Dismiss error" class="h-[22px] w-[22px] text-[14px]" style="color: secondaryLabel" @click="errorText.set('')" />
+        </View>
+      </View>
+      <Button testID="auth-submit-btn" variant="primary" style="color: #ffffff" controlSize="large" class="h-[36px] font-semibold text-[14px]"
+        :disabled="authBusy()" :title="submitLabel(authMode(), authBusy())"
+        @click="handleAuthSubmit()" />
+      <View class="flex-col gap-[6px]">
+        <View class="flex-row gap-[6px] items-center">
+          <Icon aria-hidden="true" symbol="globe" class="h-[14px] w-[14px]" style="color: secondaryLabel" />
+          <Text class="flex-1 text-[12px]" style="color: secondaryLabel" :numberOfLines="1" :text="editServer() ? 'Server URL' : normalizeBaseUrl(authUrl()).replace('https://', '')" />
+          <Button testID="auth-server" variant="ghost" :disabled="authBusy()" :title="editServer() ? 'Done' : 'Change Server…'" :accessibilityLabel="editServer() ? 'Close server settings' : 'Edit server URL'" :accessibilityState="{ expanded: editServer() }" class="h-[24px] text-[12px]" :style="darkMode() ? 'color: #91baff' : 'color: #2654b7'" @click="editServer.set(!editServer())" />
+        </View>
+        <TextInput :if="editServer()" class="h-[30px] text-[13px]" type="url" testID="auth-url-input" :disabled="authBusy()" :autoFocus="true" :selectTextOnFocus="true" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" @submit="editServer.set(false)" />
+      </View>
+    </View>
+  </View>
+  <View :if="profile()" appearance="dark" class="flex-col gap-[10px] shrink-0 pb-[14px] pt-[46px] px-[10px] w-[216px] border-r" style="background-color: #1c2130; border-color: #ffffff14">
+    <Button testID="team-switcher" accessibilityRole="button" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" class="h-[32px] font-semibold text-[13px]" style="color: label" symbol="person.2.fill" :title="teamName()" tooltip="Switch team (⌘K)" @click="toggleSwitcher()" />
+    <View :if="switcherOpen()" testID="team-switcher-panel" appearance="dark" class="flex-col gap-[8px] shrink-0 mb-[10px] p-[8px] border rounded-[12px]" style="background-color: #252a39; border-color: #ffffff26">
       <View class="flex-row items-center justify-between px-[4px]">
         <Text class="font-semibold text-[12px] text-white" :text="newBoardOpen() ? 'New project' : 'Switch team'" />
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Close" @click="closeSwitcher()" />
@@ -3288,127 +3265,48 @@ onMount(() => {
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="projectBusy() || !newBoardName().trim()" title="Create Project" @click="handleCreateBoard()" />
       </View>
     </View>
-    <ScrollView class="flex-1 min-h-0">
-      <View class="flex-col gap-[3px] pb-[12px]">
-        <Pressable testID="nav-overview" accessibilityRole="button" accessibilityLabel="Overview" :accessibilityState="{ selected: activeSection() === 'overview' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'overview' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('overview')">
-          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#23284F] to-[#403D6E] rounded-[8px] shadow-sm">
-            <Icon symbol="sparkles" class="h-[14px] w-[14px] text-white" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px] text-white" text="Overview" />
-          <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘1" />
-        </Pressable>
-        <View class="mx-[4px] my-[8px] h-[1px]" style="background-color: #ffffff22" />
-        <Pressable testID="nav-board" accessibilityRole="button" accessibilityLabel="Board" :accessibilityState="{ selected: activeSection() === 'board' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'board' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('board')">
-          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#237ae7] to-[#2856b3] rounded-[8px] shadow-sm">
-            <Icon symbol="rectangle.3.group.fill" class="h-[14px] w-[14px] text-white" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px] text-white" text="Board" />
-          <PhqBadge :if="cards().length > 0" :label="formatCount(cards().length)" bg="#ffffff" :color="activeTheme().badgeText" />
-          <Text :if="!cards().length" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘2" />
-        </Pressable>
-        <Pressable testID="nav-list" accessibilityRole="button" accessibilityLabel="List & Triage" :accessibilityState="{ selected: activeSection() === 'list' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'list' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('list')">
-          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#a577f4] to-[#794ac5] rounded-[8px] shadow-sm">
-            <Icon symbol="list.bullet" class="h-[14px] w-[14px] text-white" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px] text-white" text="List & Triage" />
-          <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘3" />
-        </Pressable>
-        <Pressable testID="nav-sprints" accessibilityRole="button" accessibilityLabel="Sprints" :accessibilityState="{ selected: activeSection() === 'sprints' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'sprints' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('sprints')">
-          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#25bda0] to-[#107768] rounded-[8px] shadow-sm">
-            <Icon symbol="flag.checkered" class="h-[14px] w-[14px] text-white" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px] text-white" text="Sprints" />
-          <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘4" />
-        </Pressable>
-        <Pressable testID="nav-team" accessibilityRole="button" accessibilityLabel="Team" :accessibilityState="{ selected: activeSection() === 'team' || activeSection() === 'member' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'team' || activeSection() === 'member' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('team')">
-          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#e87496] to-[#b53a72] rounded-[8px] shadow-sm">
-            <Icon symbol="person.2.fill" class="h-[14px] w-[14px] text-white" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px] text-white" text="Team" />
-          <PhqBadge :if="teamRoster().length > 0" :label="formatCount(teamRoster().length)" bg="#ffffff" :color="activeTheme().badgeText" />
-          <Text :if="!teamRoster().length" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘5" />
-        </Pressable>
-        <Pressable testID="nav-github" accessibilityRole="button" accessibilityLabel="GitHub Sync" :accessibilityState="{ selected: activeSection() === 'github' }" class="flex-row gap-[10px] items-center px-[10px] h-[40px] rounded-[10px]" :style="activeSection() === 'github' ? 'background-color: #ffffff2e' : 'background-color: transparent'" @click="selectSection('github')">
-          <View class="items-center justify-center h-[28px] w-[28px] bg-gradient-to-br from-[#73849b] to-[#425067] rounded-[8px] shadow-sm">
-            <Icon symbol="arrow.triangle.2.circlepath" class="h-[14px] w-[14px] text-white" />
-          </View>
-          <Text class="flex-1 font-medium text-[13px] text-white" text="GitHub Sync" />
-          <PhqBadge :if="stats().syncedReposCount > 0" :label="formatCount(stats().syncedReposCount)" bg="#ffffff" :color="activeTheme().badgeText" />
-          <Text :if="!stats().syncedReposCount" class="font-medium text-[10px]" style="color: #ffffff99" text="⌘6" />
-        </Pressable>
-        <View class="mx-[4px] my-[8px] h-[1px]" style="background-color: #ffffff22" />
-        <View class="flex-row items-center justify-between px-[10px] h-[26px]">
-          <Text class="font-semibold text-[11px]" style="color: #ffffffaa" text="Projects" />
-          <Pressable testID="add-project" accessibilityLabel="New project" class="items-center justify-center h-[24px] w-[24px] rounded-[6px]" @click="openSwitcher(true)">
-            <Icon symbol="plus" class="h-[12px] w-[12px] text-white" />
-          </Pressable>
-        </View>
-        <Pressable :for="project in projects()" :key="'project-' + project.id" :testID="'project-' + project.id" accessibilityRole="button" :accessibilityLabel="'Open project ' + project.name" :accessibilityState="{ selected: activeBoardId() === project.id }" :tooltip="project.name" class="flex-row gap-[10px] items-center px-[12px] h-[32px] rounded-[9px]" :style="activeBoardId() === project.id ? 'background-color: #ffffff20' : 'background-color: transparent'" @click="openProject(project.id)">
-          <View class="h-[8px] w-[8px] rounded-full" :style="'background-color: ' + (project.color || '#93c5fd')" />
-          <Text class="flex-1 font-medium text-[12px] text-white" :numberOfLines="1" :text="project.name" />
-          <Icon :if="activeBoardId() === project.id" symbol="checkmark" class="h-[10px] w-[10px] text-white" />
-        </Pressable>
-        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :if="workspace() && !projects().length" title="Create a project" @click="openSwitcher(true)" />
-      </View>
-    </ScrollView>
-    <View class="flex-col gap-[8px]">
-      <Pressable testID="nav-settings" class="flex-row gap-[10px] items-center px-[10px] h-[34px] rounded-[9px]" @click="openProjectsSettings('workspaces')">
-        <View class="items-center justify-center w-[28px]">
-          <Icon symbol="gearshape.fill" class="h-[14px] w-[14px]" style="color: #ffffffc8" />
-        </View>
-        <Text class="flex-1 font-medium text-[13px] text-white" text="Settings" />
-        <Text class="font-medium text-[10px]" style="color: #ffffff99" text="⌘," />
-      </Pressable>
-      <View class="mx-[4px] h-[1px]" style="background-color: #ffffff20" />
-      <Pressable :if="!shortWindow() && !switcherOpen()" testID="sidebar-workspace-progress" class="flex-col gap-[6px] p-[10px] rounded-[12px]" style="background-color: #ffffff18" @click="selectSection('overview')">
-        <View class="flex-row gap-[6px] items-center justify-between">
-          <Text class="flex-1 font-semibold text-[11px] text-white" :numberOfLines="1" :text="teamName()" />
-          <Text class="text-[10px]" style="color: #ffffffcc" :text="completionPct() + '% done'" />
-        </View>
-        <View class="overflow-hidden h-[4px] rounded-full" style="background-color: #ffffff26">
-          <View class="h-[4px] bg-white rounded-full" :style="{ width: completionPct() + '%' }" />
-        </View>
-      </Pressable>
-      <View class="flex-row gap-[6px] items-center pt-[2px] px-[8px]">
-        <Icon :symbol="profile()?.url.startsWith('https:') ? 'lock.fill' : 'network'" class="h-[10px] w-[10px]" style="color: #ffffff99" />
-        <Text class="flex-1 text-[11px]" style="color: #ffffffbb" :numberOfLines="1" :text="profileHost()" />
+    <NativeSidebar testID="workspace-navigation" accessibilityLabel="Workspace and projects" class="flex-1 min-h-0" rowHeight="34" contentInset="10" selectionInset="2"
+      :sections="navigation()" :selected="activeSection() === 'member' ? 'team' : activeSection()" @change="chooseNavigation($event.value)" />
+    <View class="flex-col gap-[6px] px-[10px]">
+      <Button testID="add-project" variant="ghost" symbol="plus" title="New Project" class="h-[26px] text-[13px] text-left" style="color: label" @click="openSwitcher(true)" />
+      <Button testID="nav-settings" variant="ghost" symbol="gearshape" title="Settings" tooltip="Settings (⌘,)" class="h-[26px] text-[13px] text-left" style="color: label" @click="openProjectsSettings('workspaces')" />
+      <View class="my-[4px] h-[1px]" style="background-color: separator" />
+      <View class="flex-row gap-[6px] items-center px-[6px]">
+        <Icon :symbol="profile()?.url.startsWith('https:') ? 'lock.fill' : 'network'" class="h-[12px] w-[12px]" style="color: secondaryLabel" />
+        <Text class="flex-1 text-[12px]" style="color: secondaryLabel" :numberOfLines="1" :text="profileHost()" />
       </View>
     </View>
   </View>
 
-  <View class="flex-1 flex-col">
-  <View :if="profile()" class="flex-row gap-[8px] items-center justify-between px-[24px] h-[48px]">
-    <Text class="font-medium text-[12px]" style="color: #ffffffb0" :text="syncStatusLabel()" />
+  <View :if="profile()" appearance="dark" class="flex-1 flex-col">
+  <View class="flex-row gap-[8px] items-center justify-between px-[24px] h-[48px]">
     <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :if="parentBreadcrumbLabel()" :title="parentBreadcrumbLabel()" @click="selectSection('team')" />
-    <Text class="flex-1 font-semibold text-[14px] text-center text-white" :numberOfLines="1" :text="toolbarTitle()" />
-    <PhqPillButton
-      :if="profile() && githubInfo().connected"
-      testId="toolbar-sync-github"
-      variant="pill"
+    <Text accessibilityRole="header" class="flex-1 font-semibold text-[18px] text-white" :numberOfLines="1" :text="toolbarTitle()" />
+    <Text class="text-[12px]" style="color: #b3bdd1" :text="syncStatusLabel()" />
+    <Button variant="secondary" class="h-[27px] text-[12px]" style="color: label"
+      :if="githubInfo().connected"
+      testID="toolbar-sync-github"
       symbol="arrow.triangle.2.circlepath"
       :disabled="syncingGithub()"
-      :label="syncingGithub() ? 'Syncing...' : 'Sync GitHub'"
+      :title="syncingGithub() ? 'Syncing...' : 'Sync GitHub'"
       tooltip="Sync all enabled GitHub repositories (⌘⇧G)"
-      @press="handleSyncAllGitHub(false)"
+      @click="handleSyncAllGitHub(false)"
     />
-    <PhqPillButton
-      :if="profile()"
-      testId="toolbar-refresh"
-      variant="pill"
+    <Button variant="secondary" class="h-[27px] text-[12px]" style="color: label"
+      testID="toolbar-refresh"
       symbol="arrow.clockwise"
       :disabled="loading()"
-      :label="loading() ? 'Loading' : 'Refresh'"
+      :title="loading() ? 'Loading' : 'Refresh'"
       tooltip="Refresh workspace and active board (⌘R)"
-      @press="refresh()"
+      @click="refresh()"
     />
-    <PhqPillButton
-      testId="toolbar-open-web"
-      variant="pill"
+    <Button variant="secondary" class="h-[27px] text-[12px]" style="color: label"
+      testID="toolbar-open-web"
       symbol="safari"
-      label="Web"
+      title="Web"
       accessibilityLabel="Open ProjectsHQ in Web Browser"
       tooltip="Open in Web Browser (⌘⇧O)"
-      @press="openExternalUrl(profileDashboardUrl())"
+      @click="openExternalUrl(profileDashboardUrl())"
     />
   </View>
   <Text :if="noticeText()" class="px-[24px] py-[6px] text-[12px] text-white" :text="noticeText()" />
@@ -3420,81 +3318,35 @@ onMount(() => {
     <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[8px] mx-[24px] px-[14px] py-[10px] border rounded-[12px]" style="background-color: #7f1d1dd9; border-color: #f8717166">
       <Text class="flex-1 font-medium text-[12px]" style="color: #fef2f2" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
-        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" title="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @click="openProjectsSettings('connect')" />
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" title="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @click="openProjectsSettings('connect')" />
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Dismiss" accessibilityLabel="Dismiss error message" @click="errorText.set('')" />
       </View>
     </View>
 
-    <!-- Pinned Filter Strip (shared across Board & List views) + Column Focus Strip & Card Composer -->
-    <View :if="profile() && (activeSection() === 'board' || activeSection() === 'list')" class="flex-col gap-[8px] shrink-0 pb-[10px] pt-[10px] px-[24px]">
-      <View :class="narrowWindow() ? 'flex-col gap-[8px] p-[10px] border rounded-[14px]' : 'flex-row gap-[8px] items-center justify-between p-[10px] border rounded-[14px]'" style="background-color: #ffffff0c; border-color: #ffffff1a">
-        <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-1 flex-row gap-[6px] items-center'">
-          <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards or is:github..." :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
-          <PhqPillButton testId="filter-priority-all" label="All" accessibilityLabel="Show all priorities" :active="priorityFilter() === 'all'" @press="priorityFilter.set('all')" />
-          <PhqPillButton
-            testId="filter-priority-urgent"
-            label="Urgent"
-            accessibilityLabel="Filter urgent priority cards"
-            :variant="priorityFilter() === 'urgent' ? 'danger' : 'glass'"
-            @press="priorityFilter.set(priorityFilter() === 'urgent' ? 'all' : 'urgent')"
-          />
-          <PhqPillButton
-            testId="filter-priority-high"
-            label="High"
-            accessibilityLabel="Filter high priority cards"
-            :active="priorityFilter() === 'high'"
-            @press="priorityFilter.set(priorityFilter() === 'high' ? 'all' : 'high')"
-          />
-          <PhqPillButton
-            testId="filter-type-bug"
-            label="Bugs"
-            accessibilityLabel="Filter bug cards"
-            :active="typeFilter() === 'bug'"
-            @press="typeFilter.set(typeFilter() === 'bug' ? 'all' : 'bug')"
-          />
-          <PhqPillButton testId="filter-github-only" label="GitHub Only" accessibilityLabel="Filter cards synced with GitHub" :active="githubOnly()" @press="githubOnly.set(!githubOnly())" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
-            :if="hasActiveFilters()"
-            testID="filter-clear-all"
-            symbol="xmark"
-            title="Clear"
-            accessibilityLabel="Clear all active filters"
-            @click="clearAllFilters()"
-          />
-        </View>
-        <View class="flex-row gap-[6px] items-center justify-end">
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" testID="sort-cycle-btn" :title="sortLabel()" accessibilityLabel="Cycle card sort order" @click="cycleSortMode()" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" testID="copy-digest-btn" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="new-card-btn" title="New Card" tooltip="Create a new card (⌘N)" @click="composerOpen.set(!composerOpen())" />
-        </View>
+    <View :if="activeSection() === 'board' || activeSection() === 'list'" class="flex-col gap-[10px] shrink-0 pb-[10px] pt-[6px] px-[24px]">
+      <View class="flex-row gap-[8px] items-center">
+        <TextInput class="flex-1 h-[28px] text-[13px]" type="search" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards" :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
+        <Button variant="secondary" class="h-[28px] text-[12px]" style="color: label" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
+        <Button variant="primary" style="color: #ffffff" class="h-[28px] font-medium text-[13px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen.set(!composerOpen())" />
       </View>
-
-      <!-- Column Focus Strip (Kanban Board only) -->
-      <View :if="activeSection() === 'board' && columns().length > 0" class="flex-row flex-wrap gap-[6px] items-center">
-        <PhqPillButton
-          testId="column-focus-all"
-          variant="pill"
-          size="xs"
-          :active="focusedColumnId() === null"
-          :label="'All Columns (' + filteredCards().length + ')'"
-          @press="focusedColumnId.set(null); resetMainScroll()"
-        />
-        <PhqPillButton
-          :for="col in columns()"
-          :key="'cf-' + col.id"
-          variant="pill"
-          size="xs"
-          :active="Number(focusedColumnId()) === Number(col.id)"
-          :label="col.name + ' (' + cardsInColumn(col.id).length + ')'"
-          :accessibilityLabel="'Focus ' + col.name + ' column, ' + cardsInColumn(col.id).length + ' cards'"
-          @press="focusedColumnId.set(Number(focusedColumnId()) === Number(col.id) ? null : col.id); resetMainScroll()"
-        />
+      <View class="flex-row flex-wrap gap-[8px] items-center">
+        <Picker testID="board-priority" accessibilityLabel="Filter by priority" class="h-[26px] w-[112px] text-[12px]" :options="filterPriorities" :value="priorityFilter()" @change="priorityFilter.set($event.value); resetMainScroll()" />
+        <Picker testID="board-type" accessibilityLabel="Filter by card type" class="h-[26px] w-[96px] text-[12px]" :options="filterTypes" :value="typeFilter()" @change="typeFilter.set($event.value); resetMainScroll()" />
+        <Picker :if="activeSection() === 'board' && columns().length" testID="board-column" accessibilityLabel="Focus column" class="h-[26px] w-[118px] text-[12px]" :options="filterColumns()" :value="String(focusedColumnId() ?? 'all')" @change="filterColumn($event.value)" />
+        <View class="flex-row gap-[4px] items-center">
+          <Checkbox testID="filter-github-only" accessibilityLabel="GitHub only" class="h-[22px] w-[22px]" :checked="githubOnly()" @change="githubOnly.set($event); resetMainScroll()" />
+          <Text class="text-[12px] text-white" text="GitHub only" />
+        </View>
+        <Button :if="hasActiveFilters()" testID="filter-clear-all" variant="ghost" symbol="xmark.circle.fill" title="Clear" accessibilityLabel="Clear all filters" style="color: label" class="h-[26px] text-[12px]" @click="clearAllFilters()" />
+        <View class="flex-1" />
+        <Text :if="!narrowWindow()" class="text-[12px]" style="color: secondaryLabel" text="Sort by" />
+        <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[26px] w-[124px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
       </View>
 
       <!-- Collapsible New Card Composer -->
       <View :if="composerOpen()" testID="card-composer" animationType="fade-scale" class="flex-col gap-[10px] p-[14px] border rounded-[14px]" style="background-color: #0c1126eb; border-color: #ffffff28">
         <View class="flex-row gap-[10px]">
-          <TextInput class="flex-1 h-[26px] text-[13px]" testID="composer-title-input" accessibilityLabel="New card title" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+          <TextInput class="flex-1 h-[26px] text-[13px]" testID="composer-title-input" :autoFocus="true" accessibilityLabel="New card title" placeholder="Card title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
           <TextInput class="h-[26px] w-[96px] text-[13px]" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
         <TextInput class="h-[26px] text-[13px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
@@ -3516,16 +3368,15 @@ onMount(() => {
     </View>
 
     <!-- Pinned List Bulk Selection Bar -->
-    <View :if="profile() && activeSection() === 'list' && selectedBulkIds().length > 0" testID="bulk-action-bar" class="flex-row flex-wrap gap-[8px] items-center justify-between shrink-0 mb-[10px] mx-[24px] p-[10px] border rounded-[12px]" style="background-color: #6366f128; border-color: #818cf855">
+    <View :if="activeSection() === 'list' && selectedBulkIds().length > 0" testID="bulk-action-bar" class="flex-row flex-wrap gap-[8px] items-center justify-between shrink-0 mb-[10px] mx-[24px] p-[10px] border rounded-[12px]" style="background-color: #6366f128; border-color: #818cf855">
       <Text class="font-bold text-[12px]" style="color: #ffffff" :text="selectedBulkIds().length + (selectedBulkIds().length === 1 ? ' selected card' : ' selected cards')" />
       <View class="flex-row flex-wrap gap-[6px] items-center">
-        <PhqPillButton
+        <Button variant="secondary" class="h-[27px] text-[12px]" style="color: label"
           :for="col in columns()"
           :key="'blk-' + col.id"
-          size="xs"
-          :label="narrowWindow() ? col.name : ('Move to ' + col.name)"
+          :title="narrowWindow() ? col.name : ('Move to ' + col.name)"
           :accessibilityLabel="'Move selected cards to ' + col.name"
-          @press="handleBulkMove(col.id)"
+          @click="handleBulkMove(col.id)"
         />
         <Button variant="danger" class="h-[26px] text-[12px]" style="color: #ff8c88" title="Archive" @click="handleBulkArchive()" />
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Clear" @click="selectedBulkIds.set([])" />
@@ -3533,191 +3384,43 @@ onMount(() => {
     </View>
   <ScrollView class="flex-1" :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
   <View class="flex-col gap-[16px] pb-[32px] pt-[8px] px-[24px]">
-  <View :if="!profile()" testID="auth-stage" class="flex-col gap-[20px] items-center pb-[24px]" :style="shortWindow() ? 'padding-top: 18px' : 'padding-top: 82px'">
-    <View class="flex-col gap-[12px] items-center">
-      <Image testID="auth-app-icon" objectFit="cover" src="bundle://AppIcon.icns" aria-hidden="true" class="overflow-hidden h-[64px] w-[64px] rounded-[15px]" />
-      <Text accessibilityRole="header" class="font-bold text-[26px] text-white" text="ProjectsHQ" />
-    </View>
-    <View class="flex-col gap-[16px] p-[22px] w-[416px] border rounded-[18px] shadow-lg" style="background-color: #ffffff0d; border-color: #ffffff26">
-      <NativeSegmentedControl
-        testID="auth-mode"
-        accessibilityLabel="Authentication mode"
-        class="h-[30px] text-[13px]"
-        :items="authOptions"
-        :value="authMode()"
-        :disabled="authBusy()"
-        @change="selectAuthMode($event.value)"
-      />
-      <View :if="authMode() === 'register' || authMode() === 'token'" class="flex-col gap-[6px]">
-        <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="authMode() === 'register' ? 'Full name' : 'Account label (optional)'" />
-        <TextInput class="h-[26px] text-[13px]" testID="auth-name-input" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Full name' : 'Account name'" :value="authName()" @input="authName.set(readEventText($event))" />
-      </View>
-
-      <View :if="authMode() !== 'token'" class="flex-col gap-[6px]">
-        <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Email'" />
-        <TextInput class="h-[26px] text-[13px]" type="email" testID="auth-email-input" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" />
-      </View>
-
-      <View :if="authMode() !== 'token'" class="flex-col gap-[6px]">
-        <View class="flex-row items-center justify-between">
-          <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Password'" />
-          <Pressable :if="authMode() === 'login'" accessibilityRole="link" accessibilityLabel="Forgot password, reset on web" class="items-center justify-center h-[16px]" @click="openExternalUrl(authUrl().replace(/\/+$/, '') + '/forgot-password')">
-            <Text class="pt-[2px] font-medium text-[11px] text-center" style="color: #92c7ff" :text="'Forgot password?'" />
-          </Pressable>
-        </View>
-        <TextInput class="h-[26px] text-[13px]" testID="auth-password-input" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Enter password" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
-      </View>
-
-      <View :if="authMode() === 'token'" class="flex-col gap-[6px]">
-        <Text class="font-medium text-[12px]" style="color: #e1e7f3" :text="'Access token'" />
-        <TextInput class="h-[26px] text-[13px]" testID="auth-token-input" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
-      </View>
-
-      <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[10px] border rounded-[8px]" style="background-color: #7f1d1d52; border-color: #fda4af55">
-        <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[15px] w-[15px]" style="color: #fda4af" />
-        <Text class="flex-1 text-[12px]" style="color: #ffe4e6" :text="errorText()" />
-        <Pressable testID="dismiss-auth-error" accessibilityRole="button" accessibilityLabel="Dismiss error" class="items-center justify-center h-[20px] w-[20px]" @click="errorText.set('')">
-          <Icon aria-hidden="true" symbol="xmark" class="h-[10px] w-[10px]" style="color: #fecdd3" />
-        </Pressable>
-      </View>
-      <Button
-        testID="auth-submit-btn"
-        variant="primary"
-        class="h-[34px] font-semibold text-[14px]"
-        style="color: #ffffff"
-        :disabled="authBusy()"
-        :title="authBusy() ? 'Connecting...' : (authMode() === 'register' ? 'Create Account' : (authMode() === 'token' ? 'Connect with Token' : 'Sign In'))"
-        @click="handleAuthSubmit()"
-      />
-      <View class="h-[1px]" style="background-color: #ffffff1f" />
-      <Pressable testID="auth-server" accessibilityRole="button" accessibilityLabel="Edit server URL" :accessibilityState="{ expanded: editServer() }" class="flex-row gap-[7px] items-center h-[18px]" @click="editServer.set(!editServer())">
-        <Icon symbol="globe" class="h-[13px] w-[13px]" style="color: #becde7" />
-        <Text class="font-medium text-[12px]" style="color: #becde7" text="Server" />
-        <Text class="flex-1 text-[12px] text-right" style="color: #e1e7f3" :numberOfLines="1" :text="authUrl().replace('https://', '') || 'Set server URL'" />
-        <Icon :symbol="editServer() ? 'chevron.up' : 'chevron.down'" class="h-[10px] w-[10px]" style="color: #becde7" />
-      </Pressable>
-      <View :if="editServer()">
-        <TextInput class="h-[26px] text-[13px]" type="url" testID="auth-url-input" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" />
-      </View>
-    </View>
-  </View>
-
   <!-- SECTION 1: OVERVIEW HUB (Command Dashboard) -->
-  <View :if="profile() && activeSection() === 'overview'" testID="section-overview" animationType="fade" class="flex-col gap-[16px]">
-    <!-- Sculpted Hero Command Stage -->
-    <View class="flex-row gap-[22px] items-center p-[22px] rounded-[20px]" :style="overviewHeroStyle">
-      <!-- Double-Ring Health Gauge -->
-      <View class="flex-col gap-[8px] items-center shrink-0">
-        <View
-          accessibilityRole="progressbar"
-          accessibilityLabel="Workspace health score"
-          :accessibilityValue="health().score + ' out of 100, ' + health().label"
-          class="items-center justify-center p-[6px] h-[120px] w-[120px] rounded-full"
-          :style="{ backgroundColor: health().color + '24', borderColor: health().color + '44', borderWidth: 1 }"
-        >
-          <View
-            class="gap-[2px] items-center justify-center h-[104px] w-[104px] border-[7px] rounded-full"
-            :style="{ backgroundColor: '#080c1c', borderColor: health().color }"
-          >
-            <Text class="font-bold text-[30px] text-center" style="color: #ffffff" :text="String(health().score)" />
-            <Text class="font-bold text-[9px] text-center uppercase" :style="{ color: health().color }" :text="health().label" />
-          </View>
+  <View :if="activeSection() === 'overview'" testID="section-overview" animationType="fade" class="flex-col gap-[16px]">
+    <View class="flex-col gap-[12px] p-[18px] border rounded-[14px]" style="gradient-direction: to-br; gradient-from: #222941; gradient-to: #202846; border-color: #ffffff17">
+      <View class="flex-row gap-[12px] items-center">
+        <View class="flex-1 flex-col gap-[4px]">
+          <Text class="font-medium text-[13px]" style="color: #cbd5e1" :numberOfLines="1" :text="overviewSubtitle()" />
+          <Text accessibilityRole="header" class="font-bold text-[25px] text-white" :text="stats().openCards === 0 ? 'No open cards' : (formatCount(stats().openCards) + (stats().openCards === 1 ? ' open card' : ' open cards'))" />
         </View>
-        <PhqBadge dotColor="#34d399" :label="completionPct() + '% complete'" size="xs" />
+        <Button testID="kpi-urgent-open" :if="stats().urgentOpen" variant="secondary" symbol="exclamationmark.circle" class="h-[28px] text-[13px]" style="color: #ffafb8" :title="formatCount(stats().urgentOpen) + ' urgent'" @click="clearAllFilters(); priorityFilter.set('urgent'); selectSection('list')" />
+        <Button testID="overview-open-list" variant="secondary" class="h-[28px] text-[13px]" style="color: label" title="Triage List" @click="selectSection('list')" />
+        <Button testID="overview-open-board" variant="primary" style="color: #ffffff" class="h-[28px] font-medium text-[13px]" title="Open Board" @click="selectSection('board')" />
       </View>
-
-      <!-- Hero Copy, Segmented Progress Bar & Primary Actions -->
-      <View class="flex-1 flex-col gap-[10px] min-w-0">
-        <View class="flex-row flex-wrap gap-[6px] items-center">
-          <PhqBadge :dotColor="activeBoard()?.color || '#818cf8'" bg="#6366f12e" color="#e0e7ff" :label="activeBoard()?.name || workspace()?.workspace?.name || 'Workspace'" />
-          <Pressable
-            :if="activeSprint()"
-            accessibilityRole="button"
-            accessibilityLabel="Jump to active sprint"
-            class="flex-row items-center h-[22px] rounded-full"
-            :style="quickCaptureChipStyle('#34d399')"
-            @click="selectSection('sprints')"
-          >
-            <PhqBadge symbol="flag.checkered" iconColor="#34d399" color="#d1fae5" bg="transparent" :label="activeSprint()?.name + ' · ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')" />
-          </Pressable>
-          <PhqBadge :if="workspace()?.team" symbol="person.2.fill" iconColor="#f472b6" :label="workspace()?.team?.memberCount === 1 ? '1 member' : (workspace()?.team?.memberCount || 0) + ' members'" />
-        </View>
-
-        <View class="flex-col gap-[3px]">
-          <Text accessibilityRole="header" class="font-bold text-[24px]" style="color: #ffffff" :text="stats().openCards === 0 ? 'No open cards' : (formatCount(stats().openCards) + (stats().openCards === 1 ? ' open card' : ' open cards'))" />
-          <Text class="text-[12px]" style="color: #cbd5e1" :numberOfLines="1" :text="overviewSubtitle()" />
-        </View>
-
-        <!-- Segmented Workspace Completion Bar -->
-        <View class="flex-col gap-[5px] pt-[2px]">
-          <View class="overflow-hidden flex-row gap-[2px] h-[7px] w-full rounded-full" style="background-color: #ffffff14">
-            <View
-              :if="overviewProgressSegments().donePct > 0"
-              class="h-[7px] rounded-l-full"
-              :style="{ width: overviewProgressSegments().donePct + '%', backgroundColor: '#34d399' }"
-            />
-            <View
-              :if="overviewProgressSegments().inProgPct > 0"
-              class="h-[7px]"
-              :style="{ width: overviewProgressSegments().inProgPct + '%', backgroundColor: '#fbbf24' }"
-            />
-            <View
-              :if="overviewProgressSegments().queuedPct > 0"
-              class="h-[7px] rounded-r-full"
-              :style="{ width: overviewProgressSegments().queuedPct + '%', backgroundColor: '#60a5fa' }"
-            />
-          </View>
-          <View class="flex-row flex-wrap gap-[12px] items-center">
-            <View class="flex-row gap-[4px] items-center">
-              <View class="h-[6px] w-[6px] rounded-full" style="background-color: #34d399" />
-              <Text class="font-medium text-[10px]" style="color: #cbd5e1" :text="formatCount(overviewProgressSegments().done) + ' Done'" />
-            </View>
-            <View class="flex-row gap-[4px] items-center">
-              <View class="h-[6px] w-[6px] rounded-full" style="background-color: #fbbf24" />
-              <Text class="font-medium text-[10px]" style="color: #cbd5e1" :text="formatCount(overviewProgressSegments().inProg) + ' In Progress'" />
-            </View>
-            <View class="flex-row gap-[4px] items-center">
-              <View class="h-[6px] w-[6px] rounded-full" style="background-color: #60a5fa" />
-              <Text class="font-medium text-[10px]" style="color: #cbd5e1" :text="formatCount(overviewProgressSegments().queued) + ' Queued'" />
-            </View>
-          </View>
-        </View>
-
-        <!-- Action Strip -->
-        <View class="flex-row flex-wrap gap-[8px] items-center pt-[4px]">
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
-            testID="overview-open-board"
-            title="Open Kanban Board"
-            @click="selectSection('board')"
-          />
-          <PhqPillButton
-            testId="overview-open-list"
-            variant="pill"
-            size="md"
-            symbol="list.bullet.rectangle.portrait.fill"
-            label="Triage List"
-            @press="selectSection('list')"
-          />
-          <PhqPillButton
-            testId="overview-open-github"
-            variant="pill"
-            size="md"
-            symbol="arrow.triangle.2.circlepath"
-            :label="githubInfo().connected ? ('GitHub @' + (githubInfo().account_login || '')) : 'Connect GitHub'"
-            @press="selectSection('github')"
-          />
-        </View>
+      <View accessibilityRole="progressbar" accessibilityLabel="Workspace completion" :accessibilityValue="completionPct() + '%'" class="overflow-hidden flex-row h-[6px] rounded-full" style="background-color: #ffffff1a">
+        <View :if="overviewProgressSegments().donePct" :style="{ width: overviewProgressSegments().donePct + '%', backgroundColor: '#4dd4ae' }" />
+        <View :if="overviewProgressSegments().inProgPct" :style="{ width: overviewProgressSegments().inProgPct + '%', backgroundColor: '#ffbf69' }" />
+        <View :if="overviewProgressSegments().queuedPct" :style="{ width: overviewProgressSegments().queuedPct + '%', backgroundColor: '#889afb' }" />
+      </View>
+      <View class="flex-row gap-[16px] items-center">
+        <Text class="font-medium text-[12px]" style="color: #76e4c2" :text="formatCount(overviewProgressSegments().done) + ' done (' + completionPct() + '%)'" />
+        <Text class="font-medium text-[12px]" style="color: #ffd291" :text="formatCount(overviewProgressSegments().inProg) + ' in progress'" />
+        <Text class="font-medium text-[12px]" style="color: #b8c4ff" :text="formatCount(overviewProgressSegments().queued) + ' queued'" />
+        <Text :if="stats().totalCards" class="flex-1 text-[12px] text-right" style="color: #cbd5e1" :text="'Health ' + health().score + '/100 · ' + health().label" />
       </View>
     </View>
 
-    <!-- Smart Quick Capture Bar -->
-    <View class="flex-row gap-[8px] items-center p-[10px] rounded-[15px]" :style="overviewGlassPanelStyle">
+    <View class="flex-row gap-[8px] items-center">
+      <Text accessibilityRole="header" class="flex-1 font-semibold text-[16px] text-white" :numberOfLines="1" :text="activeBoard()?.name || 'Projects'" />
+      <Button testID="overview-open-github" variant="ghost" symbol="arrow.triangle.2.circlepath" class="h-[24px] text-[12px]" style="color: #b8c4ff" :title="githubInfo().connected ? (formatCount(stats().githubSyncedCards) + ' synced with GitHub') : 'Connect GitHub'" @click="selectSection('github')" />
+    </View>
+    <Button :if="workspace() && !projects().length" variant="primary" style="color: #ffffff" title="Create a project" class="h-[28px]" @click="openSwitcher(true)" />
+    <View :if="activeBoard()" class="flex-row gap-[8px] items-center">
       <PhqBadge :dotColor="activeBoard()?.color || '#818cf8'" :label="activeBoard()?.key_prefix || 'Project'" />
       <TextInput class="flex-1 h-[26px] text-[13px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
       <Picker testID="quick-capture-priority" accessibilityLabel="Card priority" class="h-[26px] w-[98px] text-[12px]" :options="priorityOptions" :value="quickCapturePriority()" @change="quickCapturePriority.set($event.value)" />
       <Picker testID="quick-capture-type" accessibilityLabel="Card type" class="h-[26px] w-[92px] text-[12px]" :options="typeOptions" :value="quickCaptureType()" @change="quickCaptureType.set($event.value)" />
-      <View :if="quickDestination()" class="flex-row gap-[6px] items-center max-w-[205px]">
-        <Text class="min-w-0 text-[12px] text-white" :numberOfLines="1" :tooltip="quickDestination()" :text="'Post to ' + quickDestination()" />
+      <View :if="quickDestination()" class="flex-row gap-[6px] items-center w-[180px]">
+        <Text class="flex-1 min-w-0 text-[12px] text-white" :numberOfLines="1" :tooltip="quickDestination()" :text="'Post to ' + quickDestination()" />
         <Switch variant="mac" :accessibilityLabel="'Post to ' + quickDestination()" :checked="quickPublish()" @change="quickPublish.set($event)" />
       </View>
       <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
@@ -3728,49 +3431,8 @@ onMount(() => {
       />
     </View>
 
-    <!-- 2x2 Glass KPI Cards with Gradient Icon Orbs -->
-    <View class="flex-col gap-[12px]">
-      <View class="flex-row gap-[12px]">
-        <Pressable testID="kpi-open-cards" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="priorityFilter.set('all'); selectSection('board')">
-          <View class="flex-row gap-[8px] items-center">
-            <Icon symbol="rectangle.3.group.fill" class="h-[16px] w-[16px]" style="color: #60a5fa" />
-            <Text class="font-semibold text-[12px] text-slate-100" text="Open Cards" />
-          </View>
-          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().openCards)" />
-          <Text class="text-[11px] text-slate-200" :text="formatCount(stats().doneCards) + ' completed · ' + completionPct() + '% done'" />
-        </Pressable>
-        <Pressable testID="kpi-in-progress" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="selectSection('board')">
-          <View class="flex-row gap-[8px] items-center">
-            <Icon symbol="bolt.fill" class="h-[16px] w-[16px]" style="color: #fbbf24" />
-            <Text class="font-semibold text-[12px] text-slate-100" text="In Progress" />
-          </View>
-          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().inProgressCards)" />
-          <Text class="text-[11px] text-slate-200" :text="wipOverages() > 0 ? (wipOverages() + ' column over WIP limit') : 'Healthy WIP flow'" />
-        </Pressable>
-      </View>
-
-      <View class="flex-row gap-[12px]">
-        <Pressable testID="kpi-urgent-open" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="priorityFilter.set('urgent'); selectSection('list')">
-          <View class="flex-row gap-[8px] items-center">
-            <Icon symbol="exclamationmark.triangle.fill" class="h-[16px] w-[16px]" style="color: #fb7185" />
-            <Text class="font-semibold text-[12px] text-slate-100" text="Urgent Open" />
-          </View>
-          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().urgentOpen)" />
-          <Text class="text-[11px] text-slate-200" :text="stats().urgentOpen > 0 ? 'Needs immediate triage' : 'Zero urgent blockers'" />
-        </Pressable>
-        <Pressable testID="kpi-github-synced" class="flex-1 flex-col gap-[6px] p-[16px] bg-white/10 rounded-[14px]" @click="selectSection('github')">
-          <View class="flex-row gap-[8px] items-center">
-            <Icon symbol="arrow.triangle.2.circlepath" class="h-[16px] w-[16px]" style="color: #34d399" />
-            <Text class="font-semibold text-[12px] text-slate-100" text="GitHub Synced" />
-          </View>
-          <Text class="font-bold text-[24px] text-white" :text="formatCount(stats().githubSyncedCards)" />
-          <Text class="text-[11px] text-slate-200" :text="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'" />
-        </Pressable>
-      </View>
-    </View>
-
-    <!-- Asymmetric Insights Row: Active Board Pipeline + Sprint & Attention Queue -->
-    <View class="flex-row gap-[14px] items-start">
+    <!-- Active board, sprint and attention queue -->
+    <View :if="activeBoard()" class="flex-row gap-[14px] items-start">
       <!-- Left: Active Board Pipeline & Priority Breakdown -->
       <View class="flex-1 flex-col gap-[12px] p-[18px] rounded-[18px]" :style="overviewGlassPanelStyle">
         <View class="flex-row gap-[8px] items-center justify-between">
@@ -3779,8 +3441,8 @@ onMount(() => {
               <Icon symbol="chart.bar.xaxis" aria-hidden="true" class="h-[12px] w-[12px]" style="color: #a5b4fc" />
             </View>
             <View class="flex-col min-w-0">
-              <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="(activeBoard()?.name || 'Active Board') + ' Pipeline'" />
-              <Text class="text-[10px]" style="color: #94a3b8" :text="'Click any stage to focus on Kanban'" />
+              <Text accessibilityRole="header" class="font-semibold text-[13px]" style="color: #f8fafc" :numberOfLines="1" :text="'Board activity'" />
+              <Text class="text-[10px]" style="color: #94a3b8" :text="'Select a column to open it'" />
             </View>
           </View>
           <PhqBadge :label="formatCount(cards().length) + (cards().length === 1 ? ' card' : ' cards')" tone="neutral" size="xs" />
@@ -3820,9 +3482,9 @@ onMount(() => {
           </Pressable>
         </View>
 
-        <!-- Open Priority Mix -->
+        <!-- Open by priority -->
         <View class="flex-col gap-[7px] pt-[8px] border-t" style="border-color: #ffffff16">
-          <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Open Priority Mix'" />
+          <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Open by priority'" />
           <View :for="row in priorityRows()" :key="'priorities-' + row.index" :testID="'priority-row-' + row.index" class="flex-row gap-[6px]">
             <Pressable
               :for="chip in row.items"
@@ -3983,7 +3645,7 @@ onMount(() => {
             <PhqBadge :label="row.openCount + ' open'" :tone="row.isActive ? 'accent' : 'neutral'" size="xs" :ariaHidden="true" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
-            <Text class="flex-1 text-[11px]" style="color: #94a3b8" :numberOfLines="1" :text="row.board.github_repo_full_name ? ('GitHub · ' + row.board.github_repo_full_name) : 'Local SQLite board'" />
+            <Text class="flex-1 text-[11px]" style="color: #94a3b8" :numberOfLines="1" :text="row.board.github_repo_full_name ? ('GitHub · ' + row.board.github_repo_full_name) : 'No GitHub repository'" />
             <Text class="font-mono text-[10px]" style="color: #94a3b8" :text="row.progressPct + '% done'" />
           </View>
           <View class="overflow-hidden h-[3px] w-full rounded-full" style="background-color: #ffffff14">
@@ -4066,6 +3728,7 @@ onMount(() => {
         <Pressable
           :for="card in visibleCardsInColumn(col.id)"
           :key="'card-' + card.id"
+          :testID="'board-card-' + card.id"
           draggable
           drop-inside
           :drag-data="String(card.id)"
@@ -4093,23 +3756,14 @@ onMount(() => {
                 size="xs"
                 :ariaHidden="true"
               />
-              <Pressable
-                accessibilityRole="button"
-                :accessibilityLabel="'More actions for ' + card.card_key"
-                tooltip="Card actions (move, copy prompt, delete)"
-                class="items-center justify-center h-[20px] w-[20px] rounded-[6px]"
-                :style="cardMoreBtnStyle(card.id)"
-                @click.stop="void openCardActionsMenu(card)"
-              >
-                <Icon symbol="ellipsis" aria-hidden="true" class="h-[10px] w-[10px]" style="color: #e2e8f0" />
-              </Pressable>
+              <Button variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[22px] w-[24px] text-[14px]" style="color: #cbd5e1" @click="void openCardActionsMenu(card)" />
             </View>
           </View>
           <PhqBadge class="self-start" :if="compactBoardGrid() && card.priority !== 'medium'" :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" />
-          <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="compactBoardGrid() ? 5 : 3" :text="card.title" />
+          <Text class="font-medium text-[14px]" style="color: #f8fafc" :numberOfLines="compactBoardGrid() ? 5 : 3" :text="card.title" />
           <View :class="compactBoardGrid() ? 'flex-col gap-[3px] items-start' : 'flex-row gap-[6px] items-center'">
             <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" style="color: #38bdf8" :text="'GH #' + card.github_issue_number" />
-            <Text class="text-[10px]" style="color: #94a3b8" :text="cardTypeLabel(card.card_type)" />
+            <Text class="text-[12px]" style="color: #b3bdd1" :text="cardTypeLabel(card.card_type)" />
             <Text :if="card.assignee_name" class="font-medium text-[10px]" style="color: #f472b6" :numberOfLines="1" :text="'@' + String(card.assignee_name).split(' ')[0]" />
             <Text :if="card.story_points" class="text-[10px]" style="color: #cbd5e1" :text="card.story_points + ' pts'" />
             <Text :if="(card.checklist_total ?? 0) > 0" class="text-[10px]" style="color: #cbd5e1" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
@@ -4125,14 +3779,14 @@ onMount(() => {
         />
 
         <View :if="cardsInColumn(col.id).length === 0" class="items-center justify-center px-[8px] py-[22px] border rounded-[10px]" :style="Number(dragOverColId()) === Number(col.id) ? 'background-color: #6366f122; border-color: #818cf888' : 'background-color: #ffffff08; border-color: #ffffff10'">
-          <Text class="pt-[2px] text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? 'color: #c7d2fe' : 'color: #64748b'" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop to move into ' + col.name) : ('Drop cards here or click New Card')" />
+          <Text class="pt-[2px] text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? 'color: #c7d2fe' : 'color: #a8b3c9'" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop to move into ' + col.name) : (hasActiveFilters() ? 'No matching cards' : 'Drop a card here')" />
         </View>
       </View>
     </View>
   </View>
 
   <!-- SECTION 3: LIST & BULK TRIAGE -->
-  <View :if="profile() && activeSection() === 'list'" testID="section-list" animationType="fade" class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="Triage card list">
+  <View :if="activeSection() === 'list'" testID="section-list" animationType="fade" class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="Triage card list">
     <View
       :for="card in visibleListCards()"
       :key="'lst-' + card.id"
@@ -4166,12 +3820,12 @@ onMount(() => {
     />
     <View :if="filteredCards().length === 0" class="flex-col gap-[10px] items-center justify-center py-[36px] border rounded-[14px]" style="background-color: #ffffff0a; border-color: #ffffff18">
       <Text class="text-[13px] text-center" style="color: #cbd5e1" :text="'No matching cards on this board.'" />
-      <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :if="hasActiveFilters()" title="Clear Filters" @click="clearAllFilters()" />
+      <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :if="hasActiveFilters()" title="Clear Filters" @click="clearAllFilters()" />
     </View>
   </View>
 
   <!-- SECTION 4: SPRINTS & BACKLOG -->
-  <View :if="profile() && activeSection() === 'sprints'" testID="section-sprints" animationType="fade" class="flex-col gap-[16px]">
+  <View :if="activeSection() === 'sprints'" testID="section-sprints" animationType="fade" class="flex-col gap-[16px]">
     <View class="flex-row items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff0c; border-color: #ffffff1c">
       <View class="flex-1 flex-col gap-[4px] pr-[12px]">
         <Text accessibilityRole="header" class="font-bold text-[20px]" style="color: #f8fafc" :text="activeSprint()?.name || 'No active sprint yet'" />
@@ -4190,23 +3844,21 @@ onMount(() => {
         </View>
       </View>
       <View class="flex-row gap-[8px] items-center">
-        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'planned'"
           title="Start Sprint"
           @click="handleStartSprint(activeSprint())"
         />
-        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'active'"
           title="Complete Sprint"
           @click="handleCompleteSprint(activeSprint())"
         />
-        <PhqPillButton
-          testId="new-sprint-btn"
-          variant="pill"
-          size="md"
+        <Button variant="secondary" class="h-[27px] text-[12px]" style="color: label"
+          testID="new-sprint-btn"
           symbol="plus"
-          label="New Sprint"
-          @press="newSprintOpen.set(!newSprintOpen())"
+          title="New Sprint"
+          @click="newSprintOpen.set(!newSprintOpen())"
         />
       </View>
     </View>
@@ -4238,7 +3890,7 @@ onMount(() => {
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="3" :text="card.card_key + ' ' + card.title" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="priorityToneOnDark(card.priority).label + (card.story_points ? (' · ' + card.story_points + ' pts') : '')" />
           </Pressable>
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
+          <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
             :if="activeSprint()"
             title="+ Add to Sprint"
             :accessibilityLabel="'Add ' + card.card_key + ' to ' + (activeSprint()?.name || 'sprint')"
@@ -4250,7 +3902,7 @@ onMount(() => {
   </View>
 
   <!-- SECTION 5: TEAM BOARDS (Each team member gets their own board + drag-to-assign lanes) -->
-  <View :if="profile() && activeSection() === 'team'" testID="section-team" animationType="fade" class="flex-col gap-[16px]">
+  <View :if="activeSection() === 'team'" testID="section-team" animationType="fade" class="flex-col gap-[16px]">
     <View class="flex-col gap-[12px] p-[16px] border rounded-[16px]" style="background-color: #ffffff0c; border-color: #ffffff1c">
       <View class="flex-row gap-[12px] items-center">
         <Text accessibilityRole="header" class="flex-1 font-bold text-[20px] text-white" :numberOfLines="1" :text="teamName() + ' boards'" />
@@ -4266,7 +3918,7 @@ onMount(() => {
           :title="loadingTeamPage() ? 'Loading cards...' : 'Load more cards'"
           @click="refreshTeamBoards(false, teamNextOffset() ?? 0)"
         />
-        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
           :if="missingPersonalBoardsCount() > 0"
           testID="team-provision-all"
           :disabled="teamProvisionAllBusy()"
@@ -4315,15 +3967,12 @@ onMount(() => {
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" style="color: #94a3b8" :numberOfLines="1" :text="lane.board ? 'Board ready' : 'No board yet'" />
-            <PhqPillButton
-              :testId="'member-board-btn-' + lane.member.user_id"
-              :variant="lane.board ? 'primary' : 'accent'"
-              size="xs"
-              rounded="7"
+            <Button variant="secondary" class="h-[27px] text-[12px]" style="color: label"
+              :testID="'member-board-btn-' + lane.member.user_id"
               :disabled="Number(teamBusyMemberId()) === Number(lane.member.user_id)"
-              :label="Number(teamBusyMemberId()) === Number(lane.member.user_id) ? 'Opening...' : (lane.board ? 'Open Board' : '+ Create Board')"
+              :title="Number(teamBusyMemberId()) === Number(lane.member.user_id) ? 'Opening...' : (lane.board ? 'Open Board' : '+ Create Board')"
               :accessibilityLabel="(lane.board ? 'Open personal board for ' : 'Create personal board for ') + lane.member.name"
-              @press="handleOpenOrCreateMemberBoard(lane.member, true)"
+              @click="handleOpenOrCreateMemberBoard(lane.member, true)"
             />
           </View>
         </View>
@@ -4356,12 +4005,12 @@ onMount(() => {
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="2" :text="card.title" />
             <View class="flex-row flex-wrap gap-[6px] items-center">
               <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" style="color: #38bdf8" :text="'GH #' + card.github_issue_number" />
-              <Text class="text-[10px]" style="color: #94a3b8" :text="cardTypeLabel(card.card_type)" />
+              <Text class="text-[12px]" style="color: #b3bdd1" :text="cardTypeLabel(card.card_type)" />
             </View>
           </Pressable>
 
           <View :if="lane.cards.length === 0" class="items-center justify-center px-[10px] py-[20px] border rounded-[10px]" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? 'background-color: #ec489924; border-color: #f472b6' : 'background-color: #ffffff08; border-color: #ffffff10'">
-            <Text class="text-[11px] text-center" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? 'color: #fbcfe8' : 'color: #64748b'" :text="dragOverMemberKey() === 'member-' + lane.member.user_id ? ('Drop to assign to ' + lane.member.name) : ('Drop a card here or use Assign Card above')" />
+            <Text class="text-[11px] text-center" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? 'color: #fbcfe8' : 'color: #a8b3c9'" :text="dragOverMemberKey() === 'member-' + lane.member.user_id ? ('Drop to assign to ' + lane.member.name) : ('Drop a card here or use Assign Card above')" />
           </View>
         </View>
       </View>
@@ -4416,7 +4065,7 @@ onMount(() => {
   </View>
 
   <!-- SECTION 5B: TEAM MEMBER DEDICATED SUBPAGE & PERSONAL KANBAN BOARD -->
-  <View :if="profile() && activeSection() === 'member' && activeMemberLane()" testID="section-member" animationType="fade" class="flex-col gap-[14px]">
+  <View :if="activeSection() === 'member' && activeMemberLane()" testID="section-member" animationType="fade" class="flex-col gap-[14px]">
     <!-- Member Identity & Personal Board Hero -->
     <View :class="narrowWindow() ? 'flex-col gap-[12px] p-[16px] border rounded-[16px]' : 'flex-row gap-[14px] items-center justify-between p-[18px] border rounded-[16px]'" style="background-color: #ffffff0c; border-color: #ffffff1c">
       <View :class="narrowWindow() ? 'flex-row gap-[12px] items-center' : 'flex-1 flex-row gap-[14px] items-center min-w-0'">
@@ -4463,24 +4112,9 @@ onMount(() => {
       <TextInput class="h-[26px] w-[200px] text-[13px]" type="search" testID="member-search-input" accessibilityLabel="Filter cards on member board" placeholder="Filter cards..." :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
     </View>
 
-    <!-- Member Column Focus Strip -->
-    <View :if="memberBoardView() === 'board' && memberColumns().length > 0" class="flex-row flex-wrap gap-[6px] items-center">
-      <PhqPillButton
-        variant="pill"
-        size="xs"
-        :active="memberFocusedColumnId() === null"
-        :label="'All Columns (' + memberFilteredCards().length + ')'"
-        @press="memberFocusedColumnId.set(null)"
-      />
-      <PhqPillButton
-        :for="col in memberColumns()"
-        :key="'mcf-' + col.id"
-        variant="pill"
-        size="xs"
-        :active="Number(memberFocusedColumnId()) === Number(col.id)"
-        :label="col.name + ' (' + memberCardsInColumn(col.id).length + ')'"
-        @press="memberFocusedColumnId.set(Number(memberFocusedColumnId()) === Number(col.id) ? null : col.id)"
-      />
+    <View :if="memberBoardView() === 'board' && memberColumns().length > 0" class="flex-row gap-[8px] items-center">
+      <Text class="text-[12px]" style="color: secondaryLabel" text="Show" />
+      <Picker testID="member-column" accessibilityLabel="Focus member column" class="h-[26px] w-[210px]" :options="memberColumnOptions()" :value="String(memberFocusedColumnId() ?? 'all')" @change="memberFocusedColumnId.set($event.value === 'all' ? null : Number($event.value))" />
     </View>
 
     <!-- Member Personal 5-Column Drag-and-Drop Kanban Board -->
@@ -4534,29 +4168,20 @@ onMount(() => {
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: #94a3b8" :numberOfLines="1" :text="card.card_key" />
               <View class="flex-row gap-[4px] items-center shrink-0">
                 <PhqBadge :if="!compactMemberBoardGrid()" :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" :ariaHidden="true" />
-                <Pressable
-                  accessibilityRole="button"
-                  :accessibilityLabel="'More actions for ' + card.card_key"
-                  tooltip="Card actions"
-                  class="items-center justify-center h-[20px] w-[20px] rounded-[6px]"
-                  :style="cardMoreBtnStyle(card.id)"
-                  @click.stop="void openCardActionsMenu(card)"
-                >
-                  <Icon symbol="ellipsis" aria-hidden="true" class="h-[10px] w-[10px]" style="color: #e2e8f0" />
-                </Pressable>
+                <Button variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[22px] w-[24px] text-[14px]" style="color: #cbd5e1" @click="void openCardActionsMenu(card)" />
               </View>
             </View>
             <PhqBadge class="self-start" :if="compactMemberBoardGrid() && card.priority !== 'medium'" :label="priorityToneOnDark(card.priority).label" :bg="priorityToneOnDark(card.priority).bg" :color="priorityToneOnDark(card.priority).fg" size="xs" />
-            <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="compactMemberBoardGrid() ? 5 : 3" :text="card.title" />
+            <Text class="font-medium text-[14px]" style="color: #f8fafc" :numberOfLines="compactMemberBoardGrid() ? 5 : 3" :text="card.title" />
             <View :class="compactMemberBoardGrid() ? 'flex-col gap-[3px] items-start' : 'flex-row gap-[6px] items-center'">
               <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" style="color: #38bdf8" :text="'GH #' + card.github_issue_number" />
-              <Text class="text-[10px]" style="color: #94a3b8" :text="cardTypeLabel(card.card_type)" />
+              <Text class="text-[12px]" style="color: #b3bdd1" :text="cardTypeLabel(card.card_type)" />
               <Text :if="card.story_points" class="text-[10px]" style="color: #cbd5e1" :text="card.story_points + ' pts'" />
             </View>
           </Pressable>
 
           <View :if="memberCardsInColumn(col.id).length === 0" class="items-center justify-center px-[8px] py-[22px] border rounded-[10px]" :style="Number(dragOverColId()) === Number(col.id) ? 'background-color: #6366f122; border-color: #818cf888' : 'background-color: #ffffff08; border-color: #ffffff10'">
-            <Text class="pt-[2px] text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? 'color: #c7d2fe' : 'color: #64748b'" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop into ' + col.name) : ('Drop cards here or add above')" />
+            <Text class="pt-[2px] text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? 'color: #c7d2fe' : 'color: #a8b3c9'" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop into ' + col.name) : ('Drop cards here or add above')" />
           </View>
         </View>
       </View>
@@ -4606,7 +4231,7 @@ onMount(() => {
   </View>
 
   <!-- SECTION 6: GITHUB TWO-WAY SYNC -->
-  <View :if="profile() && activeSection() === 'github'" testID="section-github" animationType="fade" class="flex-col gap-[16px]">
+  <View :if="activeSection() === 'github'" testID="section-github" animationType="fade" class="flex-col gap-[16px]">
     <!-- Disconnected Connect Card -->
     <View :if="!githubInfo().connected" class="flex-col gap-[12px] p-[20px] border rounded-[16px]" style="background-color: #ffffff0c; border-color: #ffffff1c">
       <Text accessibilityRole="header" class="font-bold text-[18px]" style="color: #f8fafc" :text="'Connect GitHub for Automatic Issue Sync'" />
@@ -4628,9 +4253,9 @@ onMount(() => {
           <Text class="text-[12px]" style="color: #cbd5e1" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
         </View>
         <View class="flex-row flex-wrap gap-[8px] items-center">
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :disabled="syncingGithub()" title="Enable & Sync All" @click="handleSyncAllGitHub(true)" />
-          <PhqPillButton variant="pill" size="sm" :disabled="syncingGithub()" label="Discover Repos" @press="handleDiscoverRepos()" />
+          <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
+          <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :disabled="syncingGithub()" title="Enable & Sync All" @click="handleSyncAllGitHub(true)" />
+          <Button variant="secondary" class="h-[27px] text-[12px]" style="color: label" :disabled="syncingGithub()" title="Discover Repos" @click="handleDiscoverRepos()" />
           <Button variant="danger" class="h-[26px] text-[12px]" style="color: #ff8c88" title="Disconnect" @click="handleDisconnectGitHub()" />
         </View>
       </View>
@@ -4655,48 +4280,12 @@ onMount(() => {
       <View class="flex-col gap-[8px]">
         <View class="flex-row gap-[10px] items-center">
           <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
-            testID="gh-repo-sort-btn"
-            :title="ghRepoSortLabel()"
-            accessibilityLabel="Cycle repository sort order"
-            @click="cycleGitHubRepoSort()"
-          />
+          <Picker testID="gh-repo-sort" class="h-[26px] w-[140px] text-[12px]" accessibilityLabel="Sort repositories by" :options="repoSortOptions" :value="ghRepoSort()" @change="ghRepoSort.set($event.value); ghRepoLimit.set(18)" />
           <PhqBadge :label="filteredGitHubRepos().length + ' repos'" tone="info" />
         </View>
 
-        <View class="flex-row flex-wrap gap-[6px] items-center">
-          <PhqPillButton
-            testId="gh-filter-all"
-            variant="pill"
-            size="xs"
-            :active="ghRepoFilter() === 'all'"
-            :label="'All (' + ghRepoCounts().total + ')'"
-            @press="ghRepoFilter.set('all'); ghRepoLimit.set(18)"
-          />
-          <PhqPillButton
-            testId="gh-filter-issues"
-            variant="pill"
-            size="xs"
-            :active="ghRepoFilter() === 'issues'"
-            :label="'With Issues (' + ghRepoCounts().withIssues + ')'"
-            @press="ghRepoFilter.set('issues'); ghRepoLimit.set(18)"
-          />
-          <PhqPillButton
-            testId="gh-filter-syncing"
-            variant="pill"
-            size="xs"
-            :active="ghRepoFilter() === 'syncing'"
-            :label="'Syncing (' + ghRepoCounts().syncing + ')'"
-            @press="ghRepoFilter.set('syncing'); ghRepoLimit.set(18)"
-          />
-          <PhqPillButton
-            testId="gh-filter-paused"
-            variant="pill"
-            size="xs"
-            :active="ghRepoFilter() === 'paused'"
-            :label="'Paused (' + ghRepoCounts().paused + ')'"
-            @press="ghRepoFilter.set('paused'); ghRepoLimit.set(18)"
-          />
+        <View class="flex-row items-center">
+          <NativeSegmentedControl testID="gh-filter" accessibilityLabel="Repository status" class="h-[28px] w-[470px] text-[12px]" :items="repositoryFilters()" :value="ghRepoFilter()" @change="ghRepoFilter.set($event.value); ghRepoLimit.set(18)" />
         </View>
       </View>
 
@@ -4748,7 +4337,7 @@ onMount(() => {
 
   <!-- Keep board and toolbar measurements stable while inspecting a card. -->
   <Pressable :if="profile() && selectedCard()" class="absolute inset-0 z-[20]" style="background-color: #02061777" accessibilityLabel="Dismiss inspector" @click="closeCardInspector()" />
-  <View :if="profile() && selectedCard()" testID="card-inspector" class="absolute bottom-0 right-0 top-0 z-[30] flex-col gap-[10px] p-[18px] w-[420px] bg-slate-900 border-l" style="border-color: #ffffff22">
+  <View :if="profile() && selectedCard()" testID="card-inspector" appearance="dark" class="absolute bottom-0 right-0 top-0 z-[30] flex-col gap-[10px] p-[18px] w-[420px] bg-slate-900 border-l" style="border-color: #ffffff22">
     <View class="flex-row gap-[6px] items-center">
       <Text class="flex-1 font-bold text-[15px] text-white" :text="selectedCard()?.card_key || 'Card'" />
       <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Close" accessibilityLabel="Close card inspector" @click="closeCardInspector()" />
@@ -4791,7 +4380,7 @@ onMount(() => {
           <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Story Points'" />
           <TextInput class="h-[26px] text-[13px]" testID="inspector-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="e.g. 3" :value="editPoints()" @input="editPoints.set(readEventText($event))" @submit="void saveInspectorCard()" />
         </View>
-        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="detailBusy() || editConflict() || !detailReady()" :title="detailBusy() ? 'Saving...' : 'Save Changes'" @click="saveInspectorCard()" />
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="detailBusy() || editConflict() || !detailReady()" :title="detailBusy() ? 'Saving...' : 'Save Changes'" @click="saveInspectorCard()" />
       </View>
 
       <Checkbox :if="selectedCard()?.github_issue_number" variant="mac" label="Skip GitHub for this edit" class="h-[24px] text-[12px]" :checked="editSkipGitHub()" @change="editSkipGitHub.set($event)" />
@@ -4823,7 +4412,7 @@ onMount(() => {
 
       <!-- GitHub & AI Actions -->
       <View class="flex-row flex-wrap gap-[6px] pt-[2px]">
-        <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
           :if="inspectorRepo()"
           :disabled="detailBusy()"
           :title="selectedCard()?.github_issue_number ? 'Sync to GitHub' : 'Post as GitHub Issue'"
@@ -4853,7 +4442,7 @@ onMount(() => {
           <Pressable class="flex-1" @click="handleToggleChecklist(item)">
             <Text class="text-[12px]" :style="item.is_completed ? 'color: #94a3b8' : 'color: #f8fafc'" :text="item.title" />
           </Pressable>
-          <PhqPillButton variant="icon" size="xs" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @press="handleRemoveChecklist(item)" />
+          <Button iconOnly title="Remove" variant="ghost" class="h-[24px] w-[24px]" style="color: secondaryLabel" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @click="handleRemoveChecklist(item)" />
         </View>
         <View class="flex-row gap-[6px] items-center">
           <TextInput class="flex-1 h-[26px] text-[13px]" testID="inspector-checklist-input" accessibilityLabel="Add checklist item" placeholder="Add checklist item..." :value="newChecklistTitle()" @input="newChecklistTitle.set(readEventText($event))" @submit="void handleAddChecklist()" />
