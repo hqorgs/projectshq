@@ -2,6 +2,10 @@ const REFRESH_KEY = 'projectshq.native.refreshIntervalSec.v1'
 const AUTO_PUSH_KEY = 'projectshq.native.defaultPostToGitHub.v1'
 const DEFAULT_PRIORITY_KEY = 'projectshq.native.defaultPriority.v1'
 const DOCK_BADGE_KEY = 'projectshq.native.dockBadgeEnabled.v1'
+const DOCK_BADGE_SOURCE_KEY = 'projectshq.native.dockBadgeSource.v1'
+const SSE_ENABLED_KEY = 'projectshq.native.sseEnabled.v1'
+const NOTIFICATIONS_ENABLED_KEY = 'projectshq.native.notificationsEnabled.v1'
+const DEFAULT_SECTION_KEY = 'projectshq.native.defaultSection.v1'
 
 function craftHandle(): any {
   return (globalThis as Record<string, any>).craft ?? null
@@ -202,6 +206,102 @@ export function setDockBadgeEnabled(enabled: boolean): void {
   if (!enabled)
     setNativeDockBadge(0)
   notifyOtherWindows({ type: 'projectshq:sync', reason: 'dock-badge', enabled })
+}
+
+export type DockBadgeSource = 'urgent' | 'inbox' | 'my-issues'
+
+export function getDockBadgeSource(): DockBadgeSource {
+  const raw = readCraftStorage(DOCK_BADGE_SOURCE_KEY)
+  return raw === 'inbox' || raw === 'my-issues' ? raw : 'urgent'
+}
+
+export function setDockBadgeSource(source: DockBadgeSource): void {
+  writeCraftStorage(DOCK_BADGE_SOURCE_KEY, source)
+  notifyOtherWindows({ type: 'projectshq:sync', reason: 'dock-badge', source })
+}
+
+export function getSseEnabled(): boolean {
+  return readCraftStorage(SSE_ENABLED_KEY) !== '0'
+}
+
+export function setSseEnabled(enabled: boolean): void {
+  writeCraftStorage(SSE_ENABLED_KEY, enabled ? '1' : '0')
+  notifyOtherWindows({ type: 'projectshq:sync', reason: 'sse-enabled', enabled })
+}
+
+export function getDesktopNotificationsEnabled(): boolean {
+  return readCraftStorage(NOTIFICATIONS_ENABLED_KEY) !== '0'
+}
+
+export function setDesktopNotificationsEnabled(enabled: boolean): void {
+  writeCraftStorage(NOTIFICATIONS_ENABLED_KEY, enabled ? '1' : '0')
+  notifyOtherWindows({ type: 'projectshq:sync', reason: 'notifications', enabled })
+}
+
+export type DefaultLandingSection = 'overview' | 'board' | 'inbox' | 'my-issues'
+
+export function getDefaultLandingSection(): DefaultLandingSection {
+  const raw = readCraftStorage(DEFAULT_SECTION_KEY)
+  return raw === 'board' || raw === 'inbox' || raw === 'my-issues' ? raw : 'overview'
+}
+
+export function setDefaultLandingSection(section: DefaultLandingSection): void {
+  writeCraftStorage(DEFAULT_SECTION_KEY, section)
+  notifyOtherWindows({ type: 'projectshq:sync', reason: 'default-section', section })
+}
+
+export function showNativeNotification(options: { title: string, body: string, subtitle?: string }): void {
+  try {
+    const fn = craftHandle()?.notifications?.show ?? craftHandle()?.desktop?.notify
+    if (typeof fn === 'function')
+      void fn(options)
+  }
+  catch {}
+}
+
+export async function exportNativeFile(options: { suggestedName: string, content: string, mimeType?: string }): Promise<boolean> {
+  try {
+    const desktop = craftHandle()?.desktop
+    if (typeof desktop?.exportFile === 'function') {
+      const res = await desktop.exportFile(options)
+      return res !== false
+    }
+    if (typeof desktop?.saveFile === 'function') {
+      const res = await desktop.saveFile(options)
+      return res !== false
+    }
+  }
+  catch {}
+  return false
+}
+
+export function onDesktopBeforeQuit(handler: () => boolean | Promise<boolean>): () => void {
+  try {
+    const register = craftHandle()?.desktop?.onQuit ?? craftHandle()?.desktop?.onBeforeQuit
+    if (typeof register === 'function') {
+      const stop = register(handler)
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
+
+export async function checkForNativeUpdates(): Promise<{ supported: boolean, available?: boolean, version?: string, message: string }> {
+  try {
+    const updater = craftHandle()?.updater
+    if (typeof updater?.check === 'function') {
+      const res = await updater.check()
+      if (res?.available)
+        return { supported: true, available: true, version: String(res.version || ''), message: `Update ${res.version || ''} is available.` }
+      return { supported: true, available: false, message: 'You are running the latest version.' }
+    }
+  }
+  catch (err) {
+    return { supported: true, message: err instanceof Error ? err.message : 'Update check failed.' }
+  }
+  return { supported: false, message: 'Automatic updates are not available in this build.' }
 }
 
 export function notifyOtherWindows(payload: Record<string, unknown>): void {

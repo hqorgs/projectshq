@@ -129,12 +129,18 @@ import {
   announceForAccessibility,
   confirmNativeAction,
   copyToClipboard,
+  exportNativeFile,
   focusNativeControl,
   getDefaultCardPriority,
+  getDefaultLandingSection,
   getDefaultPostToGitHub,
+  getDesktopNotificationsEnabled,
   getDockBadgeEnabled,
+  getDockBadgeSource,
   getRefreshIntervalSec,
+  getSseEnabled,
   onAppLifecycleChange,
+  onDesktopBeforeQuit,
   onDesktopCommand,
   onDesktopMessage,
   onDesktopModifiers,
@@ -143,6 +149,7 @@ import {
   readCraftStorage,
   setNativeAppMenus,
   setNativeDockBadge,
+  showNativeNotification,
   writeCraftStorage,
 } from '../desktop-sync'
 
@@ -367,6 +374,65 @@ const newDesktopSubIssueTitle = state('')
 const addingDesktopSubIssue = state(false)
 const syncingDesktopMilestone = state(false)
 const bulkDueDateDraft = state('')
+const inspectorDescPreview = state(false)
+const archivedSearchQuery = state('')
+
+const filteredArchivedCards = derived(() => {
+  const q = archivedSearchQuery().trim().toLowerCase()
+  const list = archivedCards()
+  if (!q)
+    return list
+  return list.filter(c => `${c.card_key} ${c.title}`.toLowerCase().includes(q))
+})
+
+const desktopBurndownPace = derived(() => {
+  const pts = sprintBurndown()?.points ?? []
+  const latest = [...pts].reverse().find(p => p.completed != null)
+  if (!latest || latest.completed == null)
+    return ''
+  const delta = Math.round((latest.completed - latest.ideal) * 10) / 10
+  if (Math.abs(delta) < 0.5)
+    return 'On pace'
+  return delta > 0 ? `Ahead by ${delta} pts` : `Behind by ${Math.abs(delta)} pts`
+})
+
+const renderedDesktopDescLines = derived(() => {
+  return String(editDescription() || '').replace(/\r\n?/g, '\n').split('\n').map((line, i) => {
+    const trimmed = line.trim()
+    if (trimmed.startsWith('### '))
+      return { id: i, kind: 'h3', text: trimmed.slice(4) }
+    if (trimmed.startsWith('## '))
+      return { id: i, kind: 'h2', text: trimmed.slice(3) }
+    if (trimmed.startsWith('# '))
+      return { id: i, kind: 'h1', text: trimmed.slice(2) }
+    if (/^[-*]\s+\[[xX]\]\s+/.test(trimmed))
+      return { id: i, kind: 'done', text: '☑ ' + trimmed.replace(/^[-*]\s+\[[xX]\]\s+/, '') }
+    if (/^[-*]\s+\[\s\]\s+/.test(trimmed))
+      return { id: i, kind: 'todo', text: '☐ ' + trimmed.replace(/^[-*]\s+\[\s\]\s+/, '') }
+    if (/^[-*]\s+/.test(trimmed))
+      return { id: i, kind: 'bullet', text: '• ' + trimmed.slice(2) }
+    return { id: i, kind: 'text', text: line }
+  })
+})
+
+async function exportBoardDigestToFile(): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  const md = buildBoardDigestMarkdown({
+    boardName: b.name,
+    columns: columns(),
+    cards: filteredCards(),
+    baseUrl: profile()?.url || DEFAULT_PROJECTSHQ_URL,
+  })
+  const ok = await exportNativeFile({ suggestedName: `${b.slug || 'board'}-digest.md`, content: md, mimeType: 'text/markdown' })
+  if (ok) {
+    flashNotice(`Exported ${b.name} digest.`)
+  }
+  else if (await copyToClipboard(md)) {
+    flashNotice(`Copied ${b.name} digest to clipboard.`)
+  }
+}
 
 const columnStateCatOptions = [
   { label: 'Triage', value: 'triage' },
@@ -1437,7 +1503,7 @@ function restartSseStream(p: ProjectsProfile | null): void {
     clearTimeout(sseRefreshTimer)
     sseRefreshTimer = null
   }
-  if (!p) {
+  if (!p || !getSseEnabled()) {
     sseStatus.set('disconnected')
     return
   }
@@ -1446,6 +1512,12 @@ function restartSseStream(p: ProjectsProfile | null): void {
     (ev: ProjectsStreamEvent) => {
       if (ev.actorUserId && workspace()?.user?.id && Number(ev.actorUserId) === Number(workspace()?.user?.id))
         return
+      if (getDesktopNotificationsEnabled() && (ev.type === 'comment.created' || ev.type === 'card.created')) {
+        showNativeNotification({
+          title: 'ProjectsHQ Update',
+          body: ev.type === 'comment.created' ? 'New comment posted in your workspace' : 'New issue created in your workspace',
+        })
+      }
       if (sseRefreshTimer)
         clearTimeout(sseRefreshTimer)
       sseRefreshTimer = setTimeout(() => {
@@ -3042,6 +3114,15 @@ async function openInlineAssigneeMenu(card: ProjectsCard): Promise<void> {
 function syncDockBadge(): void {
   if (!profile() || !getDockBadgeEnabled()) {
     setNativeDockBadge(0)
+    return
+  }
+  const source = getDockBadgeSource()
+  if (source === 'inbox') {
+    setNativeDockBadge(inboxUnreadCount())
+    return
+  }
+  if (source === 'my-issues') {
+    setNativeDockBadge(myIssuesCounts().assigned)
     return
   }
   setNativeDockBadge(stats().urgentOpen)
@@ -5387,8 +5468,27 @@ function openProject(id: number): void {
 
 onMount(() => {
   void cleanupLegacyStorageCaches()
-  if (profile())
+  const landing = getDefaultLandingSection()
+  if (landing && landing !== 'overview')
+    activeSection.set(landing)
+  if (profile()) {
     inboxReadIds.set(loadDesktopInboxReadIds(profile()))
+    if (landing === 'inbox')
+      void loadInbox(true)
+    else if (landing === 'my-issues')
+      void loadMyIssues()
+  }
+  const stopBeforeQuit = onDesktopBeforeQuit(async () => {
+    if (!inspectorDirty() && inspectorDrafts.size === 0)
+      return true
+    return await confirmNativeAction({
+      title: 'Quit with unsaved issue edits?',
+      message: 'You have unsaved changes in an open issue inspector.',
+      confirmLabel: 'Quit Anyway',
+      cancelLabel: 'Cancel',
+      destructive: true,
+    })
+  })
 
   setNativeAppMenus([
     {
@@ -5587,6 +5687,8 @@ onMount(() => {
       }
       if (msg.reason === 'github-default')
         composerPostGitHub.set(getDefaultPostToGitHub())
+      if (msg.reason === 'sse-enabled')
+        restartSseStream(profile())
       scheduleAutoRefresh()
       const next = activeProfile()
       const previous = profile()
@@ -5605,6 +5707,7 @@ onMount(() => {
   return () => {
     if (autoRefreshTimer)
       clearInterval(autoRefreshTimer)
+    stopBeforeQuit()
     if (searchDebounceTimer)
       clearTimeout(searchDebounceTimer)
     if (ghSearchDebounceTimer)
@@ -5831,8 +5934,9 @@ onMount(() => {
         <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="add-column-btn" symbol="plus.rectangle.on.rectangle" title="Add Column" tooltip="Add a new column to this board" :style="newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="newColumnOpen.set(!newColumnOpen())" />
         <Button variant="toolbar" iconOnly testID="archived-cards-btn" symbol="archivebox" title="Archived Issues" tooltip="View & restore archived issues" :style="archivedOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void toggleArchivedDrawer()" />
         <Button variant="toolbar" iconOnly testID="project-settings-btn" symbol="gearshape" title="Project Settings" tooltip="Edit project name, color, or archive" :style="projectSettingsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="projectSettingsOpen() ? projectSettingsOpen.set(false) : openDesktopProjectSettings()" />
-        <Button variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
-        <Button variant="primary" style="color: #ffffff" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
+        <Button variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Export Digest" tooltip="Export or copy Markdown board digest (⌘⇧D)" @click="void exportBoardDigestToFile()" />
+        <View :if="getSseEnabled()" class="h-[7px] w-[7px] rounded-full" :tooltip="sseStatus() === 'connected' ? 'Live sync connected' : 'Reconnecting live sync…'" :style="{ backgroundColor: sseStatus() === 'connected' ? '#10b981' : '#f59e0b' }" />
+        <Button variant="primary" style="color: #ffffff" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Issue'" tooltip="Create a new issue (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
       </View>
       <!-- Inline Removable Active Filter Chips (Visible even when drawer closed) -->
       <View :if="!filtersOpen() && activeFilterChips().length > 0" class="flex-row flex-wrap gap-[6px] items-center">
@@ -5952,16 +6056,18 @@ onMount(() => {
 
       <!-- Archived Issues Drawer -->
       <View :if="archivedOpen()" testID="archived-issues-panel" animationType="fade-scale" class="flex-col gap-[6px] p-[10px] border rounded-[8px]" :style="theme().popover">
-        <View class="flex-row items-center justify-between">
-          <Text class="font-semibold text-[12px]" :text="'Archived Issues (' + archivedCards().length + ')'" />
+        <View class="flex-row gap-[8px] items-center justify-between">
+          <Text class="font-semibold text-[12px]" :text="'Archived Issues (' + filteredArchivedCards().length + ')'" />
+          <TextInput class="h-[22px] w-[180px] text-[11px]" type="search" placeholder="Filter archived…" :value="archivedSearchQuery()" @input="archivedSearchQuery.set(readEventText($event))" />
           <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px]" @click="archivedOpen.set(false)" />
         </View>
         <Text :if="archivedLoading()" class="text-[12px]" :style="theme().metadata" text="Loading archived issues…" />
-        <Text :if="!archivedLoading() && archivedCards().length === 0" class="text-[12px]" :style="theme().metadata" text="No archived issues in this project." />
-        <View :for="ac in archivedCards().slice(0, 12)" :key="'arch-' + ac.id" class="flex-row gap-[8px] items-center py-[4px] border-t" :style="theme().lineSubtle">
+        <Text :if="!archivedLoading() && filteredArchivedCards().length === 0" class="text-[12px]" :style="theme().metadata" text="No matching archived issues." />
+        <View :for="ac in filteredArchivedCards().slice(0, 20)" :key="'arch-' + ac.id" class="flex-row gap-[8px] items-center py-[4px] border-t" :style="theme().lineSubtle">
           <Text class="font-mono text-[11px]" :style="theme().metadata" :text="ac.card_key" />
           <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="ac.title" />
           <Button variant="secondary" class="h-[22px] text-[11px]" style="color: label" title="Restore" @click="void handleArchiveCard(ac, false)" />
+          <Button variant="danger" class="h-[22px] text-[11px]" :style="theme().danger" title="Delete" @click="void handleDeleteCard(ac)" />
         </View>
       </View>
 
@@ -6761,20 +6867,22 @@ onMount(() => {
           </View>
           <Text class="font-mono text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
         </View>
-        <!-- Compact Cycle Burndown Bar Strip -->
+        <!-- Paired Ideal vs Actual Cycle Burndown Bar Strip -->
         <View :if="sprintBurndown() && (sprintBurndown()?.points?.length ?? 0) > 0" class="flex-col gap-[4px] mt-[6px] p-[8px] rounded-[6px]" :style="theme().column">
           <View class="flex-row items-center justify-between">
-            <Text class="font-medium text-[11px]" :style="theme().metadata" text="Cycle Burndown" />
+            <Text class="font-medium text-[11px]" :style="theme().metadata" :text="'Cycle Burndown' + (desktopBurndownPace() ? ' · ' + desktopBurndownPace() : '')" />
             <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'Scope: ' + (sprintBurndown()?.total_scope ?? 0) + ' pts · ' + (sprintBurndown()?.points?.length ?? 0) + ' days'" />
           </View>
-          <View class="flex-row gap-[3px] items-end h-[36px]">
+          <View class="flex-row gap-[4px] items-end h-[36px]">
             <View
               :for="pt in (sprintBurndown()?.points ?? []).slice(-14)"
               :key="'bd-' + pt.date"
-              class="flex-1 rounded-t-[2px]"
+              class="flex-1 flex-row gap-[1px] items-end h-[36px]"
               :tooltip="pt.date + ' · Ideal: ' + Math.round(pt.ideal) + ' · Completed: ' + (pt.completed ?? '—')"
-              :style="'height: ' + Math.max(4, Math.min(34, Math.round(((pt.completed ?? pt.ideal) / Math.max(1, sprintBurndown()?.total_scope || 1)) * 34))) + 'px; background-color: ' + (pt.completed != null ? theme().accent.color : '#64748b44')"
-            />
+            >
+              <View class="flex-1 rounded-t-[2px]" :style="'height: ' + Math.max(3, Math.min(34, Math.round((pt.ideal / Math.max(1, sprintBurndown()?.total_scope || 1)) * 34))) + 'px; background-color: #64748b44'" />
+              <View :if="pt.completed != null" class="flex-1 rounded-t-[2px]" :style="'height: ' + Math.max(3, Math.min(34, Math.round((pt.completed / Math.max(1, sprintBurndown()?.total_scope || 1)) * 34))) + 'px; background-color: ' + theme().accent.color" />
+            </View>
           </View>
         </View>
       </View>
@@ -7434,9 +7542,20 @@ onMount(() => {
           <View class="flex-row gap-[8px] items-center">
             <Text class="flex-1 font-semibold text-[13px]" text="Description" />
             <Text :if="selectedCard()?.updated_at" :style="theme().metadata" class="text-[11px]" :text="'Updated ' + formatRelativeTime(selectedCard()?.updated_at)" />
+            <Button variant="ghost" class="h-[22px] text-[11px]" style="color: secondaryLabel" :title="inspectorDescPreview() ? 'Write' : 'Preview'" @click="inspectorDescPreview.set(!inspectorDescPreview())" />
             <Button testID="expand-description" iconOnly variant="toolbar" :symbol="expandedDescription() ? 'arrow.down.right.and.arrow.up.left' : 'arrow.up.left.and.arrow.down.right'" :title="expandedDescription() ? 'Shrink description' : 'Expand description'" :tooltip="expandedDescription() ? 'Shrink description' : 'Expand description'" :accessibilityState="{ expanded: expandedDescription() }" class="h-[22px] w-[22px] text-[13px]" :style="theme().metadata" @click="expandedDescription.set(!expandedDescription())" />
           </View>
-          <TextInput :bordered="false" :autoGrow="true" :style="theme().panel" :class="expandedDescription() ? 'max-h-[520px] min-h-[226px] text-[14px] rounded-[9px]' : 'max-h-[168px] min-h-[64px] text-[13px] rounded-[9px]'" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+          <TextInput :if="!inspectorDescPreview()" :bordered="false" :autoGrow="true" :style="theme().panel" :class="expandedDescription() ? 'max-h-[520px] min-h-[226px] text-[14px] rounded-[9px]' : 'max-h-[168px] min-h-[64px] text-[13px] rounded-[9px]'" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+          <View :if="inspectorDescPreview()" class="flex-col gap-[4px] p-[10px] rounded-[9px]" :style="theme().panel">
+            <Text :if="!editDescription().trim()" class="text-[12px]" :style="theme().metadata" text="No description yet." />
+            <Text
+              :for="line in renderedDesktopDescLines()"
+              :key="'mdl-' + line.id"
+              :class="line.kind === 'h1' ? 'font-bold text-[15px]' : line.kind === 'h2' ? 'font-semibold text-[14px]' : line.kind === 'h3' ? 'font-semibold text-[13px]' : 'text-[13px]'"
+              :style="line.kind === 'done' ? theme().metadata : { color: 'label' }"
+              :text="line.text || ' '"
+            />
+          </View>
           <View class="flex-row gap-[8px] items-center">
             <Text class="text-[12px]" :style="theme().metadata" text="Points" />
             <TextInput class="h-[26px] w-[70px] text-[13px]" testID="inspector-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="None" :value="editPoints()" @input="editPoints.set(readEventText($event))" @submit="void saveInspectorCard()" />

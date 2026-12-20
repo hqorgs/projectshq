@@ -16,25 +16,37 @@ import {
   testConnection,
 } from '../projectshq-client'
 import {
+  type DefaultLandingSection,
   type DesktopAppearance,
+  type DockBadgeSource,
   announceForAccessibility,
   appAppearance,
+  checkForNativeUpdates,
   confirmNativeAction,
   copyToClipboard,
   getAppVersionLabel,
   getDefaultCardPriority,
+  getDefaultLandingSection,
   getDefaultPostToGitHub,
+  getDesktopNotificationsEnabled,
   getDockBadgeEnabled,
+  getDockBadgeSource,
   getInitialWindowParam,
   getLaunchAtLogin,
   getRefreshIntervalSec,
+  getSseEnabled,
+  notifyOtherWindows,
   onDesktopMessage,
   readCraftStorage,
   setDefaultCardPriority,
+  setDefaultLandingSection,
   setDefaultPostToGitHub,
+  setDesktopNotificationsEnabled,
   setDockBadgeEnabled,
+  setDockBadgeSource,
   setLaunchAtLogin,
   setRefreshIntervalSec,
+  setSseEnabled,
   writeCraftStorage,
 } from '../desktop-sync'
 
@@ -63,7 +75,24 @@ const refreshIntervalSec = state(getRefreshIntervalSec())
 const defaultPostGitHub = state(getDefaultPostToGitHub())
 const defaultPriority = state<CardPriority>(getDefaultCardPriority())
 const dockBadgeEnabled = state(getDockBadgeEnabled())
+const dockBadgeSource = state<DockBadgeSource>(getDockBadgeSource())
+const sseEnabled = state(getSseEnabled())
+const notificationsEnabled = state(getDesktopNotificationsEnabled())
+const defaultLanding = state<DefaultLandingSection>(getDefaultLandingSection())
+const updateStatus = state('')
+const updateBusy = state(false)
 const hapticsEnabled = state(readCraftStorage('projectshq.desktop.haptics') !== '0')
+const dockBadgeSourceOptions = [
+  { label: 'Urgent', value: 'urgent' },
+  { label: 'Inbox', value: 'inbox' },
+  { label: 'My Issues', value: 'my-issues' },
+]
+const defaultLandingOptions = [
+  { label: 'Overview', value: 'overview' },
+  { label: 'Board', value: 'board' },
+  { label: 'Inbox', value: 'inbox' },
+  { label: 'My Issues', value: 'my-issues' },
+]
 const appearance = state<DesktopAppearance | null>(null)
 const appearanceBusy = state(false)
 const appearanceError = state('')
@@ -252,6 +281,40 @@ function toggleDockBadge(val: boolean): void {
 function toggleHaptics(val: boolean): void {
   hapticsEnabled.set(val)
   writeCraftStorage('projectshq.desktop.haptics', val ? '1' : '0')
+  notifyOtherWindows({ type: 'projectshq:sync', reason: 'haptics', enabled: val })
+}
+
+function changeDockBadgeSource(val: DockBadgeSource): void {
+  dockBadgeSource.set(val)
+  setDockBadgeSource(val)
+}
+
+function toggleSse(val: boolean): void {
+  sseEnabled.set(val)
+  setSseEnabled(val)
+}
+
+function toggleNotifications(val: boolean): void {
+  notificationsEnabled.set(val)
+  setDesktopNotificationsEnabled(val)
+}
+
+function changeDefaultLanding(val: DefaultLandingSection): void {
+  defaultLanding.set(val)
+  setDefaultLandingSection(val)
+}
+
+async function handleCheckUpdates(): Promise<void> {
+  if (updateBusy())
+    return
+  updateBusy.set(true)
+  try {
+    const res = await checkForNativeUpdates()
+    updateStatus.set(res.message)
+  }
+  finally {
+    updateBusy.set(false)
+  }
 }
 
 async function toggleLaunchAtLogin(nextVal: boolean): Promise<void> {
@@ -435,16 +498,30 @@ onMount(() => {
       <SettingsRow label="Launch ProjectsHQ at login" description="Start ProjectsHQ automatically when you sign in to macOS." setting="launch-at-login">
         <Switch variant="mac" accessibilityLabel="Launch ProjectsHQ at login" :checked="launchAtLogin()" @change="toggleLaunchAtLogin($event)" />
       </SettingsRow>
-      <SettingsRow label="Show urgent count on Dock icon" description="Display the number of open urgent cards as a Dock badge." setting="dock-badge">
-        <Switch variant="mac" accessibilityLabel="Show urgent count on Dock icon" :checked="dockBadgeEnabled()" @change="toggleDockBadge($event)" />
+      <SettingsRow label="Show badge on Dock icon" description="Display open urgent, unread inbox, or assigned issue count on the Dock icon." setting="dock-badge">
+        <Switch variant="mac" accessibilityLabel="Show badge on Dock icon" :checked="dockBadgeEnabled()" @change="toggleDockBadge($event)" />
+      </SettingsRow>
+      <SettingsRow :if="dockBadgeEnabled()" label="Dock badge source" description="Choose which counter drives the macOS Dock badge." setting="dock-badge-source">
+        <NativeSegmentedControl accessibilityLabel="Dock badge source" class="h-[26px] w-[228px] text-[12px]" :items="dockBadgeSourceOptions" :value="dockBadgeSource()" @change="changeDockBadgeSource($event.value)" />
+      </SettingsRow>
+      <SettingsRow label="Default landing section" description="Section to open when ProjectsHQ launches." setting="default-section">
+        <Picker accessibilityLabel="Default landing section" class="h-[26px] w-[140px] text-[12px]" :options="defaultLandingOptions" :value="defaultLanding()" @change="changeDefaultLanding($event.value)" />
+      </SettingsRow>
+      <SettingsRow label="Live SSE updates" description="Receive real-time board, comment, and cycle updates over a persistent stream." setting="sse-enabled">
+        <Switch variant="mac" accessibilityLabel="Live SSE updates" :checked="sseEnabled()" @change="toggleSse($event)" />
+      </SettingsRow>
+      <SettingsRow label="macOS notifications" description="Show native notifications for new @mentions and assignments." setting="notifications">
+        <Switch variant="mac" accessibilityLabel="macOS notifications" :checked="notificationsEnabled()" @change="toggleNotifications($event)" />
       </SettingsRow>
       <SettingsRow label="Force Touch haptic feedback" description="Provide subtle trackpad haptics when moving cards, completing steps, and undoing." setting="haptics">
         <Switch variant="mac" accessibilityLabel="Force Touch haptic feedback" :checked="hapticsEnabled()" @change="toggleHaptics($event)" />
       </SettingsRow>
     </SettingsGroup>
 
-    <SettingsGroup header="About">
-      <SettingsRow label="Version" :description="appVersion" setting="version" />
+    <SettingsGroup header="About" :footer="updateStatus()">
+      <SettingsRow label="Version" :description="appVersion" setting="version">
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="updateBusy()" :title="updateBusy() ? 'Checking…' : 'Check for Updates'" @click="void handleCheckUpdates()" />
+      </SettingsRow>
       <SettingsRow label="ProjectsHQ Web Dashboard" description="Open your boards in your default browser." setting="open-web">
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Open Web"
           accessibilityLabel="Open ProjectsHQ Web Dashboard in browser"
