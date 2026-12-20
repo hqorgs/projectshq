@@ -220,8 +220,30 @@ describe('web dashboard', () => {
 
     const { parseDeepLink } = await import('../../resources/native/projectshq-client')
     expect(parseDeepLink('https://projectshq.org/dashboard?issue=APP-42')).toEqual({ kind: 'card', cardKey: 'APP-42' })
+    expect(parseDeepLink('https://projectshq.org/boards/7')).toEqual({ kind: 'board', boardId: 7 })
+    expect(parseDeepLink('https://projectshq.org/issues/ENG-99')).toEqual({ kind: 'card', cardKey: 'ENG-99' })
+    expect(parseDeepLink('https://projectshq.org/inbox')).toEqual({ kind: 'section', section: 'inbox' })
     expect(parseDeepLink('projectshq://inbox')).toEqual({ kind: 'section', section: 'inbox' })
     expect(parseDeepLink('projectshq://my-issues')).toEqual({ kind: 'section', section: 'my-issues' })
     expect(parseDeepLink('projectshq://roadmap')).toEqual({ kind: 'section', section: 'roadmap' })
+  })
+
+  test('renders @mention pills, safe HTTPS images, markdown selection wrapping, and triage state_category icons', async () => {
+    const { wrapMarkdownSelection } = await import('../../resources/functions/projectshq-dashboard')
+    const { columnStatusKind, statusIconSvg } = await import('../../resources/functions/projectshq-api')
+
+    const md = renderMarkdownSafe('Ping @chris on ![diagram](https://example.com/a.png) and skip `code @notmention`.')
+    expect(md).toContain('class="phq-md-mention">@chris</span>')
+    expect(md).toContain('<img src="https://example.com/a.png" alt="diagram" loading="lazy" />')
+    expect(md).toContain('<code>code @notmention</code>')
+
+    const wrapped = wrapMarkdownSelection('hello world', 6, 11, '**', '**')
+    expect(wrapped.value).toBe('hello **world**')
+    expect(wrapped.start).toBe(8)
+    expect(wrapped.end).toBe(13)
+
+    expect(columnStatusKind({ name: 'Incoming', slug: 'incoming', github_state_mapping: 'open', state_category: 'triage' })).toBe('triage')
+    expect(statusIconSvg({ name: 'Incoming', slug: 'incoming', github_state_mapping: 'open', state_category: 'triage' })).toContain('#f97316')
+    expect(columnStatusKind({ name: 'Shipped', slug: 'shipped', github_state_mapping: 'open', state_category: 'completed' })).toBe('done')
   })
 })
