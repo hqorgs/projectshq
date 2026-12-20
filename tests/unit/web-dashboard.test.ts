@@ -205,4 +205,23 @@ describe('web dashboard', () => {
     const quarterAxis = roadmapAxis(sprints, [], new Date('2026-12-07T12:00:00Z'), 'quarter')
     expect(quarterAxis.gridTicks.length).toBeGreaterThan(3)
   })
+
+  test('keeps URLs and non-issue technical tokens safe in Markdown autolinking and parses HTTPS issue deep links', async () => {
+    const md = renderMarkdownSafe('See https://example.com/browse/APP-123 and [spec](https://example.com/APP-9) plus UTF-8, SHA-256, ISO-8601, RFC-9110, and real ENG-42.')
+    expect(md).toContain('href="https://example.com/browse/APP-123"')
+    expect(md).toContain('href="https://example.com/APP-9"')
+    expect(md).not.toContain('data-issue-ref="APP-123"')
+    expect(md).not.toContain('data-issue-ref="APP-9"')
+    expect(md).not.toContain('data-issue-ref="UTF-8"')
+    expect(md).not.toContain('data-issue-ref="SHA-256"')
+    expect(md).not.toContain('data-issue-ref="ISO-8601"')
+    expect(md).not.toContain('data-issue-ref="RFC-9110"')
+    expect(md).toContain('data-issue-ref="ENG-42"')
+
+    const { parseDeepLink } = await import('../../resources/native/projectshq-client')
+    expect(parseDeepLink('https://projectshq.org/dashboard?issue=APP-42')).toEqual({ kind: 'card', cardKey: 'APP-42' })
+    expect(parseDeepLink('projectshq://inbox')).toEqual({ kind: 'section', section: 'inbox' })
+    expect(parseDeepLink('projectshq://my-issues')).toEqual({ kind: 'section', section: 'my-issues' })
+    expect(parseDeepLink('projectshq://roadmap')).toEqual({ kind: 'section', section: 'roadmap' })
+  })
 })

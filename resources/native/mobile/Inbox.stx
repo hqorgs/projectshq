@@ -1,0 +1,170 @@
+<script client>
+import type { ProjectsInboxItem, ProjectsProfile } from '../projectshq-client'
+import {
+  activeProfile,
+  cancelProfileRequests,
+  fetchInbox,
+  formatRelativeTime,
+  onProfileChange,
+  sameAccount,
+  triggerHaptic,
+} from '../projectshq-client'
+
+const profile = state<ProjectsProfile | null>(activeProfile())
+let controller: AbortController | null = null
+const items = state<ProjectsInboxItem[]>([])
+const loading = state(false)
+const notice = state('')
+const filter = state<'all' | 'unread' | 'mention' | 'assigned'>('all')
+const readIds = state<number[]>([])
+
+const unreadCount = derived(() => {
+  const read = new Set(readIds())
+  return items().filter(i => i.unread && !read.has(i.id)).length
+})
+
+const visibleItems = derived(() => {
+  const read = new Set(readIds())
+  const f = filter()
+  return items().filter((item) => {
+    const isUnread = Boolean(item.unread) && !read.has(item.id)
+    if (f === 'unread')
+      return isUnread
+    if (f === 'mention')
+      return item.reason === 'mention'
+    if (f === 'assigned')
+      return item.reason === 'assigned'
+    return true
+  })
+})
+
+function markRead(id: number): void {
+  const cur = readIds()
+  if (!cur.includes(id)) {
+    readIds.set([...cur, id])
+    triggerHaptic('selection')
+  }
+}
+
+function markAllRead(): void {
+  readIds.set(items().map(i => i.id))
+  triggerHaptic('success')
+  notice.set('All notifications marked read.')
+}
+
+async function refresh(): Promise<void> {
+  controller?.abort()
+  controller = new AbortController()
+  const signal = controller.signal
+  const p = activeProfile()
+  const prev = profile()
+  if (!sameAccount(prev, p)) {
+    if (prev)
+      cancelProfileRequests(prev)
+    items.set([])
+    readIds.set([])
+    notice.set('')
+  }
+  profile.set(p)
+  if (!p)
+    return
+  loading.set(true)
+  notice.set('')
+  try {
+    const res = await fetchInbox(p, 60, signal)
+    if (!signal.aborted)
+      items.set(res.items ?? [])
+  }
+  catch (err) {
+    if (!signal.aborted)
+      notice.set(err instanceof Error ? err.message : 'Unable to load inbox.')
+  }
+  finally {
+    if (!signal.aborted)
+      loading.set(false)
+  }
+}
+
+onMount(() => {
+  if (activeProfile())
+    void refresh()
+  const stop = onProfileChange(() => {
+    if (!sameAccount(profile(), activeProfile()))
+      void refresh()
+  })
+  return () => {
+    stop()
+    controller?.abort()
+  }
+})
+</script>
+
+<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
+  <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
+    <view class="flex-row items-center justify-between">
+      <view class="flex-1 pr-3">
+        <text class="font-semibold text-neutral-900 text-xl dark:text-white">Inbox</text>
+        <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="unreadCount() + ' unread · ' + items().length + ' recent updates'"></text>
+      </view>
+      <view class="flex-row gap-2">
+        @if(unreadCount() > 0)
+          <a class="px-2.5 py-1.5 bg-[#5e6ad2]/15 rounded-lg" @click="markAllRead">
+            <text class="font-medium text-[#5e6ad2] text-xs dark:text-[#a5b4fc]">Mark Read</text>
+          </a>
+        @endif
+        <a class="px-2.5 py-1.5 bg-neutral-100 dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="refresh">
+          <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="loading() ? '...' : 'Sync'"></text>
+        </a>
+      </view>
+    </view>
+
+    <view class="flex-row flex-wrap gap-1.5 mt-3">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'all' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('all'); triggerHaptic('selection')">
+        <text class="font-medium text-[11px]" :class="filter() === 'all' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">All</text>
+      </a>
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'unread' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('unread'); triggerHaptic('selection')">
+        <text class="font-medium text-[11px]" :class="filter() === 'unread' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'" :text="'Unread (' + unreadCount() + ')'"></text>
+      </a>
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'mention' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('mention'); triggerHaptic('selection')">
+        <text class="font-medium text-[11px]" :class="filter() === 'mention' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Mentions</text>
+      </a>
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'assigned' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('assigned'); triggerHaptic('selection')">
+        <text class="font-medium text-[11px]" :class="filter() === 'assigned' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Assigned</text>
+      </a>
+    </view>
+  </view>
+
+  <view class="gap-2.5 pb-8 pt-4 px-4">
+    @if(notice())
+      <view class="p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
+        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      </view>
+    @endif
+
+    @if(!profile())
+      <view class="p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in under Settings to view workspace notifications.</text>
+      </view>
+    @endif
+
+    @if(profile() && !loading() && visibleItems().length === 0)
+      <view class="items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Inbox zero</text>
+        <text class="mt-1 text-center text-neutral-500 text-xs dark:text-neutral-400">Mentions, assignments, and comments across your team show up here.</text>
+      </view>
+    @endif
+
+    @foreach(visibleItems() as item)
+      <a class="flex-row gap-2.5 items-start p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="markRead(item.id)">
+        <view class="mt-1.5 h-2 w-2 rounded-full" :style="'background-color: ' + (item.unread && !readIds().includes(item.id) ? '#5e6ad2' : 'transparent')"></view>
+        <view class="flex-1 gap-1">
+          <view class="flex-row items-center justify-between">
+            <text class="font-medium text-neutral-900 text-xs dark:text-white" :text="(item.card_key ? item.card_key + ' · ' : '') + (item.card_title || item.board_name)"></text>
+            <text class="font-mono text-[10px] text-neutral-400" :text="formatRelativeTime(item.created_at)"></text>
+          </view>
+          <text class="text-neutral-600 text-xs dark:text-neutral-300" :text="item.actor_name + ' · ' + item.summary"></text>
+        </view>
+      </a>
+    @endforeach
+  </view>
+</scroll-view>

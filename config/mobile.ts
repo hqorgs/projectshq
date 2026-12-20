@@ -7,13 +7,15 @@ const mobileUrl = (envVars.MOBILE_URL || '').trim() || 'https://projectshq.org'
 const nativeScreens = {
   '/': 'Boards',
   '/sprints': 'Sprints',
+  '/inbox': 'Inbox',
   '/github': 'GitHub',
   '/settings': 'Settings',
 } as const
 
 const tabs = [
-  { id: '/', title: 'Boards', symbol: 'rectangle.3.group.fill' },
-  { id: '/sprints', title: 'Sprints', symbol: 'flag.checkered' },
+  { id: '/', title: 'Projects', symbol: 'rectangle.3.group.fill' },
+  { id: '/sprints', title: 'Cycles', symbol: 'flag.checkered' },
+  { id: '/inbox', title: 'Inbox', symbol: 'tray.fill' },
   { id: '/github', title: 'GitHub', symbol: 'arrow.triangle.2.circlepath.circle.fill' },
   { id: '/settings', title: 'Settings', symbol: 'gearshape.fill' },
 ]
@@ -46,6 +48,7 @@ export default {
     },
     orientations: ['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right'],
     urlSchemes: ['projectshq'],
+    associatedDomains: ['applinks:projectshq.org'],
     privacy: {
       tracking: false,
       collectedDataTypes: [],

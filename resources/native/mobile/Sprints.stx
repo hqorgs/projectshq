@@ -11,6 +11,7 @@ import {
   createSprint,
   deleteSprint,
   fetchBoard,
+  fetchSprintBurndown,
   fetchWorkspace,
   loadCachedBoard,
   loadCachedWorkspace,
@@ -22,6 +23,7 @@ import {
   triggerHaptic,
   updateCard,
   updateProfileBoardId,
+  updateSprint,
   cardRevision,
   selectSprint,
 } from '../projectshq-client'
@@ -38,7 +40,82 @@ const newSprintName = state('')
 const newSprintGoal = state('')
 const newSprintStart = state('')
 const newSprintEnd = state('')
+const editSprintOpen = state(false)
+const editSprintName = state('')
+const editSprintGoal = state('')
+const editSprintStart = state('')
+const editSprintEnd = state('')
+const burndownPoints = state<Array<{ date: string, ideal: number, scope: number, completed: number | null }>>([])
+const burndownScope = state(0)
 const confirmDeleteSprintId = state<number | null>(null)
+
+function cycleDateSummary(sp: ProjectsSprint | null): string {
+  if (!sp)
+    return ''
+  const start = (sp.start_date || sp.starts_at || '').slice(0, 10)
+  const end = (sp.end_date || sp.ends_at || '').slice(0, 10)
+  if (!start && !end)
+    return ''
+  let daysLeft = ''
+  if (end && sp.status === 'active') {
+    const diff = Math.ceil((Date.parse(`${end}T23:59:59Z`) - Date.now()) / 86400_000)
+    daysLeft = diff > 0 ? ` · ${diff}d left` : diff === 0 ? ' · Ends today' : ` · ${Math.abs(diff)}d overdue`
+  }
+  return `${start || 'No start'} → ${end || 'No end'}${daysLeft}`
+}
+
+async function loadBurndown(p: ProjectsProfile, spId: number | null): Promise<void> {
+  if (!spId) {
+    burndownPoints.set([])
+    burndownScope.set(0)
+    return
+  }
+  try {
+    const data = await fetchSprintBurndown(p, spId)
+    burndownPoints.set(data.points ?? [])
+    burndownScope.set(data.total_scope ?? 0)
+  }
+  catch {
+    burndownPoints.set([])
+    burndownScope.set(0)
+  }
+}
+
+function openEditCycle(): void {
+  const sp = activeSprint()
+  if (!sp)
+    return
+  editSprintName.set(sp.name)
+  editSprintGoal.set(sp.goal || '')
+  editSprintStart.set((sp.start_date || sp.starts_at || '').slice(0, 10))
+  editSprintEnd.set((sp.end_date || sp.ends_at || '').slice(0, 10))
+  editSprintOpen.set(true)
+}
+
+async function handleSaveEditSprint(): Promise<void> {
+  const p = profile()
+  const sp = activeSprint()
+  const name = editSprintName().trim()
+  if (!p || !sp || !name)
+    return
+  triggerHaptic('selection')
+  try {
+    await updateSprint(p, sp.id, {
+      name,
+      goal: editSprintGoal().trim() || null,
+      start_date: editSprintStart().trim() || null,
+      end_date: editSprintEnd().trim() || null,
+    })
+    editSprintOpen.set(false)
+    await refresh()
+    notice.set(`Updated ${name}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not update cycle.')
+    triggerHaptic('error')
+  }
+}
 
 const boards = derived(() => workspace()?.boards.filter(b => b.member_user_id == null) ?? [])
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
@@ -113,7 +190,9 @@ async function refresh(): Promise<void> {
     if (signal.aborted)
       return
     boardData.set(snapshot)
-    selectedSprintId.set(selectSprint(snapshot?.sprints ?? [], selectedSprintId())?.id ?? null)
+    const nextSpId = selectSprint(snapshot?.sprints ?? [], selectedSprintId())?.id ?? null
+    selectedSprintId.set(nextSpId)
+    void loadBurndown(p, nextSpId)
   }
   catch (err) {
     if (!signal.aborted) {
@@ -302,13 +381,26 @@ onMount(() => {
           <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300" :text="sprintStats().doneCards + ' of ' + sprintStats().totalCards + ' issues completed'"></text>
           <text class="font-mono font-semibold text-neutral-900 text-xs dark:text-white" :text="sprintStats().pct + (sprintStats().totalPoints ? '% by points' : '% by cards')"></text>
         </view>
+        @if(cycleDateSummary(activeSprint()))
+          <text class="font-mono text-[11px] text-neutral-500 dark:text-neutral-400" :text="cycleDateSummary(activeSprint())"></text>
+        @endif
         @if(activeSprint()?.status === 'completed')
           <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="sprintStats().donePoints + ' of ' + sprintStats().totalPoints + ' points delivered · ' + (activeSprint()?.carried_cards ?? 0) + ' cards carried over'"></text>
         @endif
         <view class="overflow-hidden h-1.5 bg-black/10 dark:bg-white/10 rounded-full">
           <view class="h-1.5 bg-[#5e6ad2] rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
         </view>
+        @if(burndownPoints().length > 0)
+          <view class="flex-row gap-0.5 items-end mt-1 h-7">
+            @foreach(burndownPoints().slice(-14) as pt)
+              <view class="flex-1 rounded-t-sm" :style="'height: ' + Math.max(3, Math.min(26, Math.round(((pt.completed ?? pt.ideal) / Math.max(1, burndownScope() || 1)) * 26))) + 'px; background-color: ' + (pt.completed != null ? '#5e6ad2' : '#64748b44')"></view>
+            @endforeach
+          </view>
+        @endif
         <view class="flex-row flex-wrap gap-2 mt-1">
+          <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditCycle()">
+            <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="editSprintOpen() ? 'Cancel Edit' : 'Edit'"></text>
+          </a>
           @if(activeSprint()?.status === 'planned')
             <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="changeSprintStatus">
               <text class="font-semibold text-white text-xs">Start Cycle</text>
@@ -333,6 +425,21 @@ onMount(() => {
     @if(notice())
       <view class="p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
         <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      </view>
+    @endif
+
+    @if(editSprintOpen() && activeSprint())
+      <view class="gap-2.5 p-3.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Edit Cycle</text>
+        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle name" :value="editSprintName()" @input="editSprintName.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle goal (optional)" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))"></text-input>
+        <view class="flex-row gap-2">
+          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))"></text-input>
+          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))"></text-input>
+        </view>
+        <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="handleSaveEditSprint">
+          <text class="font-semibold text-white text-xs">Save Cycle</text>
+        </a>
       </view>
     @endif
 

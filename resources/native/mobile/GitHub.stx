@@ -7,6 +7,7 @@ import {
   onProfileChange,
   cancelProfileRequests,
   connectGitHub,
+  disconnectGitHub,
   discoverGitHubRepos,
   fetchWorkspace,
   formatRelativeTime,
@@ -16,6 +17,7 @@ import {
   formatSyncResult,
   triggerHaptic,
   updateGitHubRepo,
+  updateGitHubSettings,
 } from '../projectshq-client'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
@@ -28,6 +30,7 @@ const notice = state('')
 const patInput = state('')
 const orgsInput = state('')
 const search = state('')
+const confirmDisconnect = state(false)
 
 const github = derived(() => workspace()?.github ?? { connected: false, repos: [] })
 
@@ -159,6 +162,71 @@ async function toggleRepo(repo: ProjectsGitHubRepo): Promise<void> {
   }
 }
 
+async function toggleSetting(key: 'auto_sync_enabled' | 'auto_push_enabled' | 'sync_prs'): Promise<void> {
+  const p = profile()
+  if (!p || !github().connected || busy())
+    return
+  triggerHaptic('selection')
+  busy.set(true)
+  try {
+    await updateGitHubSettings(p, { [key]: !Boolean(github()[key]) })
+    await refresh()
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not update setting.')
+    triggerHaptic('error')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function toggleRepoBoardMode(repo: ProjectsGitHubRepo): Promise<void> {
+  const p = profile()
+  if (!p || busyRepoId() === repo.id)
+    return
+  triggerHaptic('selection')
+  busyRepoId.set(repo.id)
+  try {
+    await updateGitHubRepo(p, repo.id, { auto_create_board: !Boolean(repo.auto_create_board) })
+    await refresh()
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not update board mode.')
+  }
+  finally {
+    busyRepoId.set(null)
+  }
+}
+
+async function handleDisconnect(): Promise<void> {
+  const p = profile()
+  if (!p || busy())
+    return
+  if (!confirmDisconnect()) {
+    confirmDisconnect.set(true)
+    triggerHaptic('warning')
+    return
+  }
+  confirmDisconnect.set(false)
+  busy.set(true)
+  try {
+    await disconnectGitHub(p)
+    await refresh()
+    notice.set('Disconnected GitHub account.')
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Disconnect failed.')
+    triggerHaptic('error')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
 async function syncOne(repo: ProjectsGitHubRepo): Promise<void> {
   const p = profile()
   if (!p || busyRepoId() === repo.id)
@@ -222,6 +290,20 @@ onMount(() => {
         <a class="px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="handleDiscover">
           <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300">Discover</text>
         </a>
+        <a class="px-3 py-1.5 bg-red-500/10 rounded-lg" @click="handleDisconnect">
+          <text class="font-medium text-red-500 text-xs" :text="confirmDisconnect() ? 'Tap to Disconnect' : 'Disconnect'"></text>
+        </a>
+      </view>
+      <view class="flex-row flex-wrap gap-1.5 mt-3">
+        <a class="px-2.5 py-1 border rounded-full" :class="github().auto_sync_enabled ? 'bg-[#5e6ad2]/15 border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="toggleSetting('auto_sync_enabled')">
+          <text class="font-medium text-[11px]" :class="github().auto_sync_enabled ? 'text-[#5e6ad2] dark:text-[#a5b4fc]' : 'text-neutral-500'" :text="'Auto-Sync: ' + (github().auto_sync_enabled ? 'On' : 'Off')"></text>
+        </a>
+        <a class="px-2.5 py-1 border rounded-full" :class="github().auto_push_enabled ? 'bg-[#5e6ad2]/15 border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="toggleSetting('auto_push_enabled')">
+          <text class="font-medium text-[11px]" :class="github().auto_push_enabled ? 'text-[#5e6ad2] dark:text-[#a5b4fc]' : 'text-neutral-500'" :text="'Auto-Push: ' + (github().auto_push_enabled ? 'On' : 'Off')"></text>
+        </a>
+        <a class="px-2.5 py-1 border rounded-full" :class="github().sync_prs ? 'bg-[#5e6ad2]/15 border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="toggleSetting('sync_prs')">
+          <text class="font-medium text-[11px]" :class="github().sync_prs ? 'text-[#5e6ad2] dark:text-[#a5b4fc]' : 'text-neutral-500'" :text="'Sync PRs: ' + (github().sync_prs ? 'On' : 'Off')"></text>
+        </a>
       </view>
     @endif
   </view>
@@ -261,6 +343,9 @@ onMount(() => {
             <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="(repo.open_issues_count ?? 0) + ' open issues' + (repo.last_synced_at ? (' · ' + formatRelativeTime(repo.last_synced_at)) : '')"></text>
           </view>
           <view class="flex-row gap-1.5">
+            <a class="px-2 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="toggleRepoBoardMode(repo)">
+              <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300" :text="repo.auto_create_board ? 'Own Board' : 'Unified'"></text>
+            </a>
             <a class="px-2.5 py-1.5 rounded-lg" :class="repo.sync_enabled ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleRepo(repo)">
               <text class="font-medium text-xs" :class="repo.sync_enabled ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="repo.sync_enabled ? 'On' : 'Off'"></text>
             </a>

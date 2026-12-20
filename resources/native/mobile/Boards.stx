@@ -3,6 +3,7 @@ import type {
   BoardSnapshot,
   CardPriority,
   CardSortMode,
+  ProjectsActivity,
   ProjectsBoard,
   ProjectsCard,
   ProjectsChecklistItem,
@@ -22,12 +23,15 @@ import {
   cardRevision,
   addCardComment,
   addChecklistItem,
+  archiveCard,
   buildBoardDigestMarkdown,
   buildCardAiPrompt,
+  buildTeamRoster,
   cardTypeLabel,
   createCard,
   DEFAULT_PROJECTSHQ_URL,
   deleteCard,
+  deleteCardComment,
   deleteChecklistItem,
   fetchBoard,
   fetchCardDetail,
@@ -50,6 +54,7 @@ import {
   toggleChecklistItem,
   triggerHaptic,
   updateCard,
+  updateCardComment,
   updateProfileBoardId,
 } from '../projectshq-client'
 import {
@@ -77,6 +82,11 @@ const myIssuesOnly = state(false)
 const githubOnly = state(false)
 const sortBy = state<CardSortMode>('position')
 const searchQuery = state('')
+const globalSearchMode = state(false)
+const globalResults = state<ProjectsCard[]>([])
+const globalSearching = state(false)
+let globalSearchTimer: ReturnType<typeof setTimeout> | null = null
+const mobileCardTypes = ['task', 'bug', 'feature', 'epic', 'issue'] as const
 
 const composerOpen = state(false)
 const composerTitle = state('')
@@ -97,6 +107,9 @@ const savingDetail = state(false)
 const confirmDeleteCardId = state<number | null>(null)
 const detailChecklists = state<ProjectsChecklistItem[]>([])
 const detailComments = state<ProjectsComment[]>([])
+const detailActivities = state<ProjectsActivity[]>([])
+const editingCommentId = state<number | null>(null)
+const editingCommentBody = state('')
 const detailLoading = state(false)
 const newChecklistText = state('')
 const newCommentText = state('')
@@ -171,6 +184,8 @@ function clearDetail(): void {
   confirmDeleteCardId.set(null)
   detailChecklists.set([])
   detailComments.set([])
+  detailActivities.set([])
+  editingCommentId.set(null)
   newCommentText.set('')
   newChecklistText.set('')
   commentPostGitHub.set(false)
@@ -214,7 +229,7 @@ function showToast(msg: string): void {
 
 const boards = derived<ProjectsBoard[]>(() => workspace()?.boards.filter(b => b.member_user_id == null) ?? [])
 const teams = derived(() => workspace()?.teams ?? [])
-const teamMembers = derived(() => workspace()?.team?.members ?? [])
+const teamMembers = derived(() => buildTeamRoster(workspace()))
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const sprints = derived(() => boardData()?.sprints ?? [])
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
@@ -498,6 +513,7 @@ async function toggleCardDetail(card: ProjectsCard, retry = false): Promise<void
     editPoints.set(detail.card.story_points != null ? String(detail.card.story_points) : '')
     detailChecklists.set(detail.checklists ?? [])
     detailComments.set(detail.comments ?? [])
+    detailActivities.set(detail.activities ?? [])
   }
   catch (err) {
     if (!signal.aborted)
@@ -577,7 +593,7 @@ async function saveMobileCardEdits(card: ProjectsCard): Promise<void> {
   }
 }
 
-async function updateMobileField(card: ProjectsCard, patch: { assignee_user_id?: number | null, assignee_name?: string | null, sprint_id?: number | null, labels?: Array<{ name: string, color: string }> }, label: string): Promise<void> {
+async function updateMobileField(card: ProjectsCard, patch: { assignee_user_id?: number | null, assignee_name?: string | null, sprint_id?: number | null, card_type?: string, labels?: Array<{ name: string, color: string }> }, label: string): Promise<void> {
   const p = profile()
   if (!p)
     return
@@ -629,6 +645,111 @@ async function removeMobileCheck(item: ProjectsChecklistItem): Promise<void> {
     setChecklist(prev, item.card_id)
     triggerHaptic('error')
   }
+}
+
+async function archiveMobileCard(card: ProjectsCard): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('impact')
+  try {
+    await archiveCard(p, card.id, true)
+    clearDetail()
+    const snap = boardData()
+    if (snap)
+      boardData.set({ ...snap, cards: snap.cards.filter(c => c.id !== card.id) })
+    showToast(`Archived ${card.card_key}`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    detailActionError.set(err instanceof Error ? err.message : 'Could not archive issue.')
+    triggerHaptic('error')
+  }
+}
+
+async function saveMobileCommentEdit(cm: ProjectsComment): Promise<void> {
+  const p = profile()
+  const body = editingCommentBody().trim()
+  if (!p || !body) {
+    editingCommentId.set(null)
+    return
+  }
+  const prev = detailComments()
+  detailComments.set(prev.map(c => c.id === cm.id ? { ...c, body } : c))
+  editingCommentId.set(null)
+  try {
+    const res = await updateCardComment(p, cm.id, body)
+    detailComments.set(detailComments().map(c => c.id === cm.id ? res.comment : c))
+    triggerHaptic('success')
+  }
+  catch {
+    detailComments.set(prev)
+    detailActionError.set('Could not update comment.')
+    triggerHaptic('error')
+  }
+}
+
+async function deleteMobileComment(card: ProjectsCard, cm: ProjectsComment): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  const prev = detailComments()
+  const next = prev.filter(c => c.id !== cm.id)
+  detailComments.set(next)
+  mergeCard({ ...card, comment_count: next.length })
+  try {
+    await deleteCardComment(p, cm.id)
+    triggerHaptic('success')
+  }
+  catch {
+    detailComments.set(prev)
+    mergeCard({ ...card, comment_count: prev.length })
+    detailActionError.set('Could not delete comment.')
+    triggerHaptic('error')
+  }
+}
+
+function setMobileSearchInput(val: string): void {
+  searchQuery.set(val)
+  if (!globalSearchMode())
+    return
+  if (globalSearchTimer)
+    clearTimeout(globalSearchTimer)
+  const q = val.trim()
+  if (q.length < 2 || !profile()) {
+    globalResults.set([])
+    globalSearching.set(false)
+    return
+  }
+  globalSearching.set(true)
+  globalSearchTimer = setTimeout(async () => {
+    const p = profile()
+    if (!p || !globalSearchMode()) {
+      globalSearching.set(false)
+      return
+    }
+    try {
+      const res = await searchWorkspaceCards(p, q, 20)
+      if (searchQuery().trim() === q)
+        globalResults.set(res.results ?? [])
+    }
+    catch {
+      globalResults.set([])
+    }
+    finally {
+      globalSearching.set(false)
+    }
+  }, 240)
+}
+
+async function openGlobalResult(card: ProjectsCard): Promise<void> {
+  globalSearchMode.set(false)
+  globalResults.set([])
+  searchQuery.set('')
+  if (activeBoardId() !== card.board_id)
+    await selectBoard(card.board_id)
+  const target = cards().find(c => c.id === card.id) ?? card
+  await toggleCardDetail(target, true)
 }
 
 async function deleteMobileCard(card: ProjectsCard): Promise<void> {
@@ -1053,7 +1174,23 @@ onMount(() => {
     @if(profile())
       <!-- Search & Controls -->
       <view class="gap-2 mb-3">
-        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="Filter issues, #key, or is:github..." :value="searchQuery()" @input="searchQuery.set(readEventText($event))"></text-input>
+        <view class="flex-row gap-2 items-center">
+          <text-input class="flex-1 px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" :placeholder="globalSearchMode() ? 'Search across all projects...' : 'Filter issues, #key, or is:github...'" :value="searchQuery()" @input="setMobileSearchInput(readEventText($event))"></text-input>
+          <a class="px-2.5 py-2 border rounded-lg" :class="globalSearchMode() ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="globalSearchMode.set(!globalSearchMode()); setMobileSearchInput(searchQuery())">
+            <text class="font-medium text-xs" :class="globalSearchMode() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="globalSearchMode() ? 'All' : 'Board'"></text>
+          </a>
+        </view>
+        @if(globalSearchMode() && (globalSearching() || globalResults().length > 0))
+          <view class="gap-1.5 p-2.5 bg-white dark:bg-[#16171b] border border-[#5e6ad2]/30 rounded-xl">
+            <text class="font-medium text-[#5e6ad2] text-[11px] dark:text-[#a5b4fc]" :text="globalSearching() ? 'Searching workspace...' : ('Workspace matches (' + globalResults().length + ')')"></text>
+            @foreach(globalResults() as hit)
+              <a class="flex-row gap-2 items-center py-1.5 border-black/8 border-t dark:border-white/10" @click="void openGlobalResult(hit)">
+                <text class="font-mono text-[11px] text-neutral-500" :text="hit.card_key"></text>
+                <text class="flex-1 font-medium text-neutral-900 text-xs dark:text-white" :text="hit.title"></text>
+              </a>
+            @endforeach
+          </view>
+        @endif
         <view class="flex-row flex-wrap gap-1.5">
           <a class="px-2.5 py-1 border rounded-full" :class="columnFilter() === null ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="columnFilter.set(null)">
             <text class="font-medium text-xs" :class="columnFilter() === null ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="'All (' + cards().length + ')'"></text>
@@ -1202,6 +1339,17 @@ onMount(() => {
                   </view>
                 </view>
 
+                <view class="gap-1.5">
+                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Type</text>
+                  <view class="flex-row flex-wrap gap-1.5">
+                    @foreach(mobileCardTypes as ct)
+                      <a class="px-2.5 py-1 rounded-lg" :class="(card.card_type || 'task') === ct ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { card_type: ct }, 'Set type to ' + cardTypeLabel(ct))">
+                        <text class="font-medium text-xs" :class="(card.card_type || 'task') === ct ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="cardTypeLabel(ct)"></text>
+                      </a>
+                    @endforeach
+                  </view>
+                </view>
+
                 @if(teamMembers().length > 0)
                   <view class="gap-1.5">
                     <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Assignee</text>
@@ -1275,8 +1423,16 @@ onMount(() => {
                   <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(mobileBranchName(card), 'branch name')">
                     <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy Branch</text>
                   </a>
+                  @if(card.github_pr_number)
+                    <a class="px-2.5 py-1.5 bg-[#5e6ad2]/15 rounded-lg" @click="if (card.github_pr_url) openExternalUrl(card.github_pr_url)">
+                      <text class="font-medium font-mono text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="'PR #' + card.github_pr_number + ' · ' + (card.github_pr_state || 'open')"></text>
+                    </a>
+                  @endif
                   <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyCardPrompt(card)">
                     <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">AI Prompt</text>
+                  </a>
+                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="archiveMobileCard(card)">
+                    <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300">Archive</text>
                   </a>
                   <a class="px-2.5 py-1.5 bg-red-500/10 rounded-lg" @click="deleteMobileCard(card)">
                     <text class="font-medium text-red-500 text-xs" :text="confirmDeleteCardId() === card.id ? 'Confirm Delete' : 'Delete'"></text>
@@ -1310,6 +1466,16 @@ onMount(() => {
                   </view>
                 </view>
 
+                <!-- Recent Activity -->
+                @if(detailActivities().length > 0)
+                  <view class="gap-1 pt-2 border-black/8 border-t dark:border-white/10">
+                    <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Activity</text>
+                    @foreach(detailActivities().slice(0, 6) as act)
+                      <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :text="act.actor_name + ' · ' + (act.summary || act.action) + ' · ' + formatRelativeTime(act.created_at)"></text>
+                    @endforeach
+                  </view>
+                @endif
+
                 <!-- Comments -->
                 <view class="gap-1.5 pt-2 border-black/8 border-t dark:border-white/10">
                   <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Comments (' + detailComments().length + ')'"></text>
@@ -1319,9 +1485,34 @@ onMount(() => {
                     </a>
                   @endif
                   @foreach(detailComments() as cm)
-                    <view class="gap-0.5 p-2.5 bg-[#f6f7f9] dark:bg-[#111215] border border-black/8 rounded-lg dark:border-white/10">
-                      <text class="font-medium text-[11px] text-neutral-900 dark:text-white" :text="cm.author_name + ' · ' + formatRelativeTime(cm.created_at)"></text>
-                      <text class="text-neutral-700 text-xs dark:text-neutral-300" :text="cm.body"></text>
+                    <view class="gap-1 p-2.5 bg-[#f6f7f9] dark:bg-[#111215] border border-black/8 rounded-lg dark:border-white/10">
+                      <view class="flex-row items-center justify-between">
+                        <text class="font-medium text-[11px] text-neutral-900 dark:text-white" :text="cm.author_name + ' · ' + formatRelativeTime(cm.created_at)"></text>
+                        <view class="flex-row gap-2">
+                          <a @click="editingCommentId.set(cm.id); editingCommentBody.set(cm.body)">
+                            <text class="text-[11px] text-neutral-500">Edit</text>
+                          </a>
+                          <a @click="deleteMobileComment(card, cm)">
+                            <text class="text-[11px] text-red-500">Delete</text>
+                          </a>
+                        </view>
+                      </view>
+                      @if(editingCommentId() !== cm.id)
+                        <text class="text-neutral-700 text-xs dark:text-neutral-300" :text="cm.body"></text>
+                      @endif
+                      @if(editingCommentId() === cm.id)
+                        <view class="gap-1.5">
+                          <text-input class="px-2.5 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" :value="editingCommentBody()" @input="editingCommentBody.set(readEventText($event))"></text-input>
+                          <view class="flex-row gap-1.5 justify-end">
+                            <a class="px-2 py-1 bg-neutral-200 dark:bg-[#1f2128] rounded" @click="editingCommentId.set(null)">
+                              <text class="text-[11px] text-neutral-700 dark:text-neutral-200">Cancel</text>
+                            </a>
+                            <a class="px-2.5 py-1 bg-[#5e6ad2] rounded" @click="saveMobileCommentEdit(cm)">
+                              <text class="font-semibold text-[11px] text-white">Save</text>
+                            </a>
+                          </view>
+                        </view>
+                      @endif
                     </view>
                   @endforeach
                   <view class="flex-row gap-2 mt-1">

@@ -128,8 +128,12 @@ describe('Wave C Linear parity backend features', () => {
         },
       })
       expect(merged.handled).toBe(true)
-      const afterMerge = ((await db.unsafe('SELECT column_id FROM cards WHERE id = ?', [cardId])) as unknown as Array<{ column_id: number }>)[0]
+      const afterMerge = ((await db.unsafe('SELECT column_id, github_pr_number, github_pr_state, github_branch, completed_at FROM cards WHERE id = ?', [cardId])) as unknown as Array<any>)[0]
       expect(Number(afterMerge?.column_id)).toBe(doneColId)
+      expect(Number(afterMerge?.github_pr_number)).toBe(77)
+      expect(afterMerge?.github_pr_state).toBe('merged')
+      expect(afterMerge?.github_branch).toBe('eng-1-auto-transitions')
+      expect(Boolean(afterMerge?.completed_at)).toBe(true)
 
       const logs = ((await db.unsafe('SELECT action, summary FROM activity_logs WHERE card_id = ? ORDER BY id ASC', [cardId])) as unknown as Array<{ action: string, summary: string }>)
       expect(logs.some(l => l.action === 'github.pr_linked' && l.summary.includes('PR #77 opened'))).toBe(true)
@@ -139,5 +143,68 @@ describe('Wave C Linear parity backend features', () => {
     finally {
       unsub()
     }
+  })
+
+  it('persists Round 3 schema tables (relations, reactions, workspace labels, board templates) and routes Draft PRs to started column', async () => {
+    const now = new Date().toISOString()
+    await db.unsafe(
+      `INSERT INTO board_columns (board_id, name, slug, color, position, state_category, github_state_mapping, created_at, updated_at)
+       VALUES (?, 'In Progress', 'in-progress', '#f59e0b', 1, 'started', 'open', ?, ?)`,
+      [boardId, now, now],
+    )
+    const inProg = ((await db.unsafe('SELECT id FROM board_columns WHERE board_id = ? AND slug = ? LIMIT 1', [boardId, 'in-progress'])) as unknown as Array<{ id: number }>)[0]!
+    await db.unsafe(
+      `INSERT INTO cards (board_id, column_id, card_key, title, priority, card_type, position, revision, is_archived, created_at, updated_at)
+       VALUES (?, ?, 'ENG-2', 'Draft PR target', 'medium', 'task', 1, 1, 0, ?, ?)`,
+      [boardId, todoColId, now, now],
+    )
+    const card2 = ((await db.unsafe('SELECT id FROM cards WHERE board_id = ? AND card_key = ? LIMIT 1', [boardId, 'ENG-2'])) as unknown as Array<{ id: number }>)[0]!
+
+    const draftRes = await processGitHubWebhook('pull_request', {
+      action: 'opened',
+      repository: { full_name: 'hqorgs/projectshq' },
+      pull_request: {
+        number: 88,
+        draft: true,
+        html_url: 'https://github.com/hqorgs/projectshq/pull/88',
+        title: 'wip: ENG-2 draft PR',
+        body: '',
+        head: { ref: 'eng-2-draft' },
+        user: { login: 'chrisbbreuer' },
+        merged: false,
+      },
+    })
+    expect(draftRes.handled).toBe(true)
+    const afterDraft = ((await db.unsafe('SELECT column_id, github_pr_number, github_pr_state, github_pr_url FROM cards WHERE id = ?', [card2.id])) as unknown as Array<any>)[0]
+    expect(Number(afterDraft?.column_id)).toBe(inProg.id)
+    expect(Number(afterDraft?.github_pr_number)).toBe(88)
+    expect(afterDraft?.github_pr_state).toBe('draft')
+    expect(afterDraft?.github_pr_url).toBe('https://github.com/hqorgs/projectshq/pull/88')
+
+    // Verify new Round 3 tables work cleanly
+    await db.unsafe('INSERT INTO card_relations (source_card_id, target_card_id, relation_type, created_by, created_at) VALUES (?, ?, ?, ?, ?)', [cardId, card2.id, 'blocks', userId, now])
+    const rels = (await db.unsafe('SELECT relation_type FROM card_relations WHERE source_card_id = ?', [cardId])) as unknown as Array<{ relation_type: string }>
+    expect(rels.map(r => r.relation_type)).toEqual(['blocks'])
+
+    await db.unsafe('INSERT INTO workspace_labels (workspace_id, name, color, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', [workspaceId, 'security', '#ef4444', now, now])
+    const wlabels = (await db.unsafe('SELECT name, color FROM workspace_labels WHERE workspace_id = ?', [workspaceId])) as unknown as Array<{ name: string, color: string }>
+    expect(wlabels).toEqual([{ name: 'security', color: '#ef4444' }])
+
+    await db.unsafe('INSERT INTO board_templates (board_id, name, default_priority, default_card_type, labels_json, checklist_json, created_by, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [boardId, 'Bug Report', 'high', 'bug', '[]', '["Reproduce","Fix"]', userId, now, now])
+    const tpls = (await db.unsafe('SELECT name FROM board_templates WHERE board_id = ?', [boardId])) as unknown as Array<{ name: string }>
+    expect(tpls.map(t => t.name)).toEqual(['Bug Report'])
+
+    // Verify SSE event assigns monotonic id and actorUserId
+    const seenEvents: Array<{ id?: number, actorUserId?: number }> = []
+    const unsub = subscribeWorkspaceEvents(workspaceId, evt => seenEvents.push({ id: evt.id, actorUserId: evt.actorUserId }))
+    publishWorkspaceEvent({ workspaceId, type: 'column.updated', boardId, actorUserId: userId })
+    unsub()
+    expect(seenEvents.length).toBe(1)
+    expect(Number(seenEvents[0]?.id)).toBeGreaterThan(0)
+    expect(seenEvents[0]?.actorUserId).toBe(userId)
+
+    await db.unsafe('DELETE FROM card_relations WHERE source_card_id = ? OR target_card_id = ?', [cardId, card2.id])
+    await db.unsafe('DELETE FROM workspace_labels WHERE workspace_id = ?', [workspaceId])
+    await db.unsafe('DELETE FROM board_templates WHERE board_id = ?', [boardId])
   })
 })
