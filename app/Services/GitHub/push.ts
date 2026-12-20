@@ -3,7 +3,7 @@ import { db } from '@stacksjs/database/runtime'
 import { recordActivity } from '../../Support/access'
 import { decryptSecret } from '../../Support/crypto'
 import { boardColumns, normalizeLabels } from './boards'
-import { createGitHubComment, createGitHubIssue, type FetchLike, type GitHubIssue, GitHubRequestError, listIssueComments, listRepoIssues, updateGitHubIssue } from './client'
+import { createGitHubComment, createGitHubIssue, type FetchLike, type GitHubIssue, GitHubRequestError, listIssueComments, listRepoIssues, syncGitHubMilestone, updateGitHubIssue } from './client'
 import { marker } from './inbound'
 import { message, type RepositoryJob, rows, withRepository } from './repository'
 
@@ -24,6 +24,8 @@ interface Card extends CardIdentity {
   github_push_started_at?: string | null
   github_sync_status: string
   github_state: string | null
+  sprint_id?: number | null
+  sprint_milestone_number?: number | null
 }
 
 interface Comment {
@@ -38,9 +40,11 @@ interface Comment {
 async function cardForPush(id: number): Promise<Card> {
   const [card] = await rows<Card>(
     `SELECT c.*, b.workspace_id, b.github_repo_full_name AS board_github_repo,
-            col.color AS column_color, col.github_state_mapping, col.github_label_mapping
+            col.color AS column_color, col.github_state_mapping, col.github_label_mapping,
+            sp.github_milestone_number AS sprint_milestone_number
        FROM cards c JOIN boards b ON b.id = c.board_id
        JOIN board_columns col ON col.id = c.column_id AND col.board_id = b.id
+       LEFT JOIN sprints sp ON sp.id = c.sprint_id
       WHERE c.id = ? AND b.is_archived = 0 AND c.is_archived = 0`,
     [id],
   )
@@ -115,7 +119,13 @@ export async function pushCardToGitHub(
     const labels = normalizeLabels(JSON.parse(card.labels_json || '[]')).filter(label => !workflow.has(label.name.toLowerCase()))
     if (card.github_label_mapping)
       labels.push({ name: card.github_label_mapping, color: card.column_color || '#64748b' })
-    const payload = { title: card.title, body: card.description || '', labels: labels.map(label => label.name) }
+    const milestone = card.sprint_milestone_number != null ? Number(card.sprint_milestone_number) : undefined
+    const payload = {
+      title: card.title,
+      body: card.description || '',
+      labels: labels.map(label => label.name),
+      ...(milestone !== undefined ? { milestone } : {}),
+    }
     const state = card.github_state_mapping === 'open' || card.github_state_mapping === 'closed' ? card.github_state_mapping : undefined
     const creating = !card.github_issue_number
     const operation = card.github_push_id || crypto.randomUUID()
@@ -257,4 +267,52 @@ export async function pushCommentToGitHub(commentId: number, options: { fetcher?
   })
   delete result.github_push_id
   return result
+}
+
+export async function syncSprintToGitHubMilestone(
+  sprintId: number,
+  options: { fetcher?: FetchLike } = {},
+): Promise<{ sprint: any, milestone: { number: number, title: string, state: string } }> {
+  const [sprint] = await rows<any>(
+    `SELECT s.*, b.workspace_id, b.github_repo_full_name
+       FROM sprints s JOIN boards b ON b.id = s.board_id
+      WHERE s.id = ? AND b.is_archived = 0 LIMIT 1`,
+    [sprintId],
+  )
+  if (!sprint)
+    throw new Error('Cycle not found')
+  if (!sprint.github_repo_full_name)
+    throw new Error('Link this project to a GitHub repository before syncing cycles as milestones.')
+  const [repoRow] = await rows<{ connection_id: number, id: number }>(
+    `SELECT r.connection_id, r.id FROM github_repos r JOIN github_connections c ON c.id = r.connection_id
+      WHERE c.workspace_id = ? AND r.full_name = ? COLLATE NOCASE AND r.sync_enabled = 1 AND r.is_archived = 0 LIMIT 1`,
+    [sprint.workspace_id, sprint.github_repo_full_name],
+  )
+  if (!repoRow)
+    throw new Error('Enable GitHub sync for this repository before syncing milestones.')
+  return withRepository(repoRow.connection_id, repoRow.id, async ({ conn, repo, lease }) => {
+    const token = decryptSecret(conn.access_token)
+    if (!token)
+      throw new Error('Could not open the stored GitHub token. Check APP_KEY.')
+    const milestone = await syncGitHubMilestone(
+      token,
+      repo.full_name,
+      {
+        number: sprint.github_milestone_number ? Number(sprint.github_milestone_number) : null,
+        title: sprint.name,
+        description: sprint.goal || null,
+        due_on: sprint.end_date || null,
+        state: sprint.status === 'completed' ? 'closed' : 'open',
+      },
+      options.fetcher,
+    )
+    const updated = await lease.commit(async () => {
+      const [row] = await rows<any>(
+        'UPDATE sprints SET github_milestone_number = ?, updated_at = ? WHERE id = ? RETURNING *',
+        [milestone.number, new Date().toISOString(), sprint.id],
+      )
+      return row
+    })
+    return { sprint: updated, milestone }
+  })
 }

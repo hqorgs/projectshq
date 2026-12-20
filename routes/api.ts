@@ -18,6 +18,7 @@ import {
   pushCommentToGitHub,
   syncAllEnabledRepos,
   syncSingleRepo,
+  syncSprintToGitHubMilestone,
 } from '../app/Services/GitHub/sync'
 import {
   canManageWorkspace,
@@ -131,7 +132,7 @@ function formatCard(
   row: any,
   checklistStats?: { total: number, done: number },
   commentCount = 0,
-  options: { compact?: boolean } = {},
+  options: { compact?: boolean, subIssues?: { total: number, done: number }, blockedByCount?: number } = {},
 ) {
   const labels = safeJsonArray(row.labels_json)
   const card: CardIdentity & Record<string, any> = { ...row }
@@ -148,6 +149,9 @@ function formatCard(
     checklist_total: checklistStats?.total ?? 0,
     checklist_done: checklistStats?.done ?? 0,
     comment_count: commentCount,
+    sub_issue_total: options.subIssues?.total ?? 0,
+    sub_issue_done: options.subIssues?.done ?? 0,
+    blocked_by_count: options.blockedByCount ?? 0,
   }
 }
 
@@ -170,22 +174,44 @@ function pageOptions(request: any) {
 async function hydrateCardCounts(cardIds: number[]) {
   const checklistMap = new Map<number, { total: number, done: number }>()
   const commentMap = new Map<number, number>()
+  const subIssueMap = new Map<number, { total: number, done: number }>()
+  const blockedByMap = new Map<number, number>()
   if (!cardIds.length)
-    return { checklistMap, commentMap }
+    return { checklistMap, commentMap, subIssueMap, blockedByMap }
   const pageIds = JSON.stringify(cardIds)
-  const [checkRows, commentRows] = await Promise.all([
+  const [checkRows, commentRows, subRows, blockedRows] = await Promise.all([
     rows<{ card_id: number, total: number, done: number }>(
       `SELECT card_id, COUNT(*) AS total, SUM(is_completed = 1) AS done FROM card_checklists
        WHERE card_id IN (SELECT value FROM json_each(?)) GROUP BY card_id`, [pageIds]),
     rows<{ card_id: number, n: number }>(
       `SELECT card_id, COUNT(*) AS n FROM card_comments
        WHERE card_id IN (SELECT value FROM json_each(?)) GROUP BY card_id`, [pageIds]),
+    rows<{ parent_card_id: number, total: number, done: number }>(
+      `SELECT c.parent_card_id, COUNT(*) AS total,
+              SUM(CASE WHEN col.state_category IN ('completed', 'canceled') OR (col.state_category IS NULL AND col.github_state_mapping = 'closed') THEN 1 ELSE 0 END) AS done
+         FROM cards c
+         JOIN board_columns col ON col.id = c.column_id
+        WHERE c.is_archived = 0 AND c.parent_card_id IN (SELECT value FROM json_each(?))
+        GROUP BY c.parent_card_id`, [pageIds]),
+    rows<{ card_id: number, n: number }>(
+      `SELECT r.target_card_id AS card_id, COUNT(*) AS n
+         FROM card_relations r
+         JOIN cards src ON src.id = r.source_card_id AND src.is_archived = 0
+         JOIN board_columns col ON col.id = src.column_id
+        WHERE r.relation_type = 'blocks'
+          AND r.target_card_id IN (SELECT value FROM json_each(?))
+          AND NOT (col.state_category IN ('completed', 'canceled') OR (col.state_category IS NULL AND col.github_state_mapping = 'closed'))
+        GROUP BY r.target_card_id`, [pageIds]),
   ])
   for (const r of (checkRows ?? []))
     checklistMap.set(Number(r.card_id), { total: Number(r.total || 0), done: Number(r.done || 0) })
   for (const r of (commentRows ?? []))
     commentMap.set(Number(r.card_id), Number(r.n || 0))
-  return { checklistMap, commentMap }
+  for (const r of (subRows ?? []))
+    subIssueMap.set(Number(r.parent_card_id), { total: Number(r.total || 0), done: Number(r.done || 0) })
+  for (const r of (blockedRows ?? []))
+    blockedByMap.set(Number(r.card_id), Number(r.n || 0))
+  return { checklistMap, commentMap, subIssueMap, blockedByMap }
 }
 
 async function hasParentCycle(cardId: number, candidateParentId: number): Promise<boolean> {
@@ -239,7 +265,7 @@ async function hydrateBoardData(boardId: number, options: ReturnType<typeof page
       [boardId],
     ) as unknown as Promise<any[]>,
   ])
-  const { checklistMap, commentMap } = await hydrateCardCounts(rawCards.map(c => Number(c.id)))
+  const { checklistMap, commentMap, subIssueMap, blockedByMap } = await hydrateCardCounts(rawCards.map(c => Number(c.id)))
 
   const hasMore = options.limit > 0 && rawCards.length > options.limit
   if (hasMore)
@@ -248,7 +274,11 @@ async function hydrateBoardData(boardId: number, options: ReturnType<typeof page
     ...col,
     state_category: inferStateCategory(col.name, col.github_state_mapping, col.state_category),
   }))
-  const cards = (rawCards ?? []).map(c => formatCard(c, checklistMap.get(Number(c.id)), commentMap.get(Number(c.id)) ?? 0, options))
+  const cards = (rawCards ?? []).map(c => formatCard(c, checklistMap.get(Number(c.id)), commentMap.get(Number(c.id)) ?? 0, {
+    compact: options.compact,
+    subIssues: subIssueMap.get(Number(c.id)),
+    blockedByCount: blockedByMap.get(Number(c.id)) ?? 0,
+  }))
   return { columns, cards, sprints: sprints ?? [], nextOffset: hasMore ? options.offset + options.limit : null }
 }
 
@@ -519,6 +549,8 @@ route.patch('/boards/:boardId', async (request: any) => {
   const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : board.name
   const description = typeof body.description === 'string' ? body.description.trim().slice(0, 500) : board.description
   const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : board.color
+  const icon = typeof body.icon === 'string' && body.icon.trim() ? body.icon.trim().slice(0, 40) : board.icon
+  const defaultView = ['board', 'list', 'sprints', 'roadmap'].includes(String(body.default_view)) ? String(body.default_view) : (board.default_view || 'board')
   if (body.github_repo_full_name !== undefined && !await canManageWorkspace(user.id, board.workspace_id))
     return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
   const githubRepo = body.github_repo_full_name !== undefined
@@ -527,12 +559,62 @@ route.patch('/boards/:boardId', async (request: any) => {
   const now = new Date().toISOString()
 
   await db.unsafe(
-    'UPDATE boards SET name = ?, description = ?, color = ?, github_repo_full_name = ?, updated_at = ? WHERE id = ?',
-    [name, description, color, githubRepo, now, board.id],
+    'UPDATE boards SET name = ?, description = ?, color = ?, icon = ?, default_view = ?, github_repo_full_name = ?, updated_at = ? WHERE id = ?',
+    [name, description, color, icon, defaultView, githubRepo, now, board.id],
   )
   const updated = ((await db.unsafe('SELECT * FROM boards WHERE id = ? LIMIT 1', [board.id])) as unknown as any[])[0]
   publishWorkspaceEvent({ type: 'board.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ board: updated })
+})
+
+route.post('/boards/reorder', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const workspace = await ensureUserWorkspace(user, request)
+  const body = await readJsonBody(request)
+  const rawIds = Array.isArray(body.board_ids) ? body.board_ids.map(Number).filter(n => Number.isSafeInteger(n) && n > 0) : []
+  const existing = await rows<{ id: number }>(
+    'SELECT id FROM boards WHERE workspace_id = ? AND is_archived = 0 AND member_user_id IS NULL ORDER BY position ASC, id ASC',
+    [workspace.id],
+  )
+  const validSet = new Set(existing.map(b => Number(b.id)))
+  const ordered: number[] = []
+  const seen = new Set<number>()
+  for (const id of rawIds) {
+    if (validSet.has(id) && !seen.has(id)) {
+      seen.add(id)
+      ordered.push(id)
+    }
+  }
+  for (const b of existing) {
+    const id = Number(b.id)
+    if (!seen.has(id)) {
+      seen.add(id)
+      ordered.push(id)
+    }
+  }
+  const now = new Date().toISOString()
+  await db.transaction(async () => {
+    for (let i = 0; i < ordered.length; i++)
+      await db.unsafe('UPDATE boards SET position = ?, updated_at = ? WHERE id = ? AND workspace_id = ?', [i, now, ordered[i], workspace.id])
+  })
+  publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ ok: true, board_ids: ordered })
+})
+
+route.post('/boards/:boardId/unarchive', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const boardId = Number(request.params?.boardId)
+  const board = await first('SELECT * FROM boards WHERE id = ?', [boardId])
+  if (!board || !await canManageWorkspace(user.id, board.workspace_id))
+    return jsonResponse({ error: 'Board not found' }, 404)
+  const now = new Date().toISOString()
+  const updated = await first('UPDATE boards SET is_archived = 0, updated_at = ? WHERE id = ? RETURNING *', [now, board.id])
+  publishWorkspaceEvent({ type: 'board.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ ok: true, board: updated })
 })
 
 route.delete('/boards/:boardId', async (request: any) => {
@@ -701,11 +783,20 @@ route.post('/boards/:boardId/cards', async (request: any) => {
   const body = await readJsonBody(request)
   if (body.post_to_github !== undefined && typeof body.post_to_github !== 'boolean')
     return invalid('post_to_github', 'Choose whether to publish this card.')
-  const title = String(body.title || '').trim().slice(0, 255)
-  if (!title)
+  const rawTitle = String(body.title || '').trim().slice(0, 255)
+  if (!rawTitle)
     return jsonResponse({ error: 'Card title is required' }, 400)
 
   let card = await db.transaction(async () => {
+    let tpl: any = null
+    if (body.template_id != null && body.template_id !== '') {
+      const tplId = Number(body.template_id)
+      if (Number.isSafeInteger(tplId) && tplId > 0)
+        tpl = await first('SELECT * FROM board_templates WHERE id = ? AND board_id = ?', [tplId, board.id])
+    }
+    const prefix = tpl?.title_prefix ? String(tpl.title_prefix).trim() : ''
+    const title = (prefix && !rawTitle.toLowerCase().startsWith(prefix.toLowerCase()) ? `${prefix} ${rawTitle}` : rawTitle).slice(0, 255)
+
     const columns = ((await db.unsafe('SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC', [board.id])) as unknown as any[]) ?? []
     if (columns.length === 0)
       return jsonResponse({ error: 'Board has no columns' }, 400)
@@ -719,9 +810,15 @@ route.post('/boards/:boardId/cards', async (request: any) => {
       return invalidFields
     const cardKey = await allocateCardKey(board)
     const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ?', [columnId])) as unknown as Array<{ pos: number }>)[0]
-    const priority = ['urgent', 'high', 'medium', 'low'].includes(String(body.priority)) ? String(body.priority) : 'medium'
-    const cardType = body.card_type ?? 'task'
-    const labels = safeJsonArray(body.labels)
+    const priority = ['urgent', 'high', 'medium', 'low'].includes(String(body.priority))
+      ? String(body.priority)
+      : (tpl && ['urgent', 'high', 'medium', 'low'].includes(String(tpl.default_priority)) ? String(tpl.default_priority) : 'medium')
+    const cardType = body.card_type ?? tpl?.default_card_type ?? 'task'
+    const bodyLabels = safeJsonArray(body.labels)
+    const labels = bodyLabels.length > 0 ? bodyLabels : (tpl ? safeJsonArray(tpl.labels_json) : [])
+    const description = typeof body.description === 'string' && body.description.trim()
+      ? body.description
+      : (typeof body.description === 'string' && !tpl ? body.description : String(tpl?.description ?? ''))
     const sprintId = body.sprint_id ? Number(body.sprint_id) : null
     const storyPoints = body.story_points !== undefined && body.story_points !== null && body.story_points !== '' ? Math.max(0, Number(body.story_points)) : null
     const dueDate = typeof body.due_date === 'string' && body.due_date.trim() ? body.due_date.trim().slice(0, 40) : null
@@ -753,7 +850,7 @@ route.post('/boards/:boardId/cards', async (request: any) => {
         parentCardId,
         cardKey,
         title,
-        typeof body.description === 'string' ? body.description : '',
+        description,
         priority,
         cardType,
         Number(posRow?.pos ?? 0),
@@ -767,6 +864,15 @@ route.post('/boards/:boardId/cards', async (request: any) => {
         now,
       ],
     )
+    const checklistTitles = Array.isArray(body.checklist)
+      ? body.checklist.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 25)
+      : (tpl ? safeJsonArray(tpl.checklist_json).map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 25) : [])
+    for (let idx = 0; idx < checklistTitles.length; idx++) {
+      await db.unsafe(
+        'INSERT INTO card_checklists (card_id, title, is_completed, position, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?)',
+        [card.id, checklistTitles[idx]!.slice(0, 255), idx, now, now],
+      )
+    }
     await recordActivity({
       workspaceId: board.workspace_id,
       boardId: board.id,
@@ -1646,6 +1752,33 @@ route.post('/boards/:boardId/templates', async (request: any) => {
   return jsonResponse({ template: { ...template, labels, checklist } }, 201)
 })
 
+route.patch('/templates/:templateId', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const tpl = await first('SELECT * FROM board_templates WHERE id = ?', [Number(request.params?.templateId)])
+  if (!tpl || !await findOwnedBoard(user, tpl.board_id))
+    return jsonResponse({ error: 'Template not found' }, 404)
+  const body = await readJsonBody(request)
+  const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : tpl.name
+  const titlePrefix = body.title_prefix === undefined ? tpl.title_prefix : (String(body.title_prefix ?? '').trim().slice(0, 80) || null)
+  const description = typeof body.description === 'string' ? body.description : (tpl.description ?? '')
+  const defaultPriority = ['urgent', 'high', 'medium', 'low'].includes(body.default_priority) ? body.default_priority : tpl.default_priority
+  const defaultCardType = ['task', 'bug', 'feature', 'epic', 'issue'].includes(body.default_card_type) ? body.default_card_type : tpl.default_card_type
+  const labels = Array.isArray(body.labels) ? body.labels : safeJsonArray(tpl.labels_json)
+  const checklist = Array.isArray(body.checklist)
+    ? body.checklist.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 25)
+    : safeJsonArray(tpl.checklist_json)
+  const updated = await first(
+    `UPDATE board_templates
+        SET name = ?, title_prefix = ?, description = ?, default_priority = ?, default_card_type = ?,
+            labels_json = ?, checklist_json = ?, updated_at = ?
+      WHERE id = ? RETURNING *`,
+    [name, titlePrefix, description, defaultPriority, defaultCardType, JSON.stringify(labels), JSON.stringify(checklist), new Date().toISOString(), tpl.id],
+  )
+  return jsonResponse({ template: { ...updated, labels, checklist } })
+})
+
 route.delete('/templates/:templateId', async (request: any) => {
   const user = await currentUser(request)
   if (!user)
@@ -1756,6 +1889,25 @@ route.get('/sprints/:sprintId/burndown', async (request: any) => {
 })
 route.post('/sprints/:sprintId/start', request => transitionSprint(request, 'start'))
 route.post('/sprints/:sprintId/complete', request => transitionSprint(request, 'complete'))
+route.post('/sprints/:sprintId/sync-github', async (request: any) => {
+  const user = await currentUser(request)
+  if (!user)
+    return jsonResponse({ error: 'Unauthorized' }, 401)
+  const sprint = await first('SELECT * FROM sprints WHERE id = ?', [Number(request.params?.sprintId)])
+  if (!sprint)
+    return jsonResponse({ error: 'Sprint not found' }, 404)
+  const board = await findOwnedBoard(user, sprint.board_id)
+  if (!board)
+    return jsonResponse({ error: 'Sprint not found' }, 404)
+  try {
+    const result = await syncSprintToGitHubMilestone(sprint.id)
+    publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: board.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
+    return jsonResponse({ ok: true, ...result })
+  }
+  catch (err) {
+    return jsonResponse({ error: err instanceof Error ? err.message : 'Could not sync milestone to GitHub.' }, 409)
+  }
+})
 route.delete('/sprints/:sprintId', request => transitionSprint(request, 'delete'))
 
 // Workspace-wide Global Search, Cross-Board My Issues, Inbox & Real-Time SSE

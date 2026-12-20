@@ -69,6 +69,15 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
   const column = pickColumnForIssue(columns, issue.state, labels)
   const assignee = issue.assignee ?? issue.assignees?.[0]
   const login = assignee?.login ?? null
+  let matchedSprintId: number | null = null
+  if (issue.milestone?.number) {
+    const [sp] = await rows<{ id: number }>(
+      'SELECT id FROM sprints WHERE board_id = ? AND github_milestone_number = ? LIMIT 1',
+      [column.board_id, Number(issue.milestone.number)],
+    )
+    if (sp)
+      matchedSprintId = Number(sp.id)
+  }
   const now = new Date().toISOString()
   const content = [
     issue.title.slice(0, 255), op ? body.slice(0, -marker(op).length).trimEnd() : body,
@@ -97,10 +106,11 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
        github_assignee = ?, assignee_name = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_name END,
        assignee_avatar = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_avatar END,
        column_id = ?, github_state = ?, github_url = ?, github_updated_at = ?, github_synced_at = ?, updated_at = ?,
+       sprint_id = CASE WHEN ? IS NOT NULL THEN ? ELSE sprint_id END,
        github_sync_status = 'synced', github_sync_error = NULL, revision = revision + 1
        WHERE id = ? AND board_id = ? AND github_sync_status NOT IN ('pending_push', 'error')
          AND (github_updated_at IS NULL OR julianday(github_updated_at) < julianday(?)) RETURNING id`,
-      [...fields, current.id, column.board_id, issue.updated_at],
+      [...fields, matchedSprintId, matchedSprintId, current.id, column.board_id, issue.updated_at],
     )
     return { id: current.id, change: changed.length ? 'updated' : 'skipped' }
   }
@@ -108,12 +118,12 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
   const [inserted] = await rows<{ id: number }>(
     `INSERT INTO cards (title, description, priority, card_type, labels_json, github_assignee, assignee_name,
       assignee_avatar, column_id, github_state, github_url, github_updated_at, github_synced_at, updated_at,
-      board_id, card_key, github_workspace_id, github_repo_id, github_repo, github_issue_number, github_issue_id,
+      board_id, sprint_id, card_key, github_workspace_id, github_repo_id, github_repo, github_issue_number, github_issue_id,
       github_is_pr, created_at, github_sync_status, position)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
       (SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?)) RETURNING id`,
     [
-      ...fields, column.board_id, `${repo.name.slice(0, 8).toUpperCase()}#${issue.number}`,
+      ...fields, column.board_id, matchedSprintId, `${repo.name.slice(0, 8).toUpperCase()}#${issue.number}`,
       conn.workspace_id, repo.github_repo_id, repo.full_name, issue.number, String(issue.id),
       issue.pull_request ? 1 : 0, issue.created_at || now, column.id,
     ],

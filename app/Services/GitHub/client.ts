@@ -46,6 +46,7 @@ export interface GitHubIssue {
   labels: Array<GitHubLabel | string>
   assignee?: { login: string, avatar_url?: string } | null
   assignees?: Array<{ login: string, avatar_url?: string }>
+  milestone?: { number: number, title?: string, state?: string, due_on?: string | null } | null
   pull_request?: Record<string, unknown>
   comments: number
   created_at: string
@@ -236,7 +237,7 @@ export async function listIssueComments(
 export async function createGitHubIssue(
   token: string,
   fullName: string,
-  payload: { title: string, body?: string | null, labels?: string[] },
+  payload: { title: string, body?: string | null, labels?: string[], milestone?: number | null },
   fetcher?: FetchLike,
 ): Promise<GitHubIssue> {
   const res = await githubRequest<GitHubIssue>(`/repos/${fullName}/issues`, token, {
@@ -245,6 +246,7 @@ export async function createGitHubIssue(
       title: payload.title,
       body: payload.body ?? '',
       labels: payload.labels && payload.labels.length > 0 ? payload.labels : undefined,
+      ...(payload.milestone != null ? { milestone: payload.milestone } : {}),
     },
     fetcher,
   })
