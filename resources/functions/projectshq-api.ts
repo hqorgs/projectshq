@@ -1,6 +1,37 @@
 import type { BoardSummary, CardIdentity, CardType, SprintHistory } from '../shared/contracts'
 
-export type WorkspaceSection = 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'github'
+export type WorkspaceSection = 'inbox' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'github'
+
+export interface PhqInboxItem extends PhqActivity {
+  card_id?: number | null
+  board_id?: number | null
+  card_key?: string | null
+  card_title?: string | null
+  card_board_id?: number | null
+  card_priority?: string | null
+  board_name?: string | null
+}
+
+export interface PhqBurndownPoint {
+  date: string
+  ideal: number
+  scope: number
+  completed: number | null
+}
+
+export interface PhqBurndown {
+  sprint_id: number
+  total_scope: number
+  points: PhqBurndownPoint[]
+}
+
+export interface PhqSearchResult extends PhqCard {
+  board_name?: string | null
+  board_key_prefix?: string | null
+  column_name?: string | null
+  column_slug?: string | null
+  column_color?: string | null
+}
 
 export interface PhqUser {
   id: number

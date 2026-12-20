@@ -1,6 +1,6 @@
 import { sprintPercentage } from '../shared/board'
 import type { BulkResult, SprintHistory } from '../shared/contracts'
-import type { PhqCard, PhqColumn, PhqSprint } from './projectshq-api'
+import type { PhqBurndownPoint, PhqCard, PhqColumn, PhqSprint } from './projectshq-api'
 
 export function localToday(now = new Date()): string {
   const y = now.getFullYear()
@@ -156,8 +156,15 @@ export function dashboardFocus() {
   return { reset, activate, trap }
 }
 
+export type RoadmapZoom = 'fit' | 'month' | 'quarter' | 'year'
+
 /** Scale every row to the same set of calendar days, including the final day. */
-export function roadmapAxis(sprints: { id: number, name: string, start_date: string | null, end_date: string | null }[], cards: PhqCard[], now = new Date()) {
+export function roadmapAxis(
+  sprints: { id: number, name: string, start_date: string | null, end_date: string | null }[],
+  cards: PhqCard[],
+  now = new Date(),
+  zoom: RoadmapZoom = 'fit',
+) {
   const ranges = sprints.flatMap((sprint) => {
     const start = Date.parse(sprint.start_date || '')
     const end = Date.parse(sprint.end_date || '')
@@ -170,21 +177,30 @@ export function roadmapAxis(sprints: { id: number, name: string, start_date: str
   const dates = [...ranges.flatMap(range => [range.start, range.end]), ...milestones.map(m => m.day)]
   if (!dates.length)
     return { ticks: [], gridTicks: [], todayPct: null, ranges: [], milestones: [] }
-  const first = dates.reduce((a, b) => Math.min(a, b))
-  const last = dates.reduce((a, b) => Math.max(a, b))
   const day = 86400000
+  const rawFirst = dates.reduce((a, b) => Math.min(a, b))
+  const rawLast = dates.reduce((a, b) => Math.max(a, b))
+  const minSpanDays = zoom === 'year' ? 365 : zoom === 'quarter' ? 90 : zoom === 'month' ? 30 : 0
+  let first = rawFirst
+  let last = rawLast
+  const rawSpanDays = Math.round((rawLast - rawFirst) / day) + 1
+  if (minSpanDays > 0 && rawSpanDays < minSpanDays) {
+    const pad = Math.floor((minSpanDays - rawSpanDays) / 2)
+    first = rawFirst - pad * day
+    last = first + (minSpanDays - 1) * day
+  }
   const width = last - first + day
   const pct = (delta: number) => 100 * delta / width
   const ticks = Array.from(new Set([first, first + Math.floor((last - first) / (day * 2)) * day, last]))
     .map(value => new Date(value).toISOString().slice(0, 10))
   const totalDays = Math.max(1, Math.round(width / day))
-  const stepDays = totalDays <= 21 ? 3 : totalDays <= 60 ? 7 : totalDays <= 180 ? 14 : 30
+  const stepDays = zoom === 'year' ? 30 : zoom === 'month' ? 3 : totalDays <= 21 ? 3 : totalDays <= 60 ? 7 : totalDays <= 180 ? 14 : 30
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
   const gridTicks: Array<{ label: string, pct: number }> = []
   for (let ts = first; ts <= last; ts += stepDays * day) {
     const d = new Date(ts)
     gridTicks.push({
-      label: `${months[d.getUTCMonth()]} ${d.getUTCDate()}`,
+      label: zoom === 'year' ? `${months[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}` : `${months[d.getUTCMonth()]} ${d.getUTCDate()}`,
       pct: Math.min(98, Math.max(0, pct(ts - first))),
     })
   }
@@ -198,13 +214,65 @@ export function roadmapAxis(sprints: { id: number, name: string, start_date: str
     todayPct,
     ranges: ranges.map(({ sprint, start, end }) => ({
       ...sprint,
-      style: `left: ${pct(start - first)}%; width: ${pct(end - start + day)}%`,
+      style: `left: ${Math.max(0, pct(start - first))}%; width: ${Math.min(100, pct(end - start + day))}%`,
     })),
     milestones: milestones.map(({ card, day: due }) => ({
       card,
-      style: `left: ${pct(due - first + day / 2)}%`,
+      style: `left: ${Math.min(99, Math.max(1, pct(due - first + day / 2)))}%`,
     })),
   }
+}
+
+/** Build SVG polyline/area paths for a cycle scope-and-completion burndown chart. */
+export function buildBurndownSvg(points: PhqBurndownPoint[], totalScope: number) {
+  if (!points.length)
+    return null
+  const w = 440
+  const h = 110
+  const padX = 8
+  const padY = 10
+  const innerW = w - padX * 2
+  const innerH = h - padY * 2
+  const maxY = Math.max(1, totalScope, ...points.map(p => Math.max(p.scope, p.ideal, p.completed ?? 0)))
+  const xFor = (idx: number) => padX + (points.length === 1 ? innerW : (idx / (points.length - 1)) * innerW)
+  const yFor = (val: number) => padY + innerH - (Math.max(0, val) / maxY) * innerH
+
+  const idealPts = points.map((p, i) => `${xFor(i).toFixed(1)},${yFor(p.ideal).toFixed(1)}`).join(' ')
+  const actualEntries = points
+    .map((p, i) => p.completed === null ? null : { x: xFor(i), y: yFor(p.completed) })
+    .filter((entry): entry is { x: number, y: number } => entry !== null)
+  const completedPath = actualEntries.map(e => `${e.x.toFixed(1)},${e.y.toFixed(1)}`).join(' ')
+  const completedArea = actualEntries.length
+    ? `${actualEntries[0]!.x.toFixed(1)},${(padY + innerH).toFixed(1)} ${completedPath} ${actualEntries[actualEntries.length - 1]!.x.toFixed(1)},${(padY + innerH).toFixed(1)}`
+    : ''
+
+  return {
+    width: w,
+    height: h,
+    scopeY: Number(yFor(totalScope).toFixed(1)),
+    idealPath: idealPts,
+    completedPath,
+    completedArea,
+    startLabel: points[0]?.date.slice(5) || '',
+    endLabel: points[points.length - 1]?.date.slice(5) || '',
+  }
+}
+
+/** Toggle the Nth GFM task list item (`- [ ]` / `- [x]`) in a Markdown string. */
+export function toggleMarkdownTask(markdown: string, taskIndex: number): string {
+  const lines = markdown.replace(/\r\n?/g, '\n').split('\n')
+  let idx = 0
+  for (let i = 0; i < lines.length; i++) {
+    const match = lines[i]?.match(/^(\s*[-*]\s+\[)([ xX])(\]\s+.*)$/)
+    if (match) {
+      if (idx === taskIndex) {
+        lines[i] = `${match[1]}${match[2] === ' ' ? 'x' : ' '}${match[3]}`
+        break
+      }
+      idx++
+    }
+  }
+  return lines.join('\n')
 }
 
 function escapeHtml(text: string): string {

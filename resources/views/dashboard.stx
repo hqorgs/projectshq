@@ -24,12 +24,15 @@ defineClientPayload({ authenticated })
 import type {
   PhqActivity,
   PhqBoard,
+  PhqBurndown,
   PhqCard,
   PhqChecklistItem,
   PhqColumn,
   PhqComment,
   PhqGithubRepo,
   PhqGithubStatus,
+  PhqInboxItem,
+  PhqSearchResult,
   PhqSprint,
   PhqUser,
   PhqWorkspace,
@@ -61,11 +64,12 @@ import type {
   DashboardGroupBy,
   DashboardOrder,
   DashboardSwimlaneBy,
+  RoadmapZoom,
 } from '../functions/projectshq-dashboard'
 import {
-  buildBoardSwimlanes, buildListGroups, bulkUpdate, captureDestination, cardChanges, dashboardFocus,
+  buildBoardSwimlanes, buildBurndownSvg, buildListGroups, bulkUpdate, captureDestination, cardChanges, dashboardFocus,
   dashboardLogin, focusCard, groupByColumn, indexBoard, insertionIndex, latestRequest, localToday,
-  matchesSmartSearch, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals,
+  matchesSmartSearch, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask,
 } from '../functions/projectshq-dashboard'
 
 // A team link starts a new dashboard lifetime. In-flight edits in another
@@ -273,6 +277,13 @@ const adminTransferOpen = state(false)
 const selectedCard = state<PhqCard | null>(null)
 const drawerChecklists = state<PhqChecklistItem[]>([])
 const drawerComments = state<PhqComment[]>([])
+const drawerActivities = state<PhqActivity[]>([])
+const drawerExpanded = state(false)
+const commentBusy = state(false)
+const editingCommentId = state<number | null>(null)
+const editingCommentBody = state('')
+const editingChecklistId = state<number | null>(null)
+const editingChecklistTitle = state('')
 const drawerLoading = state(false)
 const drawerSaving = state(false)
 const draftTitle = state('')
@@ -298,6 +309,25 @@ const draftCommentPostGh = state(false)
 const draftPushRepo = state('')
 const pushGithubBusy = state(false)
 const deleteCardConfirm = state(false)
+
+// Inbox, cross-board search, cycle burndown & roadmap controls
+const inboxItems = state<PhqInboxItem[]>([])
+const inboxLoading = state(false)
+const inboxReadAt = useLocalStorage('phq_inbox_read_at', '')
+const globalSearchResults = state<PhqSearchResult[]>([])
+const activeBurndown = state<PhqBurndown | null>(null)
+const editingSprintId = state<number | null>(null)
+const editSprintName = state('')
+const editSprintGoal = state('')
+const editSprintStart = state('')
+const editSprintEnd = state('')
+const editSprintBusy = state(false)
+const deletingSprintId = state<number | null>(null)
+const roadmapZoom = state<RoadmapZoom>('fit')
+const roadmapMode = state<'issues' | 'projects'>('issues')
+let globalSearchTimer: ReturnType<typeof setTimeout> | null = null
+let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let sseSource: EventSource | null = null
 
 // GitHub Sync Hub state
 const ghTokenInput = state('')
@@ -613,7 +643,7 @@ const filteredRepos = derived(() => {
 
 interface CommandItem {
   id: string
-  group: 'Issue' | 'Commands' | 'Projects' | 'Issues'
+  group: 'Issue' | 'Commands' | 'Projects' | 'Issues' | 'Other Projects'
   label: string
   meta?: string
   shortcut?: string
@@ -664,6 +694,7 @@ const commandItems = derived((): CommandItem[] => {
     ...(activeBoard() && columns().length > 0
       ? [{ id: 'cmd-new', group: 'Commands' as const, label: 'Create new issue', shortcut: 'C', icon: 'i-hugeicons-plus-sign', run: () => openCreateModal() }]
       : []),
+    { id: 'cmd-inbox', group: 'Commands', label: 'Go to Inbox', shortcut: 'G I', icon: 'i-hugeicons-inbox', run: () => openInboxSection() },
     { id: 'cmd-board', group: 'Commands', label: 'Go to Board', shortcut: 'G B', icon: 'i-hugeicons-kanban', run: () => activeSection.set('board') },
     { id: 'cmd-list', group: 'Commands', label: 'Go to List', shortcut: 'G L', icon: 'i-hugeicons-list-view', run: () => activeSection.set('list') },
     { id: 'cmd-cycles', group: 'Commands', label: 'Go to Cycles', shortcut: 'G S', icon: 'i-hugeicons-timer-02', run: () => activeSection.set('sprints') },
@@ -700,12 +731,14 @@ const commandItems = derived((): CommandItem[] => {
     }
   }
 
+  const localCardIds = new Set<number>()
   let matchedCards = 0
   for (const c of cards()) {
     if (matchedCards >= 10)
       break
     if (!q || `${c.card_key} ${c.title} ${c.github_repo || ''}`.toLowerCase().includes(q)) {
       matchedCards++
+      localCardIds.add(c.id)
       list.push({
         id: `card-${c.id}`,
         group: 'Issues',
@@ -718,7 +751,114 @@ const commandItems = derived((): CommandItem[] => {
     }
   }
 
+  if (q.length >= 2) {
+    for (const remote of globalSearchResults()) {
+      if (localCardIds.has(remote.id))
+        continue
+      list.push({
+        id: `remote-${remote.id}`,
+        group: 'Other Projects',
+        label: remote.title,
+        meta: `${remote.card_key} · ${remote.board_name || ''}`.trim(),
+        priority: remote.priority,
+        run: () => { void openRemoteCard(remote.board_id, remote) },
+      })
+    }
+  }
+
   return list
+})
+
+function onCommandQueryInput(val: string): void {
+  commandQuery.set(val)
+  commandIndex.set(0)
+  if (globalSearchTimer)
+    clearTimeout(globalSearchTimer)
+  const q = val.trim()
+  if (q.length < 2) {
+    globalSearchResults.set([])
+    return
+  }
+  globalSearchTimer = setTimeout(() => {
+    void apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(q)}&limit=10`)
+      .then((res) => {
+        if (commandQuery().trim() === q)
+          globalSearchResults.set(res.results ?? [])
+      })
+      .catch(() => {})
+  }, 180)
+}
+
+async function openRemoteCard(boardId: number, card: PhqCard): Promise<void> {
+  if (activeBoardId() !== boardId)
+    await loadBoard(boardId)
+  if (activeSection() !== 'board' && activeSection() !== 'list')
+    activeSection.set('board')
+  await openCardDrawer(card)
+}
+
+async function loadInbox(): Promise<void> {
+  inboxLoading.set(true)
+  try {
+    const res = await apiJson<{ items: PhqInboxItem[] }>('/api/inbox')
+    inboxItems.set(res.items ?? [])
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not load inbox')
+  }
+  finally {
+    inboxLoading.set(false)
+  }
+}
+
+function openInboxSection(): void {
+  activeSection.set('inbox')
+  sidebarOpen.set(false)
+  void loadInbox()
+}
+
+const unreadInboxCount = derived(() => {
+  const cutoff = inboxReadAt()
+  if (!cutoff)
+    return inboxItems().length
+  return inboxItems().filter(item => String(item.created_at || '') > cutoff).length
+})
+
+async function openInboxItem(item: PhqInboxItem): Promise<void> {
+  const boardId = item.card_board_id ?? item.board_id ?? null
+  if (boardId && activeBoardId() !== boardId)
+    await loadBoard(boardId)
+  if (item.card_id) {
+    const match = cards().find(c => c.id === item.card_id)
+    if (match) {
+      await openCardDrawer(match)
+      return
+    }
+  }
+  activeSection.set('board')
+}
+
+async function loadActiveBurndown(): Promise<void> {
+  const sp = activeSprint()
+  if (!sp) {
+    activeBurndown.set(null)
+    return
+  }
+  try {
+    const data = await apiJson<PhqBurndown>(`/api/sprints/${sp.id}/burndown`)
+    if (activeSprint()?.id === sp.id)
+      activeBurndown.set(data)
+  }
+  catch {
+    activeBurndown.set(null)
+  }
+}
+
+const activeBurndownSvg = derived(() => {
+  const bd = activeBurndown()
+  if (!bd || bd.sprint_id !== activeSprint()?.id)
+    return null
+  return buildBurndownSvg(bd.points, bd.total_scope)
 })
 
 function runCommandItem(item: CommandItem): void {
@@ -821,7 +961,7 @@ const scheduledCards = derived(() => {
     .sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || '')))
 })
 
-const timeline = derived(() => roadmapAxis(sprints(), scheduledCards()))
+const timeline = derived(() => roadmapAxis(sprints(), scheduledCards(), new Date(), roadmapZoom()))
 const unscheduledCards = derived(() => cards().filter(c => !c.due_date))
 
 function flashNotice(msg: string, undo?: { label: string, run: () => Promise<void> }): void {
@@ -1613,6 +1753,9 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
   conflict.set(null)
   drawerSaving.set(false)
   drawerDeployments.set([])
+  drawerActivities.set([])
+  editingCommentId.set(null)
+  editingChecklistId.set(null)
   draftLabelInput.set('')
   draftChecklistTitle.set('')
   draftCommentBody.set('')
@@ -1622,7 +1765,7 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
   drawerComments.set([])
   drawerLoading.set(true)
   try {
-    const detail = await apiJson<{ card: PhqCard, checklists: PhqChecklistItem[], comments: PhqComment[], deployments: Deployment[] }>(`/api/cards/${cardId}`, { signal })
+    const detail = await apiJson<{ card: PhqCard, checklists: PhqChecklistItem[], comments: PhqComment[], deployments: Deployment[], activities?: PhqActivity[] }>(`/api/cards/${cardId}`, { signal })
     if (!drawerRequest.current(signal))
       return
     if (detail.card.id !== cardId || detail.card.board_id !== activeBoardId() || !Number.isInteger(detail.card.revision))
@@ -1631,6 +1774,7 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
     draftPushRepo.set(detail.card.github_issue_number ? detail.card.github_repo || '' : publishRepo())
     drawerChecklists.set(detail.checklists)
     drawerComments.set(detail.comments)
+    drawerActivities.set(detail.activities ?? [])
     drawerDeployments.set(detail.deployments ?? [])
     selectedCard.set(detail.card)
     focusedCardId.set(detail.card.id)
@@ -1652,7 +1796,88 @@ function closeCardDrawer(): void {
   selectedCard.set(null)
   conflict.set(null)
   deleteCardConfirm.set(false)
+  editingCommentId.set(null)
+  editingChecklistId.set(null)
   syncIssueUrl(null)
+}
+
+function stepDrawerIssue(delta: -1 | 1): void {
+  const cur = selectedCard()
+  if (!cur)
+    return
+  const list = visibleOrderedCards()
+  const idx = list.findIndex(c => c.id === cur.id)
+  if (idx === -1)
+    return
+  const next = list[idx + delta]
+  if (next)
+    void openCardDrawer(next)
+}
+
+type DrawerTimelineEntry =
+  | { kind: 'comment', id: string, created_at: string, comment: PhqComment }
+  | { kind: 'activity', id: string, created_at: string, activity: PhqActivity }
+
+const drawerTimeline = derived((): DrawerTimelineEntry[] => {
+  const entries: DrawerTimelineEntry[] = [
+    ...drawerComments().map(comment => ({
+      kind: 'comment' as const,
+      id: `c-${comment.id}`,
+      created_at: comment.created_at,
+      comment,
+    })),
+    ...drawerActivities()
+      .filter(a => a.action !== 'comment.created')
+      .map(activity => ({
+        kind: 'activity' as const,
+        id: `a-${activity.id}`,
+        created_at: activity.created_at,
+        activity,
+      })),
+  ]
+  return entries.sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+})
+
+function onMarkdownClick(e: MouseEvent, isDescription: boolean): void {
+  const target = e.target as HTMLElement | null
+  if (!target)
+    return
+  const copyBtn = target.closest<HTMLElement>('[data-copy-code]')
+  if (copyBtn) {
+    const code = copyBtn.closest('.phq-md-code-wrap')?.querySelector('pre code')?.textContent ?? ''
+    if (code)
+      void copyText(code, 'code block')
+    return
+  }
+  const issueBtn = target.closest<HTMLElement>('[data-issue-ref]')
+  if (issueBtn) {
+    const refKey = (issueBtn.getAttribute('data-issue-ref') || '').toLowerCase()
+    if (!refKey)
+      return
+    const local = cards().find(c => c.card_key.toLowerCase() === refKey)
+    if (local) {
+      void openCardDrawer(local)
+      return
+    }
+    void apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(refKey)}&limit=5`)
+      .then((res) => {
+        const hit = (res.results || []).find(r => r.card_key.toLowerCase() === refKey)
+        if (hit)
+          void openRemoteCard(hit.board_id, hit)
+      })
+      .catch(() => {})
+    return
+  }
+  if (isDescription) {
+    const taskCb = target.closest<HTMLInputElement>('input[data-md-task]')
+    if (taskCb) {
+      const idx = Number(taskCb.getAttribute('data-md-task'))
+      if (Number.isInteger(idx) && idx >= 0) {
+        draftDesc.set(toggleMarkdownTask(draftDesc(), idx))
+        void saveCardChanges()
+      }
+    }
+  }
 }
 
 function draftChanges(card: PhqCard) {
@@ -1858,6 +2083,56 @@ async function deleteChecklistItem(itemId: number): Promise<void> {
   }
 }
 
+function startEditChecklist(item: PhqChecklistItem): void {
+  editingChecklistId.set(item.id)
+  editingChecklistTitle.set(item.title)
+}
+
+async function saveEditChecklist(item: PhqChecklistItem, e?: Event): Promise<void> {
+  if (e)
+    e.preventDefault()
+  const title = editingChecklistTitle().trim()
+  editingChecklistId.set(null)
+  if (!title || title === item.title)
+    return
+  try {
+    const res = await apiJson<{ item: PhqChecklistItem }>(`/api/checklists/${item.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ title }),
+    })
+    drawerChecklists.set(drawerChecklists().map(i => i.id === item.id ? res.item : i))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not rename subtask')
+  }
+}
+
+async function convertChecklistToIssue(item: PhqChecklistItem): Promise<void> {
+  const card = selectedCard()
+  const b = activeBoard()
+  if (!card || !b)
+    return
+  try {
+    const res = await apiJson<{ card: PhqCard }>(`/api/boards/${b.id}/cards`, {
+      method: 'POST',
+      body: JSON.stringify({
+        column_id: card.column_id,
+        title: item.title,
+        description: `Promoted from sub-task on ${card.card_key}.`,
+        priority: card.priority,
+        sprint_id: card.sprint_id ?? null,
+        post_to_github: false,
+      }),
+    })
+    cards.set([...cards(), res.card])
+    flashNotice(`Converted sub-task to ${res.card.card_key}.`)
+    void loadWorkspace(true)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not convert subtask')
+  }
+}
+
 async function publishComment(comment: PhqComment): Promise<void> {
   if (retryingComment() || selectedCard()?.id !== comment.card_id)
     return
@@ -1875,12 +2150,61 @@ async function publishComment(comment: PhqComment): Promise<void> {
   }
 }
 
+function startEditComment(cm: PhqComment): void {
+  editingCommentId.set(cm.id)
+  editingCommentBody.set(cm.body)
+}
+
+async function saveEditComment(cm: PhqComment, e?: Event): Promise<void> {
+  if (e)
+    e.preventDefault()
+  const body = editingCommentBody().trim()
+  if (!body || commentBusy())
+    return
+  commentBusy.set(true)
+  try {
+    const res = await apiJson<{ comment: PhqComment }>(`/api/comments/${cm.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ body }),
+    })
+    drawerComments.set(drawerComments().map(item => item.id === cm.id ? res.comment : item))
+    editingCommentId.set(null)
+    editingCommentBody.set('')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update comment')
+  }
+  finally {
+    commentBusy.set(false)
+  }
+}
+
+async function deleteComment(cm: PhqComment): Promise<void> {
+  const card = selectedCard()
+  if (!card || commentBusy())
+    return
+  commentBusy.set(true)
+  try {
+    await apiJson(`/api/comments/${cm.id}`, { method: 'DELETE' })
+    drawerComments.set(drawerComments().filter(item => item.id !== cm.id))
+    cards.set(cards().map(c => c.id === card.id ? { ...c, comment_count: Math.max(0, (c.comment_count || 1) - 1) } : c))
+    flashNotice('Comment deleted.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete comment')
+  }
+  finally {
+    commentBusy.set(false)
+  }
+}
+
 async function submitComment(e: Event): Promise<void> {
   e.preventDefault()
   const card = selectedCard()
   const body = draftCommentBody().trim()
-  if (!card || !body)
+  if (!card || !body || commentBusy())
     return
+  commentBusy.set(true)
   try {
     const res = await apiJson<{ comment: PhqComment, githubError?: string | null }>(`/api/cards/${card.id}/comments`, {
       method: 'POST',
@@ -1899,6 +2223,9 @@ async function submitComment(e: Event): Promise<void> {
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not post comment')
+  }
+  finally {
+    commentBusy.set(false)
   }
 }
 
@@ -2069,10 +2396,67 @@ async function completeSprint(sprintId: number): Promise<void> {
   try {
     await apiJson(`/api/sprints/${sprintId}/complete`, { method: 'POST' })
     await refreshBoard(b.id)
-    flashNotice('Sprint completed. Unfinished cards moved back to backlog.')
+    flashNotice('Cycle completed. Unfinished issues moved back to backlog.')
   }
   catch (err) {
-    errorBanner.set(err instanceof Error ? err.message : 'Could not complete sprint')
+    errorBanner.set(err instanceof Error ? err.message : 'Could not complete cycle')
+  }
+}
+
+function openEditSprint(sp: PhqSprint): void {
+  editingSprintId.set(sp.id)
+  editSprintName.set(sp.name)
+  editSprintGoal.set(sp.goal || '')
+  editSprintStart.set(sp.start_date ? sp.start_date.slice(0, 10) : '')
+  editSprintEnd.set(sp.end_date ? sp.end_date.slice(0, 10) : '')
+}
+
+async function submitEditSprint(sprintId: number, e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const name = editSprintName().trim()
+  if (!b || !name || editSprintBusy())
+    return
+  editSprintBusy.set(true)
+  try {
+    await apiJson(`/api/sprints/${sprintId}`, {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name,
+        goal: editSprintGoal().trim() || null,
+        start_date: editSprintStart() || null,
+        end_date: editSprintEnd() || null,
+      }),
+    })
+    editingSprintId.set(null)
+    await refreshBoard(b.id)
+    void loadActiveBurndown()
+    flashNotice(`Updated cycle "${name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update cycle')
+  }
+  finally {
+    editSprintBusy.set(false)
+  }
+}
+
+async function deleteSprint(sprintId: number): Promise<void> {
+  const b = activeBoard()
+  if (!b)
+    return
+  if (deletingSprintId() !== sprintId) {
+    deletingSprintId.set(sprintId)
+    return
+  }
+  deletingSprintId.set(null)
+  try {
+    await apiJson(`/api/sprints/${sprintId}`, { method: 'DELETE' })
+    await refreshBoard(b.id)
+    flashNotice('Cycle deleted. Issues returned to backlog.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete cycle')
   }
 }
 
@@ -2474,10 +2858,11 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
   const now = Date.now()
   if (lastChordKey === 'g' && now - lastChordAt < 900) {
     lastChordKey = ''
+    if (key === 'i') { openInboxSection(); return }
     if (key === 'o') { activeSection.set('overview'); return }
     if (key === 'b') { activeSection.set('board'); return }
     if (key === 'l') { activeSection.set('list'); return }
-    if (key === 's') { activeSection.set('sprints'); return }
+    if (key === 's') { activeSection.set('sprints'); void loadActiveBurndown(); return }
     if (key === 'r') { activeSection.set('roadmap'); return }
     if (key === 'g') { activeSection.set('github'); return }
   }
@@ -2584,13 +2969,52 @@ useEventListener('keydown', (e: Event) => {
     onWorkspaceKeydown(e)
 })
 
+function scheduleSseRefresh(): void {
+  if (drawerSaving() || moving() || bulkBusy())
+    return
+  if (sseRefreshTimer)
+    clearTimeout(sseRefreshTimer)
+  sseRefreshTimer = setTimeout(() => {
+    void loadWorkspace(true)
+    if (activeSection() === 'inbox')
+      void loadInbox()
+  }, 450)
+}
+
+effect(() => {
+  if (activeSection() === 'sprints' && activeSprint()?.id)
+    void loadActiveBurndown()
+})
+
 onMount(() => {
   if (authenticated) {
     void describeCli()
     void loadWorkspace(false)
+    if (typeof EventSource !== 'undefined') {
+      try {
+        const teamSuffix = requestedTeam ? `?team=${encodeURIComponent(requestedTeam)}` : ''
+        sseSource = new EventSource(`/api/events/stream${teamSuffix}`)
+        for (const evtName of ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'comment.created', 'sprint.updated'])
+          sseSource.addEventListener(evtName, () => scheduleSseRefresh())
+      }
+      catch {
+        sseSource = null
+      }
+    }
   }
   else
     loading.set(false)
+})
+
+onDestroy(() => {
+  if (sseSource) {
+    sseSource.close()
+    sseSource = null
+  }
+  if (sseRefreshTimer)
+    clearTimeout(sseRefreshTimer)
+  if (globalSearchTimer)
+    clearTimeout(globalSearchTimer)
 })
 </script>
 
@@ -2650,6 +3074,14 @@ onMount(() => {
             >
               <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
             </button>
+            <button
+              type="button"
+              class="flex lg:hidden items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+              aria-label="Close sidebar"
+              @click="sidebarOpen.set(false)"
+            >
+              <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
+            </button>
           </div>
 
           <!-- Floating Workspace Switcher Popover -->
@@ -2667,6 +3099,17 @@ onMount(() => {
 
         <!-- Primary Monochrome Navigation -->
         <nav class="flex flex-col gap-0.5">
+          <button
+            type="button"
+            class="w-full text-left phq-nav-item"
+            :class="activeSection() === 'inbox' ? 'phq-nav-item-active' : ''"
+            @click="openInboxSection()"
+          >
+            <i class="h-3.5 w-3.5 text-subtle i-hugeicons-inbox"></i>
+            <span class="flex-1 truncate">Inbox</span>
+            <span :if="unreadInboxCount() > 0" class="px-1.5 text-[10px] text-white bg-[var(--accent)] rounded-full mono" :text="String(unreadInboxCount())"></span>
+          </button>
+
           <button
             type="button"
             class="w-full text-left phq-nav-item"
@@ -2852,9 +3295,9 @@ onMount(() => {
           <div class="flex gap-1.5 items-center min-w-0 text-[13px]">
             <span class="hidden sm:inline max-w-[140px] text-subtle truncate" :text="team()?.name || workspace()?.name || 'Workspace'"></span>
             <span class="hidden sm:inline text-subtle">/</span>
-            <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board'))"></h1>
-            <span :if="activeBoard() && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
-            <span :if="activeBoard()?.github_repo_full_name && activeSection() !== 'overview' && activeSection() !== 'github'" class="hidden md:inline-flex gap-1 items-center mono phq-chip">
+            <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'inbox' ? 'Inbox' : (activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board')))"></h1>
+            <span :if="activeBoard() && activeSection() !== 'inbox' && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
+            <span :if="activeBoard()?.github_repo_full_name && activeSection() !== 'inbox' && activeSection() !== 'overview' && activeSection() !== 'github'" class="hidden md:inline-flex gap-1 items-center mono phq-chip">
               <i class="h-3 w-3 i-hugeicons-github"></i>
               <span :text="activeBoard()?.github_repo_full_name || ''"></span>
             </span>
@@ -3104,6 +3547,63 @@ onMount(() => {
           <div class="h-24 w-full phq-skeleton"></div>
         </div>
       </div>
+
+      <!-- ================================================================ -->
+      <!-- SECTION 0: LINEAR INBOX                                          -->
+      <!-- ================================================================ -->
+      <section :if="!loading() && activeSection() === 'inbox'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-4xl w-full">
+        <div class="flex flex-wrap gap-3 items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-ink text-lg tracking-tight">Inbox</h2>
+            <p class="text-muted text-xs">Assignments, @mentions, comments, and linked pull request transitions.</p>
+          </div>
+          <div class="flex gap-2 items-center">
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadInbox()">Refresh</button>
+            <button :if="inboxItems().length > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="inboxReadAt.set(new Date().toISOString())">Mark all read</button>
+          </div>
+        </div>
+
+        <div class="overflow-hidden panel">
+          <div :if="inboxLoading()" class="flex flex-col gap-2 p-4">
+            <div class="h-10 w-full phq-skeleton"></div>
+            <div class="h-10 w-full phq-skeleton"></div>
+            <div class="h-10 w-full phq-skeleton"></div>
+          </div>
+          <div :if="!inboxLoading()" class="flex flex-col">
+            <button
+              :for="item in inboxItems()"
+              type="button"
+              class="flex gap-3 items-center justify-between px-4 py-3 text-left phq-row"
+              @click="openInboxItem(item)"
+            >
+              <div class="flex flex-1 gap-2.5 items-center min-w-0">
+                <span :if="!inboxReadAt() || String(item.created_at || '') > inboxReadAt()" class="shrink-0 h-2 w-2 bg-[var(--accent)] rounded-full"></span>
+                <span :if="inboxReadAt() && String(item.created_at || '') <= inboxReadAt()" class="shrink-0 h-2 w-2 bg-transparent rounded-full"></span>
+                <span class="flex items-center justify-center shrink-0 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(item.actor_name)" :text="userInitials(item.actor_name)"></span>
+                <div class="flex flex-1 flex-col min-w-0">
+                  <div class="flex gap-1.5 items-center min-w-0 text-[13px]">
+                    <span :if="item.card_key" class="shrink-0 text-[11px] text-subtle mono" :text="item.card_key || ''"></span>
+                    <span class="font-medium text-ink truncate" :text="item.card_title || item.summary"></span>
+                  </div>
+                  <div class="flex gap-1.5 items-center text-[11px] text-muted truncate">
+                    <span class="font-medium text-ink/80" :text="item.actor_name"></span>
+                    <span class="truncate" :text="item.summary"></span>
+                  </div>
+                </div>
+              </div>
+              <div class="flex gap-2 items-center shrink-0">
+                <span :if="item.board_name" class="hidden sm:inline-flex phq-chip" :text="item.board_name || ''"></span>
+                <span class="text-[11px] text-subtle mono" :text="formatRelativeDate(item.created_at)"></span>
+              </div>
+            </button>
+            <div :if="inboxItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
+              <i class="h-6 w-6 text-subtle i-hugeicons-inbox"></i>
+              <p class="font-medium text-ink text-xs">You are all caught up</p>
+              <p class="text-[11px] text-subtle">New assignments, comments, and PR updates appear here in real time.</p>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- ================================================================ -->
       <!-- SECTION 1: OVERVIEW HUB                                          -->
@@ -4069,16 +4569,51 @@ onMount(() => {
               <p :if="sp.goal" class="mt-1 text-muted text-xs" :text="sp.goal || ''"></p>
             </div>
             <div class="flex gap-2 items-center">
+              <button :if="editingSprintId() !== sp.id" type="button" class="px-2 h-7 text-xs btn-subtle" @click="openEditSprint(sp)">Edit</button>
               <button :if="sp.status === 'planned'" type="button" class="px-2.5 h-7 text-xs btn-primary" @click="startSprint(sp.id)">Start Cycle</button>
               <button :if="sp.status === 'active'" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="completeSprint(sp.id)">Complete Cycle</button>
+              <button :if="sp.status !== 'active'" type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="deleteSprint(sp.id)" :text="deletingSprintId() === sp.id ? 'Confirm delete' : 'Delete'"></button>
             </div>
           </div>
+
+          <form :if="editingSprintId() === sp.id" class="grid gap-2 grid-cols-1 md:grid-cols-4 p-3 bg-recessed/60 border border-subtle rounded-md" @submit="submitEditSprint(sp.id, $event)">
+            <input type="text" required class="px-2.5 h-7 text-xs phq-input" aria-label="Edit cycle name" :value="editSprintName()" @input="editSprintName.set(readInputVal($event))">
+            <input type="text" class="px-2.5 h-7 text-xs phq-input" placeholder="Cycle goal" aria-label="Edit cycle goal" :value="editSprintGoal()" @input="editSprintGoal.set(readInputVal($event))">
+            <input type="date" class="px-2.5 h-7 text-xs phq-input" aria-label="Edit cycle start date" :value="editSprintStart()" @input="editSprintStart.set(readInputVal($event))">
+            <div class="flex gap-1.5">
+              <input type="date" class="flex-1 px-2.5 h-7 text-xs phq-input" aria-label="Edit cycle end date" :value="editSprintEnd()" @input="editSprintEnd.set(readInputVal($event))">
+              <button type="submit" :disabled="editSprintBusy()" class="px-2.5 h-7 text-xs btn-primary">Save</button>
+              <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="editingSprintId.set(null)">Cancel</button>
+            </div>
+          </form>
 
           <div class="flex gap-3 items-center">
             <div class="overflow-hidden flex-1 h-1.5 bg-recessed rounded-full">
               <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + sprintProgress(sp.id).pct + '%'"></div>
             </div>
             <span class="text-[11px] text-muted mono" :text="sprintProgress(sp.id).pct + '% · ' + sprintProgress(sp.id).done + '/' + sprintProgress(sp.id).total + ' done (' + sprintProgress(sp.id).pointsDone + '/' + sprintProgress(sp.id).pointsTotal + ' pts)'"></span>
+          </div>
+
+          <!-- Active Cycle Scope & Burndown SVG -->
+          <div :if="sp.status === 'active' && activeBurndownSvg()" class="flex flex-col gap-1.5 p-3 bg-recessed/50 border border-subtle rounded-md">
+            <div class="flex items-center justify-between text-[11px] text-subtle">
+              <span class="font-medium text-muted">Cycle Burndown &amp; Scope</span>
+              <div class="flex gap-3 items-center">
+                <span class="flex gap-1 items-center"><span class="inline-block h-0.5 w-3 bg-[var(--text-3)]"></span>Ideal</span>
+                <span class="flex gap-1 items-center"><span class="inline-block h-0.5 w-3 bg-[var(--accent)]"></span>Completed</span>
+              </div>
+            </div>
+            <svg viewBox="0 0 440 110" class="overflow-visible h-24 w-full" aria-label="Cycle burndown chart">
+              <line x1="8" :y1="activeBurndownSvg()?.scopeY || 10" x2="432" :y2="activeBurndownSvg()?.scopeY || 10" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
+              <polyline :points="activeBurndownSvg()?.idealPath || ''" fill="none" stroke="var(--text-3)" stroke-width="1.25" stroke-dasharray="4 3" />
+              <polygon :if="activeBurndownSvg()?.completedArea" :points="activeBurndownSvg()?.completedArea || ''" fill="var(--accent)" fill-opacity="0.14" />
+              <polyline :if="activeBurndownSvg()?.completedPath" :points="activeBurndownSvg()?.completedPath || ''" fill="none" stroke="var(--accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <div class="flex items-center justify-between text-[10px] text-subtle mono">
+              <span :text="activeBurndownSvg()?.startLabel || ''"></span>
+              <span :text="'Scope: ' + (activeBurndown()?.total_scope || 0) + ' pts'"></span>
+              <span :text="activeBurndownSvg()?.endLabel || ''"></span>
+            </div>
           </div>
 
           <div class="flex flex-col">
@@ -4148,12 +4683,53 @@ onMount(() => {
       <!-- SECTION 5: LINEAR ROADMAP / TIMELINE                             -->
       <!-- ================================================================ -->
       <section :if="!loading() && activeSection() === 'roadmap'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
-        <div>
-          <h2 class="font-semibold text-ink text-lg tracking-tight">Roadmap &amp; Timeline</h2>
-          <p class="text-muted text-xs">Cycles and scheduled milestones aligned on a shared calendar axis.</p>
+        <div class="flex flex-wrap gap-3 items-center justify-between">
+          <div>
+            <h2 class="font-semibold text-ink text-lg tracking-tight">Roadmap &amp; Timeline</h2>
+            <p class="text-muted text-xs">Cycles, scheduled milestones, and project progress aligned on a shared calendar axis.</p>
+          </div>
+          <div class="flex flex-wrap gap-2 items-center">
+            <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="roadmapMode() === 'issues' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapMode.set('issues')">Cycles &amp; Issues</button>
+              <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="roadmapMode() === 'projects' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapMode.set('projects')">Projects</button>
+            </div>
+            <div :if="roadmapMode() === 'issues'" class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
+              <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'fit' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('fit')">Fit</button>
+              <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'month' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('month')">Month</button>
+              <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'quarter' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('quarter')">Quarter</button>
+              <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'year' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('year')">Year</button>
+            </div>
+          </div>
         </div>
 
-        <div :if="timeline().ticks.length" class="overflow-x-auto p-4 panel phq-scroll">
+        <!-- Multi-Project Lanes View -->
+        <div :if="roadmapMode() === 'projects'" class="flex flex-col gap-2 p-4 panel">
+          <div class="flex items-center justify-between mb-1">
+            <h3 class="font-semibold text-[13px] text-ink">Workspace Projects</h3>
+            <span class="text-[11px] text-subtle mono" :text="boards().length + ' project(s)'"></span>
+          </div>
+          <button
+            :for="b in boards()"
+            type="button"
+            class="flex gap-4 items-center justify-between px-3 py-2.5 text-left phq-row"
+            @click="selectBoard(b.id, true); activeSection.set('board')"
+          >
+            <div class="flex flex-1 gap-2.5 items-center min-w-0">
+              <span class="shrink-0 h-2.5 w-2.5 rounded-full" :style="'background: ' + b.color"></span>
+              <span class="shrink-0 text-[11px] text-subtle mono" :text="b.key_prefix"></span>
+              <span class="font-medium text-[13px] text-ink truncate" :text="b.name"></span>
+              <span :if="b.github_repo_full_name" class="hidden md:inline-flex mono phq-chip" :text="b.github_repo_full_name || ''"></span>
+            </div>
+            <div class="flex gap-3 items-center shrink-0">
+              <div class="overflow-hidden h-1.5 w-28 bg-recessed rounded-full">
+                <div class="h-full bg-[var(--accent)] rounded-full" :style="'width: ' + Math.round(((Number(b.card_count || 0) - Number(b.open_count || 0)) / Math.max(1, Number(b.card_count || 0))) * 100) + '%'"></div>
+              </div>
+              <span class="w-16 text-[11px] text-muted text-right mono" :text="(Number(b.card_count || 0) - Number(b.open_count || 0)) + '/' + Number(b.card_count || 0) + ' done'"></span>
+            </div>
+          </button>
+        </div>
+
+        <div :if="roadmapMode() === 'issues' && timeline().ticks.length" class="overflow-x-auto p-4 panel phq-scroll">
           <div class="flex relative flex-col gap-2.5 min-w-[640px] text-xs">
             <!-- Calendar Grid Header -->
             <div class="relative ml-52 h-5 border-b border-subtle">
@@ -4475,10 +5051,10 @@ onMount(() => {
     <!-- LINEAR 2-COLUMN SLIDE-OVER ISSUE DETAIL DRAWER                   -->
     <!-- ================================================================ -->
     <div :if="selectedCard() || drawerLoading()" role="dialog" aria-modal="true" aria-label="Card details" id="card-editor" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 justify-end bg-black/50 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
-      <div class="flex overflow-hidden flex-col h-[100dvh] max-w-4xl w-full bg-surface border-l border-line shadow-2xl phq-drawer-in">
+      <div class="flex overflow-hidden flex-col h-[100dvh] w-full bg-surface border-l border-line shadow-2xl transition-[max-width] phq-drawer-in" :class="drawerExpanded() ? 'max-w-6xl' : 'max-w-4xl'">
         <!-- Drawer Top Breadcrumb & Actions Header -->
         <div class="flex gap-2 items-center justify-between shrink-0 px-5 h-12 border-b border-line">
-          <div class="flex gap-2 items-center min-w-0">
+          <div class="flex gap-1.5 items-center min-w-0">
             <span class="flex items-center justify-center shrink-0" :html="statusIconSvg(columnById().get(draftColumnId()))"></span>
             <span class="font-medium text-muted text-xs mono" :text="selectedCard()?.card_key || ''"></span>
             <button
@@ -4495,6 +5071,16 @@ onMount(() => {
               :if="selectedCard()"
               type="button"
               class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+              title="Copy issue link (⌘⇧L)"
+              aria-label="Copy issue link"
+              @click="selectedCard() && copyText(cardPermalink(selectedCard() || cards()[0]), 'issue link')"
+            >
+              <i class="h-3.5 w-3.5 i-hugeicons-link-01"></i>
+            </button>
+            <button
+              :if="selectedCard()"
+              type="button"
+              class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
               title="Copy git branch name (⌘⇧.)"
               aria-label="Copy git branch name"
               @click="selectedCard() && copyText(cardBranchName(selectedCard() || { card_key: '', title: '' }), 'branch name')"
@@ -4506,9 +5092,18 @@ onMount(() => {
               <span :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
             </a>
           </div>
-          <div class="flex gap-2 items-center shrink-0">
+          <div class="flex gap-1.5 items-center shrink-0">
             <span :if="selectedCard() && hasUnsavedDraft()" class="text-[#f59e0b] text-[11px]">Unsaved · ⌘S</span>
-            <span :if="selectedCard() && !hasUnsavedDraft() && !drawerSaving()" class="text-[11px] text-subtle">Saved</span>
+            <span :if="selectedCard() && !hasUnsavedDraft() && !drawerSaving()" class="hidden sm:inline text-[11px] text-subtle">Saved</span>
+            <button :if="selectedCard()" type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" title="Previous issue" aria-label="Previous issue" @click="stepDrawerIssue(-1)">
+              <i class="h-3.5 w-3.5 i-hugeicons-arrow-up-01"></i>
+            </button>
+            <button :if="selectedCard()" type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" title="Next issue" aria-label="Next issue" @click="stepDrawerIssue(1)">
+              <i class="h-3.5 w-3.5 i-hugeicons-arrow-down-01"></i>
+            </button>
+            <button type="button" class="hidden md:flex items-center justify-center h-7 w-7 btn-subtle" :title="drawerExpanded() ? 'Collapse width' : 'Expand width'" aria-label="Toggle drawer width" @click="drawerExpanded.set(!drawerExpanded())">
+              <i class="h-3.5 w-3.5 i-hugeicons-arrow-expand"></i>
+            </button>
             <button type="button" :disabled="drawerSaving() || drawerLoading() || pushGithubBusy() || Boolean(conflict())" class="px-3 h-7 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
             <button type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" data-initial-focus="true" @click="closeCardDrawer()" aria-label="Close">
               <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
@@ -4548,9 +5143,9 @@ onMount(() => {
         </div>
 
         <!-- 2-Column Issue Document & Sticky Properties Sidebar -->
-        <fieldset :if="selectedCard()" :disabled="drawerSaving()" class="flex overflow-hidden flex-1 flex-col md:flex-row min-h-0 min-w-0">
+        <fieldset :if="selectedCard()" :disabled="drawerSaving()" class="flex overflow-y-auto md:overflow-hidden flex-1 flex-col md:flex-row min-h-0 min-w-0 phq-scroll">
           <!-- Left Main Content Column -->
-          <div class="flex overflow-y-auto flex-1 flex-col gap-6 p-6 min-w-0 phq-scroll">
+          <div class="flex md:overflow-y-auto flex-1 flex-col gap-6 p-6 min-w-0 phq-scroll">
             <!-- Frameless Editable Title & Markdown Description -->
             <div class="flex flex-col gap-2.5">
               <input
@@ -4581,6 +5176,7 @@ onMount(() => {
                 <div
                   :if="descPreview()"
                   class="px-3 py-2.5 min-h-[116px] text-[13px] text-ink bg-recessed/50 border border-subtle rounded-md phq-md"
+                  @click="onMarkdownClick($event, true)"
                   :html="renderMarkdownSafe(draftDesc()) || '<p class=&quot;text-subtle&quot;>No description yet.</p>'"
                 ></div>
               </div>
@@ -4609,12 +5205,19 @@ onMount(() => {
                 <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + Math.round((drawerChecklists().filter(i => i.is_completed).length / Math.max(1, drawerChecklists().length)) * 100) + '%'"></div>
               </div>
               <div class="flex flex-col">
-                <div :for="item in drawerChecklists()" class="flex gap-2.5 items-center justify-between px-1 py-1.5 phq-row">
-                  <label class="flex flex-1 gap-2.5 items-center text-[13px] cursor-pointer">
+                <div :for="item in drawerChecklists()" class="flex gap-2 items-center justify-between px-1 py-1.5 group phq-row">
+                  <div :if="editingChecklistId() !== item.id" class="flex flex-1 gap-2.5 items-center min-w-0 text-[13px]">
                     <input type="checkbox" :checked="item.is_completed" @change="toggleChecklistItem(item)">
-                    <span :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" :text="item.title"></span>
-                  </label>
-                  <button type="button" class="text-subtle hover:text-[var(--danger)]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
+                    <button type="button" class="flex-1 text-left truncate" :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" @click="startEditChecklist(item)" title="Click to rename" :text="item.title"></button>
+                  </div>
+                  <form :if="editingChecklistId() === item.id" class="flex flex-1 gap-1.5 items-center" @submit="saveEditChecklist(item, $event)">
+                    <input type="text" class="flex-1 px-2 h-6 text-xs phq-input" aria-label="Rename subtask" :value="editingChecklistTitle()" @input="editingChecklistTitle.set(readInputVal($event))" @keydown.escape="editingChecklistId.set(null)">
+                    <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
+                  </form>
+                  <div class="flex gap-1 items-center shrink-0">
+                    <button type="button" class="px-1.5 h-5 text-[10px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity" title="Convert to issue" @click="convertChecklistToIssue(item)">↗ Issue</button>
+                    <button type="button" class="text-subtle hover:text-[var(--danger)]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
+                  </div>
                 </div>
               </div>
               <form class="flex gap-2" @submit="addChecklistItem">
@@ -4627,24 +5230,44 @@ onMount(() => {
             <div class="flex flex-col gap-3 pt-4 border-subtle border-t">
               <h3 class="font-medium text-muted text-xs">Activity &amp; Comments</h3>
               <div class="flex flex-col gap-3">
-                <div :for="cm in drawerComments()" class="flex gap-2.5 items-start">
-                  <span class="flex overflow-hidden items-center justify-center shrink-0 mt-0.5 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(cm.author_name)">
-                    <img :if="cm.author_avatar" :src="cm.author_avatar || ''" :alt="cm.author_name" class="object-cover h-full w-full" />
-                    <span :if="!cm.author_avatar" :text="userInitials(cm.author_name)"></span>
-                  </span>
-                  <div class="flex-1 p-3 min-w-0 bg-recessed/60 border border-subtle rounded-lg">
-                    <div class="flex gap-2 items-center justify-between text-[11px] text-subtle">
-                      <span class="font-medium text-ink" :text="cm.author_name"></span>
-                      <div class="flex gap-2 items-center">
-                        <button type="button" :if="!cm.posted_to_github && selectedCard()?.github_issue_number && cm.user_id === user()?.id" :disabled="Boolean(retryingComment())" class="px-2 py-0.5 text-[11px] btn-ghost" @click="publishComment(cm)">Post to GitHub</button>
-                        <span :if="cm.posted_to_github" class="mono phq-chip">GitHub</span>
-                        <span class="mono" :text="formatRelativeDate(cm.created_at)"></span>
+                <div :for="entry in drawerTimeline()">
+                  <!-- Structured Activity Diff Row -->
+                  <div :if="entry.kind === 'activity'" class="flex gap-2 items-center px-1 py-0.5 text-[11px] text-subtle">
+                    <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(entry.activity.actor_name)" :text="userInitials(entry.activity.actor_name)"></span>
+                    <span class="font-medium text-muted" :text="entry.activity.actor_name"></span>
+                    <span class="flex-1 truncate" :text="entry.activity.summary"></span>
+                    <span class="shrink-0 mono" :text="formatRelativeDate(entry.activity.created_at)"></span>
+                  </div>
+
+                  <!-- Comment Row -->
+                  <div :if="entry.kind === 'comment'" class="flex gap-2.5 items-start">
+                    <span class="flex overflow-hidden items-center justify-center shrink-0 mt-0.5 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(entry.comment.author_name)">
+                      <img :if="entry.comment.author_avatar" :src="entry.comment.author_avatar || ''" :alt="entry.comment.author_name" class="object-cover h-full w-full" />
+                      <span :if="!entry.comment.author_avatar" :text="userInitials(entry.comment.author_name)"></span>
+                    </span>
+                    <div class="flex-1 p-3 min-w-0 bg-recessed/60 border border-subtle rounded-lg">
+                      <div class="flex gap-2 items-center justify-between text-[11px] text-subtle">
+                        <span class="font-medium text-ink" :text="entry.comment.author_name"></span>
+                        <div class="flex gap-1.5 items-center">
+                          <button type="button" :if="!entry.comment.posted_to_github && selectedCard()?.github_issue_number && entry.comment.user_id === user()?.id" :disabled="Boolean(retryingComment())" class="px-2 py-0.5 text-[11px] btn-ghost" @click="publishComment(entry.comment)">Post to GitHub</button>
+                          <button type="button" :if="entry.comment.user_id === user()?.id && editingCommentId() !== entry.comment.id" class="px-1.5 py-0.5 text-[11px] text-subtle hover:text-ink rounded" @click="startEditComment(entry.comment)">Edit</button>
+                          <button type="button" :if="entry.comment.user_id === user()?.id" :disabled="commentBusy()" class="px-1.5 py-0.5 text-[11px] text-subtle hover:text-[var(--danger)] rounded" @click="deleteComment(entry.comment)">Delete</button>
+                          <span :if="entry.comment.posted_to_github" class="mono phq-chip">GitHub</span>
+                          <span class="mono" :text="formatRelativeDate(entry.comment.created_at)"></span>
+                        </div>
                       </div>
+                      <div :if="editingCommentId() !== entry.comment.id" class="mt-1.5 leading-relaxed text-[13px] text-ink phq-md" @click="onMarkdownClick($event, false)" :html="renderMarkdownSafe(entry.comment.body)"></div>
+                      <form :if="editingCommentId() === entry.comment.id" class="flex flex-col gap-2 mt-2" @submit="saveEditComment(entry.comment, $event)">
+                        <textarea rows="2" class="px-2.5 py-1.5 w-full text-xs phq-input" aria-label="Edit comment" :value="editingCommentBody()" @input="editingCommentBody.set(readInputVal($event))"></textarea>
+                        <div class="flex gap-1.5 justify-end">
+                          <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="editingCommentId.set(null)">Cancel</button>
+                          <button type="submit" :disabled="commentBusy()" class="px-2.5 h-6 text-[11px] btn-primary">Save</button>
+                        </div>
+                      </form>
                     </div>
-                    <div class="mt-1.5 leading-relaxed text-[13px] text-ink phq-md" :html="renderMarkdownSafe(cm.body)"></div>
                   </div>
                 </div>
-                <div :if="!drawerLoading() && drawerComments().length === 0" class="text-subtle text-xs">No comments yet.</div>
+                <div :if="!drawerLoading() && drawerTimeline().length === 0" class="text-subtle text-xs">No activity or comments yet.</div>
               </div>
 
               <form class="flex flex-col gap-2" @submit="submitComment">
@@ -4663,14 +5286,14 @@ onMount(() => {
                     <span>Also post to GitHub Issue</span>
                   </label>
                   <span :if="!selectedCard()?.github_issue_number" class="text-[11px] text-subtle">Markdown supported</span>
-                  <button type="submit" class="px-3 h-7 text-xs btn-primary">Post Comment</button>
+                  <button type="submit" :disabled="commentBusy() || !draftCommentBody().trim()" class="px-3 h-7 text-xs btn-primary" :text="commentBusy() ? 'Posting...' : 'Post Comment'"></button>
                 </div>
               </form>
             </div>
           </div>
 
           <!-- Right Sticky Properties Sidebar -->
-          <div class="flex overflow-y-auto flex-col gap-4 shrink-0 p-4 w-full md:w-[264px] bg-recessed/35 border-line border-t md:border-l md:border-t-0 phq-scroll">
+          <div class="flex md:overflow-y-auto flex-col gap-4 shrink-0 p-4 w-full md:w-[264px] bg-recessed/35 border-line border-t md:border-l md:border-t-0 phq-scroll">
             <div class="flex flex-col gap-2.5 text-xs">
               <div class="font-medium text-[11px] text-subtle">Properties</div>
 
@@ -4956,7 +5579,7 @@ onMount(() => {
             aria-label="Search projects, cards and commands"
             data-initial-focus="true"
             :value="commandQuery()"
-            @input="commandQuery.set(readInputVal($event)); commandIndex.set(0)"
+            @input="onCommandQueryInput(readInputVal($event))"
           >
           <span class="phq-kbd">ESC</span>
         </div>
@@ -5025,7 +5648,7 @@ onMount(() => {
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Toggle Board / List</span><span class="phq-kbd">V</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Collapse sidebar</span><span class="phq-kbd">[</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Copy ID / Branch / Link</span><span class="phq-kbd">⌘. / ⌘⇧. / ⌘⇧L</span></div>
-          <div class="flex items-center justify-between py-2"><span class="text-muted">Go to Board / List / Cycles / Roadmap / GitHub</span><span class="phq-kbd">G B/L/S/R/G</span></div>
+          <div class="flex items-center justify-between py-2"><span class="text-muted">Go to Inbox / Board / List / Cycles / Roadmap / GitHub</span><span class="phq-kbd">G I/B/L/S/R/G</span></div>
           <div class="flex items-center justify-between py-2"><span class="text-muted">Save issue changes</span><span class="phq-kbd">⌘S</span></div>
         </div>
       </div>
