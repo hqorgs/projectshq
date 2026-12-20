@@ -39,6 +39,19 @@ Generate a key only for a new installation. Preserve the existing `APP_KEY` on u
 | `./buddy lint` | Lint, and `./buddy lint:fix` to auto-fix |
 | `./buddy deploy --prod` | Deploy to production with Porkbun DNS + TLS |
 
+## Building the macOS app
+
+The AppKit controls, split view and appearance support use changes newer than the packages in the lockfile. To reproduce the tested build on macOS, use [stx at 757216b6ed0](https://github.com/stacksjs/stx/commit/757216b6ed06b6d256d56091d23ca5951d8e3360) and [Craft at 270a5aa74](https://github.com/craft-native/craft/commit/270a5aa741dae44d75ee509bbe710e6220c07116). Install dependencies in each checkout. With both repos next to ProjectsHQ, run these commands from the ProjectsHQ root.
+
+```sh
+STX_NATIVE_SRC="$PWD/../stx/packages/stx/src/native/index.ts" \
+CRAFT_MACOS_SRC="$PWD/../craft/packages/macos/src/index.ts" \
+./buddy build:desktop
+codesign --verify --deep --strict storage/framework/desktop/macos/ProjectsHQ.app
+```
+
+Use Settings → General → Appearance to compare Light, Dark and System. At 940 × 600, check a focused column with deadlines, open a card, resize the inspector and navigate away and back to an unsaved edit. Run `bun test tests/unit/native-client*.test.ts` for the client and screen tests against the installed packages.
+
 ## Upgrading an existing installation
 
 1. Back up the primary SQLite database and the key used to encrypt credentials. Test migrations on a copy before switching releases. Keep the API and scheduler on the same database and key. Production uses `/var/lib/projectshq/stacks.sqlite`.
