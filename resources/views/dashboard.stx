@@ -26,9 +26,11 @@ import type {
   PhqBoard,
   PhqBurndown,
   PhqCard,
+  PhqCardRelation,
   PhqChecklistItem,
   PhqColumn,
   PhqComment,
+  PhqCommentReaction,
   PhqGithubRepo,
   PhqGithubStatus,
   PhqInboxItem,
@@ -279,6 +281,11 @@ const adminTransferOpen = state(false)
 const selectedCard = state<PhqCard | null>(null)
 const drawerChecklists = state<PhqChecklistItem[]>([])
 const drawerComments = state<PhqComment[]>([])
+const drawerRelations = state<PhqCardRelation[]>([])
+const drawerSubIssues = state<PhqCard[]>([])
+const relationTypeDraft = state<'blocks' | 'blocked_by' | 'relates_to' | 'duplicate_of'>('relates_to')
+const relationTargetId = state('')
+const REACTION_EMOJIS = ['👍', '👀', '🚀', '🎉'] as const
 const drawerActivities = state<PhqActivity[]>([])
 const drawerExpanded = state(false)
 const commentBusy = state(false)
@@ -2160,9 +2167,20 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
   deleteCardConfirm.set(false)
   drawerChecklists.set([])
   drawerComments.set([])
+  drawerRelations.set([])
+  drawerSubIssues.set([])
+  relationTargetId.set('')
   drawerLoading.set(true)
   try {
-    const detail = await apiJson<{ card: PhqCard, checklists: PhqChecklistItem[], comments: PhqComment[], deployments: Deployment[], activities?: PhqActivity[] }>(`/api/cards/${cardId}`, { signal })
+    const detail = await apiJson<{
+      card: PhqCard
+      checklists: PhqChecklistItem[]
+      comments: PhqComment[]
+      deployments: Deployment[]
+      activities?: PhqActivity[]
+      relations?: PhqCardRelation[]
+      sub_issues?: PhqCard[]
+    }>(`/api/cards/${cardId}`, { signal })
     if (!drawerRequest.current(signal))
       return
     if (detail.card.id !== cardId || detail.card.board_id !== activeBoardId() || !Number.isInteger(detail.card.revision))
@@ -2173,6 +2191,8 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
     drawerComments.set(detail.comments)
     drawerActivities.set(detail.activities ?? [])
     drawerDeployments.set(detail.deployments ?? [])
+    drawerRelations.set(detail.relations ?? [])
+    drawerSubIssues.set(detail.sub_issues ?? [])
     selectedCard.set(detail.card)
     focusedCardId.set(detail.card.id)
     syncIssueUrl(detail.card.card_key)
@@ -2530,6 +2550,67 @@ async function convertChecklistToIssue(item: PhqChecklistItem): Promise<void> {
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not convert subtask')
   }
+}
+
+function hasCommentReaction(cm: PhqComment, emoji: string): boolean {
+  return (cm.reactions || []).some(r => r.emoji === emoji)
+}
+
+async function toggleCommentReaction(cm: PhqComment, emoji: string): Promise<void> {
+  try {
+    const res = await apiJson<{ ok: boolean, comment_id: number, reactions: PhqCommentReaction[] }>(`/api/comments/${cm.id}/reactions`, {
+      method: 'POST',
+      body: JSON.stringify({ emoji }),
+    })
+    drawerComments.set(drawerComments().map(c => c.id === cm.id ? { ...c, reactions: res.reactions } : c))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update reaction')
+  }
+}
+
+async function addCardRelationSubmit(e: Event): Promise<void> {
+  e.preventDefault()
+  const card = selectedCard()
+  const targetId = Number(relationTargetId())
+  if (!card || !targetId)
+    return
+  try {
+    const res = await apiJson<{ relations: PhqCardRelation[] }>(`/api/cards/${card.id}/relations`, {
+      method: 'POST',
+      body: JSON.stringify({ target_card_id: targetId, relation_type: relationTypeDraft() }),
+    })
+    drawerRelations.set(res.relations)
+    relationTargetId.set('')
+    flashNotice('Linked related issue.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not link issue')
+  }
+}
+
+async function removeCardRelationItem(relationId: number): Promise<void> {
+  const card = selectedCard()
+  if (!card)
+    return
+  try {
+    const res = await apiJson<{ ok: boolean, relations: PhqCardRelation[] }>(`/api/cards/${card.id}/relations/${relationId}`, { method: 'DELETE' })
+    drawerRelations.set(res.relations)
+    flashNotice('Removed issue link.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not remove issue link')
+  }
+}
+
+function prBadgeColor(state?: string | null): string {
+  if (state === 'merged')
+    return '#a855f7'
+  if (state === 'draft')
+    return '#64748b'
+  if (state === 'closed')
+    return '#ef4444'
+  return '#10b981'
 }
 
 async function publishComment(comment: PhqComment): Promise<void> {
@@ -5178,6 +5259,18 @@ onDestroy(() => {
                   <span :text="String(card.comment_count)"></span>
                 </span>
                 <a
+                  :if="showCardGithub() && card.github_pr_number"
+                  :href="card.github_pr_url || '#'"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="hover:text-ink mono phq-chip"
+                  :title="'PR #' + card.github_pr_number + ' (' + (card.github_pr_state || 'open') + ')'"
+                  @click.stop
+                >
+                  <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(card.github_pr_state)"></i>
+                  <span :text="'PR #' + card.github_pr_number"></span>
+                </a>
+                <a
                   :if="showCardGithub() && card.github_url"
                   :href="card.github_url"
                   target="_blank"
@@ -5986,6 +6079,58 @@ onDestroy(() => {
               </form>
             </div>
 
+            <!-- Linked Pull Request & Issue Relations -->
+            <div class="flex flex-col gap-2.5 pt-4 border-subtle border-t">
+              <div class="flex items-center justify-between">
+                <h3 class="font-medium text-muted text-xs">Links &amp; Relations</h3>
+                <a
+                  :if="selectedCard()?.github_pr_number"
+                  :href="selectedCard()?.github_pr_url || '#'"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="mono phq-chip"
+                >
+                  <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(selectedCard()?.github_pr_state)"></i>
+                  <span :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open')"></span>
+                </a>
+              </div>
+              <div :if="drawerSubIssues().length > 0" class="flex flex-col gap-1">
+                <div class="text-[11px] text-subtle">Sub-issues</div>
+                <button
+                  :for="sub in drawerSubIssues()"
+                  type="button"
+                  class="flex gap-2 items-center px-2 py-1 text-left text-xs bg-recessed/50 hover:bg-[var(--hover)] border border-subtle rounded-md"
+                  @click="openCardDrawer(sub)"
+                >
+                  <span class="text-[11px] text-subtle mono" :text="sub.card_key"></span>
+                  <span class="flex-1 font-medium text-ink truncate" :text="sub.title"></span>
+                </button>
+              </div>
+              <div :if="drawerRelations().length > 0" class="flex flex-col gap-1">
+                <div :for="rel in drawerRelations()" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/50 border border-subtle rounded-md">
+                  <div class="flex flex-1 gap-2 items-center min-w-0">
+                    <span class="capitalize text-[10px] phq-chip" :text="rel.relation_type.replace('_', ' ')"></span>
+                    <span class="text-[11px] text-subtle mono" :text="rel.card_key"></span>
+                    <button type="button" class="flex-1 text-ink text-left truncate hover:underline" @click="const match = cards().find(c => c.id === rel.card_id); if (match) void openCardDrawer(match)" :text="rel.title"></button>
+                  </div>
+                  <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Remove relation" @click="removeCardRelationItem(rel.id)">&times;</button>
+                </div>
+              </div>
+              <form class="flex flex-wrap gap-1.5 items-center" @submit="addCardRelationSubmit">
+                <select class="px-2 h-7 text-xs phq-input" aria-label="Relation type" :value="relationTypeDraft()" @change="relationTypeDraft.set(readInputVal($event) as any)">
+                  <option value="relates_to">Relates to</option>
+                  <option value="blocks">Blocks</option>
+                  <option value="blocked_by">Blocked by</option>
+                  <option value="duplicate_of">Duplicate of</option>
+                </select>
+                <select class="flex-1 px-2 h-7 min-w-[140px] text-xs phq-input" aria-label="Target issue" :value="relationTargetId()" @change="relationTargetId.set(readInputVal($event))">
+                  <option value="">Link issue...</option>
+                  <option :for="c in cards().filter(x => x.id !== selectedCard()?.id)" :value="String(c.id)" :text="c.card_key + ' · ' + c.title"></option>
+                </select>
+                <button type="submit" :disabled="!relationTargetId()" class="px-2.5 h-7 text-xs btn-ghost">Link</button>
+              </form>
+            </div>
+
             <!-- Activity & Comments Timeline -->
             <div class="flex flex-col gap-3 pt-4 border-subtle border-t">
               <h3 class="font-medium text-muted text-xs">Activity &amp; Comments</h3>
@@ -6017,6 +6162,27 @@ onDestroy(() => {
                         </div>
                       </div>
                       <div :if="editingCommentId() !== entry.comment.id" class="mt-1.5 leading-relaxed text-[13px] text-ink phq-md" @click="onMarkdownClick($event, false)" :html="renderMarkdownSafe(entry.comment.body)"></div>
+                      <div :if="editingCommentId() !== entry.comment.id" class="flex flex-wrap gap-1 items-center mt-2">
+                        <button
+                          :for="rx in (entry.comment.reactions || [])"
+                          type="button"
+                          class="inline-flex gap-1 items-center px-1.5 h-5 text-[11px] border rounded-full transition-colors"
+                          :class="rx.reacted ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-muted hover:text-ink'"
+                          @click="toggleCommentReaction(entry.comment, rx.emoji)"
+                        >
+                          <span :text="rx.emoji"></span>
+                          <span class="mono" :text="String(rx.count)"></span>
+                        </button>
+                        <button
+                          :for="em in REACTION_EMOJIS"
+                          :if="!hasCommentReaction(entry.comment, em)"
+                          type="button"
+                          class="px-1.5 h-5 text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded-full opacity-40 hover:opacity-100 transition-opacity"
+                          :aria-label="'React with ' + em"
+                          @click="toggleCommentReaction(entry.comment, em)"
+                          :text="em"
+                        ></button>
+                      </div>
                       <form :if="editingCommentId() === entry.comment.id" class="flex flex-col gap-2 mt-2" @submit="saveEditComment(entry.comment, $event)">
                         <textarea
                           rows="2"

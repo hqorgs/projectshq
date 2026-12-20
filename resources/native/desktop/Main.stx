@@ -12,6 +12,7 @@ import type {
   ProjectsActivity,
   ProjectsBoard,
   ProjectsCard,
+  ProjectsCardRelation,
   ProjectsChecklistItem,
   ProjectsColumn,
   ProjectsComment,
@@ -30,6 +31,7 @@ import {
   sameAccount,
   cancelProfileRequests,
   addCardComment,
+  addCardRelation,
   addChecklistItem,
   archiveBoard,
   archiveCard,
@@ -89,6 +91,7 @@ import {
   openProjectsSettings,
   parseDeepLink,
   pushCardToGitHub,
+  removeCardRelation,
   resolveMemberAvatar,
   resolveMissingTeamAvatars,
   searchWorkspaceCards,
@@ -98,6 +101,7 @@ import {
   subscribeWorkspaceStream,
   syncGitHub,
   toggleChecklistItem,
+  toggleCommentReaction,
   updateBoard,
   updateCard,
   updateCardComment,
@@ -364,6 +368,72 @@ const inspectorScrollResetKey = state(1)
 const detailChecklists = state<ProjectsChecklistItem[]>([])
 const detailComments = state<ProjectsComment[]>([])
 const detailActivities = state<ProjectsActivity[]>([])
+const detailRelations = state<ProjectsCardRelation[]>([])
+const detailSubIssues = state<ProjectsCard[]>([])
+const desktopRelationType = state<'blocks' | 'blocked_by' | 'relates_to' | 'duplicate_of'>('relates_to')
+const desktopRelationTarget = state('')
+const DESKTOP_REACTIONS = ['👍', '👀', '🚀'] as const
+
+const desktopRelationTypeOptions = [
+  { value: 'relates_to', label: 'Relates to' },
+  { value: 'blocks', label: 'Blocks' },
+  { value: 'blocked_by', label: 'Blocked by' },
+  { value: 'duplicate_of', label: 'Duplicate of' },
+]
+
+const desktopRelationCardOptions = derived(() => [
+  { value: '', label: 'Link issue…' },
+  ...cards().filter(c => c.id !== selectedCardId()).slice(0, 40).map(c => ({ value: String(c.id), label: `${c.card_key} · ${c.title.slice(0, 28)}` })),
+])
+
+function hasDesktopReaction(cm: ProjectsComment, emoji: string): boolean {
+  return (cm.reactions || []).some(r => r.emoji === emoji)
+}
+
+async function handleToggleDesktopReaction(cm: ProjectsComment, emoji: string): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  try {
+    const res = await toggleCommentReaction(p, cm.id, emoji)
+    detailComments.set(detailComments().map(c => c.id === cm.id ? { ...c, reactions: res.reactions } : c))
+  }
+  catch {
+    flashNotice('Could not update reaction.')
+  }
+}
+
+async function handleAddDesktopRelation(): Promise<void> {
+  const p = profile()
+  const card = selectedCard()
+  const targetId = Number(desktopRelationTarget())
+  if (!p || !card || !targetId)
+    return
+  try {
+    const res = await addCardRelation(p, card.id, targetId, desktopRelationType())
+    detailRelations.set(res.relations)
+    desktopRelationTarget.set('')
+    flashNotice('Linked related issue.')
+  }
+  catch (err) {
+    setError(err instanceof Error ? err.message : 'Could not link issue.')
+  }
+}
+
+async function handleRemoveDesktopRelation(relId: number): Promise<void> {
+  const p = profile()
+  const card = selectedCard()
+  if (!p || !card)
+    return
+  try {
+    const res = await removeCardRelation(p, card.id, relId)
+    detailRelations.set(res.relations)
+    flashNotice('Removed issue link.')
+  }
+  catch {
+    flashNotice('Could not remove relation.')
+  }
+}
 const detailLoading = state(false)
 const detailBusy = state(false)
 type CardFieldPatch = Partial<Pick<ProjectsCard, 'priority' | 'card_type' | 'sprint_id' | 'assignee_user_id' | 'assignee_name' | 'due_date'>> & {
@@ -2960,6 +3030,8 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
     detailChecklists.set(payload.checklists ?? [])
     detailComments.set(payload.comments ?? [])
     detailActivities.set(payload.activities ?? [])
+    detailRelations.set(payload.relations ?? [])
+    detailSubIssues.set(payload.sub_issues ?? [])
     const latest = payload.card
     if (!preserve || editTitle() === previous.title)
       editTitle.set(latest.title)
@@ -3029,6 +3101,8 @@ function closeCardInspector(remember = true): void {
   detailChecklists.set([])
   detailComments.set([])
   detailActivities.set([])
+  detailRelations.set([])
+  detailSubIssues.set([])
 }
 
 function openSwitcher(withNewBoard = false): void {
@@ -6793,6 +6867,33 @@ onMount(() => {
           </View>
           </View>
         </View>
+      <View :if="selectedCard()?.github_pr_number" class="flex-row gap-[8px] items-center p-[10px] rounded-[10px]" :style="theme().panel">
+        <Icon symbol="arrow.triangle.pull" class="h-[14px] w-[14px]" :style="{ color: selectedCard()?.github_pr_state === 'merged' ? '#a855f7' : selectedCard()?.github_pr_state === 'draft' ? '#64748b' : '#10b981' }" />
+        <Text class="flex-1 font-mono text-[12px]" :numberOfLines="1" :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open') + (selectedCard()?.github_branch ? ' (' + selectedCard()?.github_branch + ')' : '')" />
+        <Button :if="selectedCard()?.github_pr_url" variant="secondary" class="h-[24px] text-[11px]" style="color: label" title="Open PR" @click="openExternalUrl(selectedCard()?.github_pr_url || '')" />
+      </View>
+
+      <View class="flex-col gap-[6px] p-[10px] rounded-[10px]" :style="theme().panel">
+        <Text class="font-semibold text-[12px]" text="Relations & Sub-Issues" />
+        <Pressable :for="sub in detailSubIssues()" :key="'sub-' + sub.id" class="flex-row gap-[6px] items-center px-[6px] py-[4px] rounded-[6px]" :style="theme().plain" @click="void openLinkedCard(sub.id)">
+          <Text class="font-mono text-[10px]" :style="theme().metadata" :text="sub.card_key" />
+          <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="sub.title" />
+        </Pressable>
+        <View :for="rel in detailRelations()" :key="'rel-' + rel.id" class="flex-row gap-[6px] items-center px-[6px] py-[4px] rounded-[6px]" :style="theme().row">
+          <Text class="text-[10px] uppercase" :style="theme().metadata" :text="rel.relation_type.replace('_', ' ')" />
+          <Pressable class="flex-1 flex-row gap-[5px] items-center min-w-0" @click="void openLinkedCard(rel.card_id)">
+            <Text class="font-mono text-[11px]" :style="theme().link" :text="rel.card_key" />
+            <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="rel.title" />
+          </Pressable>
+          <Button iconOnly variant="ghost" symbol="xmark" class="h-[18px] w-[18px] text-[10px]" style="color: secondaryLabel" title="Unlink" @click="void handleRemoveDesktopRelation(rel.id)" />
+        </View>
+        <View class="flex-row gap-[6px] items-center">
+          <Picker accessibilityLabel="Relation type" class="h-[24px] w-[108px] text-[11px]" :options="desktopRelationTypeOptions" :value="desktopRelationType()" @change="desktopRelationType.set($event.value)" />
+          <Picker accessibilityLabel="Related issue" class="flex-1 h-[24px] text-[11px]" :options="desktopRelationCardOptions()" :value="desktopRelationTarget()" @change="desktopRelationTarget.set($event.value)" />
+          <Button variant="secondary" class="h-[24px] text-[11px]" style="color: label" :disabled="!desktopRelationTarget()" title="Link" @click="void handleAddDesktopRelation()" />
+        </View>
+      </View>
+
       <View :if="inspectorRepo() || selectedCard()?.github_url" class="flex-row gap-[7px] items-center p-[12px] rounded-[10px]" :style="theme().panel">
         <View class="flex-1 flex-row gap-[6px] items-center">
           <Icon symbol="arrow.triangle.branch" class="h-[14px] w-[14px]" :style="theme().link" />
@@ -6866,6 +6967,27 @@ onMount(() => {
               <Button iconOnly variant="ghost" symbol="trash" class="h-[20px] w-[20px] text-[11px]" style="color: secondaryLabel" title="Delete comment" :accessibilityLabel="'Delete comment by ' + cm.author_name" @click="void handleDeleteComment(cm)" />
             </View>
             <Text :if="editingCommentId() !== cm.id" class="text-[13px]" :text="cm.body" />
+            <View :if="editingCommentId() !== cm.id" class="flex-row flex-wrap gap-[4px] items-center pt-[2px]">
+              <Pressable
+                :for="rx in (cm.reactions || [])"
+                :key="'rx-' + cm.id + '-' + rx.emoji"
+                class="flex-row gap-[3px] items-center px-[6px] h-[20px] rounded-full"
+                :style="rx.reacted ? theme().selected : theme().chip"
+                @click="void handleToggleDesktopReaction(cm, rx.emoji)"
+              >
+                <Text class="text-[11px]" :text="rx.emoji + ' ' + rx.count" />
+              </Pressable>
+              <Pressable
+                :for="em in DESKTOP_REACTIONS"
+                :key="'add-rx-' + cm.id + '-' + em"
+                :if="!hasDesktopReaction(cm, em)"
+                class="items-center justify-center px-[5px] h-[20px] rounded-full"
+                :style="theme().plain"
+                @click="void handleToggleDesktopReaction(cm, em)"
+              >
+                <Text class="text-[11px]" :style="theme().metadata" :text="em" />
+              </Pressable>
+            </View>
             <View :if="editingCommentId() === cm.id" class="flex-col gap-[6px]">
               <TextInput :multiline="true" :autoGrow="true" class="min-h-[42px] text-[12px]" :value="editingCommentBody()" @input="editingCommentBody.set(readEventText($event))" @submit="void handleSaveCommentEdit(cm)" />
               <View class="flex-row gap-[6px] justify-end">

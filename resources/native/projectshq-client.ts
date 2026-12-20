@@ -106,6 +106,12 @@ export interface ProjectsCard extends CardIdentity {
   github_issue_number?: number | null
   github_state?: string | null
   github_is_pr?: boolean
+  github_pr_number?: number | null
+  github_pr_url?: string | null
+  github_pr_state?: 'draft' | 'open' | 'merged' | 'closed' | null
+  github_branch?: string | null
+  parent_card_id?: number | null
+  completed_at?: string | null
   checklist_total?: number
   checklist_done?: number
   comment_count?: number
@@ -121,6 +127,24 @@ export interface ProjectsChecklistItem {
   position: number
 }
 
+export interface ProjectsCommentReaction {
+  emoji: string
+  count: number
+  reacted: boolean
+}
+
+export interface ProjectsCardRelation {
+  id: number
+  relation_type: 'blocks' | 'blocked_by' | 'relates_to' | 'duplicate_of' | 'duplicated_by'
+  direction?: 'outgoing' | 'incoming'
+  card_id: number
+  board_id: number
+  card_key: string
+  title: string
+  priority: string
+  column_id: number
+}
+
 export interface ProjectsComment {
   id: number
   card_id: number
@@ -129,6 +153,7 @@ export interface ProjectsComment {
   posted_to_github?: boolean
   github_comment_id?: number | null
   created_at?: string | null
+  reactions?: ProjectsCommentReaction[]
 }
 
 export interface ProjectsActivity {
@@ -291,6 +316,8 @@ export interface CardDetailPayload {
   checklists: ProjectsChecklistItem[]
   comments: ProjectsComment[]
   activities?: ProjectsActivity[]
+  relations?: ProjectsCardRelation[]
+  sub_issues?: ProjectsCard[]
 }
 
 export interface CardFilterOptions {
@@ -2075,6 +2102,18 @@ export async function updateCardComment(profile: ProjectsProfile, commentId: num
 
 export async function deleteCardComment(profile: ProjectsProfile, commentId: number): Promise<{ ok: boolean }> {
   return apiRequest(profile, `/api/comments/${commentId}`, { method: 'DELETE' })
+}
+
+export async function toggleCommentReaction(profile: ProjectsProfile, commentId: number, emoji: string): Promise<{ ok: boolean, comment_id: number, reactions: ProjectsCommentReaction[] }> {
+  return apiRequest(profile, `/api/comments/${commentId}/reactions`, { method: 'POST', body: { emoji } })
+}
+
+export async function addCardRelation(profile: ProjectsProfile, cardId: number, targetCardId: number, relationType: 'blocks' | 'blocked_by' | 'relates_to' | 'duplicate_of'): Promise<{ relations: ProjectsCardRelation[] }> {
+  return apiRequest(profile, `/api/cards/${cardId}/relations`, { method: 'POST', body: { target_card_id: targetCardId, relation_type: relationType } })
+}
+
+export async function removeCardRelation(profile: ProjectsProfile, cardId: number, relationId: number): Promise<{ ok: boolean, relations: ProjectsCardRelation[] }> {
+  return apiRequest(profile, `/api/cards/${cardId}/relations/${relationId}`, { method: 'DELETE' })
 }
 
 export async function retryGitHubComment(profile: ProjectsProfile, commentId: number): Promise<{ comment: ProjectsComment }> {

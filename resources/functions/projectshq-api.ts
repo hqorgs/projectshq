@@ -72,6 +72,7 @@ export interface PhqColumn {
   color: string
   position: number
   wip_limit: number | null
+  state_category?: 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled' | null
   github_state_mapping: 'open' | 'closed' | 'none'
   github_label_mapping: string | null
 }
@@ -98,6 +99,12 @@ export interface PhqCard extends CardIdentity {
   github_issue_number: number | null
   github_url: string | null
   github_state: string | null
+  github_pr_number?: number | null
+  github_pr_url?: string | null
+  github_pr_state?: 'draft' | 'open' | 'merged' | 'closed' | null
+  github_branch?: string | null
+  parent_card_id?: number | null
+  completed_at?: string | null
   github_sync_status: 'local' | 'synced' | 'pending_push' | 'error'
   github_sync_error: string | null
   github_synced_at: string | null
@@ -116,6 +123,36 @@ export interface PhqChecklistItem {
   position: number
 }
 
+export interface PhqCommentReaction {
+  emoji: string
+  count: number
+  reacted: boolean
+}
+
+export interface PhqCardRelation {
+  id: number
+  relation_type: 'blocks' | 'blocked_by' | 'relates_to' | 'duplicate_of' | 'duplicated_by'
+  direction?: 'outgoing' | 'incoming'
+  card_id: number
+  board_id: number
+  card_key: string
+  title: string
+  priority: string
+  column_id: number
+}
+
+export interface PhqBoardTemplate {
+  id: number
+  board_id: number
+  name: string
+  title_prefix?: string | null
+  description?: string | null
+  default_priority: 'urgent' | 'high' | 'medium' | 'low'
+  default_card_type: CardType
+  labels: PhqLabel[]
+  checklist: string[]
+}
+
 export interface PhqComment {
   user_id: number | null
   id: number
@@ -126,6 +163,7 @@ export interface PhqComment {
   posted_to_github: boolean
   github_url: string | null
   created_at: string
+  reactions?: PhqCommentReaction[]
 }
 
 export interface PhqSprint extends SprintHistory {
