@@ -25,6 +25,18 @@ const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
 <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101114">
+<script>
+(() => {
+  try {
+    const saved = localStorage.getItem('stx-color-mode') || localStorage.getItem('color-mode') || localStorage.getItem('theme')
+    const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+    const mode = saved === 'dark' || saved === 'light' ? saved : (prefersDark ? 'dark' : 'light')
+    document.documentElement.setAttribute('data-theme', mode)
+    document.documentElement.classList.toggle('dark', mode === 'dark')
+  }
+  catch {}
+})()
+</script>
 @if(canonicalUrl)
   <link rel="canonical" href="{{ canonicalUrl }}">
 @endif

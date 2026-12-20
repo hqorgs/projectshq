@@ -202,6 +202,7 @@ const themeCss = [
   `@keyframes phq-slide-in { from { opacity: 0; transform: translateX(14px); } to { opacity: 1; transform: translateX(0); } }`,
   `@keyframes phq-toast { from { opacity: 0; transform: translateY(8px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }`,
   `@keyframes phq-shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }`,
+  `@media (prefers-reduced-motion: reduce) { .phq-popover, .phq-drawer-in, .phq-toast-in, .phq-skeleton { animation: none !important; transition: none !important; } }`,
 ].join('\n')
 
 export default {
@@ -264,5 +265,8 @@ export default {
     'i-hugeicons-sidebar-left',
     'i-hugeicons-keyboard',
     'i-hugeicons-unfold-more',
+    'i-hugeicons-arrow-expand',
+    'i-hugeicons-git-pull-request',
+    'i-hugeicons-archive',
   ],
 } satisfies CssOptions

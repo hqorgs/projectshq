@@ -282,8 +282,12 @@ const drawerExpanded = state(false)
 const commentBusy = state(false)
 const editingCommentId = state<number | null>(null)
 const editingCommentBody = state('')
+const deletingCommentId = state<number | null>(null)
+const completingSprintId = state<number | null>(null)
 const editingChecklistId = state<number | null>(null)
 const editingChecklistTitle = state('')
+const quickPickerIndex = state(0)
+const webhookUrl = derived(() => (typeof window !== 'undefined' ? `${window.location.origin}/api/webhooks/github` : 'https://projectshq.org/api/webhooks/github'))
 const drawerLoading = state(false)
 const drawerSaving = state(false)
 const draftTitle = state('')
@@ -1022,11 +1026,14 @@ const contextMenuCard = derived(() => {
 })
 
 function cardPermalink(card: PhqCard): string {
+  const boardPrefix = boards().find(b => b.id === card.board_id)?.key_prefix || activeBoard()?.key_prefix || ''
   if (typeof window === 'undefined')
-    return `/dashboard?issue=${encodeURIComponent(card.card_key)}`
+    return `/dashboard?${boardPrefix ? `board=${encodeURIComponent(boardPrefix)}&` : ''}issue=${encodeURIComponent(card.card_key)}`
   const url = new URL('/dashboard', window.location.origin)
   if (requestedTeam)
     url.searchParams.set('team', requestedTeam)
+  if (boardPrefix)
+    url.searchParams.set('board', boardPrefix)
   url.searchParams.set('issue', card.card_key)
   return url.toString()
 }
@@ -1099,8 +1106,85 @@ function openQuickPicker(kind: 'priority' | 'status' | 'assignee' | 'labels' | '
   if (!card)
     return
   closeAllPopovers()
+  quickPickerIndex.set(0)
   quickPickerInput.set(kind === 'due' ? (card.due_date ? card.due_date.slice(0, 10) : '') : kind === 'estimate' ? (card.story_points != null ? String(card.story_points) : '') : '')
   quickPicker.set({ cardId: card.id, kind })
+}
+
+function onQuickPickerKeydown(e: KeyboardEvent): void {
+  const qp = quickPicker()
+  if (!qp)
+    return
+  if (qp.kind === 'priority') {
+    const prios: Array<PhqCard['priority']> = ['urgent', 'high', 'medium', 'low']
+    if (e.key >= '1' && e.key <= '4') {
+      e.preventDefault()
+      applyQuickPriority(prios[Number(e.key) - 1]!)
+      return
+    }
+    if (e.key === 'ArrowDown' || e.key === 'j') {
+      e.preventDefault()
+      quickPickerIndex.set((quickPickerIndex() + 1) % prios.length)
+      return
+    }
+    if (e.key === 'ArrowUp' || e.key === 'k') {
+      e.preventDefault()
+      quickPickerIndex.set((quickPickerIndex() - 1 + prios.length) % prios.length)
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      applyQuickPriority(prios[quickPickerIndex()] ?? 'medium')
+    }
+  }
+  else if (qp.kind === 'status') {
+    const cols = columns()
+    if (!cols.length)
+      return
+    if (e.key >= '1' && e.key <= '9') {
+      const target = cols[Number(e.key) - 1]
+      if (target) {
+        e.preventDefault()
+        applyQuickStatus(target.id)
+      }
+      return
+    }
+    if (e.key === 'ArrowDown' || e.key === 'j') {
+      e.preventDefault()
+      quickPickerIndex.set((quickPickerIndex() + 1) % cols.length)
+      return
+    }
+    if (e.key === 'ArrowUp' || e.key === 'k') {
+      e.preventDefault()
+      quickPickerIndex.set((quickPickerIndex() - 1 + cols.length) % cols.length)
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      const target = cols[quickPickerIndex()] ?? cols[0]
+      if (target)
+        applyQuickStatus(target.id)
+    }
+  }
+  else if (qp.kind === 'assignee') {
+    const opts = [{ user_id: null as number | null, name: null as string | null }, ...members().map(m => ({ user_id: m.user_id, name: m.name }))]
+    if (e.key === 'ArrowDown' || e.key === 'j') {
+      e.preventDefault()
+      quickPickerIndex.set((quickPickerIndex() + 1) % opts.length)
+      return
+    }
+    if (e.key === 'ArrowUp' || e.key === 'k') {
+      e.preventDefault()
+      quickPickerIndex.set((quickPickerIndex() - 1 + opts.length) % opts.length)
+      return
+    }
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      const target = opts[quickPickerIndex()] ?? opts[0]
+      if (target)
+        applyQuickAssignee(target.user_id, target.name)
+    }
+  }
 }
 
 function openContextMenu(card: PhqCard, e: MouseEvent): void {
@@ -1376,7 +1460,13 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
     if (data && requestedTeam && String(data.team?.id) !== requestedTeam)
       throw new Error('Team unavailable. Open the dashboard to select an active team.')
     const list = data?.boards.filter(b => b.member_user_id == null) ?? boards()
-    const id = list.some(b => b.id === boardId) ? boardId : list[0]?.id
+    const urlBoardParam = !initialIssueHandled && typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('board')
+      : null
+    const matchedUrlBoard = urlBoardParam
+      ? list.find(b => String(b.id) === urlBoardParam || b.key_prefix.toLowerCase() === urlBoardParam.toLowerCase() || b.slug.toLowerCase() === urlBoardParam.toLowerCase())?.id
+      : undefined
+    const id = list.some(b => b.id === boardId) ? boardId : (matchedUrlBoard ?? list[0]?.id)
     const detail = id ? await loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal })) : null
     if (!snapshot.current(signal))
       return
@@ -1393,13 +1483,22 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
         github.set(data.github)
       }
       installBoard(detail)
-      if (!initialIssueHandled && detail?.cards?.length && typeof window !== 'undefined') {
+      if (!initialIssueHandled && typeof window !== 'undefined') {
         initialIssueHandled = true
         const requestedIssue = new URLSearchParams(window.location.search).get('issue')
         if (requestedIssue) {
-          const match = detail.cards.find(c => c.card_key.toLowerCase() === requestedIssue.toLowerCase() || String(c.id) === requestedIssue)
+          const match = detail?.cards?.find(c => c.card_key.toLowerCase() === requestedIssue.toLowerCase() || String(c.id) === requestedIssue)
           if (match)
             void openCardDrawer(match)
+          else {
+            void apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(requestedIssue)}&limit=5`)
+              .then((res) => {
+                const hit = (res.results || []).find(r => r.card_key.toLowerCase() === requestedIssue.toLowerCase() || String(r.id) === requestedIssue)
+                if (hit)
+                  void openRemoteCard(hit.board_id, hit)
+              })
+              .catch(() => {})
+          }
         }
       }
     })
@@ -1581,7 +1680,7 @@ function openQuickAdd(colId: number): void {
   quickAddPriority.set('medium')
   quickAddPostGithub.set('')
   void nextTick(() => {
-    document.querySelector<HTMLInputElement>('[data-quick-add-input]')?.focus()
+    document.querySelector<HTMLInputElement>('[data-quick-add-input="true"]')?.focus()
   })
 }
 
@@ -1656,6 +1755,45 @@ function stopDragging(): void {
   draggingCardId.set(null)
   dragOverColumnId.set(null)
   insertionTarget.set(null)
+}
+
+async function onSwimlaneDrop(laneKey: string, colId: number, e: DragEvent): Promise<void> {
+  e.preventDefault()
+  e.stopPropagation()
+  const cardId = draggingCardId()
+  stopDragging()
+  if (!cardId)
+    return
+  const card = cards().find(c => c.id === cardId)
+  if (!card)
+    return
+  const laneMode = boardSwimlaneBy()
+  const patch: Partial<PhqCard> = {}
+  if (laneMode === 'priority' && laneKey.startsWith('prio-')) {
+    const nextPrio = laneKey.slice(5) as PhqCard['priority']
+    if (card.priority !== nextPrio)
+      patch.priority = nextPrio
+  }
+  else if (laneMode === 'assignee') {
+    if (laneKey === 'assignee-none' && card.assignee_user_id != null) {
+      patch.assignee_user_id = null
+      patch.assignee_name = null
+    }
+    else if (laneKey.startsWith('assignee-')) {
+      const targetName = laneKey.slice(9)
+      const member = members().find(m => m.name.toLowerCase() === targetName)
+      if (member && card.assignee_user_id !== member.user_id) {
+        patch.assignee_user_id = member.user_id
+        patch.assignee_name = member.name
+      }
+    }
+  }
+  if (Object.keys(patch).length > 0)
+    await inlineUpdateCard(cardId, patch)
+  if (card.column_id !== colId) {
+    const lane = boardIndex().columns.get(colId) ?? []
+    await moveCardToColumn(cardId, colId, insertionIndex(lane, cardId))
+  }
 }
 
 async function onColumnDrop(colId: number, e: DragEvent, before?: number): Promise<void> {
@@ -2125,6 +2263,8 @@ async function convertChecklistToIssue(item: PhqChecklistItem): Promise<void> {
       }),
     })
     cards.set([...cards(), res.card])
+    if (!item.is_completed)
+      void toggleChecklistItem(item)
     flashNotice(`Converted sub-task to ${res.card.card_key}.`)
     void loadWorkspace(true)
   }
@@ -2183,6 +2323,11 @@ async function deleteComment(cm: PhqComment): Promise<void> {
   const card = selectedCard()
   if (!card || commentBusy())
     return
+  if (deletingCommentId() !== cm.id) {
+    deletingCommentId.set(cm.id)
+    return
+  }
+  deletingCommentId.set(null)
   commentBusy.set(true)
   try {
     await apiJson(`/api/comments/${cm.id}`, { method: 'DELETE' })
@@ -2393,6 +2538,11 @@ async function completeSprint(sprintId: number): Promise<void> {
   const b = activeBoard()
   if (!b)
     return
+  if (completingSprintId() !== sprintId) {
+    completingSprintId.set(sprintId)
+    return
+  }
+  completingSprintId.set(null)
   try {
     await apiJson(`/api/sprints/${sprintId}/complete`, { method: 'POST' })
     await refreshBoard(b.id)
@@ -2735,7 +2885,23 @@ async function confirmTransfer(): Promise<void> {
 }
 
 const dialogs = dashboardFocus()
-const dialogId = derived(() => shortcutsOpen() ? 'shortcuts-dialog' : commandOpen() ? 'commands' : createModalOpen() ? 'create-issue' : newBoardOpen() ? 'create-board' : selectedCard() || drawerLoading() ? 'card-editor' : '')
+const dialogId = derived(() =>
+  shortcutsOpen()
+    ? 'shortcuts-dialog'
+    : commandOpen()
+      ? 'commands'
+      : quickPicker()
+        ? 'quick-picker-dialog'
+        : peekCard()
+          ? 'peek-dialog'
+          : createModalOpen()
+            ? 'create-issue'
+            : newBoardOpen()
+              ? 'create-board'
+              : selectedCard() || drawerLoading()
+                ? 'card-editor'
+                : '',
+)
 effect(() => {
   const id = dialogId()
   void nextTick(() => id ? dialogs.activate(id) : dialogs.reset())
@@ -2887,17 +3053,12 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       moveFocusCursor(-1)
       return
     }
-    if (activeSection() === 'board' && (key === 'h' || e.key === 'ArrowLeft')) {
+    if (activeSection() === 'board' && (e.key === 'ArrowLeft' || (e.shiftKey && key === 'h'))) {
       e.preventDefault()
       hopBoardColumnFocus(-1)
       return
     }
-    if (activeSection() === 'board' && (key === 'l' || e.key === 'ArrowRight') && !e.shiftKey && !activeTargetCard()) {
-      e.preventDefault()
-      hopBoardColumnFocus(1)
-      return
-    }
-    if (e.key === 'ArrowRight' && activeSection() === 'board') {
+    if (activeSection() === 'board' && (e.key === 'ArrowRight' || (e.shiftKey && key === 'l'))) {
       e.preventDefault()
       hopBoardColumnFocus(1)
       return
@@ -2969,15 +3130,22 @@ useEventListener('keydown', (e: Event) => {
     onWorkspaceKeydown(e)
 })
 
-function scheduleSseRefresh(): void {
+function scheduleSseRefresh(rawEvent?: MessageEvent): void {
+  if (rawEvent?.data) {
+    try {
+      const parsed = JSON.parse(String(rawEvent.data)) as { actorUserId?: number | null }
+      if (parsed.actorUserId && user()?.id && Number(parsed.actorUserId) === Number(user()?.id))
+        return
+    }
+    catch {}
+  }
   if (drawerSaving() || moving() || bulkBusy())
     return
   if (sseRefreshTimer)
     clearTimeout(sseRefreshTimer)
   sseRefreshTimer = setTimeout(() => {
     void loadWorkspace(true)
-    if (activeSection() === 'inbox')
-      void loadInbox()
+    void loadInbox()
   }, 450)
 }
 
@@ -2990,12 +3158,13 @@ onMount(() => {
   if (authenticated) {
     void describeCli()
     void loadWorkspace(false)
+    void loadInbox()
     if (typeof EventSource !== 'undefined') {
       try {
         const teamSuffix = requestedTeam ? `?team=${encodeURIComponent(requestedTeam)}` : ''
         sseSource = new EventSource(`/api/events/stream${teamSuffix}`)
-        for (const evtName of ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'comment.created', 'sprint.updated'])
-          sseSource.addEventListener(evtName, () => scheduleSseRefresh())
+        for (const evtName of ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'card.bulk', 'comment.created', 'comment.updated', 'comment.deleted', 'sprint.updated', 'board.updated', 'github.synced'])
+          sseSource.addEventListener(evtName, evt => scheduleSseRefresh(evt as MessageEvent))
       }
       catch {
         sseSource = null
@@ -3307,11 +3476,11 @@ onDestroy(() => {
         <div class="flex gap-1.5 items-center shrink-0">
           <!-- Compact Board / List Switcher -->
           <div :if="activeSection() === 'board' || activeSection() === 'list'" class="hidden sm:flex items-center p-0.5 bg-recessed border border-line rounded-md">
-            <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-xs' : 'text-subtle hover:text-ink'" @click="activeSection.set('board')">
+            <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('board')">
               <i class="h-3 w-3 i-hugeicons-kanban"></i>
               <span>Board</span>
             </button>
-            <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'list' ? 'bg-surface text-ink shadow-xs' : 'text-subtle hover:text-ink'" @click="activeSection.set('list')">
+            <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'list' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('list')">
               <i class="h-3 w-3 i-hugeicons-list-view"></i>
               <span>List</span>
             </button>
@@ -3421,7 +3590,7 @@ onDestroy(() => {
               <i class="h-3 w-3 i-hugeicons-filter-horizontal"></i>
               <span>Filter</span>
             </button>
-            <div :if="filterMenuOpen()" class="flex absolute left-0 top-7 z-30 flex-col gap-2.5 p-3 w-68 text-xs phq-popover">
+            <div :if="filterMenuOpen()" class="flex absolute left-0 top-7 z-30 flex-col gap-2.5 p-3 w-[272px] text-xs phq-popover">
               <div class="flex flex-col gap-1">
                 <span class="text-[11px] text-subtle">Status</span>
                 <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by status" :value="statusFilter()" @change="statusFilter.set(readInputVal($event))">
@@ -3961,10 +4130,11 @@ onDestroy(() => {
               <div class="flex gap-3 items-start">
                 <div
                   :for="col in visibleBoardColumns()"
-                  class="flex flex-col shrink-0 p-2 w-[280px] bg-recessed/55 border border-subtle rounded-lg"
+                  class="flex flex-col shrink-0 p-2 w-[280px] bg-recessed/55 border border-subtle rounded-lg transition-colors"
+                  :class="dragOverColumnId() === col.id ? 'phq-col-drop' : ''"
                   @dragover="onColumnDragOver(col.id, $event)"
                   @dragleave="onColumnDragLeave(col.id)"
-                  @drop="onColumnDrop(col.id, $event)"
+                  @drop="onSwimlaneDrop(lane.key, col.id, $event)"
                 >
                   <div class="flex gap-1.5 items-center pb-1.5 px-1 text-[12px]">
                     <span class="flex items-center" :html="statusIconSvg(col)"></span>
@@ -3976,17 +4146,48 @@ onDestroy(() => {
                       :for="card in cardsInSwimlaneColumn(lane.cards, col.id)"
                       :data-card-row="card.id"
                       draggable="true"
-                      class="flex flex-col gap-1.5 p-2.5 cursor-grab phq-card"
+                      class="flex flex-col gap-1.5 p-2.5 cursor-grab group phq-card"
+                      :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (selectedCardIds().includes(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
                       @dragstart="onCardDragStart(card.id, $event)"
                       @dragend="stopDragging()"
+                      @mouseenter="hoveredCardId.set(card.id)"
+                      @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
                       @contextmenu="openContextMenu(card, $event)"
                       @click="focusedCardId.set(card.id); openCardDrawer(card)"
                     >
                       <div class="flex gap-1.5 items-center justify-between text-[11px] text-subtle mono">
-                        <span :if="showCardId()" :text="card.card_key"></span>
+                        <div class="flex gap-1.5 items-center min-w-0">
+                          <input
+                            type="checkbox"
+                            class="shrink-0 h-3.5 w-3.5 transition-opacity cursor-pointer"
+                            :class="selectedCardIds().includes(card.id) ? 'opacity-100' : 'opacity-0 focus:opacity-100 group-hover:opacity-100'"
+                            :aria-label="'Select ' + card.card_key"
+                            :checked="selectedCardIds().includes(card.id)"
+                            @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
+                          >
+                          <span :if="showCardId()" :text="card.card_key"></span>
+                        </div>
                         <span :if="showCardPriority()" class="flex items-center" :html="priorityIconSvg(card.priority)"></span>
                       </div>
                       <div class="font-medium line-clamp-2 text-[13px] text-ink" :text="card.title"></div>
+                      <div class="flex flex-wrap gap-1.5 items-center justify-between pt-0.5 text-[11px] text-subtle">
+                        <div class="flex flex-wrap gap-1 items-center">
+                          <span :if="showCardLabels()" :for="lbl in (card.labels || []).slice(0, 2)" class="phq-chip">
+                            <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
+                            <span :text="lbl.name"></span>
+                          </span>
+                          <span :if="showCardGithub() && card.github_issue_number" class="mono phq-chip" :text="'#' + card.github_issue_number"></span>
+                          <span :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined" class="mono phq-chip" :text="card.story_points + 'p'"></span>
+                          <span :if="showCardDue() && card.due_date" class="mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')" :text="formatShortDate(card.due_date)"></span>
+                        </div>
+                        <span
+                          :if="showCardAssignee() && card.assignee_name"
+                          class="flex items-center justify-center shrink-0 h-[18px] w-[18px] font-semibold text-[9px] text-white rounded-full"
+                          :style="'background: ' + avatarColor(card.assignee_name)"
+                          :title="card.assignee_name || ''"
+                          :text="userInitials(card.assignee_name)"
+                        ></span>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -4571,7 +4772,7 @@ onDestroy(() => {
             <div class="flex gap-2 items-center">
               <button :if="editingSprintId() !== sp.id" type="button" class="px-2 h-7 text-xs btn-subtle" @click="openEditSprint(sp)">Edit</button>
               <button :if="sp.status === 'planned'" type="button" class="px-2.5 h-7 text-xs btn-primary" @click="startSprint(sp.id)">Start Cycle</button>
-              <button :if="sp.status === 'active'" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="completeSprint(sp.id)">Complete Cycle</button>
+              <button :if="sp.status === 'active'" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="completeSprint(sp.id)" :text="completingSprintId() === sp.id ? 'Confirm complete' : 'Complete Cycle'"></button>
               <button :if="sp.status !== 'active'" type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="deleteSprint(sp.id)" :text="deletingSprintId() === sp.id ? 'Confirm delete' : 'Delete'"></button>
             </div>
           </div>
@@ -5014,14 +5215,12 @@ onDestroy(() => {
               <h3 class="font-semibold text-[13px] text-ink">Real-time GitHub Webhook (Optional)</h3>
               <p class="mt-0.5 text-muted text-xs">Enable the repository and set the same webhook secret here and in GitHub. Subscribe to issues and issue comments.</p>
             </div>
-            <button type="button" class="flex gap-1.5 items-center shrink-0 px-2.5 h-7 text-xs btn-ghost" @click="copyText('https://projectshq.org/api/webhooks/github', 'webhook URL')">
+            <button type="button" class="flex gap-1.5 items-center shrink-0 px-2.5 h-7 text-xs btn-ghost" @click="copyText(webhookUrl(), 'webhook URL')">
               <i class="h-3.5 w-3.5 i-hugeicons-copy-01"></i>
               <span>Copy URL</span>
             </button>
           </div>
-          <div class="mt-2.5 px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono">
-            POST https://projectshq.org/api/webhooks/github · Events: issues, issue_comment
-          </div>
+          <div class="mt-2.5 px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="'POST ' + webhookUrl() + ' · Events: issues, issue_comment, pull_request'"></div>
         </div>
 
         <!-- Team Admin: Personal Board Transfer (Moved out of Overview Hero) -->
@@ -5251,14 +5450,21 @@ onDestroy(() => {
                         <div class="flex gap-1.5 items-center">
                           <button type="button" :if="!entry.comment.posted_to_github && selectedCard()?.github_issue_number && entry.comment.user_id === user()?.id" :disabled="Boolean(retryingComment())" class="px-2 py-0.5 text-[11px] btn-ghost" @click="publishComment(entry.comment)">Post to GitHub</button>
                           <button type="button" :if="entry.comment.user_id === user()?.id && editingCommentId() !== entry.comment.id" class="px-1.5 py-0.5 text-[11px] text-subtle hover:text-ink rounded" @click="startEditComment(entry.comment)">Edit</button>
-                          <button type="button" :if="entry.comment.user_id === user()?.id" :disabled="commentBusy()" class="px-1.5 py-0.5 text-[11px] text-subtle hover:text-[var(--danger)] rounded" @click="deleteComment(entry.comment)">Delete</button>
+                          <button type="button" :if="entry.comment.user_id === user()?.id" :disabled="commentBusy()" class="px-1.5 py-0.5 text-[11px] text-subtle hover:text-[var(--danger)] rounded" @click="deleteComment(entry.comment)" :text="deletingCommentId() === entry.comment.id ? 'Confirm' : 'Delete'"></button>
                           <span :if="entry.comment.posted_to_github" class="mono phq-chip">GitHub</span>
                           <span class="mono" :text="formatRelativeDate(entry.comment.created_at)"></span>
                         </div>
                       </div>
                       <div :if="editingCommentId() !== entry.comment.id" class="mt-1.5 leading-relaxed text-[13px] text-ink phq-md" @click="onMarkdownClick($event, false)" :html="renderMarkdownSafe(entry.comment.body)"></div>
                       <form :if="editingCommentId() === entry.comment.id" class="flex flex-col gap-2 mt-2" @submit="saveEditComment(entry.comment, $event)">
-                        <textarea rows="2" class="px-2.5 py-1.5 w-full text-xs phq-input" aria-label="Edit comment" :value="editingCommentBody()" @input="editingCommentBody.set(readInputVal($event))"></textarea>
+                        <textarea
+                          rows="2"
+                          class="px-2.5 py-1.5 w-full text-xs phq-input"
+                          aria-label="Edit comment"
+                          :value="editingCommentBody()"
+                          @input="editingCommentBody.set(readInputVal($event))"
+                          @keydown="if (($event.metaKey || $event.ctrlKey) && $event.key === 'Enter') { $event.preventDefault(); void saveEditComment(entry.comment, $event) } else if ($event.key === 'Escape') { $event.preventDefault(); editingCommentId.set(null) }"
+                        ></textarea>
                         <div class="flex gap-1.5 justify-end">
                           <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="editingCommentId.set(null)">Cancel</button>
                           <button type="submit" :disabled="commentBusy()" class="px-2.5 h-6 text-[11px] btn-primary">Save</button>
@@ -5637,7 +5843,7 @@ onDestroy(() => {
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Command menu</span><span class="phq-kbd">⌘K</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Create new issue</span><span class="phq-kbd">C</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Navigate issues</span><span class="phq-kbd">J / K</span></div>
-          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Hop columns (Board)</span><span class="phq-kbd">H / L</span></div>
+          <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Hop columns (Board)</span><span class="phq-kbd">← / → or ⇧H/⇧L</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Open / Quick-peek issue</span><span class="phq-kbd">↵ / Space</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Select / Select all</span><span class="phq-kbd">X / ⌘A</span></div>
           <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Set Priority / Status</span><span class="phq-kbd">P / S</span></div>
@@ -5658,18 +5864,23 @@ onDestroy(() => {
     <div :if="selectedCardIds().length > 0 && (activeSection() === 'board' || activeSection() === 'list')" class="flex bottom-5 fixed left-1/2 z-40 flex-wrap gap-2 items-center px-3 py-2 text-xs -translate-x-1/2 phq-popover">
       <span class="px-1.5 font-semibold text-ink mono" :text="selectedCardIds().length + ' selected'"></span>
       <span class="h-4 w-px bg-[var(--border)]"></span>
-      <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Move selected cards" @change="runBulkAction({ column_id: Number(readInputVal($event)) })">
+      <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Move selected cards" @change="if (readInputVal($event)) { void runBulkAction({ column_id: Number(readInputVal($event)) }); ($event.target as HTMLSelectElement).value = '' }">
         <option value="">Status...</option>
         <option :for="col in columns()" :value="String(col.id)" :text="col.name"></option>
       </select>
-      <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set selected priority" @change="runBulkAction({ priority: readInputVal($event) })">
+      <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set selected priority" @change="if (readInputVal($event)) { void runBulkAction({ priority: readInputVal($event) }); ($event.target as HTMLSelectElement).value = '' }">
         <option value="">Priority...</option>
         <option value="urgent">Urgent</option>
         <option value="high">High</option>
         <option value="medium">Medium</option>
         <option value="low">Low</option>
       </select>
-      <select :if="openCycles().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Assign selected to cycle" @change="runBulkAction({ sprint_id: readInputVal($event) === 'none' ? null : Number(readInputVal($event)) })">
+      <select :if="members().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Assign selected cards" @change="const v = readInputVal($event); if (v) { const m = members().find(x => String(x.user_id) === v); void runBulkAction(v === 'none' ? { assignee_user_id: null, assignee_name: null } : { assignee_user_id: Number(v), assignee_name: m?.name ?? null }); ($event.target as HTMLSelectElement).value = '' }">
+        <option value="">Assignee...</option>
+        <option value="none">Unassigned</option>
+        <option :for="m in members()" :value="String(m.user_id)" :text="m.name"></option>
+      </select>
+      <select :if="openCycles().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Assign selected to cycle" @change="const v = readInputVal($event); if (v) { void runBulkAction({ sprint_id: v === 'none' ? null : Number(v) }); ($event.target as HTMLSelectElement).value = '' }">
         <option value="">Cycle...</option>
         <option value="none">Remove from cycle</option>
         <option :for="sp in openCycles()" :value="String(sp.id)" :text="sp.name"></option>
@@ -5680,7 +5891,7 @@ onDestroy(() => {
     </div>
 
     <!-- Single-Key Quick-Edit Picker (P / S / A / L / D / E) -->
-    <div :if="quickPicker() && quickPickerCard()" role="dialog" aria-modal="true" aria-label="Quick edit issue" class="flex fixed inset-0 z-[56] items-start justify-center p-4 pt-24 bg-black/35 backdrop-blur-[1px]" @click.self="quickPicker.set(null)">
+    <div :if="quickPicker() && quickPickerCard()" role="dialog" aria-modal="true" aria-label="Quick edit issue" id="quick-picker-dialog" tabindex="-1" @keydown="dialogs.trap($event); onQuickPickerKeydown($event)" class="flex fixed inset-0 z-[56] items-start justify-center p-4 pt-24 bg-black/35 backdrop-blur-[1px]" @click.self="quickPicker.set(null)">
       <div class="overflow-hidden max-w-sm w-full phq-popover" data-phq-popover>
         <div class="flex gap-2 items-center justify-between px-3.5 h-10 border-b border-line">
           <div class="flex gap-2 items-center min-w-0 text-xs">
@@ -5692,43 +5903,55 @@ onDestroy(() => {
 
         <div :if="quickPicker()?.kind === 'priority'" class="flex flex-col p-1.5 text-xs">
           <button
-            :for="p in (['urgent', 'high', 'medium', 'low'] as const)"
+            :for="(p, idx) in (['urgent', 'high', 'medium', 'low'] as const)"
             type="button"
-            class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink hover:bg-[var(--hover)] rounded-md"
+            class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+            :class="quickPickerIndex() === idx ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
+            @mouseenter="quickPickerIndex.set(idx)"
             @click="applyQuickPriority(p)"
           >
             <span class="flex gap-2 items-center">
               <span class="flex items-center" :html="priorityIconSvg(p)"></span>
               <span :text="priorityLabel(p)"></span>
             </span>
-            <i :if="quickPickerCard()?.priority === p" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+            <span class="flex gap-1.5 items-center">
+              <i :if="quickPickerCard()?.priority === p" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+              <span class="phq-kbd" :text="String(idx + 1)"></span>
+            </span>
           </button>
         </div>
 
         <div :if="quickPicker()?.kind === 'status'" class="flex flex-col p-1.5 text-xs">
           <button
-            :for="col in columns()"
+            :for="(col, idx) in columns()"
             type="button"
-            class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink hover:bg-[var(--hover)] rounded-md"
+            class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+            :class="quickPickerIndex() === idx ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
+            @mouseenter="quickPickerIndex.set(idx)"
             @click="applyQuickStatus(col.id)"
           >
             <span class="flex gap-2 items-center min-w-0">
               <span class="flex items-center" :html="statusIconSvg(col)"></span>
               <span class="truncate" :text="col.name"></span>
             </span>
-            <i :if="quickPickerCard()?.column_id === col.id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+            <span class="flex gap-1.5 items-center">
+              <i :if="quickPickerCard()?.column_id === col.id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+              <span :if="idx < 9" class="phq-kbd" :text="String(idx + 1)"></span>
+            </span>
           </button>
         </div>
 
         <div :if="quickPicker()?.kind === 'assignee'" class="flex overflow-y-auto flex-col p-1.5 max-h-64 text-xs phq-scroll">
-          <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md" @click="applyQuickAssignee(null, null)">
+          <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink rounded-md" :class="quickPickerIndex() === 0 ? 'bg-[var(--selected)] text-ink' : 'hover:bg-[var(--hover)]'" @mouseenter="quickPickerIndex.set(0)" @click="applyQuickAssignee(null, null)">
             <span>Unassigned</span>
             <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
           </button>
           <button
-            :for="m in members()"
+            :for="(m, idx) in members()"
             type="button"
-            class="flex gap-2 items-center justify-between px-2.5 h-8 text-ink hover:bg-[var(--hover)] rounded-md"
+            class="flex gap-2 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+            :class="quickPickerIndex() === idx + 1 ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
+            @mouseenter="quickPickerIndex.set(idx + 1)"
             @click="applyQuickAssignee(m.user_id, m.name)"
           >
             <span class="flex gap-2 items-center min-w-0">
@@ -5804,7 +6027,7 @@ onDestroy(() => {
     </div>
 
     <!-- Space Quick-Peek Preview Overlay -->
-    <div :if="peekCard()" role="dialog" aria-modal="true" aria-label="Quick peek issue" class="flex fixed inset-0 z-[54] items-center justify-center p-4 bg-black/40 backdrop-blur-[1px]" @click.self="peekCardId.set(null)">
+    <div :if="peekCard()" role="dialog" aria-modal="true" aria-label="Quick peek issue" id="peek-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[54] items-center justify-center p-4 bg-black/40 backdrop-blur-[1px]" @click.self="peekCardId.set(null)">
       <div class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover">
         <div class="flex gap-2 items-center justify-between">
           <div class="flex gap-2 items-center text-xs">

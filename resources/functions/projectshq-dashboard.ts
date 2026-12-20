@@ -284,18 +284,32 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;')
 }
 
+const NON_ISSUE_KEY_PREFIXES = new Set([
+  'UTF', 'SHA', 'ISO', 'RFC', 'HTTP', 'HTTPS', 'TLS', 'SSL', 'AES', 'RSA', 'MD', 'CSS', 'HTML', 'XML', 'JSON',
+  'EC', 'IP', 'TCP', 'UDP', 'DNS', 'SQL', 'API', 'SDK', 'CLI', 'CPU', 'GPU', 'RAM', 'SSD', 'URL', 'URI', 'UUID',
+])
+
 function formatInlineMarkdown(escaped: string): string {
   const codeSpans: string[] = []
   let out = escaped.replace(/`([^`]+)`/g, (_, code: string) => {
     const idx = codeSpans.push(`<code>${code}</code>`) - 1
     return `\u0000CODE${idx}\u0000`
   })
-  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noreferrer">$1</a>')
-  out = out.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noreferrer">$2</a>')
+  const linkSpans: string[] = []
+  const stashLink = (html: string) => {
+    const idx = linkSpans.push(html) - 1
+    return `\u0000LINK${idx}\u0000`
+  }
+  out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, text: string, url: string) =>
+    stashLink(`<a href="${url}" target="_blank" rel="noreferrer">${text}</a>`))
+  out = out.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, (_, prefix: string, url: string) =>
+    `${prefix}${stashLink(`<a href="${url}" target="_blank" rel="noreferrer">${url}</a>`)}`)
   out = out.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
   out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
-  out = out.replace(/\b([A-Z]{2,8}-\d+)\b/g, '<button type="button" class="phq-md-issue-link" data-issue-ref="$1">$1</button>')
+  out = out.replace(/\b([A-Z]{2,8})-(\d+)\b/g, (full: string, prefix: string) =>
+    NON_ISSUE_KEY_PREFIXES.has(prefix) ? full : `<button type="button" class="phq-md-issue-link" data-issue-ref="${full}">${full}</button>`)
+  out = out.replace(/\u0000LINK(\d+)\u0000/g, (_, idx: string) => linkSpans[Number(idx)] ?? '')
   return out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx: string) => codeSpans[Number(idx)] ?? '')
 }
 
