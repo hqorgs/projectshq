@@ -2447,7 +2447,7 @@ onMount(() => {
                     @click="activeSection.set('sprints')"
                   >
                     <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
-                    <span :text="(activeSprint()?.name || 'Cycle') + ' · ' + sprintProgress(activeSprint()!.id).pct + '%'"></span>
+                    <span :text="(activeSprint()?.name || 'Cycle') + ' · ' + sprintProgress(activeSprint()?.id ?? 0).pct + '%'"></span>
                   </button>
                 </div>
 
@@ -2620,11 +2620,11 @@ onMount(() => {
               <div :if="activeSprint()" class="flex flex-col gap-2">
                 <p :if="activeSprint()?.goal" class="text-muted text-xs" :text="activeSprint()?.goal || ''"></p>
                 <div class="overflow-hidden h-1.5 bg-recessed rounded-full">
-                  <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + sprintProgress(activeSprint()!.id).pct + '%'"></div>
+                  <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + sprintProgress(activeSprint()?.id ?? 0).pct + '%'"></div>
                 </div>
                 <div class="flex items-center justify-between text-[11px] text-subtle mono">
-                  <span :text="sprintProgress(activeSprint()!.id).done + '/' + sprintProgress(activeSprint()!.id).total + ' issues'"></span>
-                  <span class="text-ink" :text="sprintProgress(activeSprint()!.id).pct + '% · ' + sprintProgress(activeSprint()!.id).pointsDone + '/' + sprintProgress(activeSprint()!.id).pointsTotal + ' pts'"></span>
+                  <span :text="sprintProgress(activeSprint()?.id ?? 0).done + '/' + sprintProgress(activeSprint()?.id ?? 0).total + ' issues'"></span>
+                  <span class="text-ink" :text="sprintProgress(activeSprint()?.id ?? 0).pct + '% · ' + sprintProgress(activeSprint()?.id ?? 0).pointsDone + '/' + sprintProgress(activeSprint()?.id ?? 0).pointsTotal + ' pts'"></span>
                 </div>
               </div>
               <p :if="!activeSprint()" class="text-subtle text-xs">No active cycle on this board yet. Group upcoming issues into a focused sprint.</p>
@@ -3666,7 +3666,7 @@ onMount(() => {
               class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
               title="Copy git branch name (⌘⇧.)"
               aria-label="Copy git branch name"
-              @click="copyText(cardBranchName(selectedCard()!), 'branch name')"
+              @click="selectedCard() && copyText(cardBranchName(selectedCard() || { card_key: '', title: '' }), 'branch name')"
             >
               <i class="h-3.5 w-3.5 i-hugeicons-git-branch"></i>
             </button>
