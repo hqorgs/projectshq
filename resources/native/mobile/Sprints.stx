@@ -9,6 +9,7 @@ import {
   completeSprint,
   computeSprintProgress,
   createSprint,
+  deleteSprint,
   fetchBoard,
   fetchWorkspace,
   loadCachedBoard,
@@ -19,6 +20,7 @@ import {
   startSprint,
   triggerHaptic,
   updateCard,
+  updateProfileBoardId,
   cardRevision,
   selectSprint,
 } from '../projectshq-client'
@@ -33,10 +35,27 @@ const notice = state('')
 const newSprintOpen = state(false)
 const newSprintName = state('')
 const newSprintGoal = state('')
+const newSprintStart = state('')
+const newSprintEnd = state('')
+const confirmDeleteSprintId = state<number | null>(null)
 
+const boards = derived(() => workspace()?.boards.filter(b => b.member_user_id == null) ?? [])
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
 const sprints = derived<ProjectsSprint[]>(() => boardData()?.sprints ?? [])
+
+function prioritySymbol(priority: string | null | undefined): string {
+  return String(priority || '').toLowerCase() === 'urgent' ? 'exclamationmark.square.fill' : 'chart.bar.fill'
+}
+
+function prioritySymbolColor(priority: string | null | undefined): string {
+  const p = String(priority || '').toLowerCase()
+  if (p === 'urgent')
+    return '#e5484d'
+  if (p === 'high')
+    return '#f97316'
+  return '#8f95a5'
+}
 
 const selectedSprintId = state<number | null>(null)
 const activeSprint = derived(() => selectSprint(sprints(), selectedSprintId()))
@@ -107,26 +126,70 @@ async function refresh(): Promise<void> {
   }
 }
 
+async function switchProject(boardId: number): Promise<void> {
+  const p = profile()
+  if (!p || boardId === boardData()?.board.id)
+    return
+  triggerHaptic('selection')
+  updateProfileBoardId(p.id, boardId)
+  await refresh()
+}
+
 async function handleCreateSprint(): Promise<void> {
   const p = profile()
   const boardId = boardData()?.board?.id
   const name = newSprintName().trim()
   if (!p || !boardId || !name)
     return
-  triggerHaptic('selection')
+  triggerHaptic('impact')
   try {
-    const result = await createSprint(p, boardId, { name, goal: newSprintGoal().trim() || undefined })
+    const result = await createSprint(p, boardId, {
+      name,
+      goal: newSprintGoal().trim() || undefined,
+      start_date: newSprintStart().trim() || null,
+      end_date: newSprintEnd().trim() || null,
+    })
     selectedSprintId.set(result.sprint.id)
     newSprintName.set('')
     newSprintGoal.set('')
+    newSprintStart.set('')
+    newSprintEnd.set('')
     newSprintOpen.set(false)
     await refresh()
     notice.set(`Created ${name}.`)
     triggerHaptic('success')
   }
   catch (err) {
-    notice.set(err instanceof Error ? err.message : 'Could not create sprint.')
+    notice.set(err instanceof Error ? err.message : 'Could not create cycle.')
     triggerHaptic('error')
+  }
+}
+
+async function handleDeleteSprint(): Promise<void> {
+  const p = profile()
+  const sp = activeSprint()
+  if (!p || !sp || sp.status === 'active' || loading())
+    return
+  if (confirmDeleteSprintId() !== sp.id) {
+    confirmDeleteSprintId.set(sp.id)
+    triggerHaptic('warning')
+    return
+  }
+  confirmDeleteSprintId.set(null)
+  loading.set(true)
+  try {
+    await deleteSprint(p, sp.id)
+    selectedSprintId.set(null)
+    await refresh()
+    notice.set(`Deleted ${sp.name}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Unable to delete cycle.')
+    triggerHaptic('error')
+  }
+  finally {
+    loading.set(false)
   }
 }
 
@@ -194,6 +257,7 @@ onMount(() => {
 })
 </script>
 
+<div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
 <scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
   <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
     <view class="flex-row items-center justify-between">
@@ -201,10 +265,25 @@ onMount(() => {
         <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="activeSprint()?.name || 'Cycles'"></text>
         <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="activeSprint()?.goal || 'Plan cycles and groom your backlog'"></text>
       </view>
-      <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="newSprintOpen.set(!newSprintOpen())">
-        <text class="font-semibold text-white text-xs">+ Cycle</text>
-      </a>
+      <view class="flex-row gap-2">
+        <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="newSprintOpen.set(!newSprintOpen())">
+          <text class="font-semibold text-white text-xs">+ Cycle</text>
+        </a>
+        <a class="px-2.5 py-1.5 bg-neutral-100 dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="refresh">
+          <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="loading() ? '...' : 'Sync'"></text>
+        </a>
+      </view>
     </view>
+
+    @if(boards().length > 1)
+      <view class="flex-row flex-wrap gap-1.5 mt-3">
+        @foreach(boards() as b)
+          <a class="px-2.5 py-1 border rounded-full" :class="boardData()?.board.id === b.id ? 'bg-[#5e6ad2]/15 border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="switchProject(b.id)">
+            <text class="font-medium text-[11px]" :class="boardData()?.board.id === b.id ? 'text-[#5e6ad2] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'" :text="b.name"></text>
+          </a>
+        @endforeach
+      </view>
+    @endif
 
     @if(sprints().length > 1)
       <view class="flex-row flex-wrap gap-1.5 mt-3">
@@ -227,7 +306,7 @@ onMount(() => {
         <view class="overflow-hidden h-1.5 bg-black/10 dark:bg-white/10 rounded-full">
           <view class="h-1.5 bg-[#5e6ad2] rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
         </view>
-        <view class="flex-row gap-2 mt-1">
+        <view class="flex-row flex-wrap gap-2 mt-1">
           @if(activeSprint()?.status === 'planned')
             <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="changeSprintStatus">
               <text class="font-semibold text-white text-xs">Start Cycle</text>
@@ -236,6 +315,11 @@ onMount(() => {
           @if(activeSprint()?.status === 'active')
             <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="changeSprintStatus">
               <text class="font-medium text-neutral-900 text-xs dark:text-white">Complete Cycle</text>
+            </a>
+          @endif
+          @if(activeSprint()?.status !== 'active')
+            <a class="px-3 py-1.5 bg-red-500/10 rounded-lg" @click="handleDeleteSprint">
+              <text class="font-medium text-red-500 text-xs" :text="confirmDeleteSprintId() === activeSprint()?.id ? 'Tap to Confirm Delete' : 'Delete Cycle'"></text>
             </a>
           @endif
         </view>
@@ -255,6 +339,10 @@ onMount(() => {
         <text class="font-semibold text-neutral-900 text-sm dark:text-white">Create Cycle</text>
         <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))"></text-input>
         <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle goal (optional)" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))"></text-input>
+        <view class="flex-row gap-2">
+          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))"></text-input>
+          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))"></text-input>
+        </view>
         <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="handleCreateSprint">
           <text class="font-semibold text-white text-xs">Create Cycle</text>
         </a>
@@ -270,9 +358,12 @@ onMount(() => {
       @endif
       @foreach(sprintCards() as card)
         <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-          <view class="flex-1 pr-3">
-            <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
+          <view class="flex-1 flex-row gap-2.5 items-center pr-3">
+            <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
+            <view class="flex-1">
+              <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
+              <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
+            </view>
           </view>
           @if(activeSprint()?.status !== 'completed')
           <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="assignSprint(card, null)">
@@ -287,9 +378,12 @@ onMount(() => {
       <text class="px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400" :text="'Backlog (' + backlogCards().length + ')'"></text>
       @foreach(backlogCards() as card)
         <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-          <view class="flex-1 pr-3">
-            <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="priorityTone(card.priority).label"></text>
+          <view class="flex-1 flex-row gap-2.5 items-center pr-3">
+            <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
+            <view class="flex-1">
+              <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
+              <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="priorityTone(card.priority).label"></text>
+            </view>
           </view>
           @if(activeSprint() && activeSprint()?.status !== 'completed')
             <a class="px-2.5 py-1.5 bg-[#5e6ad2] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
@@ -301,3 +395,4 @@ onMount(() => {
     </view>
   </view>
 </scroll-view>
+</div>

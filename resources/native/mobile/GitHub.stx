@@ -21,6 +21,7 @@ import {
 const profile = state<ProjectsProfile | null>(activeProfile())
 let controller: AbortController | null = null
 const workspace = state<WorkspaceBootstrap | null>(null)
+const refreshing = state(false)
 const busy = state(false)
 const busyRepoId = state<number | null>(null)
 const notice = state('')
@@ -56,6 +57,7 @@ async function refresh(): Promise<void> {
   profile.set(p)
   if (!p)
     return
+  refreshing.set(true)
   try {
     const ws = await fetchWorkspace(p, signal)
     if (!signal.aborted)
@@ -64,6 +66,10 @@ async function refresh(): Promise<void> {
   catch (err) {
     if (!signal.aborted)
       notice.set(err instanceof Error ? err.message : 'Unable to refresh GitHub status.')
+  }
+  finally {
+    if (!signal.aborted)
+      refreshing.set(false)
   }
 }
 
@@ -193,10 +199,18 @@ onMount(() => {
 })
 </script>
 
+<div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
 <scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
   <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
-    <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="github().connected ? ('GitHub @' + (github().account_login || '')) : 'GitHub Sync'"></text>
-    <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="github().last_sync_summary || 'Two-way sync for all personal and org repositories'"></text>
+    <view class="flex-row items-center justify-between">
+      <view class="flex-1 pr-3">
+        <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="github().connected ? ('GitHub @' + (github().account_login || '')) : 'GitHub Sync'"></text>
+        <text class="mt-0.5 text-neutral-500 text-xs dark:text-neutral-400" :text="github().last_sync_summary || 'Two-way sync for all personal and org repositories'"></text>
+      </view>
+      <a class="px-2.5 py-1.5 bg-neutral-100 dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="refresh">
+        <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="refreshing() ? '...' : 'Refresh'"></text>
+      </a>
+    </view>
     @if(github().connected)
       <view class="flex-row flex-wrap gap-2 mt-3.5">
         <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="handleSyncAll(false)">
@@ -259,3 +273,4 @@ onMount(() => {
     @endif
   </view>
 </scroll-view>
+</div>

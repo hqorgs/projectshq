@@ -27,6 +27,8 @@ import {
   cardTypeLabel,
   createCard,
   DEFAULT_PROJECTSHQ_URL,
+  deleteCard,
+  deleteChecklistItem,
   fetchBoard,
   fetchCardDetail,
   fetchWorkspace,
@@ -35,8 +37,10 @@ import {
   formatRelativeTime,
   loadCachedBoard,
   loadCachedWorkspace,
+  memberInitials,
   moveCard,
   openExternalUrl,
+  parseDeepLink,
   priorityTone,
   pushCardToGitHub,
   readEventText,
@@ -47,7 +51,13 @@ import {
   updateCard,
   updateProfileBoardId,
 } from '../projectshq-client'
-import { copyToClipboard, getDefaultCardPriority, getDefaultPostToGitHub } from '../desktop-sync'
+import {
+  copyToClipboard,
+  getDefaultCardPriority,
+  getDefaultPostToGitHub,
+  onAppLifecycleChange,
+  onNativeOpenUrl,
+} from '../desktop-sync'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
 const workspace = state<WorkspaceBootstrap | null>(null)
@@ -62,17 +72,28 @@ const switcherOpen = state(false)
 const columnFilter = state<number | null>(null)
 const priorityOptions = derived<CardPriority[]>(() => ['urgent', 'high', 'medium', 'low'])
 const priorityFilter = state<'all' | CardPriority>('all')
+const myIssuesOnly = state(false)
 const githubOnly = state(false)
 const sortBy = state<CardSortMode>('position')
 const searchQuery = state('')
 
 const composerOpen = state(false)
 const composerTitle = state('')
+const composerDescription = state('')
+const composerColumnId = state<number | null>(null)
+const composerDueDate = state('')
 const composerPriority = state<CardPriority>(getDefaultCardPriority())
 const composerPostGitHub = state(getDefaultPostToGitHub())
 const composerBusy = state(false)
 
 const expandedCardId = state<number | null>(null)
+const editTitle = state('')
+const editDescription = state('')
+const editDueDate = state('')
+const editPoints = state('')
+const newLabelText = state('')
+const savingDetail = state(false)
+const confirmDeleteCardId = state<number | null>(null)
 const detailChecklists = state<ProjectsChecklistItem[]>([])
 const detailComments = state<ProjectsComment[]>([])
 const detailLoading = state(false)
@@ -139,6 +160,13 @@ function clearDetail(): void {
   detailController?.abort()
   detailController = null
   expandedCardId.set(null)
+  editTitle.set('')
+  editDescription.set('')
+  editDueDate.set('')
+  editPoints.set('')
+  newLabelText.set('')
+  savingDetail.set(false)
+  confirmDeleteCardId.set(null)
   detailChecklists.set([])
   detailComments.set([])
   newCommentText.set('')
@@ -183,8 +211,80 @@ function showToast(msg: string): void {
 
 const boards = derived<ProjectsBoard[]>(() => workspace()?.boards.filter(b => b.member_user_id == null) ?? [])
 const teams = derived(() => workspace()?.teams ?? [])
+const teamMembers = derived(() => workspace()?.team?.members ?? [])
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
+const sprints = derived(() => boardData()?.sprints ?? [])
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
+
+function columnById(colId: number): ProjectsColumn | undefined {
+  return columns().find(c => Number(c.id) === Number(colId))
+}
+
+function columnSymbol(col: ProjectsColumn | undefined): string {
+  if (!col)
+    return 'circle'
+  const text = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
+  if (/cancel|wont|duplicate|drop|archive/.test(text))
+    return 'xmark.circle'
+  if (col.github_state_mapping === 'closed' || /\b(done|complete|closed|shipped|resolved)\b/.test(text))
+    return 'checkmark.circle.fill'
+  if (/review|qa|test|verify/.test(text))
+    return 'circle.bottomhalf.filled'
+  if (/progress|doing|active|working|dev|build/.test(text))
+    return 'circle.lefthalf.filled'
+  if (/backlog|icebox|triage|inbox|later/.test(text))
+    return 'circle.dotted'
+  return 'circle'
+}
+
+function columnSymbolColor(col: ProjectsColumn | undefined): string {
+  if (!col)
+    return '#8f95a5'
+  const text = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
+  if (/cancel|wont|duplicate|drop|archive/.test(text))
+    return '#8f95a5'
+  if (col.github_state_mapping === 'closed' || /\b(done|complete|closed|shipped|resolved)\b/.test(text))
+    return '#5e6ad2'
+  if (/review|qa|test|verify/.test(text))
+    return '#10b981'
+  if (/progress|doing|active|working|dev|build/.test(text))
+    return '#f59e0b'
+  return '#8f95a5'
+}
+
+function prioritySymbol(priority: string | null | undefined): string {
+  return String(priority || '').toLowerCase() === 'urgent' ? 'exclamationmark.square.fill' : 'chart.bar.fill'
+}
+
+function prioritySymbolColor(priority: string | null | undefined): string {
+  const p = String(priority || '').toLowerCase()
+  if (p === 'urgent')
+    return '#e5484d'
+  if (p === 'high')
+    return '#f97316'
+  return '#8f95a5'
+}
+
+function normalizedLabels(card: ProjectsCard): Array<{ name: string, color: string }> {
+  return (card.labels ?? [])
+    .map(l => typeof l === 'string' ? { name: l, color: '#5e6ad2' } : { name: l.name, color: l.color || '#5e6ad2' })
+    .filter(l => Boolean(l.name))
+}
+
+function mobileBranchName(card: ProjectsCard): string {
+  const slug = String(card.title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48)
+  return `${String(card.card_key || 'issue').toLowerCase()}${slug ? `-${slug}` : ''}`
+}
+
+function mobileCardUrl(card: ProjectsCard): string {
+  const base = (profile()?.url || DEFAULT_PROJECTSHQ_URL).replace(/\/+$/, '')
+  const teamPart = profile()?.activeTeamId ? `team=${profile()?.activeTeamId}&` : ''
+  return `${base}/dashboard?${teamPart}issue=${encodeURIComponent(card.card_key)}`
+}
 function publishDestination(card?: ProjectsCard): string {
   const gh = workspace()?.github
   const name = card?.github_repo || activeBoard()?.github_repo_full_name
@@ -213,7 +313,11 @@ const activeBoard = derived<ProjectsBoard | null>(() => {
 })
 
 const visibleCards = derived<ProjectsCard[]>(() => {
-  const list = filterCards(cards(), {
+  const myId = workspace()?.user?.id ?? null
+  const base = myIssuesOnly() && myId != null
+    ? cards().filter(c => Number(c.assignee_user_id) === Number(myId))
+    : cards()
+  const list = filterCards(base, {
     query: searchQuery(),
     priority: priorityFilter(),
     columnId: columnFilter(),
@@ -381,6 +485,10 @@ async function toggleCardDetail(card: ProjectsCard, retry = false): Promise<void
     if (signal.aborted)
       return
     mergeCard(detail.card)
+    editTitle.set(detail.card.title || '')
+    editDescription.set(detail.card.description || '')
+    editDueDate.set(detail.card.due_date ? detail.card.due_date.slice(0, 10) : '')
+    editPoints.set(detail.card.story_points != null ? String(detail.card.story_points) : '')
     detailChecklists.set(detail.checklists ?? [])
     detailComments.set(detail.comments ?? [])
   }
@@ -400,29 +508,152 @@ async function createMobileCard(): Promise<void> {
   const title = composerTitle().trim()
   if (!p || !b || !title || composerBusy())
     return
-  triggerHaptic('selection')
+  triggerHaptic('impact')
   composerBusy.set(true)
   try {
     const res = await createCard(p, b.id, {
       title,
-      column_id: columnFilter() ?? columns()[0]?.id,
+      description: composerDescription().trim() || undefined,
+      column_id: composerColumnId() ?? columnFilter() ?? columns()[0]?.id,
       priority: composerPriority(),
       card_type: 'task',
       post_to_github: composerPostGitHub() && !!publishDestination(),
       github_repo: composerPostGitHub() ? publishDestination() || undefined : undefined,
     })
+    if (composerDueDate().trim()) {
+      await updateCard(p, res.card.id, { due_date: composerDueDate().trim(), revision: cardRevision(res.card) }).catch(() => {})
+    }
     composerTitle.set('')
+    composerDescription.set('')
+    composerDueDate.set('')
+    composerColumnId.set(null)
     composerOpen.set(false)
     await refresh()
     reportSave(p, res.card, `Created ${res.card.card_key}`, res.githubError)
     triggerHaptic('success')
   }
   catch (err) {
-    showToast(err instanceof Error ? err.message : 'Could not create card.')
+    showToast(err instanceof Error ? err.message : 'Could not create issue.')
     triggerHaptic('error')
   }
   finally {
     composerBusy.set(false)
+  }
+}
+
+async function saveMobileCardEdits(card: ProjectsCard): Promise<void> {
+  const p = profile()
+  const title = editTitle().trim()
+  if (!p || !title || savingDetail())
+    return
+  triggerHaptic('selection')
+  savingDetail.set(true)
+  try {
+    const rawPts = editPoints().trim()
+    const pts = rawPts ? Number(rawPts) : null
+    const res = await updateCard(p, card.id, {
+      title,
+      description: editDescription().trim() || '',
+      due_date: editDueDate().trim() || null,
+      story_points: rawPts && !Number.isNaN(pts) ? pts : null,
+      revision: cardRevision(card),
+    })
+    mergeCard(res.card)
+    reportSave(p, res.card, `Saved ${res.card.card_key}`, res.githubError)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not save issue.')
+    triggerHaptic('error')
+  }
+  finally {
+    savingDetail.set(false)
+  }
+}
+
+async function updateMobileField(card: ProjectsCard, patch: { assignee_user_id?: number | null, assignee_name?: string | null, sprint_id?: number | null, labels?: Array<{ name: string, color: string }> }, label: string): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('selection')
+  try {
+    const res = await updateCard(p, card.id, { ...patch, revision: cardRevision(card) })
+    mergeCard(res.card)
+    reportSave(p, res.card, label, res.githubError)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Update failed.')
+    triggerHaptic('error')
+  }
+}
+
+async function addMobileLabel(card: ProjectsCard): Promise<void> {
+  const name = newLabelText().trim()
+  if (!name)
+    return
+  const existing = normalizedLabels(card)
+  if (existing.some(l => l.name.toLowerCase() === name.toLowerCase())) {
+    newLabelText.set('')
+    return
+  }
+  newLabelText.set('')
+  await updateMobileField(card, { labels: [...existing, { name, color: '#5e6ad2' }] }, `Added label ${name}`)
+}
+
+async function removeMobileLabel(card: ProjectsCard, name: string): Promise<void> {
+  const next = normalizedLabels(card).filter(l => l.name !== name)
+  await updateMobileField(card, { labels: next }, `Removed label ${name}`)
+}
+
+async function removeMobileCheck(item: ProjectsChecklistItem): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  triggerHaptic('selection')
+  const prev = detailChecklists()
+  const next = prev.filter(i => i.id !== item.id)
+  setChecklist(next, item.card_id)
+  try {
+    await deleteChecklistItem(p, item.id)
+    triggerHaptic('success')
+  }
+  catch {
+    setChecklist(prev, item.card_id)
+    triggerHaptic('error')
+  }
+}
+
+async function deleteMobileCard(card: ProjectsCard): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
+  if (confirmDeleteCardId() !== card.id) {
+    confirmDeleteCardId.set(card.id)
+    triggerHaptic('warning')
+    return
+  }
+  confirmDeleteCardId.set(null)
+  triggerHaptic('impact')
+  try {
+    await deleteCard(p, card.id)
+    clearDetail()
+    const snap = boardData()
+    if (snap)
+      boardData.set({ ...snap, cards: snap.cards.filter(c => c.id !== card.id) })
+    showToast(`Deleted ${card.card_key}`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not delete issue.')
+    triggerHaptic('error')
+  }
+}
+
+async function copyMobileText(text: string, label: string): Promise<void> {
+  if (await copyToClipboard(text)) {
+    triggerHaptic('success')
+    showToast(`Copied ${label}`)
   }
 }
 
@@ -628,14 +859,35 @@ onMount(() => {
     if (!sameAccount(profile(), activeProfile()))
       void refresh()
   })
+  const stopLifecycle = onAppLifecycleChange((stateName) => {
+    if (stateName === 'active' && profile() && !loading())
+      void refresh()
+  })
+  const stopUrls = onNativeOpenUrl((urls) => {
+    for (const raw of urls) {
+      const link = parseDeepLink(raw)
+      if (!link)
+        continue
+      if (link.boardId && link.boardId !== activeBoardId())
+        void selectBoard(link.boardId)
+      if (link.cardId) {
+        const hit = cards().find(c => c.id === link.cardId)
+        if (hit)
+          void toggleCardDetail(hit)
+      }
+    }
+  })
   return () => {
     boardController?.abort()
     detailController?.abort()
     stop()
+    stopLifecycle()
+    stopUrls()
   }
 })
 </script>
 
+<div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
 <scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
   <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
     <view class="flex-row items-center justify-between">
@@ -643,7 +895,7 @@ onMount(() => {
         <a testID="team-switcher" accessibilityLabel="Switch team" class="flex-row gap-1.5 items-center py-1" @click="if (teams().length > 1) switcherOpen.set(!switcherOpen())">
           <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="workspace()?.team?.name || workspace()?.workspace.name || 'ProjectsHQ'"></text>
           @if(teams().length > 1)
-            <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.down'" class="h-[12px] w-[12px]" style="color: secondaryLabel" aria-hidden="true" />
+            <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.down'" class="h-[12px] w-[12px]" style="color: #8f95a5" aria-hidden="true" />
           @endif
         </a>
         <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()?.fetchedAt) : 'Projects'"></text>
@@ -737,10 +989,21 @@ onMount(() => {
       <view class="gap-2.5 mb-4 p-3.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="font-semibold text-neutral-900 text-sm dark:text-white">New Issue</text>
         <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Issue title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Description (optional)..." :value="composerDescription()" @input="composerDescription.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Due date YYYY-MM-DD (optional)" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))"></text-input>
+        @if(columns().length > 1)
+          <view class="flex-row flex-wrap gap-1.5">
+            @foreach(columns() as col)
+              <a class="px-2.5 py-1 rounded-lg" :class="(composerColumnId() ?? columnFilter() ?? columns()[0]?.id) === col.id ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="composerColumnId.set(col.id)">
+                <text class="font-medium text-xs" :class="(composerColumnId() ?? columnFilter() ?? columns()[0]?.id) === col.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="col.name"></text>
+              </a>
+            @endforeach
+          </view>
+        @endif
         <view class="flex-row flex-wrap gap-1.5">
           @foreach(priorityOptions() as pr)
             <a class="px-2.5 py-1.5 rounded-lg" :class="composerPriority() === pr ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="composerPriority.set(pr)">
-              <text class="font-medium text-xs" :class="composerPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
+              <text class="capitalize font-medium text-xs" :class="composerPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
             </a>
           @endforeach
           @if(publishDestination())
@@ -775,6 +1038,9 @@ onMount(() => {
           @endforeach
         </view>
         <view class="flex-row flex-wrap gap-1.5">
+          <a class="px-2.5 py-1 border rounded-full" :class="myIssuesOnly() ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="triggerHaptic('selection'); myIssuesOnly.set(!myIssuesOnly())">
+            <text class="font-medium text-xs" :class="myIssuesOnly() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'">My Issues</text>
+          </a>
           <a testID="mobile-priority-filter" class="px-2.5 py-1 border rounded-full" :class="priorityFilter() !== 'all' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="cyclePriorityFilter">
             <text class="font-medium text-xs" :class="priorityFilter() !== 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="priorityFilter() === 'all' ? 'Priority: All' : ('Priority: ' + priorityTone(priorityFilter()).label)"></text>
           </a>
@@ -807,31 +1073,54 @@ onMount(() => {
         </view>
       @endif
 
-      <view class="gap-2">
+      <view class="gap-2 pb-16">
         @foreach(visibleCards() as card)
           <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
             <a :testID="'card-' + card.id" class="gap-1.5 p-3.5" @click="toggleCardDetail(card)">
               <view class="flex-row items-center justify-between">
-                <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.card_key + ' · ' + columnName(card.column_id)"></text>
+                <view class="flex-row gap-1.5 items-center">
+                  <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
+                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.card_key"></text>
+                  <Icon :symbol="columnSymbol(columnById(card.column_id))" class="h-[13px] w-[13px]" :style="{ color: columnSymbolColor(columnById(card.column_id)) }" aria-hidden="true" />
+                  <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id)"></text>
+                </view>
                 <view class="flex-row gap-1.5 items-center">
                   @if(card.github_issue_number)
                     <view class="px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/8 rounded-full dark:border-white/10">
-                      <text class="font-mono text-[10px] text-neutral-600 dark:text-neutral-300" :text="'#' + card.github_issue_number"></text>
+                      <text class="font-mono text-[10px] text-neutral-600 dark:text-neutral-300" :text="(card.github_is_pr ? 'PR #' : '#') + card.github_issue_number"></text>
                     </view>
                   @endif
-                  <view class="px-2 py-0.5 border border-black/8 rounded-full dark:border-white/10" :class="card.priority === 'urgent' ? 'bg-red-500/15 border-red-500/30' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'">
-                    <text class="font-medium text-[10px]" :class="card.priority === 'urgent' ? 'text-red-500' : 'text-neutral-600 dark:text-neutral-300'" :text="priorityTone(card.priority).label"></text>
-                  </view>
+                  @if(card.assignee_name)
+                    <view class="items-center justify-center h-[18px] w-[18px] bg-[#5e6ad2] rounded-full">
+                      <text class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)"></text>
+                    </view>
+                  @endif
                 </view>
               </view>
               <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.title"></text>
-              <view class="flex-row gap-3 items-center">
+              @if(normalizedLabels(card).length > 0)
+                <view class="flex-row flex-wrap gap-1">
+                  @foreach(normalizedLabels(card) as lbl)
+                    <view class="flex-row gap-1 items-center px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/8 rounded-full dark:border-white/10">
+                      <view class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: lbl.color }"></view>
+                      <text class="text-[10px] text-neutral-600 dark:text-neutral-300" :text="lbl.name"></text>
+                    </view>
+                  @endforeach
+                </view>
+              @endif
+              <view class="flex-row flex-wrap gap-3 items-center">
                 <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="cardTypeLabel(card.card_type)"></text>
+                @if(card.due_date)
+                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="'Due ' + card.due_date.slice(0, 10)"></text>
+                @endif
                 @if(card.story_points)
                   <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.story_points + ' pts'"></text>
                 @endif
                 @if((card.checklist_total ?? 0) > 0)
                   <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total + ' checks'"></text>
+                @endif
+                @if((card.comment_count ?? 0) > 0)
+                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.comment_count + ' comments'"></text>
                 @endif
               </view>
             </a>
@@ -843,12 +1132,21 @@ onMount(() => {
                 @endif
                 @if(detailError())
                   <text class="text-red-500 text-xs" :text="detailError()"></text>
-                  <a class="py-1.5" @click="toggleCardDetail(card, true)"><text class="font-medium text-[#5e6ad2] text-xs">Retry loading card</text></a>
+                  <a class="py-1.5" @click="toggleCardDetail(card, true)"><text class="font-medium text-[#5e6ad2] text-xs">Retry loading issue</text></a>
                 @endif
                 @if(!detailLoading() && !detailError())
-                @if(card.description)
-                  <text class="text-neutral-600 text-xs dark:text-neutral-300" :text="card.description"></text>
-                @endif
+                <view class="gap-2">
+                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Details</text>
+                  <text-input class="px-3 py-2 font-medium text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Issue title" :value="editTitle()" @input="editTitle.set(readEventText($event))"></text-input>
+                  <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Description..." :value="editDescription()" @input="editDescription.set(readEventText($event))"></text-input>
+                  <view class="flex-row gap-2">
+                    <text-input class="flex-1 px-3 py-1.5 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Due YYYY-MM-DD" :value="editDueDate()" @input="editDueDate.set(readEventText($event))"></text-input>
+                    <text-input class="px-3 py-1.5 w-20 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Pts" :value="editPoints()" @input="editPoints.set(readEventText($event))"></text-input>
+                    <a class="items-center justify-center px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="saveMobileCardEdits(card)">
+                      <text class="font-semibold text-white text-xs" :text="savingDetail() ? '...' : 'Save'"></text>
+                    </a>
+                  </view>
+                </view>
 
                 <view class="gap-1.5">
                   <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Status</text>
@@ -866,47 +1164,114 @@ onMount(() => {
                   <view class="flex-row gap-1.5">
                     @foreach(priorityOptions() as pr)
                       <a class="flex-1 items-center py-1.5 rounded-lg" :class="card.priority === pr ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="setMobilePriority(card, pr)">
-                        <text class="font-medium text-xs" :class="card.priority === pr ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="pr"></text>
+                        <text class="capitalize font-medium text-xs" :class="card.priority === pr ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="pr"></text>
                       </a>
                     @endforeach
                   </view>
                 </view>
 
-                <view class="flex-row flex-wrap gap-2">
-                  @if(card.github_repo)
-                    <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.github_repo"></text>
+                @if(teamMembers().length > 0)
+                  <view class="gap-1.5">
+                    <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Assignee</text>
+                    <view class="flex-row flex-wrap gap-1.5">
+                      <a class="px-2.5 py-1 rounded-lg" :class="!card.assignee_user_id ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { assignee_user_id: null, assignee_name: null }, 'Unassigned issue')">
+                        <text class="font-medium text-xs" :class="!card.assignee_user_id ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Unassigned</text>
+                      </a>
+                      @foreach(teamMembers() as member)
+                        <a class="px-2.5 py-1 rounded-lg" :class="Number(card.assignee_user_id) === Number(member.user_id) ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { assignee_user_id: member.user_id, assignee_name: member.name }, 'Assigned to ' + member.name)">
+                          <text class="font-medium text-xs" :class="Number(card.assignee_user_id) === Number(member.user_id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="member.name"></text>
+                        </a>
+                      @endforeach
+                    </view>
+                  </view>
+                @endif
+
+                @if(sprints().length > 0)
+                  <view class="gap-1.5">
+                    <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Cycle</text>
+                    <view class="flex-row flex-wrap gap-1.5">
+                      <a class="px-2.5 py-1 rounded-lg" :class="!card.sprint_id ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { sprint_id: null }, 'Moved to Backlog')">
+                        <text class="font-medium text-xs" :class="!card.sprint_id ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Backlog</text>
+                      </a>
+                      @foreach(sprints() as sp)
+                        <a class="px-2.5 py-1 rounded-lg" :class="Number(card.sprint_id) === Number(sp.id) ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { sprint_id: sp.id }, 'Assigned to ' + sp.name)">
+                          <text class="font-medium text-xs" :class="Number(card.sprint_id) === Number(sp.id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="sp.name"></text>
+                        </a>
+                      @endforeach
+                    </view>
+                  </view>
+                @endif
+
+                <!-- Labels -->
+                <view class="gap-1.5">
+                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Labels</text>
+                  @if(normalizedLabels(card).length > 0)
+                    <view class="flex-row flex-wrap gap-1.5">
+                      @foreach(normalizedLabels(card) as lbl)
+                        <a class="flex-row gap-1 items-center px-2.5 py-1 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-full dark:border-white/10" @click="removeMobileLabel(card, lbl.name)">
+                          <view class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: lbl.color }"></view>
+                          <text class="text-neutral-800 text-xs dark:text-neutral-200" :text="lbl.name + ' ×'"></text>
+                        </a>
+                      @endforeach
+                    </view>
                   @endif
+                  <view class="flex-row gap-2">
+                    <text-input class="flex-1 px-3 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Add label..." :value="newLabelText()" @input="newLabelText.set(readEventText($event))"></text-input>
+                    <a class="items-center justify-center px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="addMobileLabel(card)">
+                      <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Add</text>
+                    </a>
+                  </view>
+                </view>
+
+                <view class="flex-row flex-wrap gap-1.5">
                   @if(publishDestination(card))
-                    <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="pushMobileGitHub(card)">
-                      <text class="font-semibold text-white text-xs" :text="card.github_issue_number ? 'Sync to GitHub' : 'Post to GitHub'"></text>
+                    <a class="px-2.5 py-1.5 bg-[#5e6ad2] rounded-lg" @click="pushMobileGitHub(card)">
+                      <text class="font-semibold text-white text-xs" :text="card.github_issue_number ? 'Sync GitHub' : 'Post GitHub'"></text>
                     </a>
                   @endif
                   @if(card.github_url)
-                    <a class="px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="openExternalUrl(card.github_url || '')">
-                      <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Open on GitHub</text>
+                    <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="openExternalUrl(card.github_url || '')">
+                      <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">GitHub</text>
                     </a>
                   @endif
-                  <a class="px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyCardPrompt(card)">
-                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy AI Prompt</text>
+                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(card.card_key, card.card_key)">
+                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy ID</text>
+                  </a>
+                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(mobileCardUrl(card), 'issue link')">
+                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy Link</text>
+                  </a>
+                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(mobileBranchName(card), 'branch name')">
+                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy Branch</text>
+                  </a>
+                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyCardPrompt(card)">
+                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">AI Prompt</text>
+                  </a>
+                  <a class="px-2.5 py-1.5 bg-red-500/10 rounded-lg" @click="deleteMobileCard(card)">
+                    <text class="font-medium text-red-500 text-xs" :text="confirmDeleteCardId() === card.id ? 'Confirm Delete' : 'Delete'"></text>
                   </a>
                 </view>
 
                 <!-- Checklists -->
                 <view class="gap-1.5 pt-2 border-black/8 border-t dark:border-white/10">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Checklist (' + detailChecklists().length + ')'"></text>
+                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Sub-tasks (' + detailChecklists().length + ')'"></text>
                   @if(failedCheck())
                     <a class="py-1.5" @click="toggleMobileCheck(failedCheck())">
                       <text class="text-red-500 text-xs">Checklist change failed. Tap to retry.</text>
                     </a>
                   @endif
                   @foreach(detailChecklists() as chk)
-                    <a :testID="'check-' + chk.id" :accessibilityState="{ checked: Boolean(chk.is_completed) }" class="flex-row gap-2 items-center py-1" @click="toggleMobileCheck(chk)">
-                      <Icon :testID="'check-icon-' + chk.id" :symbol="chk.is_completed ? 'checkmark.circle.fill' : 'circle'" class="h-[15px] w-[15px]" :style="{ color: chk.is_completed ? '#5e6ad2' : 'secondaryLabel' }" aria-hidden="true" />
-                      <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="chk.title"></text>
-                    </a>
+                    <view class="flex-row gap-2 items-center py-1">
+                      <a :testID="'check-' + chk.id" :accessibilityState="{ checked: Boolean(chk.is_completed) }" class="flex-1 flex-row gap-2 items-center" @click="toggleMobileCheck(chk)">
+                        <Icon :testID="'check-icon-' + chk.id" :symbol="chk.is_completed ? 'checkmark.circle.fill' : 'circle'" class="h-[15px] w-[15px]" :style="{ color: chk.is_completed ? '#5e6ad2' : '#8f95a5' }" aria-hidden="true" />
+                        <text class="flex-1 text-xs" :class="chk.is_completed ? 'line-through text-neutral-400 dark:text-neutral-500' : 'text-neutral-800 dark:text-neutral-200'" :text="chk.title"></text>
+                      </a>
+                      <a class="px-1.5 py-0.5" @click="removeMobileCheck(chk)">
+                        <text class="text-neutral-400 text-xs">×</text>
+                      </a>
+                    </view>
                   @endforeach
                   <view class="flex-row gap-2 mt-1">
-                    <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Add checklist item..." :value="newChecklistText()" @input="newChecklistText.set(readEventText($event))"></text-input>
+                    <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Add sub-task..." :value="newChecklistText()" @input="newChecklistText.set(readEventText($event))"></text-input>
                     <a class="items-center justify-center px-3 py-2 bg-[#5e6ad2] rounded-lg" @click="addMobileCheck(card)">
                       <text class="font-semibold text-white text-xs">Add</text>
                     </a>
@@ -943,3 +1308,9 @@ onMount(() => {
     @endif
   </view>
 </scroll-view>
+@if(profile() && !composerOpen())
+  <a testID="mobile-fab" accessibilityLabel="Create new issue" class="absolute bottom-5 right-5 items-center justify-center h-12 w-12 bg-[#5e6ad2] rounded-full shadow-lg" @click="triggerHaptic('impact'); composerOpen.set(true)">
+    <Icon symbol="plus" class="h-[20px] w-[20px]" style="color: #ffffff" aria-hidden="true" />
+  </a>
+@endif
+</div>

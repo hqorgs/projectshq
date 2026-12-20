@@ -1,11 +1,13 @@
 <script client>
-import type { ProjectsProfile } from '../projectshq-client'
+import type { CardPriority, ProjectsProfile } from '../projectshq-client'
 import {
   activeProfile,
+  clearProfileCaches,
   connectWithBearerToken,
   DEFAULT_PROJECTSHQ_URL,
   loadProfiles,
   maskToken,
+  onProfileChange,
   openExternalUrl,
   readEventText,
   registerAccount,
@@ -18,7 +20,9 @@ import {
 import {
   copyToClipboard,
   getAppVersionLabel,
+  getDefaultCardPriority,
   getDefaultPostToGitHub,
+  setDefaultCardPriority,
   setDefaultPostToGitHub,
 } from '../desktop-sync'
 
@@ -30,6 +34,9 @@ const emailInput = state('')
 const passwordInput = state('')
 const tokenInput = state('')
 const defaultPushGh = state(getDefaultPostToGitHub())
+const defaultPriority = state<CardPriority>(getDefaultCardPriority())
+const priorityChoices: CardPriority[] = ['urgent', 'high', 'medium', 'low']
+const cacheBusy = state(false)
 const appVersion = getAppVersionLabel()
 
 const busy = state(false)
@@ -172,6 +179,36 @@ function toggleDefaultPush(): void {
   defaultPushGh.set(next)
   setDefaultPostToGitHub(next)
 }
+
+function chooseDefaultPriority(prio: CardPriority): void {
+  triggerHaptic('selection')
+  defaultPriority.set(prio)
+  setDefaultCardPriority(prio)
+  notice.set(`Default issue priority set to ${prio}.`)
+}
+
+async function handleClearCache(): Promise<void> {
+  if (cacheBusy())
+    return
+  triggerHaptic('impact')
+  cacheBusy.set(true)
+  try {
+    const removed = await clearProfileCaches()
+    notice.set(removed > 0 ? `Cleared ${removed} cached snapshot${removed === 1 ? '' : 's'}.` : 'Local cache is already clean.')
+    triggerHaptic('success')
+  }
+  finally {
+    cacheBusy.set(false)
+  }
+}
+
+onMount(() => {
+  const stop = onProfileChange(() => {
+    profile.set(activeProfile())
+    profiles.set(loadProfiles().profiles)
+  })
+  return () => stop()
+})
 </script>
 
 <div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
@@ -195,9 +232,25 @@ function toggleDefaultPush(): void {
           </a>
         </view>
         <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
-          <text class="text-neutral-800 text-xs dark:text-neutral-200">Post new cards to GitHub by default</text>
+          <text class="text-neutral-800 text-xs dark:text-neutral-200">Post new issues to GitHub by default</text>
           <a class="px-2.5 py-1.5 rounded-lg" :class="defaultPushGh() ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleDefaultPush">
             <text class="font-medium text-xs" :class="defaultPushGh() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="defaultPushGh() ? 'ON' : 'OFF'"></text>
+          </a>
+        </view>
+        <view class="gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
+          <text class="text-neutral-800 text-xs dark:text-neutral-200">Default new issue priority</text>
+          <view class="flex-row gap-1.5">
+            @foreach(priorityChoices as pr)
+              <a class="flex-1 items-center py-1.5 rounded-lg" :class="defaultPriority() === pr ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseDefaultPriority(pr)">
+                <text class="capitalize font-medium text-xs" :class="defaultPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
+              </a>
+            @endforeach
+          </view>
+        </view>
+        <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
+          <text class="text-neutral-800 text-xs dark:text-neutral-200">Cached offline snapshots</text>
+          <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="handleClearCache">
+            <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="cacheBusy() ? 'Clearing...' : 'Clear Cache'"></text>
           </a>
         </view>
       </view>
@@ -250,7 +303,7 @@ function toggleDefaultPush(): void {
       <text class="pb-2 pt-5 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Saved Accounts</text>
       <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         @foreach(profiles() as item)
-          <view class="flex-row items-center justify-between px-4 py-3 border-b border-black/8 dark:border-white/10">
+          <view class="flex-row items-center justify-between px-4 py-3" :class="profiles()[0]?.id === item.id ? '' : 'border-t border-black/8 dark:border-white/10'">
             <view class="flex-1 pr-3">
               <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="item.name"></text>
               <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="item.email"></text>

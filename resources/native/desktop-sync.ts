@@ -523,7 +523,7 @@ export function openExternalUrl(url: string): void {
   catch {}
 }
 
-export function triggerHaptic(kind: 'selection' | 'success' | 'warning' | 'error' = 'selection'): void {
+export function triggerHaptic(kind: 'selection' | 'impact' | 'success' | 'warning' | 'error' = 'selection'): void {
   try {
     const haptics = craftHandle()?.haptics
     if (!haptics)
@@ -532,8 +532,12 @@ export function triggerHaptic(kind: 'selection' | 'success' | 'warning' | 'error
       void haptics.selection()
       return
     }
+    if (kind === 'impact' && typeof haptics.impact === 'function') {
+      void haptics.impact('medium')
+      return
+    }
     if (typeof haptics.notification === 'function') {
-      void haptics.notification(kind === 'selection' ? 'success' : kind)
+      void haptics.notification(kind === 'selection' || kind === 'impact' ? 'success' : kind)
       return
     }
     if (typeof haptics.impact === 'function')
