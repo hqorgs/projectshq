@@ -705,7 +705,7 @@ const nearbyCards = derived(() => {
   else if (activeSection() === 'sprints')
     items = [...activeSprintCards(), ...backlogCards()]
   else if (activeSection() === 'team')
-    items = [...teamLanes().flatMap(lane => lane.cards), ...unassignedActiveCards()]
+    items = [...visibleTeamLanes().flatMap(lane => lane.cards), ...(focusedTeamMemberId() === null ? unassignedActiveCards() : [])]
   else if (activeSection() === 'member')
     items = memberBoardData()?.cards ?? []
   const unique = new Map(items.map(item => [item.id, item]))
@@ -746,6 +746,10 @@ const inspectorRepo = derived(() => {
 
 const compactBoardGrid = derived(() => laneWidth() < 289)
 const selectedScrollTarget = derived(() => {
+  if (showInspectorList())
+    return { id: 'nearby-card-' + selectedCardId(), margin: 10, key: String(selectedCardId()) }
+  if (inspecting() && activeSection() === 'sprints')
+    return { id: 'sprint-card-' + selectedCardId(), margin: 10, key: String(selectedCardId()) }
   if (!inspecting() || (activeSection() !== 'board' && activeSection() !== 'list'))
     return null
   const id = activeSection() === 'board' ? 'board-lane-' + selectedCard()?.column_id : 'list-card-' + selectedCardId()
@@ -1072,12 +1076,13 @@ function focusTeamMember(value: string): void {
   teamQuickTargetUserId.set(null)
 }
 
+const unassignedLimit = state(20)
 const unassignedActiveCards = derived<ProjectsCard[]>(() => {
   const roster = teamRoster()
   return sortCards(
     cards().filter(c => !c.is_archived && !roster.some(m => cardBelongsToMember(c, m, null))),
     'priority',
-  ).slice(0, 20)
+  )
 })
 
 const missingPersonalBoardsCount = derived<number>(() => teamLanes().filter(l => !l.board).length)
@@ -1491,6 +1496,7 @@ function resetBoard(): void {
   newSprintOpen.set(false)
   newSprintName.set('')
   newSprintGoal.set('')
+  unassignedLimit.set(20)
   backlogLimit.set(60)
   columnCardLimit.set(40)
   listCardLimit.set(80)
@@ -3128,6 +3134,9 @@ function stepSelectedCard(delta: -1 | 1): void {
   else if (activeSection() === 'list' && nextIdx >= listCardLimit()) {
     listCardLimit.set(nextIdx + 80)
   }
+  else if (activeSection() === 'sprints' && nextIdx >= activeSprintCards().length + backlogLimit()) {
+    backlogLimit.set(nextIdx - activeSprintCards().length + 60)
+  }
   void openCardInspector(next, false, inspecting() ? inspectorTab() : 'details')
 }
 
@@ -3630,10 +3639,13 @@ onMount(() => {
       class="flex-col gap-[6px] p-[12px] rounded-[10px]" :style="kanbanCardStyle(item.id)" accessibilityRole="button"
       :accessibilityLabel="item.card_key + ', ' + item.title" @click="openCardInspector(item)">
       <View class="flex-row gap-[8px] items-center">
-        <Text class="flex-1 font-mono text-[11px]" style="color: secondaryLabel" :text="item.card_key" />
+        <Icon :symbol="hasCardDraft(item.id) ? 'pencil' : cardKind(item.card_type).symbol" :style="hasCardDraft(item.id) ? theme().warning : cardKind(item.card_type).tone" class="h-[13px] w-[13px]" />
+        <Text class="flex-1 font-semibold text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="item.card_key" />
         <PhqBadge :label="priorityTone(item.priority).label" :color="priorityTone(item.priority).fg" :bg="priorityTone(item.priority).bg" size="xs" />
       </View>
-      <Text class="font-medium text-[14px]" :numberOfLines="3" :text="item.title" />
+      <Text class="font-semibold text-[14px]" :numberOfLines="3" :text="item.title" />
+      <Text :if="activeSection() === 'sprints'" class="text-[12px]" :style="theme().metadata" :text="(item.sprint_id ? 'Sprint Scope' : 'Backlog') + ' · ' + columnNameById(item.column_id)" />
+      <Text :if="activeSection() === 'team'" class="text-[12px]" :style="theme().metadata" :text="item.assignee_name || 'Unassigned'" />
     </Pressable>
   </View>
 
@@ -3658,7 +3670,7 @@ onMount(() => {
         <Text class="font-medium text-[12px]" :style="theme().success" :text="formatCount(overviewProgressSegments().done) + ' done (' + completionPct() + '%)'" />
         <Text class="font-medium text-[12px]" :style="theme().warning" :text="formatCount(overviewProgressSegments().inProg) + ' in progress'" />
         <Text class="font-medium text-[12px]" :style="theme().link" :text="formatCount(overviewProgressSegments().queued) + ' queued'" />
-        <Text :if="stats().totalCards" class="flex-1 text-[12px] text-right" style="color: secondaryLabel" :text="'Health ' + health().score + '/100 · ' + health().label" />
+        <Text :if="stats().totalCards" class="flex-1 text-[12px] text-right" :style="theme().metadata" :tooltip="'Health score ' + health().score + '/100 based on completion, urgent cards and column limits'" :text="'Health · ' + (health().label.charAt(0) + health().label.slice(1).toLowerCase())" />
       </View>
     </View>
 
@@ -3698,8 +3710,8 @@ onMount(() => {
               <Icon symbol="chart.bar.xaxis" aria-hidden="true" class="h-[12px] w-[12px]" :style="theme().accent" />
             </View>
             <View class="flex-col min-w-0">
-              <Text accessibilityRole="header" class="font-semibold text-[13px]" :numberOfLines="1" :text="'Board activity'" />
-              <Text class="text-[10px]" style="color: secondaryLabel" :text="'Select a column to open it'" />
+              <Text accessibilityRole="header" class="font-semibold text-[14px]" :numberOfLines="1" :text="'Board activity'" />
+              <Text class="text-[12px]" style="color: secondaryLabel" :text="'Select a column to open it'" />
             </View>
           </View>
           <PhqBadge :label="formatCount(cards().length) + (cards().length === 1 ? ' card' : ' cards')" tone="neutral" size="xs" />
@@ -3717,7 +3729,7 @@ onMount(() => {
             :accessibilityLabel="stage.name + ', ' + stage.count + ' cards. Click to open column.'"
             class="flex-col gap-[5px] px-[10px] py-[8px] rounded-[10px]"
             :style="theme().item"
-            @click="focusedColumnId.set(stage.id); selectSection('board')"
+            @click="clearAllFilters(); focusedColumnId.set(stage.id); selectSection('board')"
           >
             <View class="flex-row gap-[8px] items-center justify-between">
               <View class="flex-row gap-[7px] items-center min-w-0">
@@ -3750,7 +3762,7 @@ onMount(() => {
               :accessibilityLabel="chip.label + ' priority: ' + chip.count + ' open cards'"
               class="flex-1 flex-row items-center justify-center h-[26px] rounded-full"
               :style="priorityMixChipStyle(chip.color, chip.count > 0)"
-              @click="priorityFilter.set(chip.priority); selectSection('list')"
+              @click="clearAllFilters(); priorityFilter.set(chip.priority); selectSection('list')"
             >
               <PhqBadge :dotColor="chip.color" :label="chip.label + ' ' + chip.count" bg="transparent" :ariaHidden="true" />
             </Pressable>
@@ -3767,7 +3779,7 @@ onMount(() => {
               <View class="items-center justify-center shrink-0 h-[24px] w-[24px] rounded-[7px]" style="background-color: #0596692e">
                 <Icon symbol="flag.checkered" aria-hidden="true" class="h-[12px] w-[12px]" :style="theme().success" />
               </View>
-              <Text accessibilityRole="header" class="font-semibold text-[13px]" :numberOfLines="1" :text="activeSprint()?.name || 'Sprint Focus'" />
+              <Text accessibilityRole="header" class="font-semibold text-[14px]" :numberOfLines="1" :text="activeSprint()?.name || 'Sprint Focus'" />
             </View>
             <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
               :title="activeSprint() ? 'Open Sprints' : 'Plan Sprint'"
@@ -3776,7 +3788,7 @@ onMount(() => {
           </View>
 
           <View :if="activeSprint()" class="flex-col gap-[8px]">
-            <Text :if="activeSprint()?.goal" class="text-[11px]" style="color: secondaryLabel" :numberOfLines="2" :text="activeSprint()?.goal || ''" />
+            <Text :if="activeSprint()?.goal" class="text-[13px]" style="color: secondaryLabel" :numberOfLines="2" :text="activeSprint()?.goal || ''" />
             <View class="overflow-hidden h-[6px] w-full rounded-full" :style="theme().track">
               <View
                 class="h-[6px] rounded-full"
@@ -3799,9 +3811,9 @@ onMount(() => {
           <View class="flex-row items-center justify-between">
             <View class="flex-row gap-[7px] items-center">
               <Icon symbol="flame.fill" aria-hidden="true" class="h-[13px] w-[13px]" :style="theme().danger" />
-              <Text accessibilityRole="header" class="font-semibold text-[13px]" :text="'Needs Attention'" />
+              <Text accessibilityRole="header" class="font-semibold text-[14px]" :text="'Needs Attention'" />
             </View>
-            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="View All" @click="selectSection('list')" />
+            <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="View All" @click="clearAllFilters(); selectSection('list')" />
           </View>
 
           <View :if="overviewAttentionCards().length === 0" class="flex-row gap-[8px] items-center py-[10px]">
@@ -3819,13 +3831,13 @@ onMount(() => {
               :style="theme().item"
               @click="void openCardInspector(card)"
             >
-              <View class="shrink-0 h-[28px] w-[3px] rounded-full" :style="{ backgroundColor: priorityTone(card.priority).fg }" />
+              <Icon class="h-[14px] w-[14px]" :symbol="cardKind(card.card_type).symbol" :style="cardKind(card.card_type).tone" :tooltip="cardTypeLabel(card.card_type)" />
               <View class="flex-1 flex-col gap-[2px] min-w-0">
-                <Text class="font-semibold text-[12px]" :numberOfLines="1" :text="card.title" />
+                <Text class="font-semibold text-[13px]" :numberOfLines="2" :text="card.title" />
                 <View class="flex-row gap-[6px] items-center">
-                  <Text class="font-mono text-[11px]" style="color: secondaryLabel" :text="card.card_key" />
-                  <Text class="text-[10px]" style="color: secondaryLabel" :text="'·'" />
-                  <Text class="text-[10px]" style="color: secondaryLabel" :numberOfLines="1" :text="columnByIdMap().get(Number(card.column_id))?.name || 'Open'" />
+                  <Text class="font-medium text-[12px]" style="color: secondaryLabel" :text="card.card_key" />
+                  <Text class="text-[12px]" style="color: secondaryLabel" :text="'·'" />
+                  <Text class="text-[12px]" style="color: secondaryLabel" :numberOfLines="1" :text="columnByIdMap().get(Number(card.column_id))?.name || 'Open'" />
                 </View>
               </View>
               <PhqBadge :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" :ariaHidden="true" />
@@ -3842,7 +3854,7 @@ onMount(() => {
           <View class="items-center justify-center shrink-0 h-[24px] w-[24px] rounded-[7px]" style="background-color: #db27772e">
             <Icon symbol="person.2.fill" aria-hidden="true" class="h-[12px] w-[12px]" :style="theme().pink" />
           </View>
-          <Text accessibilityRole="header" class="font-semibold text-[13px]" :text="'Team Pulse'" />
+          <Text accessibilityRole="header" class="font-semibold text-[14px]" :text="'Team Pulse'" />
           <PhqBadge :label="teamLanes().length + (teamLanes().length === 1 ? ' member' : ' members')" tone="neutral" size="xs" />
         </View>
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Team Boards" @click="selectSection('team')" />
@@ -3863,7 +3875,7 @@ onMount(() => {
             </View>
           <View class="flex-1 flex-col min-w-0">
             <Text class="font-semibold text-[12px]" :numberOfLines="1" :text="lane.member.name" />
-            <Text class="text-[10px]" style="color: secondaryLabel" :text="lane.openCount + ' open' + (lane.urgentCount > 0 ? (' · ' + lane.urgentCount + ' urgent') : '')" />
+            <Text class="text-[12px]" style="color: secondaryLabel" :text="lane.openCount + ' open' + (lane.urgentCount > 0 ? (' · ' + lane.urgentCount + ' urgent') : '')" />
           </View>
         </Pressable>
       </View>
@@ -3896,14 +3908,14 @@ onMount(() => {
           <View class="flex-row gap-[8px] items-center justify-between">
             <View class="flex-1 flex-row gap-[8px] items-center min-w-0">
               <View class="shrink-0 h-[9px] w-[9px] rounded-full" :style="{ backgroundColor: row.color }" />
-              <Text class="font-semibold text-[13px]" :numberOfLines="1" :text="row.board.name" />
+              <Text class="font-semibold text-[14px]" :numberOfLines="1" :text="row.board.name" />
               <PhqBadge :label="row.board.key_prefix" :mono="true" size="xs" />
             </View>
             <PhqBadge :label="row.openCount + ' open'" :tone="row.isActive ? 'accent' : 'neutral'" size="xs" :ariaHidden="true" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" style="color: secondaryLabel" :numberOfLines="1" :text="row.board.github_repo_full_name ? ('GitHub · ' + row.board.github_repo_full_name) : 'No GitHub repository'" />
-            <Text class="font-mono text-[11px]" style="color: secondaryLabel" :text="row.progressPct + '% done'" />
+            <Text class="font-medium text-[12px]" style="color: secondaryLabel" :text="row.progressPct + '% done'" />
           </View>
           <View class="overflow-hidden h-[3px] w-full rounded-full" :style="theme().track">
             <View
@@ -3938,7 +3950,7 @@ onMount(() => {
           </View>
           <View class="flex-1 flex-col gap-[3px] min-w-0">
             <Text class="font-medium text-[12px]" :numberOfLines="2" :text="formatActivityLine(act)" />
-            <Text class="text-[10px]" style="color: secondaryLabel" :text="formatRelativeTime(act.created_at)" />
+            <Text class="text-[12px]" style="color: secondaryLabel" :text="formatRelativeTime(act.created_at)" />
           </View>
         </View>
       </View>
@@ -4316,13 +4328,15 @@ onMount(() => {
             @drop="handleCardDropOnMember(lane.member, $event)"
           >
             <View class="flex-row gap-[6px] items-center justify-between">
-              <Text class="flex-1 min-w-0 font-medium font-mono text-[11px]" style="color: secondaryLabel" :numberOfLines="1" :text="card.card_key" />
+              <Icon :symbol="hasCardDraft(card.id) ? 'pencil' : cardKind(card.card_type).symbol" :style="hasCardDraft(card.id) ? theme().warning : cardKind(card.card_type).tone" class="h-[14px] w-[14px]" :tooltip="cardTypeLabel(card.card_type)" />
+              <Text class="flex-1 font-semibold text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
               <PhqBadge :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" :ariaHidden="true" />
             </View>
-            <Text class="font-semibold text-[12px]" :numberOfLines="2" :text="card.title" />
+            <Text class="font-semibold text-[14px]" :numberOfLines="3" :text="card.title" />
             <View class="flex-row flex-wrap gap-[6px] items-center">
-              <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" :style="theme().link" :text="'GH #' + card.github_issue_number" />
-              <Text class="text-[12px]" style="color: secondaryLabel" :text="cardTypeLabel(card.card_type)" />
+              <Text :if="card.github_issue_number" class="font-semibold text-[12px]" :style="theme().link" :text="'GH #' + card.github_issue_number" />
+              <Text class="text-[12px]" :style="theme().metadata" :text="columnByIdMap().get(Number(card.column_id))?.name || cardTypeLabel(card.card_type)" />
+              <Text :if="card.story_points != null" class="text-[12px]" :style="theme().metadata" :text="card.story_points + (card.story_points === 1 ? ' pt' : ' pts')" />
             </View>
           </Pressable>
 
@@ -4352,7 +4366,7 @@ onMount(() => {
         </View>
         <View class="flex-col gap-[8px]" accessibilityRole="list" accessibilityLabel="Unassigned cards">
           <Pressable
-            :for="card in unassignedActiveCards()"
+            :for="card in unassignedActiveCards().slice(0, unassignedLimit())"
             :key="'tm-un-' + card.id"
             draggable
             drop-inside
@@ -4371,11 +4385,13 @@ onMount(() => {
             @drop="handleCardDropOnMember(null, $event)"
           >
             <View class="flex-row gap-[6px] items-center justify-between">
-              <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: secondaryLabel" :numberOfLines="1" :text="card.card_key" />
+              <Icon :symbol="hasCardDraft(card.id) ? 'pencil' : cardKind(card.card_type).symbol" :style="hasCardDraft(card.id) ? theme().warning : cardKind(card.card_type).tone" class="h-[14px] w-[14px]" :tooltip="cardTypeLabel(card.card_type)" />
+              <Text class="flex-1 font-semibold text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
               <PhqBadge :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" :ariaHidden="true" />
             </View>
-            <Text class="font-semibold text-[12px]" :numberOfLines="2" :text="card.title" />
+            <Text class="font-semibold text-[14px]" :numberOfLines="3" :text="card.title" />
           </Pressable>
+          <Button :if="unassignedActiveCards().length > unassignedLimit()" variant="secondary" testID="more-unassigned" class="h-[26px] text-[12px]" :title="'Show more (' + (unassignedActiveCards().length - unassignedLimit()) + ' remaining)'" @click="unassignedLimit.set(unassignedLimit() + 20)" />
         </View>
       </View>
     </View>
@@ -4482,7 +4498,7 @@ onMount(() => {
             @drop="handleCardDropOnColumn(col.id, $event)"
           >
             <View class="flex-row gap-[6px] items-center justify-between">
-              <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: secondaryLabel" :numberOfLines="1" :text="card.card_key" />
+              <Text class="flex-1 min-w-0 font-semibold text-[12px]" style="color: secondaryLabel" :numberOfLines="1" :text="card.card_key" />
               <View class="flex-row gap-[4px] items-center shrink-0">
                 <PhqBadge :if="!compactMemberBoardGrid()" :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" :ariaHidden="true" />
                 <Button variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[22px] w-[24px] text-[14px]" style="color: secondaryLabel" @click.stop="void openCardActionsMenu(card)" />
@@ -4491,9 +4507,9 @@ onMount(() => {
             <PhqBadge class="self-start" :if="compactMemberBoardGrid() && card.priority !== 'medium'" :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" />
             <Text class="font-semibold text-[14px]" :numberOfLines="compactMemberBoardGrid() ? 5 : 3" :text="card.title" />
             <View class="flex-row flex-wrap gap-[6px] items-center">
-              <Text :if="card.github_issue_number" class="font-mono font-semibold text-[10px]" :style="theme().link" :text="'GH #' + card.github_issue_number" />
+              <Text :if="card.github_issue_number" class="font-semibold text-[12px]" :style="theme().link" :text="'GH #' + card.github_issue_number" />
               <Text class="text-[12px]" style="color: secondaryLabel" :text="cardTypeLabel(card.card_type)" />
-              <Text :if="card.story_points" class="text-[10px]" style="color: secondaryLabel" :text="card.story_points + (card.story_points === 1 ? ' pt' : ' pts')" />
+              <Text :if="card.story_points != null" class="text-[12px]" style="color: secondaryLabel" :text="card.story_points + (card.story_points === 1 ? ' pt' : ' pts')" />
             </View>
           </Pressable>
 
