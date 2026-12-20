@@ -660,6 +660,8 @@ const laneWidth = derived(() => (contentWidth() || (narrowWindow() ? 706 : 1024)
 const lanesPerPage = derived(() => Math.max(1, Math.floor((contentWidth() - 12) / 224)))
 const laneStride = derived(() => (contentWidth() - 12) / lanesPerPage())
 const wideCards = derived(() => visibleColumns().length === 1 && laneWidth() >= 650)
+// On smaller displays, place deadlines below the title so they never take its last line.
+const stackedDeadline = derived(() => wideCards() && laneWidth() < 860)
 const noMatches = derived(() => {
   if (!cards().length || (!appliedSearchQuery().trim() && !hasCardFilters()))
     return false
@@ -3562,7 +3564,7 @@ onMount(() => {
         <Text :if="!narrowWindow()" class="text-[12px]" style="color: secondaryLabel" :text="resultCount()" />
         <View :if="!narrowWindow()" class="flex-1" />
         <TextInput :class="narrowWindow() ? 'flex-1 h-[28px] text-[13px]' : 'w-[240px] h-[28px] text-[13px]'" type="search" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards" :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
-        <Button testID="toggle-filters" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[28px] text-[12px]" :style="filterCount() ? theme().link : { color: 'label' }" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
+        <Button testID="toggle-filters" :tooltip="resultCount()" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[28px] text-[12px]" :style="filterCount() ? theme().link : { color: 'label' }" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[28px] w-[20px] text-[14px]" @click="clearAllFilters()" />
         <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[28px] w-[122px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
         <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[28px] w-[26px] text-[15px]" @click="compactCards.set(!compactCards())" />
@@ -3581,8 +3583,6 @@ onMount(() => {
           </Pressable>
         </View>
         <Button :if="hasActiveFilters()" testID="filter-clear-all" variant="ghost" symbol="xmark.circle.fill" title="Clear" accessibilityLabel="Clear all filters" style="color: label" class="h-[26px] text-[12px]" @click="clearAllFilters()" />
-        <View class="flex-1" />
-        <Text :if="narrowWindow()" class="text-[12px]" style="color: secondaryLabel" :text="resultCount()" />
       </View>
 
       <!-- Collapsible New Card Composer -->
@@ -4038,9 +4038,13 @@ onMount(() => {
           </View>
           <View :class="wideCards() ? 'flex-1 flex-col gap-[3px]' : 'flex-col'">
             <Text :class="compactCards() ? 'font-medium text-[13px]' : compactBoardGrid() ? 'font-semibold text-[14px]' : 'font-semibold text-[15px]'" :numberOfLines="compactCards() ? 2 : compactBoardGrid() ? 4 : 3" :text="card.title" />
+            <View :if="stackedDeadline() && boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[4px] items-center" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
+              <Icon symbol="calendar" class="h-[13px] w-[13px]" :style="boardDeadlines().get(card.id)?.tone" />
+              <Text class="font-medium text-[11px]" :text="boardDeadlines().get(card.id)?.label" :style="boardDeadlines().get(card.id)?.tone" />
+            </View>
             <Text :if="wideCards() && !compactCards() && cardLabels(card)" class="text-[12px]" :numberOfLines="1" :tooltip="cardLabels(card)" :style="theme().metadata" :text="cardLabels(card)" />
           </View>
-          <View :if="(!compactCards() && !wideCards() && cardLabels(card)) || boardDeadlines().get(card.id)" :class="compactBoardGrid() && cardLabels(card) && boardDeadlines().get(card.id) ? 'flex-col gap-[4px] items-start' : 'flex-row gap-[8px] items-center'">
+          <View :if="(!compactCards() && !wideCards() && cardLabels(card)) || (!stackedDeadline() && boardDeadlines().get(card.id))" :class="compactBoardGrid() && cardLabels(card) && boardDeadlines().get(card.id) ? 'flex-col gap-[4px] items-start' : 'flex-row gap-[8px] items-center'">
             <View :if="boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[4px] items-center" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
               <Icon symbol="calendar" class="h-[13px] w-[13px]" :style="boardDeadlines().get(card.id)?.tone" />
               <Text class="font-medium text-[11px]" :text="boardDeadlines().get(card.id)?.label" :style="boardDeadlines().get(card.id)?.tone" />
@@ -4048,7 +4052,7 @@ onMount(() => {
             <Text :if="!compactCards() && !wideCards() && cardLabels(card)" :class="compactBoardGrid() && boardDeadlines().get(card.id) ? 'text-[11px]' : 'flex-1 text-[11px]'" :numberOfLines="1" :tooltip="cardLabels(card)" :style="theme().metadata" :text="cardLabels(card)" />
           </View>
           <View :if="(!compactCards() && (card.github_issue_number || card.story_points != null)) || card.checklist_total || card.comment_count || card.assignee_name" :class="wideCards() ? 'flex-row gap-[6px] items-center w-[206px]' : 'flex-row gap-[6px] items-center'">
-            <View :class="compactBoardGrid() && card.github_issue_number && card.story_points != null && (card.checklist_total || card.comment_count) ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[9px] flex-wrap items-center'">
+            <View :class="!compactCards() && compactBoardGrid() && card.github_issue_number && card.story_points != null && (card.checklist_total || card.comment_count) ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[9px] flex-wrap items-center'">
               <View :if="!compactCards() && (card.github_issue_number || card.story_points != null)" class="flex-row gap-[8px] items-center">
                 <View :if="card.github_issue_number" class="flex-row gap-[3px] items-center">
                   <Icon symbol="arrow.triangle.branch" class="h-[12px] w-[12px]" :style="theme().link" />
@@ -4084,7 +4088,7 @@ onMount(() => {
 
         <View :if="cardsInColumn(col.id).length === 0" class="gap-[5px] items-center justify-center px-[8px] py-[16px] border rounded-[10px]" :style="Number(dragOverColId()) === Number(col.id) ? theme().selected : theme().row">
           <Button :if="Number(dragOverColId()) !== Number(col.id)" :testID="'empty-add-' + col.id" variant="toolbar" symbol="plus" title="Add Card" :accessibilityLabel="'Add card to ' + col.name" class="h-[26px] text-[13px]" :style="theme().link" @click="openComposer(col.id)" />
-          <Text class="text-[12px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? 'color: label' : 'color: secondaryLabel'" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop to move into ' + col.name) : (cards().some(card => card.column_id === col.id) ? 'No matching cards' : 'or drop a card here')" />
+          <Text class="text-[12px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? 'color: label' : 'color: secondaryLabel'" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop to move into ' + col.name) : (columnRawCountMap().get(Number(col.id)) ? 'No matching cards' : 'or drop a card here')" />
         </View>
       </View>
       </ScrollView>
