@@ -160,6 +160,30 @@ test.skipIf(!findChrome())('dashboard targets only the current card and publishe
     await read(`document.querySelector('a[href="/dashboard?team=7"]').click()`)
     await ready(`document.querySelector('[aria-label="Switch team"]')?.innerText.includes("Platform")`)
     expect(requestedTeams.slice(0, 2)).toEqual(['7', '7'])
+    // Linear keyboard workflows: C quick-create, Meta+K command menu, ? shortcuts
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'c', code: 'KeyC', text: 'c', windowsVirtualKeyCode: 67 })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67 })
+    await ready(`!!document.querySelector('[aria-label="New issue title"]')`)
+    await read(`(() => {
+      const input = document.querySelector('[aria-label="New issue title"]')
+      input.value = 'Keyboard created issue'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      input.form.requestSubmit()
+    })()`)
+    await waitFor(() => writes.some(w => w.url === '/api/boards/1/cards' && (w.body as Record<string, unknown>).title === 'Keyboard created issue'))
+    await ready(`!document.querySelector('[aria-label="New issue title"]')`)
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'k', code: 'KeyK', modifiers: 4, windowsVirtualKeyCode: 75 })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK', modifiers: 4, windowsVirtualKeyCode: 75 })
+    await ready(`!!document.querySelector('[aria-label="Search commands"]')`)
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await ready(`!document.querySelector('[aria-label="Search commands"]')`)
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: '?', code: 'Slash', text: '?', modifiers: 8, windowsVirtualKeyCode: 191 })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: '?', code: 'Slash', modifiers: 8, windowsVirtualKeyCode: 191 })
+    await ready(`!!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`)
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await ready(`!document.querySelector('[role="dialog"][aria-label="Keyboard shortcuts"]')`)
     expect(cdp.errors).toEqual([])
   }
   finally {

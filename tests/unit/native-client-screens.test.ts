@@ -721,3 +721,74 @@ it('keeps the whole sprint backlog reachable and separates cards in scope', asyn
     screen.unmount()
   }
 }, 30000)
+
+it('opens the desktop command menu, switches cycles, and edits inspector due dates and labels', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const patches: Array<{ path: string, body: Record<string, unknown> }> = []
+  let currentCard = { ...cards[0]!, labels: [{ name: 'Release', color: '#5e6ad2' }] }
+  const sprints = [
+    { id: 8, name: 'Cycle 8', status: 'active', goal: 'Ship Linear UI' },
+    { id: 9, name: 'Cycle 9', status: 'planning', goal: 'Polish sync' },
+  ]
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path, init) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (path.includes('/api/boards/'))
+        return { board, columns, cards: [currentCard], sprints }
+      if (init.method === 'PATCH' && path.endsWith('/api/cards/10')) {
+        const body = JSON.parse(String(init.body || '{}')) as Record<string, unknown>
+        patches.push({ path, body })
+        currentCard = {
+          ...currentCard,
+          ...(body.due_date !== undefined ? { due_date: body.due_date as string | null } : {}),
+          ...(body.labels !== undefined ? { labels: body.labels as Array<{ name: string, color: string }> } : {}),
+          revision: currentCard.revision + 1,
+        }
+        return { card: currentCard }
+      }
+      if (path.endsWith('/api/cards/10'))
+        return { card: currentCard, checklists: [], comments: [] }
+      return {}
+    },
+  })
+  try {
+    await screen.waitFor(() => !!screen.byTestID('sidebar-command-menu'), 'sidebar command menu trigger')
+    screen.press(screen.byTestID('sidebar-command-menu')!)
+    await screen.waitFor(() => !!screen.byTestID('desktop-command-menu'), 'command menu')
+    screen.type(screen.byTestID('command-menu-input')!, 'cycles')
+    await screen.settle()
+    screen.press(screen.byTestID('command-menu-input')!, 'onSubmitEditing', {})
+    await screen.waitFor(() => !!screen.byTestID('sprint-selector'), 'cycle switcher')
+    expect(screen.byTestID('sprint-selector')?.props.value).toBe('8')
+    screen.press(screen.byTestID('sprint-selector')!, 'onValueChange', { value: '9' })
+    await screen.settle()
+    expect(screen.byTestID('sprint-selector')?.props.value).toBe('9')
+    expect(screen.texts().some(t => t.includes('Polish sync'))).toBe(true)
+
+    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'board' })
+    await screen.waitFor(() => !!screen.byTestID('board-card-10'), 'board card')
+    screen.press(screen.byTestID('board-card-10')!)
+    await screen.waitFor(() => !!screen.byTestID('inspector-due-input'), 'inspector due date')
+    screen.type(screen.byTestID('inspector-due-input')!, '2026-12-31')
+    screen.press(screen.byTestID('inspector-due-input')!, 'onSubmitEditing', {})
+    await screen.waitFor(() => patches.length === 1, 'due date patch')
+    expect(patches[0]?.body.due_date).toBe('2026-12-31')
+
+    screen.type(screen.byTestID('inspector-label-input')!, 'Auth')
+    screen.press(screen.byTestID('inspector-label-input')!, 'onSubmitEditing', {})
+    await screen.waitFor(() => patches.length === 2, 'label patch')
+    expect(patches[1]?.body.labels).toEqual([
+      { name: 'Release', color: '#5e6ad2' },
+      expect.objectContaining({ name: 'Auth' }),
+    ])
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    screen.unmount()
+  }
+}, 30000)
