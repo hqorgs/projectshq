@@ -641,6 +641,10 @@ const activeSprint = derived<ProjectsSprint | null>(() => {
 })
 
 const activeSprintStats = derived(() => computeSprintProgress(activeSprint(), cards(), columns()))
+const sprintCompletion = derived(() => {
+  const { doneCards, totalCards } = activeSprintStats()
+  return `${doneCards} of ${totalCards} ${totalCards === 1 ? 'card' : 'cards'}`
+})
 
 const activeSprintCards = derived<ProjectsCard[]>(() => {
   const sp = activeSprint()
@@ -845,6 +849,29 @@ const visibleTeamLanes = derived<TeamLaneView[]>(() => {
   return all
 })
 
+// Craft can shrink an entire flex row before wrapping. Bound the number of
+// members per row so their names and actions stay visible at minimum width.
+function layoutRows<T>(items: T[], maxColumns: number) {
+  const rowCount = Math.ceil(items.length / maxColumns)
+  const columns = Math.ceil(items.length / Math.max(1, rowCount))
+  return Array.from({ length: rowCount }, (_, index) => ({
+    index,
+    items: items.slice(index * columns, (index + 1) * columns),
+  }))
+}
+
+const teamRows = derived(() => layoutRows(visibleTeamLanes(), narrowWindow() ? 2 : 3))
+const pulseRows = derived(() => layoutRows(teamLanes(), narrowWindow() ? 3 : 5))
+const teamFocusOptions = derived(() => [
+  { label: `All members (${memberOptions().length})`, value: 'all' },
+  ...memberOptions(),
+])
+
+function focusTeamMember(value: string): void {
+  focusedTeamMemberId.set(value === 'all' ? null : Number(value))
+  teamQuickTargetUserId.set(null)
+}
+
 const unassignedActiveCards = derived<ProjectsCard[]>(() => {
   const roster = teamRoster()
   return sortCards(
@@ -1037,6 +1064,8 @@ const overviewPriorityMix = derived<OverviewPriorityChip[]>(() => {
     { priority: 'low', label: 'Low', count: counts.low, color: '#94a3b8' },
   ]
 })
+
+const priorityRows = derived(() => layoutRows(overviewPriorityMix(), narrowWindow() ? 2 : 4))
 
 const overviewAttentionCards = derived<ProjectsCard[]>(() => {
   const doneIds = doneColumnIdSet()
@@ -1838,6 +1867,8 @@ async function handleCreateBoard(): Promise<void> {
 function appendCreatedCardLocally(card: ProjectsCard): void {
   const snap = boardData()
   if (snap && Number(snap.board.id) === Number(card.board_id)) {
+    if (snap.cards.some(existing => existing.id === card.id))
+      return
     boardData.set({
       ...snap,
       cards: [card, ...snap.cards],
@@ -1845,13 +1876,25 @@ function appendCreatedCardLocally(card: ProjectsCard): void {
   }
   const ws = workspace()
   if (ws) {
+    const board = snap?.board.id === card.board_id ? snap : memberBoardData()
+    const column = board?.columns.find(c => c.id === card.column_id)
+    const done = column?.github_state_mapping === 'closed'
+    const openDelta = done ? 0 : 1
     workspace.set({
       ...ws,
+      boards: ws.boards.map(board => board.id !== card.board_id ? board : {
+        ...board,
+        card_count: Number(board.card_count ?? 0) + 1,
+        open_count: Number(board.open_count ?? 0) + openDelta,
+      }),
       stats: {
         ...ws.stats,
         totalCards: ws.stats.totalCards + 1,
-        openCards: ws.stats.openCards + 1,
-        urgentOpen: card.priority === 'urgent' ? ws.stats.urgentOpen + 1 : ws.stats.urgentOpen,
+        openCards: ws.stats.openCards + openDelta,
+        doneCards: ws.stats.doneCards + (done ? 1 : 0),
+        inProgressCards: ws.stats.inProgressCards + (column?.slug === 'in-progress' ? openDelta : 0),
+        githubSyncedCards: ws.stats.githubSyncedCards + (card.github_issue_number ? 1 : 0),
+        urgentOpen: ws.stats.urgentOpen + (card.priority === 'urgent' ? openDelta : 0),
       },
     })
     syncDockBadge()
@@ -1864,6 +1907,7 @@ async function handleQuickCapture(): Promise<void> {
   const title = quickCaptureTitle().trim()
   if (!p || !b || !title || composerBusy())
     return
+  const context = account.signal
   composerBusy.set(true)
   try {
     const res = await createCard(p, b.id, {
@@ -1873,13 +1917,16 @@ async function handleQuickCapture(): Promise<void> {
       post_to_github: quickPublish() && !!quickDestination() && githubInfo().connected,
       github_repo: quickPublish() ? quickDestination() : undefined,
     })
+    if (context.aborted)
+      return
     quickCaptureTitle.set('')
     quickPublish.set(false)
     appendCreatedCardLocally(res.card)
     reportCardSave(res, `Created ${res.card.card_key}.`)
   }
   catch (err) {
-    setError(err instanceof Error ? err.message : 'Could not create card.')
+    if (!context.aborted)
+      setError(err instanceof Error ? err.message : 'Could not create card.')
   }
   finally {
     composerBusy.set(false)
@@ -1892,6 +1939,7 @@ async function handleComposerSubmit(): Promise<void> {
   const title = composerTitle().trim()
   if (!p || !b || !title || composerBusy())
     return
+  const context = account.signal
   composerBusy.set(true)
   try {
     const res = await createCard(p, b.id, {
@@ -1904,6 +1952,8 @@ async function handleComposerSubmit(): Promise<void> {
       post_to_github: composerPostGitHub() && !!quickDestination() && githubInfo().connected,
       github_repo: composerPostGitHub() ? quickDestination() || undefined : undefined,
     })
+    if (context.aborted)
+      return
     composerTitle.set('')
     composerDesc.set('')
     composerPoints.set('')
@@ -1912,7 +1962,8 @@ async function handleComposerSubmit(): Promise<void> {
     reportCardSave(res, `Created ${res.card.card_key}.`)
   }
   catch (err) {
-    setError(err instanceof Error ? err.message : 'Could not create card.')
+    if (!context.aborted)
+      setError(err instanceof Error ? err.message : 'Could not create card.')
   }
   finally {
     composerBusy.set(false)
@@ -2604,12 +2655,13 @@ async function handleMemberQuickCreateCard(): Promise<void> {
   const title = memberQuickCardTitle().trim()
   if (!p || !lane || !title || composerBusy())
     return
+  const context = account.signal
   composerBusy.set(true)
   try {
     let targetBoardId = memberBoardData()?.board?.id ?? lane.board?.id ?? null
     if (targetBoardId == null) {
       const ensured = await ensureMemberPersonalBoard(p, lane.member, boards())
-      if (activeMemberUserId() !== lane.member.user_id)
+      if (context.aborted || activeMemberUserId() !== lane.member.user_id)
         return
       targetBoardId = ensured.board.id
       const ws = workspace()
@@ -2617,7 +2669,7 @@ async function handleMemberQuickCreateCard(): Promise<void> {
         workspace.set({ ...ws, boards: [...ws.boards, ensured.board] })
       await loadMemberBoardSnapshot(targetBoardId)
     }
-    if (activeMemberUserId() !== lane.member.user_id)
+    if (context.aborted || activeMemberUserId() !== lane.member.user_id)
       return
     const targetColId = memberFocusedColumnId() ?? memberColumns()[1]?.id ?? memberColumns()[0]?.id
     const res = await createCard(p, targetBoardId, {
@@ -2627,22 +2679,21 @@ async function handleMemberQuickCreateCard(): Promise<void> {
       card_type: 'task',
       ...assignmentFor(lane.member),
     })
+    if (context.aborted)
+      return
     memberQuickCardTitle.set('')
     const mSnap = memberBoardData()
     if (mSnap && Number(mSnap.board.id) === Number(targetBoardId)) {
       const nextSnap = { ...mSnap, cards: [res.card, ...mSnap.cards] }
       memberBoardData.set(nextSnap)
     }
-    if (Number(activeBoard()?.id) === Number(targetBoardId)) {
-      const snap = boardData()
-      if (snap)
-        boardData.set({ ...snap, cards: [res.card, ...snap.cards] })
-    }
+    appendCreatedCardLocally(res.card)
     void refreshTeamBoards()
     flashNotice(`Added "${title}" to ${lane.member.name}'s Board.`)
   }
   catch (err) {
-    setError(err instanceof Error ? err.message : 'Could not create card on member board.')
+    if (!context.aborted)
+      setError(err instanceof Error ? err.message : 'Could not create card on member board.')
   }
   finally {
     composerBusy.set(false)
@@ -2709,6 +2760,7 @@ async function handleTeamQuickCreate(): Promise<void> {
   if (!p || !title || composerBusy())
     return
   const member = quickAssignee()
+  const context = account.signal
   const memberBoard = member ? matchMemberPersonalBoard(member, boards()) : null
   const targetBoardId = memberBoard?.id ?? activeBoard()?.id ?? boards()[0]?.id ?? null
   if (!targetBoardId)
@@ -2722,17 +2774,16 @@ async function handleTeamQuickCreate(): Promise<void> {
       card_type: 'task',
       ...assignmentFor(member),
     })
+    if (context.aborted)
+      return
     teamQuickTitle.set('')
-    if (Number(activeBoard()?.id) === Number(targetBoardId)) {
-      const snap = boardData()
-      if (snap)
-        boardData.set({ ...snap, cards: [res.card, ...snap.cards] })
-    }
+    appendCreatedCardLocally(res.card)
     void refreshTeamBoards()
     flashNotice(member ? `Assigned "${title}" to ${member.name}.` : `Added "${title}".`)
   }
   catch (err) {
-    setError(err instanceof Error ? err.message : 'Could not create team card.')
+    if (!context.aborted)
+      setError(err instanceof Error ? err.message : 'Could not create team card.')
   }
   finally {
     composerBusy.set(false)
@@ -3476,7 +3527,7 @@ onMount(() => {
           :accessibilityLabel="'Move selected cards to ' + col.name"
           @press="handleBulkMove(col.id)"
         />
-        <Button variant="danger" class="h-[26px] text-[12px]" title="Archive" @click="handleBulkArchive()" />
+        <Button variant="danger" class="h-[26px] text-[12px]" style="color: #ff8c88" title="Archive" @click="handleBulkArchive()" />
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Clear" @click="selectedBulkIds.set([])" />
       </View>
     </View>
@@ -3772,13 +3823,13 @@ onMount(() => {
         <!-- Open Priority Mix -->
         <View class="flex-col gap-[7px] pt-[8px] border-t" style="border-color: #ffffff16">
           <Text class="font-semibold text-[10px] uppercase" style="color: #94a3b8" :text="'Open Priority Mix'" />
-          <View class="flex-row flex-wrap gap-[6px]">
+          <View :for="row in priorityRows()" :key="'priorities-' + row.index" :testID="'priority-row-' + row.index" class="flex-row gap-[6px]">
             <Pressable
-              :for="chip in overviewPriorityMix()"
+              :for="chip in row.items"
               :key="'ov-prio-' + chip.priority"
               accessibilityRole="button"
               :accessibilityLabel="chip.label + ' priority: ' + chip.count + ' open cards'"
-              class="flex-row items-center h-[26px] rounded-full"
+              class="flex-1 flex-row items-center justify-center h-[26px] rounded-full"
               :style="priorityMixChipStyle(chip.color, chip.count > 0)"
               @click="priorityFilter.set(chip.priority); selectSection('list')"
             >
@@ -3814,7 +3865,7 @@ onMount(() => {
               />
             </View>
             <View class="flex-row items-center justify-between">
-              <Text class="font-medium text-[11px]" style="color: #e2e8f0" :text="activeSprintStats().doneCards + ' of ' + activeSprintStats().totalCards + ' cards completed'" />
+              <Text class="font-medium text-[11px]" style="color: #e2e8f0" :text="sprintCompletion() + ' completed'" />
               <Text class="font-mono font-semibold text-[11px]" style="color: #34d399" :text="activeSprintStats().pct + '% · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts'" />
             </View>
           </View>
@@ -3877,13 +3928,13 @@ onMount(() => {
         </View>
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Team Boards" @click="selectSection('team')" />
       </View>
-      <View class="flex-row flex-wrap gap-[8px]">
+      <View :for="row in pulseRows()" :key="'pulse-' + row.index" :testID="'pulse-row-' + row.index" class="flex-row gap-[8px]">
         <Pressable
-          :for="lane in teamLanes()"
+          :for="lane in row.items"
           :key="'ov-tm-' + lane.member.user_id"
           accessibilityRole="button"
           :accessibilityLabel="'Open personal board for ' + lane.member.name + ', ' + lane.openCount + ' open cards'"
-          class="flex-row gap-[8px] items-center px-[10px] py-[7px] rounded-[11px]"
+          class="flex-1 flex-row gap-[8px] items-center px-[10px] py-[7px] min-w-0 rounded-[11px]"
           :style="overviewTeamChipStyle"
           @click="openMemberSubpage(lane.member)"
         >
@@ -3891,7 +3942,7 @@ onMount(() => {
               <Image :if="lane.avatar" class="h-[26px] w-[26px] rounded-full" :src="lane.avatar" />
               <Text :if="!(lane.avatar)" class="font-semibold text-[11px] text-white" :text="lane.initials" />
             </View>
-          <View class="flex-col">
+          <View class="flex-1 flex-col min-w-0">
             <Text class="font-semibold text-[12px]" style="color: #f8fafc" :numberOfLines="1" :text="lane.member.name" />
             <Text class="text-[10px]" style="color: #94a3b8" :text="lane.openCount + ' open' + (lane.urgentCount > 0 ? (' · ' + lane.urgentCount + ' urgent') : '')" />
           </View>
@@ -4129,13 +4180,13 @@ onMount(() => {
           :if="activeSprint()"
           accessibilityRole="progressbar"
           accessibilityLabel="Sprint completion progress"
-          :accessibilityValue="activeSprintStats().doneCards + ' of ' + activeSprintStats().totalCards + ' cards, ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')"
+          :accessibilityValue="sprintCompletion() + ', ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')"
           class="flex-row gap-[12px] items-center pt-[6px]"
         >
           <View class="overflow-hidden h-[7px] w-[220px] rounded-full" style="background-color: #ffffff1f">
             <View class="h-[7px] rounded-full" :style="'background-color: #34d399; width: ' + activeSprintStats().pct + '%'" />
           </View>
-          <Text class="font-semibold text-[12px]" style="color: #f8fafc" :text="activeSprintStats().doneCards + '/' + activeSprintStats().totalCards + ' cards (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
+          <Text class="font-semibold text-[12px]" style="color: #f8fafc" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
         </View>
       </View>
       <View class="flex-row gap-[8px] items-center">
@@ -4200,13 +4251,21 @@ onMount(() => {
 
   <!-- SECTION 5: TEAM BOARDS (Each team member gets their own board + drag-to-assign lanes) -->
   <View :if="profile() && activeSection() === 'team'" testID="section-team" animationType="fade" class="flex-col gap-[16px]">
-    <!-- Team Header & Quick Provision -->
-    <View class="flex-row flex-wrap gap-[12px] items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff0c; border-color: #ffffff1c">
-      <View class="flex-1 flex-col gap-[4px] min-w-[220px]">
-        <Text accessibilityRole="header" class="font-bold text-[20px]" style="color: #f8fafc" :text="(workspace()?.team?.name ? ('Team ' + workspace()?.team?.name) : (workspace()?.workspace?.name || 'Team')) + ' Boards'" />
-        <Text class="text-[12px]" style="color: #cbd5e1" :text="teamRoster().length + ' team member' + (teamRoster().length === 1 ? '' : 's') + ' · Every member gets a dedicated Kanban board. Drag cards between lanes to reassign.'" />
+    <View class="flex-col gap-[12px] p-[16px] border rounded-[16px]" style="background-color: #ffffff0c; border-color: #ffffff1c">
+      <View class="flex-row gap-[12px] items-center">
+        <Text accessibilityRole="header" class="flex-1 font-bold text-[20px] text-white" :numberOfLines="1" :text="teamName() + ' boards'" />
+        <Picker testID="team-focus" accessibilityLabel="Filter team boards by member" class="h-[26px] w-[196px] text-[12px]" :options="teamFocusOptions()" :value="String(focusedTeamMemberId() ?? 'all')" @change="focusTeamMember($event.value)" />
+        <Button variant="secondary" testID="team-refresh-btn" class="h-[26px] text-[12px]" style="color: label" symbol="arrow.clockwise" title="Refresh" @click="refreshTeamBoards()" />
       </View>
-      <View class="flex-row flex-wrap gap-[8px] items-center">
+      <View class="flex-row gap-[8px] items-center">
+        <Text class="flex-1 text-[12px]" style="color: #cbd5e1" text="Drag a card to another member to reassign it." />
+        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
+          :if="teamNextOffset() !== null"
+          testID="team-more-btn"
+          :disabled="loadingTeamPage()"
+          :title="loadingTeamPage() ? 'Loading cards...' : 'Load more cards'"
+          @click="refreshTeamBoards(false, teamNextOffset() ?? 0)"
+        />
         <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff"
           :if="missingPersonalBoardsCount() > 0"
           testID="team-provision-all"
@@ -4214,46 +4273,7 @@ onMount(() => {
           :title="teamProvisionAllBusy() ? 'Creating Boards...' : ('Create ' + missingPersonalBoardsCount() + ' Member Board' + (missingPersonalBoardsCount() === 1 ? '' : 's'))"
           @click="handleProvisionAllMemberBoards()"
         />
-        <PhqPillButton
-          :if="teamNextOffset() !== null"
-          testId="team-more-btn"
-          variant="pill"
-          size="md"
-          :disabled="loadingTeamPage()"
-          :label="loadingTeamPage() ? 'Loading cards...' : 'Load more cards'"
-          @press="refreshTeamBoards(false, teamNextOffset() ?? 0)"
-        />
-        <PhqPillButton
-          testId="team-refresh-btn"
-          variant="pill"
-          size="md"
-          symbol="arrow.clockwise"
-          label="Refresh Team"
-          @press="refreshTeamBoards()"
-        />
       </View>
-    </View>
-
-    <!-- Member Focus Strip -->
-    <View class="flex-row flex-wrap gap-[6px] items-center">
-      <PhqPillButton
-        testId="team-focus-all"
-        variant="pill"
-        size="xs"
-        :active="focusedTeamMemberId() === null"
-        :label="'All Members (' + teamLanes().length + ')'"
-        @press="focusedTeamMemberId.set(null)"
-      />
-      <PhqPillButton
-        :for="lane in teamLanes()"
-        :key="'tf-' + lane.member.user_id"
-        variant="pill"
-        size="xs"
-        :active="Number(focusedTeamMemberId()) === Number(lane.member.user_id)"
-        :label="lane.member.name + ' (' + lane.openCount + ')'"
-        :accessibilityLabel="'Focus ' + lane.member.name + ' board'"
-        @press="focusedTeamMemberId.set(Number(focusedTeamMemberId()) === Number(lane.member.user_id) ? null : lane.member.user_id)"
-      />
     </View>
 
     <!-- Quick Assign / Create Card onto a Member's Board -->
@@ -4269,9 +4289,9 @@ onMount(() => {
     </View>
 
     <!-- Per-Member Personal Board Swimlanes -->
-    <View class="flex-row flex-wrap gap-[12px] items-start">
+    <View :for="row in teamRows()" :key="'team-' + row.index" :testID="'team-row-' + row.index" class="flex-row gap-[12px] items-start">
       <View
-        :for="lane in visibleTeamLanes()"
+        :for="lane in row.items"
         :key="'tl-' + lane.member.user_id"
         drop-inside
         class="flex-1 flex-col gap-[10px] p-[14px] min-w-0 rounded-[16px]"
@@ -4294,7 +4314,7 @@ onMount(() => {
             <PhqBadge :label="lane.member.role || 'member'" tone="glass" size="xs" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
-            <Text class="flex-1 text-[11px]" style="color: #64748b" :numberOfLines="1" :text="lane.board ? 'Personal board ready' : 'No personal board yet'" />
+            <Text class="flex-1 text-[11px]" style="color: #94a3b8" :numberOfLines="1" :text="lane.board ? 'Board ready' : 'No board yet'" />
             <PhqPillButton
               :testId="'member-board-btn-' + lane.member.user_id"
               :variant="lane.board ? 'primary' : 'accent'"
@@ -4346,9 +4366,10 @@ onMount(() => {
         </View>
       </View>
 
+    </View>
+    <View :if="focusedTeamMemberId() === null && unassignedActiveCards().length > 0" class="flex-row">
       <!-- Unassigned Pool Lane (from active board, ready to drag onto any team member) -->
       <View
-        :if="focusedTeamMemberId() === null && unassignedActiveCards().length > 0"
         drop-inside
         class="flex-1 flex-col gap-[10px] p-[14px] min-w-0 rounded-[16px]"
         :style="teamLaneStyle('unassigned')"
@@ -4397,14 +4418,14 @@ onMount(() => {
   <!-- SECTION 5B: TEAM MEMBER DEDICATED SUBPAGE & PERSONAL KANBAN BOARD -->
   <View :if="profile() && activeSection() === 'member' && activeMemberLane()" testID="section-member" animationType="fade" class="flex-col gap-[14px]">
     <!-- Member Identity & Personal Board Hero -->
-    <View class="flex-row flex-wrap gap-[14px] items-center justify-between p-[18px] border rounded-[16px]" style="background-color: #ffffff0c; border-color: #ffffff1c">
-      <View class="flex-1 flex-row gap-[14px] items-center min-w-[260px]">
+    <View :class="narrowWindow() ? 'flex-col gap-[12px] p-[16px] border rounded-[16px]' : 'flex-row gap-[14px] items-center justify-between p-[18px] border rounded-[16px]'" style="background-color: #ffffff0c; border-color: #ffffff1c">
+      <View :class="narrowWindow() ? 'flex-row gap-[12px] items-center' : 'flex-1 flex-row gap-[14px] items-center min-w-0'">
         <View class="items-center justify-center h-[48px] w-[48px] rounded-full" :style="{ backgroundColor: activeMemberLane()?.gradient.from || '#4f46e5' }">
-              <Image :if="activeMemberLane()?.avatar || ''" class="h-[48px] w-[48px] rounded-full" :src="activeMemberLane()?.avatar || ''" />
-              <Text :if="!(activeMemberLane()?.avatar || '')" class="font-semibold text-[11px] text-white" :text="activeMemberLane()?.initials || 'TM'" />
-            </View>
+          <Image :if="activeMemberLane()?.avatar || ''" class="h-[48px] w-[48px] rounded-full" :src="activeMemberLane()?.avatar || ''" />
+          <Text :if="!(activeMemberLane()?.avatar || '')" class="font-semibold text-[11px] text-white" :text="activeMemberLane()?.initials || 'TM'" />
+        </View>
         <View class="flex-1 flex-col gap-[4px] min-w-0">
-          <View class="flex-row flex-wrap gap-[8px] items-center">
+          <View class="flex-row gap-[8px] items-center">
             <Text accessibilityRole="header" class="font-bold text-[20px]" style="color: #f8fafc" :numberOfLines="1" :text="activeMemberLane()?.member.name || 'Member'" />
             <PhqBadge :label="activeMemberLane()?.member.role || 'member'" tone="accent" size="xs" />
             <PhqBadge :if="memberBoardData()?.board?.name" :label="memberBoardData()?.board?.name || ''" tone="glass" size="xs" />
@@ -4412,7 +4433,7 @@ onMount(() => {
           <Text class="text-[12px]" style="color: #94a3b8" :numberOfLines="1" :text="(activeMemberLane()?.member.email || '') + ' · ' + memberStats().open + ' open · ' + memberStats().inProgress + ' in progress · ' + memberStats().done + ' done'" />
         </View>
       </View>
-      <View class="flex-row flex-wrap gap-[8px] items-center">
+      <View class="flex-row gap-[8px] items-center">
         <NativeSegmentedControl testID="member-view" accessibilityLabel="Member board view" class="h-[26px] w-[130px] text-[12px]" :items="memberViewOptions" :value="memberBoardView()" @change="memberBoardView.set($event.value)" />
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label"
           testID="member-refresh-board-btn"
@@ -4610,7 +4631,7 @@ onMount(() => {
           <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
           <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" :disabled="syncingGithub()" title="Enable & Sync All" @click="handleSyncAllGitHub(true)" />
           <PhqPillButton variant="pill" size="sm" :disabled="syncingGithub()" label="Discover Repos" @press="handleDiscoverRepos()" />
-          <Button variant="danger" class="h-[26px] text-[12px]" title="Disconnect" @click="handleDisconnectGitHub()" />
+          <Button variant="danger" class="h-[26px] text-[12px]" style="color: #ff8c88" title="Disconnect" @click="handleDisconnectGitHub()" />
         </View>
       </View>
 
@@ -4815,7 +4836,7 @@ onMount(() => {
           @click="openExternalUrl(selectedCard()?.github_url || '')"
         />
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" symbol="sparkles" title="Copy AI Prompt" tooltip="Copy AI implementation prompt (⌘⇧C)" @click="copySelectedAiPrompt()" />
-        <Button variant="danger" class="h-[26px] text-[12px]" :disabled="detailBusy()" title="Delete" @click="handleDeleteCard(selectedCard())" />
+        <Button variant="danger" class="h-[26px] text-[12px]" style="color: #ff8c88" :disabled="detailBusy()" title="Delete" @click="handleDeleteCard(selectedCard())" />
       </View>
 
       <!-- Checklists -->

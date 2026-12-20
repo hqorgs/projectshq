@@ -198,7 +198,7 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const members = Array.from({ length: 6 }, (_, i) => ({ user_id: i + 1, name: 'Member ' + (i + 1), status: 'active' }))
   const repo = 'team/example'
-  const linked = { ...board, github_repo_full_name: repo }
+  const linked = { ...board, github_repo_full_name: repo, card_count: 2, open_count: 2 }
   const created: unknown[] = []
   const updates: unknown[] = []
   let issue = { ...cards[0]!, github_issue_number: 1, github_repo: repo }
@@ -231,6 +231,10 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
   try {
     await screen.waitFor(() => screen.texts().includes('My board'), 'quick capture')
     expect(screen.texts()).toContain('Post to team/example')
+    screen.viewport(940, 600)
+    await screen.settle()
+    expect(screen.byTestID('pulse-row-1')).toBeDefined()
+    expect(screen.byTestID('priority-row-1')).toBeDefined()
     screen.press(screen.byTestID('nav-board')!)
     await screen.settle()
     screen.press(screen.find(n => String(n.props.accessibilityLabel).startsWith('APP-10,'))!)
@@ -259,6 +263,17 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
     await screen.settle()
     screen.press(screen.byTestID('nav-team')!)
     await screen.settle()
+    expect(screen.byTestID('team-row-2')).toBeDefined()
+    screen.viewport(1260, 800)
+    await screen.settle()
+    expect(screen.byTestID('team-row-2')).toBeUndefined()
+    expect(screen.byTestID('team-row-1')).toBeDefined()
+    screen.press(screen.byTestID('team-focus')!, 'onValueChange', { value: '6', index: 6 })
+    await screen.settle()
+    expect(screen.byTestID('team-row-1')).toBeUndefined()
+    expect(screen.byTestID('team-quick-assignee')?.props.value).toBe('6')
+    screen.press(screen.byTestID('team-focus')!, 'onValueChange', { value: 'all', index: 0 })
+    await screen.settle()
     const picker = screen.byTestID('team-quick-assignee')!
     expect(picker.props.options).toContainEqual({ label: 'Member 6', value: '6' })
     screen.press(picker, 'onValueChange', { value: '6', index: 5 })
@@ -267,6 +282,10 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
     screen.press(screen.byTestID('team-quick-submit')!)
     await screen.settle()
     expect(created).toEqual([expect.objectContaining({ title: 'Sixth member', assignee_user_id: 6, assignee_name: 'Member 6' })])
+    screen.press(screen.byTestID('nav-overview')!)
+    await screen.settle()
+    expect(screen.texts()).toContain('3 open cards')
+    expect(screen.find(n => n.props.accessibilityLabel === 'Open board My board, 3 open cards')).toBeDefined()
     expect(screen.mutationErrors).toHaveLength(0)
   }
   finally {
