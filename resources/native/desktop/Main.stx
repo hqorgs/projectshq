@@ -215,6 +215,7 @@ const filtersOpen = state(false)
 const priorityFilter = state<'all' | CardPriority>('all')
 const typeFilter = state<'all' | CardType>('all')
 const githubOnly = state(false)
+const assigneeFilter = state('all')
 const sortBy = state<CardSortMode>('position')
 const focusedColumnId = state<number | null>(null)
 const mainScrollResetKey = state(1)
@@ -243,6 +244,7 @@ function clearAllFilters(): void {
   priorityFilter.set('all')
   typeFilter.set('all')
   githubOnly.set(false)
+  assigneeFilter.set('all')
   focusedColumnId.set(null)
   resetMainScroll()
   announceForAccessibility('Cleared all board filters.')
@@ -524,6 +526,7 @@ const hasActiveFilters = derived(() => Boolean(
   || priorityFilter() !== 'all'
   || typeFilter() !== 'all'
   || githubOnly()
+  || assigneeFilter() !== 'all'
   || focusedColumnId() !== null,
 ))
 
@@ -534,7 +537,15 @@ const filteredCards = derived<ProjectsCard[]>(() => {
     cardType: typeFilter(),
     githubOnly: githubOnly(),
   })
-  return sortCards(list, sortBy())
+  const assignee = assigneeFilter()
+  if (assignee === 'all')
+    return sortCards(list, sortBy())
+  const member = teamRoster().find(person => String(person.user_id) === assignee)
+  return sortCards(list.filter(card => {
+    if (assignee === 'none')
+      return card.assignee_user_id == null && !card.assignee_name
+    return card.assignee_user_id == null ? Boolean(member && card.assignee_name === member.name) : String(card.assignee_user_id) === assignee
+  }), sortBy())
 })
 
 const groupedFilteredCardsMap = derived<Map<number, ProjectsCard[]>>(() => {
@@ -636,11 +647,10 @@ const compactDetail = derived(() => inspecting() && !inspectorCollapsed() && (!c
 const stackedBoard = derived(() => compactDetail() && (contentWidth() ? contentWidth() < 560 : narrowWindow()))
 // Use the live split width so a resized inspector never squeezes a card into a sliver.
 const laneWidth = derived(() => (contentWidth() || (narrowWindow() ? 706 : 1024)) / Math.max(1, visibleColumns().length))
-const stackedLanes = derived(() => stackedBoard() && visibleColumns().length > 1)
 const boardMinWidth = derived(() => {
-  if (activeSection() !== 'board' || stackedLanes() || laneWidth() >= 202)
+  if (activeSection() !== 'board' || laneWidth() >= 206)
     return 0
-  return visibleColumns().length * 246 + 24
+  return visibleColumns().length * 264 + 14
 })
 // In a narrow split, keep a useful list beside the editor instead of
 // compressing a dashboard or a whole set of team lanes into a few hundred points.
@@ -685,12 +695,16 @@ const inspectorRepo = derived(() => {
   return name && githubInfo().repos.some(r => r.sync_enabled && r.full_name === name) ? name : ''
 })
 
-const compactBoardGrid = derived(() => !stackedLanes() && laneWidth() < 285)
+const compactBoardGrid = derived(() => laneWidth() < 289)
 const selectedScrollTarget = derived(() => {
   if (!inspecting() || (activeSection() !== 'board' && activeSection() !== 'list'))
     return null
-  const id = activeSection() + '-card-' + selectedCardId()
-  return { id, key: String(stackedLanes()) + '-' + boardMinWidth() }
+  const id = activeSection() === 'board' ? 'board-lane-' + selectedCard()?.column_id : 'list-card-' + selectedCardId()
+  return { id, key: String(selectedCardId()) + '-' + boardMinWidth() }
+})
+const laneScrollTarget = derived(() => {
+  const card = selectedCard()
+  return inspecting() && card ? { id: 'board-card-' + card.id, key: sortBy() + '-' + card.column_id } : null
 })
 const boardSequence = derived(() => visibleColumns().flatMap(col => cardsInColumn(col.id)))
 const inspectorSequence = derived(() => {
@@ -701,7 +715,7 @@ const inspectorSequence = derived(() => {
   return nearbyCards()
 })
 const inspectorIndex = derived(() => inspectorSequence().findIndex(card => card.id === selectedCardId()))
-const filterCount = derived(() => Number(priorityFilter() !== 'all') + Number(typeFilter() !== 'all') + Number(githubOnly()) + Number(activeSection() === 'board' && focusedColumnId() !== null))
+const filterCount = derived(() => Number(priorityFilter() !== 'all') + Number(typeFilter() !== 'all') + Number(githubOnly()) + Number(assigneeFilter() !== 'all') + Number(activeSection() === 'board' && focusedColumnId() !== null))
 const destinationOptions = derived(() => columns().map(col => ({ label: col.name, value: String(col.id) })))
 
 function openComposer(columnId?: number): void {
@@ -713,6 +727,39 @@ function openComposer(columnId?: number): void {
 function cardAvatar(card: ProjectsCard): string {
   const index = teamRoster().findIndex(member => member.user_id === card.assignee_user_id || member.name === card.assignee_name)
   return memberAvatarGradient(index < 0 ? 0 : index).from
+}
+
+function cardKind(type?: string) {
+  const palette = theme()
+  switch (type) {
+    case 'feature': return { symbol: 'sparkles', tone: palette.accent }
+    case 'bug': return { symbol: 'ladybug.fill', tone: palette.danger }
+    case 'epic': return { symbol: 'bolt.fill', tone: palette.warning }
+    case 'issue': return { symbol: 'exclamationmark.circle', tone: palette.pink }
+    default: return { symbol: 'checkmark.square', tone: palette.link }
+  }
+}
+
+function cardLabels(card: ProjectsCard): string {
+  return (card.labels ?? []).map((label: string | { name?: string }) => typeof label === 'string' ? label : label?.name).filter(Boolean).join(' · ')
+}
+
+// Date-only deadlines are local calendar days, not midnight UTC timestamps.
+function cardDeadline(card: ProjectsCard) {
+  const raw = card.due_date
+  if (!raw)
+    return null
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw + 'T00:00:00' : raw)
+  if (!Number.isFinite(date.getTime()))
+    return null
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  date.setHours(0, 0, 0, 0)
+  const open = columnByIdMap().get(card.column_id)?.github_state_mapping !== 'closed'
+  const overdue = open && date < today
+  const dueToday = open && date.getTime() === today.getTime()
+  const label = dueToday ? 'Today' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined })
+  return { label, hint: (overdue ? 'Overdue' : 'Due') + ' ' + date.toLocaleDateString(), tone: overdue ? theme().danger : dueToday ? theme().warning : theme().metadata }
 }
 
 function columnSymbol(col: ProjectsColumn): string {
@@ -855,6 +902,7 @@ const repoSortOptions = [
 // Team Board roster & computed lanes
 const teamRoster = derived<TeamMemberInfo[]>(() => buildTeamRoster(workspace()))
 const memberOptions = derived(() => teamRoster().map(member => ({ label: member.name, value: String(member.user_id) })))
+const filterAssignees = derived(() => [{ label: 'All assignees', value: 'all' }, { label: 'Unassigned', value: 'none' }, ...memberOptions()])
 const assigneeOptions = derived(() => {
   const options = [{ label: 'Unassigned', value: 'none' }, ...memberOptions()]
   const card = selectedCard()
@@ -1230,7 +1278,7 @@ function kanbanColumnHeaderStyle(colId: number) {
 function kanbanCardStyle(cardId: number) {
   if (Number(draggingCardId()) === Number(cardId))
     return { ...theme().selected, opacity: 0.52 }
-  return Number(selectedCardId()) === Number(cardId) ? theme().selected : theme().card
+  return Number(selectedCardId()) === Number(cardId) ? theme().selected : theme().boardCard
 }
 
 function listRowStyle(cardId: number) {
@@ -3394,11 +3442,12 @@ onMount(() => {
         <Button testID="toggle-filters" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[28px] text-[12px]" :style="filterCount() ? theme().link : { color: 'label' }" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[28px] w-[122px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
         <Button variant="toolbar" iconOnly class="h-[28px] w-[26px] text-[15px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
-        <Button variant="primary" style="color: #ffffff" class="h-[28px] font-medium text-[13px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
+        <Button variant="primary" style="color: #ffffff" class="h-[28px] font-medium text-[13px]" testID="new-card-btn" :symbol="composerOpen() ? 'xmark' : 'plus'" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
       </View>
       <View :if="filtersOpen()" testID="filter-options" class="flex-row flex-wrap gap-[10px] items-center">
         <Picker testID="board-priority" accessibilityLabel="Filter by priority" class="h-[26px] w-[112px] text-[12px]" :options="filterPriorities" :value="priorityFilter()" @change="priorityFilter.set($event.value); resetMainScroll()" />
         <Picker testID="board-type" accessibilityLabel="Filter by card type" class="h-[26px] w-[96px] text-[12px]" :options="filterTypes" :value="typeFilter()" @change="typeFilter.set($event.value); resetMainScroll()" />
+        <Picker testID="board-assignee" accessibilityLabel="Filter by assignee" class="h-[26px] w-[126px] text-[12px]" :options="filterAssignees()" :value="assigneeFilter()" @change="assigneeFilter.set($event.value); resetMainScroll()" />
         <Picker :if="activeSection() === 'board' && columns().length" testID="board-column" accessibilityLabel="Focus column" class="h-[26px] w-[118px] text-[12px]" :options="filterColumns()" :value="String(focusedColumnId() ?? 'all')" @change="filterColumn($event.value)" />
         <View class="flex-row gap-[4px] items-center">
           <Checkbox testID="filter-github-only" accessibilityLabel="GitHub only" class="h-[18px] w-[18px]" :checked="githubOnly()" @change="githubOnly.set($event); resetMainScroll()" />
@@ -3459,7 +3508,7 @@ onMount(() => {
   <ScrollView :if="profile()" testID="workspace-scroll" class="flex-1"
     :scrollTarget="selectedScrollTarget()" :contentContainerStyle="{ minWidth: boardMinWidth() }" :showsHorizontalScrollIndicator="boardMinWidth() > 0"
     :scrollPosition="{ key: mainScrollResetKey(), x: 0, y: 0 }">
-  <View :class="compactDetail() ? 'flex-col gap-[12px] pb-[24px] pt-[10px] px-[10px]' : 'flex-col gap-[16px] pb-[32px] pt-[14px] px-[16px]'">
+  <View :class="activeSection() === 'board' ? 'flex-1 flex-col p-[12px]' : compactDetail() ? 'flex-col gap-[12px] pb-[24px] pt-[10px] px-[10px]' : 'flex-col gap-[16px] pb-[32px] pt-[14px] px-[16px]'">
   <View :if="showInspectorList()" testID="inspector-card-list" class="flex-col gap-[6px]">
     <Text class="font-semibold text-[13px]" :text="activeSection() === 'overview' ? 'Needs Attention' : 'Cards'" />
     <Pressable :for="item in nearbyCards()" :key="'nearby-' + item.id" :testID="'nearby-card-' + item.id"
@@ -3786,19 +3835,20 @@ onMount(() => {
     :if="profile() && activeSection() === 'board'"
     testID="section-board"
     animationType="fade"
-    :class="stackedLanes() ? 'flex-col gap-[10px]' : 'flex-row gap-[14px] items-start'"
+    class="flex-1 flex-row gap-[12px] items-stretch"
   >
     <View
       :for="col in visibleColumns()"
       :key="'col-' + col.id"
       drop-inside
-      :class="stackedLanes() ? 'flex-col gap-[8px] p-[8px] rounded-[12px]' : compactBoardGrid() ? 'flex-1 flex-col gap-[8px] p-[7px] min-w-0 rounded-[12px]' : 'flex-1 flex-col gap-[8px] p-[9px] min-w-0 rounded-[12px]'"
+      :testID="'board-lane-' + col.id"
+      class="flex-1 flex-col pt-[6px] min-w-0 rounded-[12px]"
       :style="kanbanColumnStyle(col.id)"
       @drag-over="dragOverColId.set(col.id)"
       @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
       @drop="handleCardDropOnColumn(col.id, $event)"
     >
-      <View class="flex-row gap-[4px] items-center">
+      <View class="flex-row gap-[4px] items-center px-[9px] pb-[3px]">
       <Pressable
         :testID="'focus-column-' + col.id"
         accessibilityRole="button"
@@ -3811,14 +3861,19 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[15px] w-[15px]" :style="{ color: col.color || theme().link.color }" aria-hidden="true" />
         <Text class="shrink font-semibold text-[14px]" :numberOfLines="1" :text="col.name" />
-        <Text class="font-medium text-[12px]" :style="isColumnOverWip(col) ? theme().danger : { color: 'secondaryLabel' }" :text="String(cardsInColumn(col.id).length) + (col.wip_limit ? ' / ' + col.wip_limit : '')" />
+        <View class="h-[19px] min-w-[19px] px-[5px] rounded-full justify-center items-center" :style="theme().count">
+          <Text class="font-semibold text-[11px]" :style="isColumnOverWip(col) ? theme().danger : theme().metadata" :text="String(cardsInColumn(col.id).length) + (col.wip_limit ? ' / ' + col.wip_limit : '')" />
+        </View>
         <Icon :if="isColumnOverWip(col)" symbol="exclamationmark.triangle.fill" class="h-[12px] w-[12px]" :style="theme().danger" />
         <Icon :if="focusedColumnId() === col.id" symbol="arrow.down.right.and.arrow.up.left" class="h-[12px] w-[12px]" :style="theme().link" />
       </Pressable>
       <Button variant="toolbar" iconOnly symbol="plus" :testID="'add-column-card-' + col.id" :title="'Add card to ' + col.name" :tooltip="'Add card to ' + col.name" class="h-[26px] w-[26px] text-[14px]" style="color: secondaryLabel" @click="openComposer(col.id)" />
       </View>
 
-      <View class="flex-col gap-[8px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
+      <ScrollView :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
+        :scrollTarget="selectedCard()?.column_id === col.id ? laneScrollTarget() : null"
+        :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
+      <View class="flex-col gap-[9px] px-[8px] pt-[4px] pb-[16px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
         <Pressable
           :for="card in visibleCardsInColumn(col.id)"
           :key="'card-' + card.id"
@@ -3830,8 +3885,8 @@ onMount(() => {
           accessibilityRole="button"
           :accessibilityLabel="card.card_key + ', ' + card.title + ', ' + priorityTone(card.priority).label + ' priority, ' + cardTypeLabel(card.card_type) + (card.github_issue_number ? (', GitHub issue ' + card.github_issue_number) : '') + (card.assignee_name ? (', assigned to ' + card.assignee_name) : '') + '. Drag to move column, click to inspect, right-click for actions.'"
           :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
-          tooltip="Drag to move column · Click to inspect · Right-click for actions"
-          :class="compactBoardGrid() || stackedLanes() ? 'flex-col gap-[6px] px-[10px] py-[9px] rounded-[10px]' : 'flex-col gap-[9px] p-[13px] rounded-[10px]'"
+          :tooltip="card.title + (card.assignee_name ? ' · ' + card.assignee_name : '') + (cardDeadline(card) ? ' · ' + cardDeadline(card)?.hint : '')"
+          :class="compactBoardGrid() ? 'flex-col gap-[6px] px-[10px] py-[9px] rounded-[10px]' : 'flex-col gap-[9px] p-[13px] rounded-[10px]'"
           :style="kanbanCardStyle(card.id)"
           @click="openCardInspector(card)"
           @contextmenu="void openCardActionsMenu(card)"
@@ -3841,29 +3896,36 @@ onMount(() => {
           @drop="handleCardDropOnColumn(col.id, $event)"
         >
           <View class="flex-row gap-[6px] items-center">
-            <Text class="flex-1 font-medium font-mono text-[11px]" style="color: secondaryLabel" :numberOfLines="1" :text="card.card_key" />
+            <Icon :symbol="cardKind(card.card_type).symbol" :style="cardKind(card.card_type).tone" :tooltip="cardTypeLabel(card.card_type)" class="h-[14px] w-[14px]" aria-hidden="true" />
+            <Text class="flex-1 font-semibold text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
             <PhqBadge :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" :ariaHidden="true" />
             <Button variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[20px] w-[21px] text-[14px]" style="color: secondaryLabel" @click="void openCardActionsMenu(card)" />
           </View>
-          <Text class="font-semibold text-[14px]" :numberOfLines="compactBoardGrid() ? 4 : 3" :text="card.title" />
-          <View class="flex-row gap-[7px] items-center">
-            <View :class="compactBoardGrid() ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[8px] flex-wrap items-center'">
-              <View class="flex-row gap-[6px] items-center">
-                <View class="flex-row gap-[4px] items-center">
-                  <Icon :tooltip="cardTypeLabel(card.card_type)" :symbol="card.card_type === 'bug' ? 'ladybug' : card.card_type === 'feature' ? 'sparkle' : card.card_type === 'epic' ? 'bolt' : 'checkmark.square'" class="h-[12px] w-[12px]" style="color: secondaryLabel" aria-hidden="true" />
-                  <Text :if="!compactBoardGrid() || !card.github_issue_number" class="text-[11px]" style="color: secondaryLabel" :text="cardTypeLabel(card.card_type)" />
+          <Text :class="compactBoardGrid() ? 'font-semibold text-[14px]' : 'font-semibold text-[15px]'" :numberOfLines="compactBoardGrid() ? 4 : 3" :text="card.title" />
+          <View :if="cardLabels(card) || cardDeadline(card)" class="flex-row gap-[6px] items-center flex-wrap">
+            <View :if="cardDeadline(card)" :testID="'card-due-' + card.id" class="flex-row gap-[4px] items-center" :accessibilityLabel="cardDeadline(card)?.hint" :tooltip="cardDeadline(card)?.hint">
+              <Icon symbol="calendar" class="h-[13px] w-[13px]" :style="cardDeadline(card)?.tone" />
+              <Text class="text-[11px] font-medium" :text="cardDeadline(card)?.label" :style="cardDeadline(card)?.tone" />
+            </View>
+            <Text :if="cardLabels(card)" class="flex-1 text-[11px]" :numberOfLines="1" :tooltip="cardLabels(card)" :style="theme().metadata" :text="cardLabels(card)" />
+          </View>
+          <View :if="card.github_issue_number || card.story_points != null || card.checklist_total || card.comment_count || card.assignee_name" class="flex-row gap-[6px] items-center">
+            <View :class="compactBoardGrid() && card.github_issue_number && card.story_points != null ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[9px] flex-wrap items-center'">
+              <View :if="card.github_issue_number || card.story_points != null" class="flex-row gap-[8px] items-center">
+                <View :if="card.github_issue_number" class="flex-row gap-[3px] items-center">
+                  <Icon symbol="arrow.triangle.branch" class="h-[12px] w-[12px]" :style="theme().link" />
+                  <Text class="font-medium text-[11px]" :style="theme().link" :text="'#' + card.github_issue_number" />
                 </View>
-                <Text :if="card.github_issue_number" class="font-medium text-[11px]" :style="theme().link" :text="'#' + card.github_issue_number" />
-                <Text :if="card.story_points != null" class="text-[11px]" style="color: secondaryLabel" :text="card.story_points + (card.story_points === 1 ? ' pt' : ' pts')" />
+                <Text :if="card.story_points != null" class="text-[12px]" :style="theme().metadata" :text="card.story_points + (card.story_points === 1 ? ' pt' : ' pts')" />
               </View>
               <View :if="card.checklist_total || card.comment_count" :testID="'card-counts-' + card.id" class="flex-row gap-[8px] items-center">
                 <View :if="(card.checklist_total ?? 0) > 0" class="flex-row gap-[3px] items-center">
-                  <Icon symbol="checklist" class="h-[12px] w-[12px]" style="color: secondaryLabel" />
-                  <Text class="text-[11px]" style="color: secondaryLabel" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
+                  <Icon :symbol="card.checklist_done === card.checklist_total ? 'checkmark.circle.fill' : 'checklist'" class="h-[12px] w-[12px]" :style="card.checklist_done === card.checklist_total ? theme().success : theme().metadata" />
+                  <Text class="text-[11px]" :style="card.checklist_done === card.checklist_total ? theme().success : theme().metadata" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
                 </View>
                 <View :if="(card.comment_count ?? 0) > 0" class="flex-row gap-[3px] items-center">
-                  <Icon symbol="bubble.left" class="h-[12px] w-[12px]" style="color: secondaryLabel" />
-                  <Text class="text-[11px]" style="color: secondaryLabel" :text="String(card.comment_count)" />
+                  <Icon symbol="bubble.left" class="h-[12px] w-[12px]" :style="theme().metadata" />
+                  <Text class="text-[11px]" :style="theme().metadata" :text="String(card.comment_count)" />
                 </View>
               </View>
             </View>
@@ -3884,6 +3946,7 @@ onMount(() => {
           <Text class="pt-[2px] text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? 'color: label' : 'color: secondaryLabel'" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop to move into ' + col.name) : (hasActiveFilters() ? 'No matching cards' : 'Drop a card here')" />
         </View>
       </View>
+      </ScrollView>
     </View>
   </View>
 
