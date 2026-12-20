@@ -219,6 +219,8 @@ const assigneeFilter = state('all')
 const sortBy = state<CardSortMode>('position')
 const focusedColumnId = state<number | null>(null)
 const mainScrollResetKey = state(1)
+const workspacePosition = state({ key: 1, x: 0, y: 0 })
+const leftmostColumn = state(0)
 const columnCardLimit = state(40)
 const listCardLimit = state(80)
 
@@ -229,10 +231,12 @@ function setSearchQueryInput(next: string): void {
     clearTimeout(searchDebounceTimer)
   if (!next.trim()) {
     appliedSearchQuery.set('')
+    resetMainScroll()
     return
   }
   searchDebounceTimer = setTimeout(() => {
     appliedSearchQuery.set(next)
+    resetMainScroll()
   }, 120)
 }
 
@@ -252,6 +256,8 @@ function clearAllFilters(): void {
 
 function resetMainScroll(): void {
   mainScrollResetKey.set(mainScrollResetKey() + 1)
+  leftmostColumn.set(0)
+  workspacePosition.set({ key: workspacePosition().key + 1, x: 0, y: 0 })
 }
 
 function selectSection(next: Section): void {
@@ -386,6 +392,12 @@ interface InspectorDraft {
 }
 const inspectorDrafts = new Map<number, InspectorDraft>()
 
+function hasCardDraft(id: number): boolean {
+  return selectedCardId() === id && detailReady()
+    ? inspectorDirty() || Boolean(newCommentBody().trim() || newChecklistTitle().trim())
+    : inspectorDrafts.has(id)
+}
+
 function rememberInspectorDraft(): void {
   const base = detailBase()
   if (!base || !detailReady() || (!inspectorDirty() && !newCommentBody() && !newChecklistTitle()))
@@ -499,14 +511,6 @@ const columnByIdMap = derived<Map<number, ProjectsColumn>>(() => {
   const map = new Map<number, ProjectsColumn>()
   for (const col of columns())
     map.set(Number(col.id), col)
-  return map
-})
-
-const columnIndexMap = derived<Map<number, number>>(() => {
-  const map = new Map<number, number>()
-  const cols = columns()
-  for (let i = 0; i < cols.length; i++)
-    map.set(Number(cols[i]!.id), i)
   return map
 })
 
@@ -647,11 +651,38 @@ const compactDetail = derived(() => inspecting() && !inspectorCollapsed() && (!c
 const stackedBoard = derived(() => compactDetail() && (contentWidth() ? contentWidth() < 560 : narrowWindow()))
 // Use the live split width so a resized inspector never squeezes a card into a sliver.
 const laneWidth = derived(() => (contentWidth() || (narrowWindow() ? 706 : 1024)) / Math.max(1, visibleColumns().length))
+// Use whole columns at rest. The outer document scrolls horizontally, and
+// each column keeps its own vertical position beneath a fixed header.
+const lanesPerPage = derived(() => Math.max(1, Math.floor((contentWidth() - 12) / 224)))
+const laneStride = derived(() => (contentWidth() - 12) / lanesPerPage())
 const boardMinWidth = derived(() => {
-  if (activeSection() !== 'board' || laneWidth() >= 206)
+  if (activeSection() !== 'board' || !contentWidth() || laneWidth() >= 206)
     return 0
-  return visibleColumns().length * 264 + 14
+  return visibleColumns().length * laneStride() + 12
 })
+const lastPageStart = derived(() => Math.max(0, visibleColumns().length - lanesPerPage()))
+const pageStart = derived(() => Math.min(lastPageStart(), leftmostColumn()))
+const columnRange = derived(() => {
+  const first = pageStart() + 1
+  const last = Math.min(visibleColumns().length, pageStart() + lanesPerPage())
+  return (first === last ? 'Column ' + first : 'Columns ' + first + '–' + last) + ' of ' + visibleColumns().length
+})
+
+function trackBoardScroll(event: { nativeEvent?: { contentOffset?: { x?: number } }, contentOffset?: { x?: number } }): void {
+  if (!boardMinWidth())
+    return
+  const offset = event.nativeEvent?.contentOffset?.x ?? event.contentOffset?.x ?? 0
+  const first = Math.max(0, Math.round(offset / laneStride()))
+  if (first !== leftmostColumn())
+    leftmostColumn.set(first)
+}
+
+function scrollColumns(delta: number): void {
+  const first = Math.min(lastPageStart(), Math.max(0, pageStart() + delta))
+  leftmostColumn.set(first)
+  workspacePosition.set({ key: workspacePosition().key + 1, x: first * laneStride(), y: 0 })
+}
+
 // In a narrow split, keep a useful list beside the editor instead of
 // compressing a dashboard or a whole set of team lanes into a few hundred points.
 const showInspectorList = derived(() => compactDetail() && !['board', 'list'].includes(activeSection()))
@@ -679,6 +710,15 @@ const inspectorBoard = derived(() => {
   return id ? [memberBoardData(), boardData()].find(snapshot => snapshot?.board.id === id) : null
 })
 const inspectorColumns = derived<ProjectsColumn[]>(() => inspectorBoard()?.columns ?? [])
+const currentColumn = derived(() => inspectorColumns().find(col => col.id === inspectorFields().column_id))
+const inspectorDeadline = derived(() => {
+  const card = selectedCard()
+  return card ? cardDeadline(card) : null
+})
+const inspectorLabels = derived(() => {
+  const card = selectedCard()
+  return card ? cardLabels(card) : ''
+})
 const columnOptions = derived(() => inspectorColumns().map(c => ({ label: c.name, value: String(c.id) })))
 const sprintOptions = derived(() => {
   const id = selectedCard()?.sprint_id
@@ -700,11 +740,11 @@ const selectedScrollTarget = derived(() => {
   if (!inspecting() || (activeSection() !== 'board' && activeSection() !== 'list'))
     return null
   const id = activeSection() === 'board' ? 'board-lane-' + selectedCard()?.column_id : 'list-card-' + selectedCardId()
-  return { id, key: String(selectedCardId()) + '-' + boardMinWidth() }
+  return { id, margin: 12, key: String(selectedCardId()) + '-' + boardMinWidth() }
 })
 const laneScrollTarget = derived(() => {
   const card = selectedCard()
-  return inspecting() && card ? { id: 'board-card-' + card.id, key: sortBy() + '-' + card.column_id } : null
+  return inspecting() && card ? { id: 'board-card-' + card.id, margin: 8, key: sortBy() + '-' + card.column_id } : null
 })
 const boardSequence = derived(() => visibleColumns().flatMap(col => cardsInColumn(col.id)))
 const inspectorSequence = derived(() => {
@@ -762,7 +802,12 @@ function cardDeadline(card: ProjectsCard) {
   return { label, hint: (overdue ? 'Overdue' : 'Due') + ' ' + date.toLocaleDateString(), tone: overdue ? theme().danger : dueToday ? theme().warning : theme().metadata }
 }
 
-function columnSymbol(col: ProjectsColumn): string {
+// Formatting the same date at every template binding is costly on large boards.
+const boardDeadlines = derived(() => new Map(cards().filter(card => card.due_date).map(card => [card.id, cardDeadline(card)] as const)))
+
+function columnSymbol(col?: ProjectsColumn): string {
+  if (!col)
+    return 'circle.dotted'
   if (col.github_state_mapping === 'closed')
     return 'checkmark.circle.fill'
   if (/progress|doing|review/i.test(col.name))
@@ -1297,10 +1342,6 @@ function columnNameById(columnId: number): string {
     ?? 'Column'
 }
 
-function columnIndexById(columnId: number): number {
-  return columnIndexMap().get(Number(columnId)) ?? -1
-}
-
 function isColumnOverWip(col: ProjectsColumn): boolean {
   const limit = Number(col.wip_limit || 0)
   if (limit <= 0)
@@ -1411,6 +1452,7 @@ function hydrateFromCache(p: ProjectsProfile): void {
 function resetBoard(): void {
   closeCardInspector(false)
   inspectorDrafts.clear()
+  assigneeFilter.set('all')
   filtersOpen.set(false)
   activeBoardId.set(null)
   boardData.set(null)
@@ -1655,7 +1697,7 @@ async function handleAuthSubmit(): Promise<void> {
   }
 }
 
-async function openCardInspector(card: ProjectsCard, keepDraft = false): Promise<void> {
+async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: InspectorTab): Promise<void> {
   const p = profile()
   if (!p)
     return
@@ -1664,6 +1706,8 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false): Promise
   const previous = detailBase()
   if (!keepDraft && previous?.id === card.id && selectedCardId() === card.id) {
     inspectorSection.set(activeSection())
+    if (tab)
+      switchInspectorTab(tab)
     return
   }
   const preserve = keepDraft && previous?.id === card.id
@@ -1675,6 +1719,8 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false): Promise
   detailAbortController = controller
   inspectorSection.set(activeSection())
   selectedCardId.set(card.id)
+  if (tab)
+    inspectorTab.set(tab)
   inspectorScrollResetKey.set(inspectorScrollResetKey() + 1)
   detailLoading.set(true)
   announceForAccessibility(`Inspecting card ${card.card_key}: ${card.title}`)
@@ -1979,8 +2025,8 @@ async function moveCardToColumn(card: ProjectsCard | null, targetColId: number):
 }
 
 async function stepCardColumn(card: ProjectsCard, delta: -1 | 1): Promise<void> {
-  const cols = columns()
-  const idx = columnIndexById(card.column_id)
+  const cols = cardColumns(card)
+  const idx = cols.findIndex(col => col.id === card.column_id)
   if (idx < 0)
     return
   const nextCol = cols[idx + delta]
@@ -2002,18 +2048,30 @@ function handleCardDropOnColumn(targetColId: number, event?: unknown): void {
   void moveCardToColumn(card, targetColId)
 }
 
-async function openCardActionsMenu(card: ProjectsCard): Promise<void> {
-  const idx = columnIndexById(card.column_id)
-  const cols = columns()
+function cardColumns(card: ProjectsCard): ProjectsColumn[] {
+  return [boardData(), memberBoardData()].find(snapshot => snapshot?.board.id === card.board_id)?.columns ?? []
+}
+
+async function copyCardLink(card: ProjectsCard): Promise<void> {
+  if (await copyToClipboard('projectshq://card/' + card.id))
+    flashNotice('Copied link to ' + card.card_key + '.')
+}
+
+async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = false): Promise<void> {
+  if (!card)
+    return
+  const cols = cardColumns(card)
+  const idx = cols.findIndex(col => col.id === card.column_id)
   const context = account.signal
   const choice = await openNativeContextMenu([
-    { id: 'inspect', title: `Inspect ${card.card_key}`, icon: 'sidebar.right' },
-    { separator: true },
+    ...(fromInspector ? [] : [{ id: 'inspect', title: `Inspect ${card.card_key}`, icon: 'sidebar.right' }, { separator: true }]),
     { id: 'move-left', title: idx > 0 ? `Move to ${cols[idx - 1]!.name}` : 'Move Left', icon: 'arrow.left', disabled: idx <= 0 },
     { id: 'move-right', title: idx >= 0 && idx < cols.length - 1 ? `Move to ${cols[idx + 1]!.name}` : 'Move Right', icon: 'arrow.right', disabled: idx < 0 || idx >= cols.length - 1 },
     { separator: true },
     { id: 'copy-ai', title: 'Copy AI Implementation Prompt', icon: 'sparkles' },
-    { id: 'copy-link', title: 'Copy Link', icon: 'link' },
+    { id: 'copy-key', title: 'Copy Card Key', icon: 'number' },
+    { id: 'copy-link', title: 'Copy Card Link', icon: 'link' },
+    ...(card.github_url ? [{ id: 'copy-gh', title: 'Copy GitHub Link', icon: 'link' }] : []),
     ...(card.github_url ? [{ id: 'open-gh', title: `Open GitHub #${card.github_issue_number}`, icon: 'safari' }] : []),
     { separator: true },
     { id: 'delete', title: 'Delete Card...', icon: 'trash' },
@@ -2028,14 +2086,27 @@ async function openCardActionsMenu(card: ProjectsCard): Promise<void> {
     await stepCardColumn(card, 1)
   else if (choice === 'copy-ai')
     await copyAiPromptForCard(card)
-  else if (choice === 'copy-link') {
-    if (await copyToClipboard(card.github_url || profileDashboardUrl()))
-      flashNotice(`Copied link for ${card.card_key}.`)
-  }
+  else if (choice === 'copy-link')
+    await copyCardLink(card)
+  else if (choice === 'copy-key' && await copyToClipboard(card.card_key))
+    flashNotice('Copied ' + card.card_key + '.')
+  else if (choice === 'copy-gh' && card.github_url && await copyToClipboard(card.github_url))
+    flashNotice('Copied GitHub link.')
   else if (choice === 'open-gh' && card.github_url)
     openExternalUrl(card.github_url)
   else if (choice === 'delete')
     await handleDeleteCard(card)
+}
+
+function revertInspectorEdits(): void {
+  const base = detailBase()
+  if (!base || detailBusy() || editConflict())
+    return
+  editTitle.set(base.title)
+  editDescription.set(base.description ?? '')
+  editPoints.set(String(base.story_points ?? ''))
+  editSkipGitHub.set(false)
+  announceForAccessibility('Reverted unsaved changes.')
 }
 
 async function saveInspectorCard(): Promise<void> {
@@ -2199,7 +2270,8 @@ async function handleAddChecklist(): Promise<void> {
       return
     const next = [...detailChecklists(), res.item]
     detailChecklists.set(next)
-    newChecklistTitle.set('')
+    if (newChecklistTitle().trim() === title)
+      newChecklistTitle.set('')
     syncCardChecklistCounts(card.id, next)
     announceForAccessibility(`Added checklist item ${title}.`)
   }
@@ -2276,7 +2348,8 @@ async function handleAddComment(): Promise<void> {
     const next = [...detailComments(), res.comment]
     detailComments.set(next)
     patchCardLocally(card.id, { comment_count: next.length })
-    newCommentBody.set('')
+    if (newCommentBody().trim() === body)
+      newCommentBody.set('')
     const githubError = res.githubError || (postGh && !res.comment.posted_to_github ? 'Comment was not posted to GitHub.' : null)
     reportCardSave({ card, githubError }, res.comment.posted_to_github ? 'Posted comment to ProjectsHQ and GitHub.' : 'Added comment.', res.comment.id)
   }
@@ -2936,7 +3009,9 @@ async function copyBoardDigest(): Promise<void> {
 
 async function copySelectedLink(): Promise<void> {
   const card = selectedCard()
-  const url = card?.github_url || profileDashboardUrl()
+  if (card)
+    return copyCardLink(card)
+  const url = profileDashboardUrl()
   if (await copyToClipboard(url))
     flashNotice('Copied link to clipboard.')
 }
@@ -3014,8 +3089,17 @@ function stepSelectedCard(delta: -1 | 1): void {
     ? (delta > 0 ? 0 : list.length - 1)
     : Math.max(0, Math.min(list.length - 1, idx + delta))
   const next = list[nextIdx]
-  if (next)
-    void openCardInspector(next)
+  if (!next)
+    return
+  if (activeSection() === 'board') {
+    const index = cardsInColumn(next.column_id).findIndex(card => card.id === next.id)
+    if (index >= columnCardLimit())
+      columnCardLimit.set(index + 40)
+  }
+  else if (activeSection() === 'list' && nextIdx >= listCardLimit()) {
+    listCardLimit.set(nextIdx + 80)
+  }
+  void openCardInspector(next, false, inspecting() ? inspectorTab() : 'details')
 }
 
 function focusSearchField(): void {
@@ -3204,12 +3288,12 @@ onMount(() => {
     else if (id === 'copy-link')
       void copySelectedLink()
     else if (id === 'prev-card') {
-      if (activeSection() !== 'board' && activeSection() !== 'list')
+      if (!inspecting() && activeSection() !== 'board' && activeSection() !== 'list')
         selectSection('list')
       stepSelectedCard(-1)
     }
     else if (id === 'next-card') {
-      if (activeSection() !== 'board' && activeSection() !== 'list')
+      if (!inspecting() && activeSection() !== 'board' && activeSection() !== 'list')
         selectSection('list')
       stepSelectedCard(1)
     }
@@ -3391,8 +3475,8 @@ onMount(() => {
     <Icon :if="activeSection() === 'board' || activeSection() === 'list'" symbol="folder.fill" class="h-[15px] w-[16px]" :style="{ color: activeBoard()?.color || theme().link.color }" aria-hidden="true" />
     <Text accessibilityRole="header" class="flex-1 font-semibold text-[15px]" :numberOfLines="1" :text="toolbarTitle()" />
     <Button :if="inspecting() && inspectorCollapsed()" testID="show-inspector" variant="toolbar" iconOnly symbol="sidebar.right" title="Show Inspector" tooltip="Show Inspector" class="h-[28px] w-[30px] text-[16px]" style="color: label" @click="inspectorCollapsed.set(false)" />
-    <Icon :if="!loading() && !errorText() && workspace()?.fetchedAt" symbol="checkmark.circle" class="h-[13px] w-[13px]" :style="theme().success" aria-hidden="true" />
-    <Text class="text-[12px]" style="color: secondaryLabel" :text="loading() ? 'Refreshing…' : syncStatusLabel()" />
+    <Icon :if="!noticeText() && !loading() && !errorText() && workspace()?.fetchedAt" symbol="checkmark.circle" class="h-[13px] w-[13px]" :style="theme().success" aria-hidden="true" />
+    <Text testID="workspace-status" :class="narrowWindow() ? 'max-w-[176px] text-[12px]' : 'max-w-[352px] text-[12px]'" :numberOfLines="1" :tooltip="noticeText() || syncStatusLabel()" :style="noticeText() ? theme().link : theme().metadata" :text="noticeText() || (loading() ? 'Refreshing…' : syncStatusLabel())" />
     <Button variant="toolbar" iconOnly class="h-[28px] w-[30px] text-[15px]" style="color: label"
       :if="githubInfo().connected"
       testID="toolbar-sync-github"
@@ -3419,7 +3503,7 @@ onMount(() => {
       @click="openExternalUrl(profileDashboardUrl())"
     />
   </View>
-  <Text :if="noticeText()" class="px-[24px] py-[6px] text-[12px]" :text="noticeText()" />
+
     <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mx-[24px] p-[10px] rounded-[10px]" style="background-color: #eea32025">
       <Text class="flex-1 text-[12px]" :text="pendingGitHub()[0]?.message" />
       <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="retryBusy()" title="Dismiss" @click="pendingGitHub.set(pendingGitHub().slice(1))" />
@@ -3442,7 +3526,7 @@ onMount(() => {
         <Button testID="toggle-filters" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[28px] text-[12px]" :style="filterCount() ? theme().link : { color: 'label' }" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[28px] w-[122px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
         <Button variant="toolbar" iconOnly class="h-[28px] w-[26px] text-[15px]" style="color: secondaryLabel" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Copy Digest" tooltip="Copy Markdown board digest (⌘⇧D)" @click="copyBoardDigest()" />
-        <Button variant="primary" style="color: #ffffff" class="h-[28px] font-medium text-[13px]" testID="new-card-btn" :symbol="composerOpen() ? 'xmark' : 'plus'" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
+        <Button variant="primary" style="color: #ffffff" class="h-[28px] font-medium text-[13px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Card'" tooltip="Create a new card (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
       </View>
       <View :if="filtersOpen()" testID="filter-options" class="flex-row flex-wrap gap-[10px] items-center">
         <Picker testID="board-priority" accessibilityLabel="Filter by priority" class="h-[26px] w-[112px] text-[12px]" :options="filterPriorities" :value="priorityFilter()" @change="priorityFilter.set($event.value); resetMainScroll()" />
@@ -3457,7 +3541,7 @@ onMount(() => {
         </View>
         <Button :if="hasActiveFilters()" testID="filter-clear-all" variant="ghost" symbol="xmark.circle.fill" title="Clear" accessibilityLabel="Clear all filters" style="color: label" class="h-[26px] text-[12px]" @click="clearAllFilters()" />
         <View class="flex-1" />
-        <Text class="text-[12px]" style="color: secondaryLabel" :text="(activeSection() === 'board' ? boardSequence().length : filteredCards().length) + ' of ' + cards().length" />
+        <Text :if="!narrowWindow()" class="text-[12px]" style="color: secondaryLabel" :text="(activeSection() === 'board' ? boardSequence().length : filteredCards().length) + ' of ' + cards().length" />
       </View>
 
       <!-- Collapsible New Card Composer -->
@@ -3507,7 +3591,7 @@ onMount(() => {
   <View minSize="310" class="flex-col min-w-0">
   <ScrollView :if="profile()" testID="workspace-scroll" class="flex-1"
     :scrollTarget="selectedScrollTarget()" :contentContainerStyle="{ minWidth: boardMinWidth() }" :showsHorizontalScrollIndicator="boardMinWidth() > 0"
-    :scrollPosition="{ key: mainScrollResetKey(), x: 0, y: 0 }">
+    :scrollPosition="workspacePosition()" @scroll="trackBoardScroll($event)">
   <View :class="activeSection() === 'board' ? 'flex-1 flex-col p-[12px]' : compactDetail() ? 'flex-col gap-[12px] pb-[24px] pt-[10px] px-[10px]' : 'flex-col gap-[16px] pb-[32px] pt-[14px] px-[16px]'">
   <View :if="showInspectorList()" testID="inspector-card-list" class="flex-col gap-[6px]">
     <Text class="font-semibold text-[13px]" :text="activeSection() === 'overview' ? 'Needs Attention' : 'Cards'" />
@@ -3848,7 +3932,7 @@ onMount(() => {
       @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
       @drop="handleCardDropOnColumn(col.id, $event)"
     >
-      <View class="flex-row gap-[4px] items-center px-[9px] pb-[3px]">
+      <View class="flex-row gap-[4px] items-center pb-[3px] px-[9px]">
       <Pressable
         :testID="'focus-column-' + col.id"
         accessibilityRole="button"
@@ -3861,7 +3945,7 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[15px] w-[15px]" :style="{ color: col.color || theme().link.color }" aria-hidden="true" />
         <Text class="shrink font-semibold text-[14px]" :numberOfLines="1" :text="col.name" />
-        <View class="h-[19px] min-w-[19px] px-[5px] rounded-full justify-center items-center" :style="theme().count">
+        <View class="items-center justify-center px-[5px] h-[19px] min-w-[19px] rounded-full" :style="theme().count">
           <Text class="font-semibold text-[11px]" :style="isColumnOverWip(col) ? theme().danger : theme().metadata" :text="String(cardsInColumn(col.id).length) + (col.wip_limit ? ' / ' + col.wip_limit : '')" />
         </View>
         <Icon :if="isColumnOverWip(col)" symbol="exclamationmark.triangle.fill" class="h-[12px] w-[12px]" :style="theme().danger" />
@@ -3873,7 +3957,7 @@ onMount(() => {
       <ScrollView :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
         :scrollTarget="selectedCard()?.column_id === col.id ? laneScrollTarget() : null"
         :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
-      <View class="flex-col gap-[9px] px-[8px] pt-[4px] pb-[16px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
+      <View class="flex-col gap-[9px] pb-[16px] pt-[4px] px-[8px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
         <Pressable
           :for="card in visibleCardsInColumn(col.id)"
           :key="'card-' + card.id"
@@ -3883,9 +3967,9 @@ onMount(() => {
           :drag-data="String(card.id)"
           :drag-url="card.github_url || ''"
           accessibilityRole="button"
-          :accessibilityLabel="card.card_key + ', ' + card.title + ', ' + priorityTone(card.priority).label + ' priority, ' + cardTypeLabel(card.card_type) + (card.github_issue_number ? (', GitHub issue ' + card.github_issue_number) : '') + (card.assignee_name ? (', assigned to ' + card.assignee_name) : '') + '. Drag to move column, click to inspect, right-click for actions.'"
+          :accessibilityLabel="card.card_key + ', ' + card.title + (hasCardDraft(card.id) ? ', unsaved draft' : '') + (boardDeadlines().get(card.id) ? ', ' + boardDeadlines().get(card.id)?.hint : '') + ', ' + priorityTone(card.priority).label + ' priority, ' + cardTypeLabel(card.card_type) + (card.github_issue_number ? (', GitHub issue ' + card.github_issue_number) : '') + (card.assignee_name ? (', assigned to ' + card.assignee_name) : '') + '. Drag to move column, click to inspect, right-click for actions.'"
           :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
-          :tooltip="card.title + (card.assignee_name ? ' · ' + card.assignee_name : '') + (cardDeadline(card) ? ' · ' + cardDeadline(card)?.hint : '')"
+          :tooltip="card.title + (card.assignee_name ? ' · ' + card.assignee_name : '') + (boardDeadlines().get(card.id) ? ' · ' + boardDeadlines().get(card.id)?.hint : '')"
           :class="compactBoardGrid() ? 'flex-col gap-[6px] px-[10px] py-[9px] rounded-[10px]' : 'flex-col gap-[9px] p-[13px] rounded-[10px]'"
           :style="kanbanCardStyle(card.id)"
           @click="openCardInspector(card)"
@@ -3896,21 +3980,22 @@ onMount(() => {
           @drop="handleCardDropOnColumn(col.id, $event)"
         >
           <View class="flex-row gap-[6px] items-center">
-            <Icon :symbol="cardKind(card.card_type).symbol" :style="cardKind(card.card_type).tone" :tooltip="cardTypeLabel(card.card_type)" class="h-[14px] w-[14px]" aria-hidden="true" />
-            <Text class="flex-1 font-semibold text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+            <Icon :if="hasCardDraft(card.id)" :testID="'card-draft-' + card.id" symbol="pencil" :style="theme().warning" class="h-[13px] w-[13px]" tooltip="Unsaved draft" />
+            <Icon :if="!hasCardDraft(card.id) && (!compactBoardGrid() || boardMinWidth() || card.card_key.length < 6)" :symbol="cardKind(card.card_type).symbol" :style="cardKind(card.card_type).tone" :tooltip="cardTypeLabel(card.card_type)" class="h-[14px] w-[14px]" aria-hidden="true" />
+            <Text :class="compactBoardGrid() && hasCardDraft(card.id) ? 'flex-1 font-semibold text-[11px]' : 'flex-1 font-semibold text-[12px]'" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
             <PhqBadge :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" :ariaHidden="true" />
-            <Button variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[20px] w-[21px] text-[14px]" style="color: secondaryLabel" @click="void openCardActionsMenu(card)" />
+            <Button :testID="'card-actions-' + card.id" variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[20px] w-[21px] text-[14px]" style="color: secondaryLabel" @click.stop="void openCardActionsMenu(card)" />
           </View>
           <Text :class="compactBoardGrid() ? 'font-semibold text-[14px]' : 'font-semibold text-[15px]'" :numberOfLines="compactBoardGrid() ? 4 : 3" :text="card.title" />
-          <View :if="cardLabels(card) || cardDeadline(card)" class="flex-row gap-[6px] items-center flex-wrap">
-            <View :if="cardDeadline(card)" :testID="'card-due-' + card.id" class="flex-row gap-[4px] items-center" :accessibilityLabel="cardDeadline(card)?.hint" :tooltip="cardDeadline(card)?.hint">
-              <Icon symbol="calendar" class="h-[13px] w-[13px]" :style="cardDeadline(card)?.tone" />
-              <Text class="text-[11px] font-medium" :text="cardDeadline(card)?.label" :style="cardDeadline(card)?.tone" />
+          <View :if="cardLabels(card) || boardDeadlines().get(card.id)" :class="compactBoardGrid() && cardLabels(card) && boardDeadlines().get(card.id) ? 'flex-col gap-[4px] items-start' : 'flex-row gap-[8px] items-center'">
+            <View :if="boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[4px] items-center" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
+              <Icon symbol="calendar" class="h-[13px] w-[13px]" :style="boardDeadlines().get(card.id)?.tone" />
+              <Text class="font-medium text-[11px]" :text="boardDeadlines().get(card.id)?.label" :style="boardDeadlines().get(card.id)?.tone" />
             </View>
-            <Text :if="cardLabels(card)" class="flex-1 text-[11px]" :numberOfLines="1" :tooltip="cardLabels(card)" :style="theme().metadata" :text="cardLabels(card)" />
+            <Text :if="cardLabels(card)" :class="compactBoardGrid() && boardDeadlines().get(card.id) ? 'text-[11px]' : 'flex-1 text-[11px]'" :numberOfLines="1" :tooltip="cardLabels(card)" :style="theme().metadata" :text="cardLabels(card)" />
           </View>
           <View :if="card.github_issue_number || card.story_points != null || card.checklist_total || card.comment_count || card.assignee_name" class="flex-row gap-[6px] items-center">
-            <View :class="compactBoardGrid() && card.github_issue_number && card.story_points != null ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[9px] flex-wrap items-center'">
+            <View :class="compactBoardGrid() && card.github_issue_number && card.story_points != null && (card.checklist_total || card.comment_count) ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[9px] flex-wrap items-center'">
               <View :if="card.github_issue_number || card.story_points != null" class="flex-row gap-[8px] items-center">
                 <View :if="card.github_issue_number" class="flex-row gap-[3px] items-center">
                   <Icon symbol="arrow.triangle.branch" class="h-[12px] w-[12px]" :style="theme().link" />
@@ -3919,14 +4004,16 @@ onMount(() => {
                 <Text :if="card.story_points != null" class="text-[12px]" :style="theme().metadata" :text="card.story_points + (card.story_points === 1 ? ' pt' : ' pts')" />
               </View>
               <View :if="card.checklist_total || card.comment_count" :testID="'card-counts-' + card.id" class="flex-row gap-[8px] items-center">
-                <View :if="(card.checklist_total ?? 0) > 0" class="flex-row gap-[3px] items-center">
+                <Pressable :if="(card.checklist_total ?? 0) > 0" :testID="'card-checklist-' + card.id" class="flex-row gap-[3px] items-center h-[20px] rounded-[5px]" :style="theme().plain"
+                  :accessibilityLabel="'Open checklist for ' + card.card_key" tooltip="Open checklist" @click.stop="openCardInspector(card, false, 'checklist')">
                   <Icon :symbol="card.checklist_done === card.checklist_total ? 'checkmark.circle.fill' : 'checklist'" class="h-[12px] w-[12px]" :style="card.checklist_done === card.checklist_total ? theme().success : theme().metadata" />
                   <Text class="text-[11px]" :style="card.checklist_done === card.checklist_total ? theme().success : theme().metadata" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
-                </View>
-                <View :if="(card.comment_count ?? 0) > 0" class="flex-row gap-[3px] items-center">
+                </Pressable>
+                <Pressable :if="(card.comment_count ?? 0) > 0" :testID="'card-comments-' + card.id" class="flex-row gap-[3px] items-center h-[20px] rounded-[5px]" :style="theme().plain"
+                  :accessibilityLabel="'Open comments for ' + card.card_key" tooltip="Open comments" @click.stop="openCardInspector(card, false, 'comments')">
                   <Icon symbol="bubble.left" class="h-[12px] w-[12px]" :style="theme().metadata" />
                   <Text class="text-[11px]" :style="theme().metadata" :text="String(card.comment_count)" />
-                </View>
+                </Pressable>
               </View>
             </View>
             <View :if="card.assignee_name" :testID="'card-avatar-' + card.id" :tooltip="card.assignee_name" :accessibilityLabel="card.assignee_name" class="items-center justify-center h-[22px] w-[22px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
@@ -4359,7 +4446,7 @@ onMount(() => {
               <Text class="flex-1 min-w-0 font-mono font-semibold text-[10px]" style="color: secondaryLabel" :numberOfLines="1" :text="card.card_key" />
               <View class="flex-row gap-[4px] items-center shrink-0">
                 <PhqBadge :if="!compactMemberBoardGrid()" :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" :ariaHidden="true" />
-                <Button variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[22px] w-[24px] text-[14px]" style="color: secondaryLabel" @click="void openCardActionsMenu(card)" />
+                <Button variant="ghost" symbol="ellipsis" iconOnly title="More actions" :accessibilityLabel="'More actions for ' + card.card_key" tooltip="Card actions" class="h-[22px] w-[24px] text-[14px]" style="color: secondaryLabel" @click.stop="void openCardActionsMenu(card)" />
               </View>
             </View>
             <PhqBadge class="self-start" :if="compactMemberBoardGrid() && card.priority !== 'medium'" :label="priorityTone(card.priority).label" :bg="priorityTone(card.priority).bg" :color="priorityTone(card.priority).fg" size="xs" />
@@ -4533,6 +4620,11 @@ onMount(() => {
 
   </View>
   </ScrollView>
+  <View :if="boardMinWidth() > 0" class="flex-row gap-[8px] items-center px-[10px] h-[34px] border-t" :style="theme().toolbar">
+    <Button testID="previous-column" variant="toolbar" iconOnly symbol="chevron.left" title="Previous column" tooltip="Previous column" class="h-[26px] w-[28px] text-[13px]" style="color: label" :disabled="pageStart() === 0" @click="scrollColumns(-1)" />
+    <Text testID="column-range" class="flex-1 font-medium text-[12px] text-center" :style="theme().metadata" :text="columnRange()" />
+    <Button testID="next-column" variant="toolbar" iconOnly symbol="chevron.right" title="Next column" tooltip="Next column" class="h-[26px] w-[28px] text-[13px]" style="color: label" :disabled="pageStart() >= lastPageStart()" @click="scrollColumns(1)" />
+  </View>
   </View>
 
   <View testID="detail-pane" initialSize="392" minSize="366" maxSize="568" collapsible :collapsed="!inspecting() || inspectorCollapsed()" class="flex-col w-[392px]">
@@ -4540,20 +4632,26 @@ onMount(() => {
     <Icon symbol="sidebar.right" class="h-[24px] w-[24px]" style="color: secondaryLabel" aria-hidden="true" />
     <Text style="color: secondaryLabel" text="Select a card to inspect it." />
   </View>
-  <View :if="inspecting()" testID="card-inspector" class="flex-1 flex-col gap-[12px] px-[16px] py-[12px] min-w-0" :style="theme().inspector">
-    <View class="flex-row gap-[6px] items-center">
-      <Button testID="inspector-prev" variant="toolbar" iconOnly symbol="chevron.up" title="Previous Card" tooltip="Previous card" class="h-[26px] w-[22px] text-[13px]" style="color: label" :disabled="inspectorIndex() <= 0" @click="stepSelectedCard(-1)" />
-      <Button testID="inspector-next" variant="toolbar" iconOnly symbol="chevron.down" title="Next Card" tooltip="Next card" class="h-[26px] w-[22px] text-[13px]" style="color: label" :disabled="inspectorIndex() < 0 || inspectorIndex() + 1 >= inspectorSequence().length" @click="stepSelectedCard(1)" />
-      <Text class="flex-1 font-mono font-semibold text-[13px]" :numberOfLines="1" :text="selectedCard()?.card_key || 'Card'" />
-      <Text :if="inspectorDirty()" class="text-[11px]" :style="theme().warning" text="Edited" />
-      <Button :if="detailReady()" tooltip="Save card changes (⌘S)" variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
+  <View :if="inspecting()" testID="card-inspector" class="flex-1 flex-col gap-[10px] px-[16px] py-[12px] min-w-0" :style="theme().inspector">
+    <View class="flex-row gap-[5px] items-center">
+      <Button testID="inspector-prev" variant="toolbar" iconOnly symbol="chevron.up" title="Previous Card" tooltip="Previous card (⌘↑)" class="h-[26px] w-[22px] text-[13px]" style="color: label" :disabled="inspectorIndex() <= 0" @click="stepSelectedCard(-1)" />
+      <Button testID="inspector-next" variant="toolbar" iconOnly symbol="chevron.down" title="Next Card" tooltip="Next card (⌘↓)" class="h-[26px] w-[22px] text-[13px]" style="color: label" :disabled="inspectorIndex() < 0 || inspectorIndex() + 1 >= inspectorSequence().length" @click="stepSelectedCard(1)" />
+      <Text class="flex-1 font-medium text-[12px]" :style="theme().metadata" :text="inspectorIndex() < 0 ? 'Card' : (inspectorIndex() + 1) + ' of ' + inspectorSequence().length" />
+      <Button testID="inspector-copy-link" variant="toolbar" iconOnly symbol="link" class="h-[26px] w-[28px] text-[14px]" style="color: label" title="Copy Card Link" tooltip="Copy card link (⌘⇧L)" @click="copySelectedLink()" />
+      <Button :if="detailReady()" testID="inspector-actions" variant="toolbar" iconOnly symbol="ellipsis.circle" class="h-[26px] w-[28px] text-[16px]" style="color: label" title="Card Actions" tooltip="Card actions" :disabled="detailBusy()" @click="void openCardActionsMenu(selectedCard(), true)" />
       <Button variant="toolbar" iconOnly symbol="xmark.circle.fill" class="h-[26px] w-[26px] text-[16px]" style="color: secondaryLabel" title="Close" tooltip="Close inspector (Esc)" accessibilityLabel="Close card inspector" @click="closeCardInspector()" />
     </View>
-    <View :if="detailReady()" class="flex-col gap-[10px]">
-      <TextInput placeholder="Card title" tooltip="Edit the card title" :multiline="true" :bordered="false" :class="editTitle().length > 68 ? 'h-[78px] text-[16px] font-semibold' : editTitle().length > 38 ? 'h-[58px] text-[16px] font-semibold' : 'h-[34px] text-[16px] font-semibold'" testID="inspector-title-input" accessibilityLabel="Card title" :value="editTitle()" @input="editTitle.set(readEventText($event))" @submit="void saveInspectorCard()" />
+    <View :if="detailReady()" class="flex-col gap-[6px]">
+      <View class="flex-row gap-[6px] items-center px-[4px]">
+        <Icon :symbol="cardKind(inspectorFields().card_type).symbol" :style="cardKind(inspectorFields().card_type).tone" class="h-[15px] w-[15px]" />
+        <Text class="font-semibold text-[12px]" :style="theme().metadata" :text="selectedCard()?.card_key" />
+        <Text class="flex-1 text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="cardTypeLabel(inspectorFields().card_type)" />
+        <PhqBadge :label="priorityTone(inspectorFields().priority).label" :bg="priorityTone(inspectorFields().priority).bg" :color="priorityTone(inspectorFields().priority).fg" size="xs" />
+      </View>
+      <TextInput placeholder="Card title" tooltip="Edit the card title" :multiline="true" :bordered="false" :autoGrow="true" class="max-h-[82px] min-h-[36px] font-semibold text-[18px]" testID="inspector-title-input" accessibilityLabel="Card title" :value="editTitle()" @input="editTitle.set(readEventText($event))" @submit="void saveInspectorCard()" />
       <NativeSegmentedControl testID="inspector-tabs" accessibilityLabel="Card sections" class="h-[28px] text-[12px]" :items="inspectorTabs()" :value="inspectorTab()" @change="switchInspectorTab($event.value)" />
     </View>
-    <ScrollView testID="inspector-scroll" class="flex-1" :scrollPosition="{ key: inspectorScrollResetKey(), y: 0 }">
+    <ScrollView testID="inspector-scroll" class="flex-1" :scrollTarget="inspectorTab() === 'comments' && detailComments().length ? 'comment-' + detailComments()[detailComments().length - 1]?.id : null" :scrollPosition="{ key: inspectorScrollResetKey(), y: 0 }">
       <Text :if="detailLoading()" class="text-[12px]" text="Loading full card..." />
       <View :if="detailLoaded() && !detailReady()" testID="inspector-read-only" class="flex-col gap-[14px] pb-[18px]">
         <Text class="font-bold text-[19px]" :text="selectedCard()?.title || ''" />
@@ -4577,10 +4675,13 @@ onMount(() => {
       </View>
       <View :if="inspectorTab() === 'details'" testID="inspector-details" class="flex-col gap-[14px]">
         <View class="flex-col gap-[8px]">
-          <Text class="font-medium text-[12px]" style="color: secondaryLabel" text="Description" />
-          <TextInput class="h-[82px] text-[13px]" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+          <View class="flex-row gap-[8px] items-center justify-between">
+            <Text class="font-semibold text-[13px]" text="Description" />
+            <Text :if="selectedCard()?.updated_at" :style="theme().metadata" class="text-[11px]" :text="'Updated ' + formatRelativeTime(selectedCard()?.updated_at)" />
+          </View>
+          <TextInput :bordered="false" :autoGrow="true" :style="theme().panel" class="max-h-[168px] min-h-[64px] text-[13px] rounded-[9px]" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
           <View class="flex-row gap-[8px] items-center">
-            <Text class="text-[12px]" style="color: secondaryLabel" text="Points" />
+            <Text class="text-[12px]" :style="theme().metadata" text="Points" />
             <TextInput class="h-[26px] w-[70px] text-[13px]" testID="inspector-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="None" :value="editPoints()" @input="editPoints.set(readEventText($event))" @submit="void saveInspectorCard()" />
             <View class="flex-1" />
             <View :if="selectedCard()?.github_issue_number" class="flex-row gap-[5px] items-center">
@@ -4596,19 +4697,19 @@ onMount(() => {
             <Text text="Properties" class="font-semibold text-[13px]" />
             <Text text="Saves automatically" class="text-[11px]" style="color: secondaryLabel" />
           </View>
-          <View class="flex-col gap-[6px] px-[12px] py-[10px] rounded-[10px]" :style="theme().panel">
+          <View class="flex-col gap-[7px] px-[12px] py-[10px] rounded-[10px]" :style="theme().panel">
           <View :if="inspectorColumns().length" class="flex-row gap-[8px] items-center">
-            <Icon symbol="circle.dotted" class="h-[15px] w-[15px]" style="color: secondaryLabel" aria-hidden="true" />
+            <Icon :symbol="columnSymbol(currentColumn())" class="h-[15px] w-[15px]" :style="{ color: currentColumn()?.color || theme().metadata.color }" aria-hidden="true" />
             <Text class="w-[78px] text-[13px]" text="Status" />
             <Picker testID="inspector-column" accessibilityLabel="Card column" class="flex-1 h-[26px] text-[13px]" :options="columnOptions()" :value="String(selectedCard()?.column_id)" :disabled="detailBusy() || editConflict()" @change="moveCardToColumn(selectedCard(), Number($event.value))" />
           </View>
           <View class="flex-row gap-[8px] items-center">
-            <Icon symbol="flag" class="h-[15px] w-[15px]" style="color: secondaryLabel" aria-hidden="true" />
+            <Icon symbol="flag.fill" class="h-[15px] w-[15px]" :style="{ color: priorityTone(inspectorFields().priority).fg }" aria-hidden="true" />
             <Text class="w-[78px] text-[13px]" text="Priority" />
             <Picker testID="inspector-priority" accessibilityLabel="Card priority" class="flex-1 h-[26px] text-[13px]" :options="priorityOptions" :disabled="detailBusy() || editConflict()" :value="inspectorFields().priority" @change="setCardField(selectedCard(), { priority: $event.value })" />
           </View>
           <View class="flex-row gap-[8px] items-center">
-            <Icon symbol="square.stack" class="h-[15px] w-[15px]" style="color: secondaryLabel" aria-hidden="true" />
+            <Icon :symbol="cardKind(inspectorFields().card_type).symbol" class="h-[15px] w-[15px]" :style="cardKind(inspectorFields().card_type).tone" aria-hidden="true" />
             <Text class="w-[78px] text-[13px]" text="Type" />
             <Picker testID="inspector-type" accessibilityLabel="Card type" class="flex-1 h-[26px] text-[13px]" :options="typeOptions" :disabled="detailBusy() || editConflict()" :value="inspectorFields().card_type" @change="setCardField(selectedCard(), { card_type: $event.value })" />
           </View>
@@ -4622,9 +4723,19 @@ onMount(() => {
             <Text class="w-[78px] text-[13px]" text="Sprint" />
             <Picker testID="inspector-sprint" accessibilityLabel="Card sprint" class="flex-1 h-[26px] text-[13px]" :options="sprintOptions()" :value="String(inspectorFields().sprint_id ?? 'backlog')" :disabled="detailBusy() || editConflict()" @change="setCardField(selectedCard(), { sprint_id: $event.value === 'backlog' ? null : Number($event.value) })" />
           </View>
+          <View :if="inspectorDeadline()" class="flex-row gap-[8px] items-center">
+            <Icon symbol="calendar" class="h-[15px] w-[15px]" :style="inspectorDeadline()?.tone" />
+            <Text class="w-[78px] text-[13px]" text="Due date" />
+            <Text class="flex-1 text-[13px]" :style="inspectorDeadline()?.tone" :text="inspectorDeadline()?.label" :tooltip="inspectorDeadline()?.hint" />
+          </View>
+          <View :if="inspectorLabels()" class="flex-row gap-[8px] items-center">
+            <Icon symbol="tag" class="h-[15px] w-[15px]" :style="theme().metadata" />
+            <Text class="w-[78px] text-[13px]" text="Labels" />
+            <Text class="flex-1 text-[13px]" :text="inspectorLabels()" />
+          </View>
           </View>
         </View>
-      <View :if="inspectorRepo() || selectedCard()?.github_url" class="flex-row gap-[7px] items-center">
+      <View :if="inspectorRepo() || selectedCard()?.github_url" class="flex-row gap-[7px] items-center p-[12px] rounded-[10px]" :style="theme().panel">
         <View class="flex-1 flex-row gap-[6px] items-center">
           <Icon symbol="arrow.triangle.branch" class="h-[14px] w-[14px]" :style="theme().link" />
           <Text class="flex-1 font-medium text-[12px]" :numberOfLines="1" :text="(inspectorRepo() || selectedCard()?.github_repo || 'GitHub') + (selectedCard()?.github_issue_number ? ' #' + selectedCard()?.github_issue_number : '')" />
@@ -4644,16 +4755,11 @@ onMount(() => {
         />
         </View>
       </View>
-      <View class="flex-row items-center justify-between pt-[12px] border-t" :style="theme().line">
-        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" symbol="sparkles" title="Copy AI Prompt" tooltip="Copy AI implementation prompt (⌘⇧C)" @click="copySelectedAiPrompt()" />
-        <Button variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" :disabled="detailBusy()" title="Delete" @click="handleDeleteCard(selectedCard())" />
-      </View>
-
       </View>
 
       <View :if="inspectorTab() === 'checklist'" testID="inspector-checklist" class="flex-col gap-[12px]">
         <Text :if="!detailChecklists().length" class="text-[13px]" style="color: secondaryLabel" text="Add the first step for this card." />
-        <View :if="detailChecklists().length" class="flex-row gap-[10px] items-center">
+        <View :if="detailChecklists().length" class="flex-row gap-[10px] items-center" accessibilityRole="progressbar" accessibilityLabel="Checklist progress" :accessibilityValue="completedChecklistCount() + ' of ' + detailChecklists().length + ' complete'">
           <View class="overflow-hidden flex-1 flex-row h-[5px] rounded-full" :style="theme().track">
             <View :if="completedChecklistCount()" class="h-[5px] rounded-full" :style="{ flexGrow: completedChecklistCount(), backgroundColor: theme().success.color }" />
             <View :if="detailChecklists().length > completedChecklistCount()" :style="{ flexGrow: detailChecklists().length - completedChecklistCount() }" />
@@ -4668,7 +4774,7 @@ onMount(() => {
             @change="handleToggleChecklist(item)"
           />
           <Pressable class="flex-1" @click="handleToggleChecklist(item)">
-            <Text class="text-[13px]" :style="item.is_completed ? 'color: secondaryLabel' : 'color: label'" :text="item.title" />
+            <Text class="text-[13px]" :style="item.is_completed ? theme().metadata : { color: 'label' }" :text="item.title" />
           </Pressable>
           <Button iconOnly title="Remove" variant="ghost" class="h-[24px] w-[24px]" style="color: secondaryLabel" symbol="xmark" :accessibilityLabel="'Remove checklist item ' + item.title" @click="handleRemoveChecklist(item)" />
         </View>
@@ -4680,7 +4786,7 @@ onMount(() => {
 
       <View :if="inspectorTab() === 'comments'" testID="inspector-comments" class="flex-col gap-[12px]">
         <Text :if="!detailComments().length" class="text-[13px]" style="color: secondaryLabel" text="No comments yet." />
-        <View :for="cm in detailComments()" :key="'cm-' + cm.id" class="flex-row gap-[9px] items-start pb-[12px] border-b" :style="theme().line">
+        <View :for="cm in detailComments()" :key="'cm-' + cm.id" :testID="'comment-' + cm.id" class="flex-row gap-[9px] items-start pb-[12px] border-b" :style="theme().line">
           <View class="items-center justify-center h-[28px] w-[28px] rounded-full" :style="{ backgroundColor: theme().link.color }">
             <Text class="font-semibold text-[11px]" :style="{ color: theme().workspace.backgroundColor }" :text="memberInitials(cm.author_name)" />
           </View>
@@ -4692,7 +4798,11 @@ onMount(() => {
             <Text class="text-[13px]" :text="cm.body" />
           </View>
         </View>
-        <TextInput class="h-[26px] text-[13px]" testID="inspector-comment-input" accessibilityLabel="Write a comment" returnKeyType="send" placeholder="Write a comment…" :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" @submit="void handleAddComment()" />
+      </View>
+      </View>
+    </ScrollView>
+    <View :if="detailReady() && inspectorTab() === 'comments'" testID="comment-composer" class="flex-col gap-[8px]">
+        <TextInput :multiline="true" :autoGrow="true" :bordered="false" tooltip="Return to post, Shift-Return for a new line" @submit="void handleAddComment()" :style="theme().panel" class="max-h-[98px] min-h-[52px] text-[13px] rounded-[9px]" testID="inspector-comment-input" accessibilityLabel="Write a comment" placeholder="Write a comment…" :value="newCommentBody()" @input="newCommentBody.set(readEventText($event))" />
         <View class="flex-row items-center justify-between">
           <View :if="selectedCard()?.github_issue_number" class="flex-row gap-[5px] items-center">
             <Checkbox accessibilityLabel="Also post comment to GitHub" class="h-[18px] w-[18px]" :checked="commentPostGitHub()" @change="commentPostGitHub.set($event)" />
@@ -4701,11 +4811,16 @@ onMount(() => {
             </Pressable>
           </View>
           <View :if="!selectedCard()?.github_issue_number" class="flex-1" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="addingComment() || !newCommentBody().trim()" title="Post" accessibilityLabel="Post comment" @click="handleAddComment()" />
+          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" tooltip="Post comment (Return)" :disabled="addingComment() || !newCommentBody().trim()" testID="inspector-post" title="Post Comment" accessibilityLabel="Post comment" @click="handleAddComment()" />
         </View>
-      </View>
-      </View>
-    </ScrollView>
+    </View>
+    <View :if="detailReady() && (inspectorTab() === 'details' || inspectorDirty())" testID="inspector-footer" class="flex-row gap-[8px] items-center pt-[10px] border-t" :style="theme().line">
+      <Button :if="!inspectorDirty()" variant="toolbar" class="h-[26px] text-[12px]" style="color: label" symbol="sparkles" title="Copy AI Prompt" tooltip="Copy AI implementation prompt (⌘⇧C)" @click="copySelectedAiPrompt()" />
+      <Text :if="inspectorDirty()" class="font-medium text-[12px]" :style="theme().warning" text="Unsaved changes" />
+      <View class="flex-1" />
+      <Button :if="inspectorDirty() && !editConflict()" variant="secondary" testID="inspector-revert" title="Revert" tooltip="Revert title, description and points" class="h-[26px] text-[12px]" :disabled="detailBusy()" @click="revertInspectorEdits()" />
+      <Button tooltip="Save card changes (⌘S)" variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
+    </View>
   </View>
   </View>
   </div>
