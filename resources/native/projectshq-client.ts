@@ -475,6 +475,22 @@ export function parseDeepLink(rawUrl: string): ParsedDeepLink | null {
           return { kind: 'card', cardId: numeric }
         return { kind: 'card', cardKey: issueParam }
       }
+      const pathSegs = parsed.pathname.split('/').filter(Boolean)
+      const head = pathSegs[0]?.toLowerCase() || ''
+      const rest = pathSegs[1] || ''
+      if ((head === 'boards' || head === 'board') && rest) {
+        const boardId = Number(rest)
+        if (Number.isFinite(boardId) && boardId > 0)
+          return { kind: 'board', boardId }
+      }
+      if ((head === 'issues' || head === 'issue' || head === 'cards' || head === 'card') && rest) {
+        const cardId = Number(rest)
+        if (Number.isFinite(cardId) && cardId > 0)
+          return { kind: 'card', cardId }
+        return { kind: 'card', cardKey: rest }
+      }
+      if (head === 'inbox' || head === 'sprints' || head === 'github' || head === 'roadmap' || head === 'team' || head === 'my-issues' || head === 'overview')
+        return { kind: 'section', section: head }
     }
     const host = parsed.hostname.toLowerCase()
     const segments = parsed.pathname.split('/').filter(Boolean)
@@ -1258,15 +1274,22 @@ export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
     card_type: c.card_type,
     story_points: c.story_points ?? null,
     assignee_name: c.assignee_name ?? null,
+    assignee_avatar: c.assignee_avatar ?? null,
     due_date: c.due_date ?? null,
     position: c.position,
     labels: Array.isArray(c.labels) ? c.labels.slice(0, 6) : undefined,
     is_archived: Boolean(c.is_archived),
+    parent_card_id: c.parent_card_id ?? null,
+    completed_at: c.completed_at ?? null,
     github_repo: c.github_repo ?? null,
     github_issue_number: c.github_issue_number ?? null,
     github_url: c.github_url ?? null,
     github_state: c.github_state ?? null,
     github_is_pr: Boolean(c.github_is_pr),
+    github_pr_number: c.github_pr_number ?? null,
+    github_pr_url: c.github_pr_url ?? null,
+    github_pr_state: c.github_pr_state ?? null,
+    github_branch: c.github_branch ?? null,
     checklist_total: c.checklist_total ?? 0,
     checklist_done: c.checklist_done ?? 0,
     comment_count: c.comment_count ?? 0,
@@ -1950,7 +1973,9 @@ export async function deleteCard(profile: ProjectsProfile, cardId: number): Prom
 }
 
 export async function archiveCard(profile: ProjectsProfile, cardId: number, archive = true): Promise<{ ok: boolean, card: ProjectsCard }> {
-  return apiRequest(profile, `/api/cards/${cardId}/archive`, { method: 'POST', body: { archive } })
+  if (!archive)
+    return apiRequest(profile, `/api/cards/${cardId}/unarchive`, { method: 'POST' })
+  return apiRequest(profile, `/api/cards/${cardId}/archive`, { method: 'POST', body: { archive: true } })
 }
 
 export async function fetchArchivedCards(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<{ cards: ProjectsCard[] }> {
@@ -1993,7 +2018,7 @@ export function subscribeWorkspaceStream(
     const source = registered ?? profile
     const teamQuery = profile.activeTeamId ? `?team=${encodeURIComponent(String(profile.activeTeamId))}` : ''
     try {
-      const res = await fetch(`${base}/api/events/stream${teamQuery}`, {
+      let res = await fetch(`${base}/api/events/stream${teamQuery}`, {
         method: 'GET',
         headers: {
           'Accept': 'text/event-stream',
@@ -2002,6 +2027,20 @@ export function subscribeWorkspaceStream(
         },
         signal: controller.signal,
       })
+      if (res.status === 401 && source.refreshToken && !controller.signal.aborted) {
+        const refreshed = await refreshAccessToken(source, controller.signal)
+        if (refreshed && !controller.signal.aborted) {
+          res = await fetch(`${base}/api/events/stream${teamQuery}`, {
+            method: 'GET',
+            headers: {
+              'Accept': 'text/event-stream',
+              'Authorization': `Bearer ${refreshed.token}`,
+              ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
+            },
+            signal: controller.signal,
+          })
+        }
+      }
       if (!res.ok || !res.body) {
         onStatus?.('disconnected')
         scheduleReconnect()

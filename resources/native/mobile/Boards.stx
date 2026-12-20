@@ -63,6 +63,7 @@ import {
   getDefaultPostToGitHub,
   onAppLifecycleChange,
   onNativeOpenUrl,
+  takePendingMobileTarget,
 } from '../desktop-sync'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
@@ -742,6 +743,22 @@ function setMobileSearchInput(val: string): void {
   }, 240)
 }
 
+async function openCardDetail(card: ProjectsCard): Promise<void> {
+  if (columnFilter() !== null && Number(columnFilter()) !== Number(card.column_id))
+    columnFilter.set(null)
+  if (priorityFilter() !== 'all' && card.priority !== priorityFilter())
+    priorityFilter.set('all')
+  if (myIssuesOnly() && Number(card.assignee_user_id) !== Number(workspace()?.user?.id))
+    myIssuesOnly.set(false)
+  if (githubOnly() && !card.github_issue_number)
+    githubOnly.set(false)
+  if (expandedCardId() === card.id) {
+    await toggleCardDetail(card, true)
+    return
+  }
+  await toggleCardDetail(card, false)
+}
+
 async function openGlobalResult(card: ProjectsCard): Promise<void> {
   globalSearchMode.set(false)
   globalResults.set([])
@@ -749,7 +766,36 @@ async function openGlobalResult(card: ProjectsCard): Promise<void> {
   if (activeBoardId() !== card.board_id)
     await selectBoard(card.board_id)
   const target = cards().find(c => c.id === card.id) ?? card
-  await toggleCardDetail(target, true)
+  await openCardDetail(target)
+}
+
+async function consumePendingMobileTarget(): Promise<void> {
+  const pending = takePendingMobileTarget()
+  if (!pending)
+    return
+  if (pending.boardId && pending.boardId !== activeBoardId())
+    await selectBoard(pending.boardId)
+  if (pending.cardId) {
+    const hit = cards().find(c => Number(c.id) === Number(pending.cardId))
+    if (hit) {
+      await openCardDetail(hit)
+      return
+    }
+  }
+  if (pending.cardKey) {
+    const local = cards().find(c => c.card_key.toLowerCase() === pending.cardKey?.toLowerCase())
+    if (local) {
+      await openCardDetail(local)
+      return
+    }
+    const cur = profile()
+    if (cur) {
+      const res = await searchWorkspaceCards(cur, pending.cardKey, 5).catch(() => null)
+      const remote = res?.results.find(c => c.card_key.toLowerCase() === pending.cardKey?.toLowerCase())
+      if (remote)
+        await openGlobalResult(remote)
+    }
+  }
 }
 
 async function deleteMobileCard(card: ProjectsCard): Promise<void> {
@@ -981,15 +1027,18 @@ onMount(() => {
           boardData.set(cachedBoard)
       }
     }
-    void refresh()
+    void refresh().then(() => consumePendingMobileTarget())
   }
   const stop = onProfileChange(() => {
     if (!sameAccount(profile(), activeProfile()))
       void refresh()
   })
   const stopLifecycle = onAppLifecycleChange((stateName) => {
-    if (stateName === 'active' && profile() && !loading())
-      void refresh()
+    if (stateName === 'active' && profile()) {
+      void consumePendingMobileTarget()
+      if (!loading())
+        void refresh()
+    }
   })
   const stopUrls = onNativeOpenUrl((urls) => {
     void (async () => {

@@ -312,13 +312,23 @@ async function assignSprint(card: ProjectsCard, sprintId: number | null): Promis
   }
 }
 
+function selectCycle(sprintId: number): void {
+  selectedSprintId.set(sprintId)
+  confirmDeleteSprintId.set(null)
+  triggerHaptic('selection')
+  const p = profile()
+  if (p)
+    void loadBurndown(p, sprintId)
+}
+
 onMount(() => {
   const p = activeProfile()
   if (p) {
     const cachedWs = loadCachedWorkspace(profileScope(p))
     if (cachedWs) {
       workspace.set(cachedWs)
-      const bId = p.activeBoardId ?? cachedWs.boards[0]?.id
+      const teamBoards = cachedWs.boards.filter(b => b.member_user_id == null)
+      const bId = teamBoards.find(b => b.id === p.activeBoardId)?.id ?? teamBoards[0]?.id
       if (bId != null) {
         const cachedB = loadCachedBoard(profileScope(p), bId)
         if (cachedB)
@@ -369,7 +379,7 @@ onMount(() => {
     @if(sprints().length > 1)
       <view class="flex-row flex-wrap gap-1.5 mt-3">
         @foreach(sprints() as sprint)
-          <a class="px-2.5 py-1.5 border rounded-lg" :class="activeSprint()?.id === sprint.id ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="selectedSprintId.set(sprint.id)">
+          <a class="px-2.5 py-1.5 border rounded-lg" :class="activeSprint()?.id === sprint.id ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="selectCycle(sprint.id)">
             <text class="font-medium text-xs" :class="activeSprint()?.id === sprint.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="sprint.name + ' · ' + sprint.status"></text>
           </a>
         @endforeach

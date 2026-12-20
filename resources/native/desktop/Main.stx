@@ -365,6 +365,7 @@ const typeOptions = cardTypes.map(value => ({ value, label: cardTypeLabel(value)
 const selectedCardId = state<number | null>(null)
 const draggingCardId = state<number | null>(null)
 const dragOverColId = state<number | null>(null)
+const dragOverSwimlaneCell = state<string | null>(null)
 const inspectorScrollResetKey = state(1)
 const detailChecklists = state<ProjectsChecklistItem[]>([])
 const detailComments = state<ProjectsComment[]>([])
@@ -460,6 +461,7 @@ const addingComment = state(false)
 const newCommentBody = state('')
 const commentPostGitHub = state(true)
 const selectedBulkIds = state<number[]>([])
+const bulkSelectMode = state(false)
 type InspectorTab = 'details' | 'checklist' | 'comments'
 const inspectorTab = state<InspectorTab>('details')
 const expandedDescription = state(false)
@@ -857,6 +859,12 @@ const sprintOptions = derived(() => {
   if (id != null && !options.some(o => o.value === String(id)))
     options.push({ label: `Sprint #${id}`, value: String(id) })
   return [{ label: 'Backlog', value: 'backlog' }, ...options]
+})
+const composerSprintOptions = derived(() => {
+  const options = sprints()
+    .filter(s => s.status !== 'completed')
+    .map(s => ({ label: s.name, value: String(s.id) }))
+  return [{ label: 'Backlog', value: '' }, ...options]
 })
 const inspectorRepo = derived(() => {
   const card = selectedCard()
@@ -1274,14 +1282,44 @@ async function loadInbox(silent = false): Promise<void> {
   }
 }
 
+function desktopInboxReadKey(p: ProjectsProfile | null): string {
+  return p ? `projectshq.desktop.inboxRead.${profileScope(p)}` : ''
+}
+
+function loadDesktopInboxReadIds(p: ProjectsProfile | null): number[] {
+  const key = desktopInboxReadKey(p)
+  if (!key)
+    return []
+  try {
+    const raw = readCraftStorage(key)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.map(Number).filter(Number.isFinite) : []
+  }
+  catch {
+    return []
+  }
+}
+
+function persistDesktopInboxReadIds(p: ProjectsProfile | null, ids: number[]): void {
+  const key = desktopInboxReadKey(p)
+  if (!key)
+    return
+  writeCraftStorage(key, JSON.stringify(ids.slice(-250)))
+}
+
 function markInboxItemRead(id: number): void {
   const cur = inboxReadIds()
-  if (!cur.includes(id))
-    inboxReadIds.set([...cur, id])
+  if (!cur.includes(id)) {
+    const next = [...cur, id].slice(-250)
+    inboxReadIds.set(next)
+    persistDesktopInboxReadIds(profile(), next)
+  }
 }
 
 function markAllInboxRead(): void {
-  inboxReadIds.set(inboxItems().map(i => i.id))
+  const next = Array.from(new Set([...inboxReadIds(), ...inboxItems().map(i => i.id)])).slice(-250)
+  inboxReadIds.set(next)
+  persistDesktopInboxReadIds(profile(), next)
   flashNotice('Marked all inbox notifications read.')
 }
 
@@ -1347,13 +1385,29 @@ function restartSseStream(p: ProjectsProfile | null): void {
         clearTimeout(sseRefreshTimer)
       sseRefreshTimer = setTimeout(() => {
         sseRefreshTimer = null
-        if (!profile())
+        const curProfile = profile()
+        if (!curProfile)
           return
         void refresh(true)
         if (activeSection() === 'inbox')
           void loadInbox(true)
         else if (activeSection() === 'my-issues')
           void loadMyIssues()
+        const openId = selectedCardId()
+        if (openId && !inspectorDirty() && (!ev.cardId || Number(ev.cardId) === Number(openId))) {
+          void inspectCard(curProfile, openId, account.signal)
+            .then((detail) => {
+              if (Number(selectedCardId()) !== Number(openId) || inspectorDirty())
+                return
+              detailBase.set(detail.card)
+              detailChecklists.set(detail.checklists ?? [])
+              detailComments.set(detail.comments ?? [])
+              detailActivities.set(detail.activities ?? [])
+              detailRelations.set(detail.relations ?? [])
+              detailSubIssues.set(detail.sub_issues ?? [])
+            })
+            .catch(() => {})
+        }
       }, 450)
     },
     status => sseStatus.set(status),
@@ -1457,9 +1511,18 @@ const boardSwimlanes = derived(() => {
   return lanes.filter(lane => filteredCards().some(lane.filter))
 })
 
-function handleBoardCardClick(card: ProjectsCard): void {
-  if (commandKeyHeld || shiftKeyHeld) {
-    toggleBulkSelect(card.id)
+function handleBoardCardClick(card: ProjectsCard, event?: unknown): void {
+  const ev = event as { metaKey?: boolean, ctrlKey?: boolean, shiftKey?: boolean } | undefined
+  const modHeld = Boolean(commandKeyHeld || shiftKeyHeld || ev?.metaKey || ev?.ctrlKey || ev?.shiftKey || bulkSelectMode())
+  if (modHeld) {
+    if (ev?.shiftKey && !shiftKeyHeld) {
+      shiftKeyHeld = true
+      toggleBulkSelect(card.id)
+      shiftKeyHeld = false
+    }
+    else {
+      toggleBulkSelect(card.id)
+    }
     return
   }
   void openCardInspector(card)
@@ -2111,6 +2174,7 @@ const assigneeOptions = derived(() => {
     options.push({ label: card?.assignee_name || `Member #${id}`, value: String(id) })
   return options
 })
+const composerAssigneeOptions = derived(() => [{ label: 'Unassigned', value: '' }, ...memberOptions()])
 const inspectorAssignee = derived(() => {
   const card = inspectorFields()
   if (card.assignee_user_id != null)
@@ -2803,9 +2867,19 @@ function resetBoard(): void {
   boardData.set(null)
   focusedColumnId.set(null)
   selectedBulkIds.set([])
+  bulkSelectMode.set(false)
   draggingCardId.set(null)
   dragOverMemberKey.set(null)
   dragOverColId.set(null)
+  dragOverSwimlaneCell.set(null)
+  selectedSprintId.set(null)
+  sprintBurndown.set(null)
+  archivedOpen.set(false)
+  archivedCards.set([])
+  projectSettingsOpen.set(false)
+  newColumnOpen.set(false)
+  editingColId.set(null)
+  editSprintOpen.set(false)
   composerColumnId.set(null)
   composerTitle.set('')
   composerDesc.set('')
@@ -2871,7 +2945,7 @@ function changeAccount(next: ProjectsProfile | null): void {
   pendingGitHub.set([])
   setNativeDockBadge(0)
   inboxItems.set([])
-  inboxReadIds.set([])
+  inboxReadIds.set(loadDesktopInboxReadIds(next))
   myIssuesCards.set([])
   desktopUndoStack.set([])
   cmdRemoteResults.set([])
@@ -3165,6 +3239,9 @@ function closeCardInspector(remember = true): void {
   detailActivities.set([])
   detailRelations.set([])
   detailSubIssues.set([])
+  editingStepId.set(null)
+  editingCommentId.set(null)
+  desktopRelationTarget.set('')
 }
 
 function openSwitcher(withNewBoard = false): void {
@@ -3223,13 +3300,34 @@ function handleEscapeDismiss(): void {
     filtersOpen.set(false)
     return
   }
+  if (projectSettingsOpen()) {
+    projectSettingsOpen.set(false)
+    return
+  }
+  if (archivedOpen()) {
+    archivedOpen.set(false)
+    return
+  }
+  if (newColumnOpen()) {
+    newColumnOpen.set(false)
+    return
+  }
+  if (editingColId() != null) {
+    editingColId.set(null)
+    return
+  }
+  if (editSprintOpen()) {
+    editSprintOpen.set(false)
+    return
+  }
   if (newSprintOpen()) {
     newSprintOpen.set(false)
     announceForAccessibility('Closed new sprint form.')
     return
   }
-  if (selectedBulkIds().length > 0) {
+  if (selectedBulkIds().length > 0 || bulkSelectMode()) {
     selectedBulkIds.set([])
+    bulkSelectMode.set(false)
     return
   }
 }
@@ -3441,6 +3539,7 @@ function handleCardDropOnColumn(targetColId: number, event?: unknown): void {
   const cardId = readDraggedCardId(event, draggingCardId())
   draggingCardId.set(null)
   dragOverColId.set(null)
+  dragOverSwimlaneCell.set(null)
   if (cardId == null)
     return
   const card = cards().find(c => Number(c.id) === Number(cardId))
@@ -3448,6 +3547,57 @@ function handleCardDropOnColumn(targetColId: number, event?: unknown): void {
   if (!card)
     return
   void moveCardToColumn(card, targetColId)
+}
+
+async function handleCardDropOnSwimlane(lane: { id: string, label: string }, targetColId: number, event?: unknown): Promise<void> {
+  const cardId = readDraggedCardId(event, draggingCardId())
+  draggingCardId.set(null)
+  dragOverColId.set(null)
+  dragOverSwimlaneCell.set(null)
+  if (cardId == null)
+    return
+  const card = cards().find(c => Number(c.id) === Number(cardId))
+  if (!card)
+    return
+  const patch: CardFieldPatch = {}
+  const prevPatch: CardFieldPatch = {}
+  if (lane.id.startsWith('prio-')) {
+    const nextPriority = lane.id.slice(5) as CardPriority
+    if (card.priority !== nextPriority) {
+      patch.priority = nextPriority
+      prevPatch.priority = card.priority
+    }
+  }
+  else if (lane.id === 'asg-none') {
+    if (card.assignee_user_id != null) {
+      patch.assignee_user_id = null
+      prevPatch.assignee_user_id = card.assignee_user_id
+    }
+  }
+  else if (lane.id.startsWith('asg-')) {
+    const nextUserId = Number(lane.id.slice(4))
+    if (Number.isFinite(nextUserId) && Number(card.assignee_user_id) !== nextUserId) {
+      patch.assignee_user_id = nextUserId
+      prevPatch.assignee_user_id = card.assignee_user_id ?? null
+    }
+  }
+  const prevColId = card.column_id
+  if (Object.keys(patch).length > 0)
+    await setCardField(card, patch)
+  if (Number(card.column_id) !== Number(targetColId))
+    await moveCardToColumn(card, targetColId)
+  if (Object.keys(prevPatch).length > 0 || Number(prevColId) !== Number(targetColId)) {
+    const p = profile()
+    if (p) {
+      pushDesktopUndo(`Move ${card.card_key} to ${lane.label}`, async () => {
+        const latest = cards().find(c => c.id === card.id) ?? card
+        if (Object.keys(prevPatch).length > 0)
+          await setCardField(latest, prevPatch)
+        if (Number(prevColId) !== Number(targetColId))
+          await moveCardToColumn(latest, prevColId)
+      })
+    }
+  }
 }
 
 function cardColumns(card: ProjectsCard): ProjectsColumn[] {
@@ -3469,8 +3619,9 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
   const idx = cols.findIndex(col => col.id === card.column_id)
   const context = account.signal
   const otherCols = cols.filter(col => col.id !== card.column_id).slice(0, 6)
+  const isBulkSelected = selectedBulkIds().includes(card.id)
   const choice = await openNativeContextMenu([
-    ...(fromInspector ? [] : [{ id: 'inspect', title: `Inspect ${card.card_key}`, icon: 'sidebar.right' }, { separator: true }]),
+    ...(fromInspector ? [] : [{ id: 'inspect', title: `Inspect ${card.card_key}`, icon: 'sidebar.right' }, { id: 'toggle-select', title: isBulkSelected ? 'Deselect from Bulk Action' : 'Select for Bulk Action', icon: isBulkSelected ? 'checkmark.circle.fill' : 'checkmark.circle' }, { separator: true }]),
     ...otherCols.map(col => ({ id: `move-col:${col.id}`, title: `Status → ${col.name}`, icon: columnSymbol(col) })),
     ...(otherCols.length === 0
       ? [
@@ -3501,6 +3652,8 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     return
   if (choice === 'inspect')
     await openCardInspector(card)
+  else if (choice === 'toggle-select')
+    toggleBulkSelect(card.id)
   else if (choice.startsWith('move-col:'))
     await moveCardToColumn(card, Number(choice.slice('move-col:'.length)))
   else if (choice.startsWith('prio:'))
@@ -4821,6 +4974,13 @@ async function openLinkedCard(cardId: number): Promise<void> {
     setError('Sign in to open this card.')
     return
   }
+  const existing = cards().find(c => Number(c.id) === Number(cardId))
+  if (existing && Number(existing.board_id) === Number(activeBoardId())) {
+    if (activeSection() !== 'board' && activeSection() !== 'list')
+      selectSection('board')
+    await openCardInspector(existing)
+    return
+  }
   deepLinkLoad?.abort()
   const controller = new AbortController()
   deepLinkLoad = controller
@@ -4829,7 +4989,8 @@ async function openLinkedCard(cardId: number): Promise<void> {
     if (controller.signal.aborted)
       return
     selectSection('board')
-    await loadBoardById(card.board_id, true)
+    if (Number(activeBoardId()) !== Number(card.board_id))
+      await loadBoardById(card.board_id, true)
     if (controller.signal.aborted || activeBoardId() !== card.board_id)
       return
     const target = cards().find(c => c.id === card.id)
@@ -4871,6 +5032,8 @@ function openProject(id: number): void {
 
 onMount(() => {
   void cleanupLegacyStorageCaches()
+  if (profile())
+    inboxReadIds.set(loadDesktopInboxReadIds(profile()))
 
   setNativeAppMenus([
     {
@@ -5308,6 +5471,7 @@ onMount(() => {
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
         <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
         <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display, swimlanes & saved views" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
+        <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="board-select-mode" :symbol="bulkSelectMode() || selectedBulkIds().length > 0 ? 'checkmark.circle.fill' : 'checkmark.circle'" :title="bulkSelectMode() ? 'Done Selecting' : 'Select Issues'" :tooltip="bulkSelectMode() ? 'Exit multi-select mode' : 'Toggle bulk selection mode'" :style="bulkSelectMode() || selectedBulkIds().length > 0 ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="bulkSelectMode.set(!bulkSelectMode()); if (!bulkSelectMode()) selectedBulkIds.set([])" />
         <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="compactCards.set(!compactCards())" />
         <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="add-column-btn" symbol="plus.rectangle.on.rectangle" title="Add Column" tooltip="Add a new column to this board" :style="newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="newColumnOpen.set(!newColumnOpen())" />
         <Button variant="toolbar" iconOnly testID="archived-cards-btn" symbol="archivebox" title="Archived Issues" tooltip="View & restore archived issues" :style="archivedOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void toggleArchivedDrawer()" />
@@ -5427,8 +5591,8 @@ onMount(() => {
         </View>
         <TextInput class="h-[26px] text-[12px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         <View class="flex-row flex-wrap gap-[8px] items-center">
-          <Picker :if="assigneeOptions().length > 1" testID="composer-assignee" accessibilityLabel="Assignee" class="h-[24px] w-[142px] text-[11px]" :options="assigneeOptions()" :value="composerAssigneeId() || 'unassigned'" @change="composerAssigneeId.set($event.value === 'unassigned' ? '' : $event.value)" />
-          <Picker :if="sprintOptions().length > 1" testID="composer-sprint" accessibilityLabel="Cycle" class="h-[24px] w-[142px] text-[11px]" :options="sprintOptions()" :value="composerSprintId() || 'backlog'" @change="composerSprintId.set($event.value === 'backlog' ? '' : $event.value)" />
+          <Picker :if="composerAssigneeOptions().length > 1" testID="composer-assignee" accessibilityLabel="Assignee" class="h-[24px] w-[142px] text-[11px]" :options="composerAssigneeOptions()" :value="composerAssigneeId()" @change="composerAssigneeId.set($event.value)" />
+          <Picker :if="composerSprintOptions().length > 1" testID="composer-sprint" accessibilityLabel="Cycle" class="h-[24px] w-[142px] text-[11px]" :options="composerSprintOptions()" :value="composerSprintId()" @change="composerSprintId.set($event.value)" />
           <TextInput testID="composer-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="Due YYYY-MM-DD" class="h-[24px] w-[124px] font-mono text-[11px]" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
         <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[8px]' : 'flex-row gap-[8px] items-center justify-between'">
@@ -5865,15 +6029,18 @@ onMount(() => {
           :tooltip="card.title + (cardLabels(card) ? ' · ' + cardLabels(card) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '') + (boardDeadlines().get(card.id) ? ' · ' + boardDeadlines().get(card.id)?.hint : '')"
           :class="wideCards() ? 'flex-row gap-[12px] items-center px-[11px] py-[8px] rounded-[7px]' : compactCards() ? 'flex-col gap-[4px] px-[9px] py-[7px] rounded-[7px]' : compactBoardGrid() ? 'flex-col gap-[6px] px-[10px] py-[8px] rounded-[7px]' : 'flex-col gap-[7px] p-[11px] rounded-[7px]'"
           :style="selectedBulkIds().includes(card.id) ? theme().selected : kanbanCardStyle(card.id)"
-          @click="handleBoardCardClick(card)"
+          @click="handleBoardCardClick(card, $event)"
           @contextmenu="void openCardActionsMenu(card)"
           @dragstart="draggingCardId.set(card.id)"
-          @dragend="draggingCardId.set(null); dragOverColId.set(null)"
+          @dragend="draggingCardId.set(null); dragOverColId.set(null); dragOverSwimlaneCell.set(null)"
           @drag-over="dragOverColId.set(col.id)"
           @drop="handleCardDropOnColumn(col.id, $event)"
         >
           <!-- Row 1: Quiet Mono Key + Top-Right Assignee Avatar -->
           <View :class="wideCards() ? 'flex-row gap-[6px] items-center w-[156px]' : 'flex-row gap-[6px] items-center'">
+            <Pressable :if="bulkSelectMode() || selectedBulkIds().length > 0" :accessibilityLabel="'Select ' + card.card_key" @click.stop="toggleBulkSelect(card.id)">
+              <Icon :symbol="selectedBulkIds().includes(card.id) ? 'checkmark.circle.fill' : 'circle'" class="h-[13px] w-[13px]" :style="selectedBulkIds().includes(card.id) ? theme().accent : theme().metadata" />
+            </Pressable>
             <Icon :if="hasCardDraft(card.id)" :testID="'card-draft-' + card.id" symbol="pencil" :style="theme().warning" class="h-[12px] w-[12px]" tooltip="Unsaved draft" />
             <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
             <View :if="showBoardAssignee() && card.assignee_name" :testID="'card-avatar-' + card.id" :tooltip="card.assignee_name" :accessibilityLabel="card.assignee_name" class="overflow-hidden items-center justify-center h-[18px] w-[18px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
@@ -5968,10 +6135,10 @@ onMount(() => {
           :key="lane.id + '-' + col.id"
           drop-inside
           class="flex-1 flex-col gap-[6px] p-[6px] min-w-0 rounded-[7px]"
-          :style="kanbanColumnStyle(col.id)"
-          @drag-over="dragOverColId.set(col.id)"
-          @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
-          @drop="handleCardDropOnColumn(col.id, $event)"
+          :style="dragOverSwimlaneCell() === (lane.id + '-' + col.id) ? theme().dropColumn : theme().column"
+          @drag-over="dragOverSwimlaneCell.set(lane.id + '-' + col.id)"
+          @dragleave="if (dragOverSwimlaneCell() === (lane.id + '-' + col.id)) dragOverSwimlaneCell.set(null)"
+          @drop="void handleCardDropOnSwimlane(lane, col.id, $event)"
         >
           <View class="flex-row gap-[5px] items-center px-[4px]">
             <Icon :symbol="columnSymbol(col)" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
@@ -5985,9 +6152,10 @@ onMount(() => {
             :drag-data="String(card.id)"
             class="flex-col gap-[4px] p-[8px] rounded-[6px]"
             :style="selectedBulkIds().includes(card.id) ? theme().selected : kanbanCardStyle(card.id)"
-            @click="handleBoardCardClick(card)"
+            @click="handleBoardCardClick(card, $event)"
             @contextmenu="void openCardActionsMenu(card)"
             @dragstart="draggingCardId.set(card.id)"
+            @dragend="draggingCardId.set(null); dragOverSwimlaneCell.set(null)"
             @dragend="draggingCardId.set(null); dragOverColId.set(null)"
           >
             <View class="flex-row gap-[5px] items-center">
@@ -6218,8 +6386,8 @@ onMount(() => {
         </View>
       </View>
       <View class="flex-row gap-[6px] items-center">
-        <Button :if="activeSprint()" variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Edit" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditActiveSprint()" />
-        <Button :if="activeSprint() && activeSprint()?.status !== 'active'" variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Delete" @click="void handleDeleteSprint(activeSprint())" />
+        <Button :if="activeSprint() && activeSprint()?.status !== 'completed'" variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Edit" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditActiveSprint()" />
+        <Button :if="activeSprint() && activeSprint()?.status === 'planned'" variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Delete" @click="void handleDeleteSprint(activeSprint())" />
         <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'planned'"
           title="Start Cycle"

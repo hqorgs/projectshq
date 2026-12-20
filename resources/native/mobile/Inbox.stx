@@ -6,9 +6,16 @@ import {
   fetchInbox,
   formatRelativeTime,
   onProfileChange,
+  profileScope,
   sameAccount,
   triggerHaptic,
 } from '../projectshq-client'
+import {
+  navigateMobileTab,
+  readCraftStorage,
+  setPendingMobileTarget,
+  writeCraftStorage,
+} from '../desktop-sync'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
 let controller: AbortController | null = null
@@ -38,16 +45,57 @@ const visibleItems = derived(() => {
   })
 })
 
+function inboxReadKey(p: ProjectsProfile | null): string {
+  return p ? `projectshq.inbox.read.${profileScope(p)}` : ''
+}
+
+function loadPersistedReadIds(p: ProjectsProfile | null): number[] {
+  const key = inboxReadKey(p)
+  if (!key)
+    return []
+  try {
+    const raw = readCraftStorage(key)
+    const parsed = raw ? JSON.parse(raw) : []
+    return Array.isArray(parsed) ? parsed.map(Number).filter(Number.isFinite) : []
+  }
+  catch {
+    return []
+  }
+}
+
+function persistReadIds(p: ProjectsProfile | null, ids: number[]): void {
+  const key = inboxReadKey(p)
+  if (!key)
+    return
+  writeCraftStorage(key, JSON.stringify(ids.slice(-250)))
+}
+
 function markRead(id: number): void {
   const cur = readIds()
   if (!cur.includes(id)) {
-    readIds.set([...cur, id])
+    const next = [...cur, id].slice(-250)
+    readIds.set(next)
+    persistReadIds(profile(), next)
     triggerHaptic('selection')
   }
 }
 
+function openInboxItem(item: ProjectsInboxItem): void {
+  markRead(item.id)
+  if (item.card_id || item.card_key || item.board_id) {
+    setPendingMobileTarget({
+      boardId: item.board_id ?? null,
+      cardId: item.card_id ?? null,
+      cardKey: item.card_key ?? null,
+    })
+    navigateMobileTab('/')
+  }
+}
+
 function markAllRead(): void {
-  readIds.set(items().map(i => i.id))
+  const next = Array.from(new Set([...readIds(), ...items().map(i => i.id)])).slice(-250)
+  readIds.set(next)
+  persistReadIds(profile(), next)
   triggerHaptic('success')
   notice.set('All notifications marked read.')
 }
@@ -62,7 +110,7 @@ async function refresh(): Promise<void> {
     if (prev)
       cancelProfileRequests(prev)
     items.set([])
-    readIds.set([])
+    readIds.set(loadPersistedReadIds(p))
     notice.set('')
   }
   profile.set(p)
@@ -86,8 +134,11 @@ async function refresh(): Promise<void> {
 }
 
 onMount(() => {
-  if (activeProfile())
+  const p = activeProfile()
+  if (p) {
+    readIds.set(loadPersistedReadIds(p))
     void refresh()
+  }
   const stop = onProfileChange(() => {
     if (!sameAccount(profile(), activeProfile()))
       void refresh()
@@ -155,7 +206,7 @@ onMount(() => {
     @endif
 
     @foreach(visibleItems() as item)
-      <a class="flex-row gap-2.5 items-start p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="markRead(item.id)">
+      <a class="flex-row gap-2.5 items-start p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="openInboxItem(item)">
         <view class="mt-1.5 h-2 w-2 rounded-full" :style="'background-color: ' + (item.unread && !readIds().includes(item.id) ? '#5e6ad2' : 'transparent')"></view>
         <view class="flex-1 gap-1">
           <view class="flex-row items-center justify-between">

@@ -286,9 +286,62 @@ export function onDesktopMessage(handler: (message: Record<string, any>, from: s
   return () => {}
 }
 
-export function onNativeOpenUrl(handler: (urls: string[]) => void): () => void {
+const PENDING_MOBILE_TARGET_KEY = 'projectshq.mobile.pendingTarget.v1'
+
+export interface PendingMobileTarget {
+  boardId?: number | null
+  cardId?: number | null
+  cardKey?: string | null
+}
+
+export function setPendingMobileTarget(target: PendingMobileTarget): void {
   try {
-    const desktop = craftHandle()?.desktop
+    writeCraftStorage(PENDING_MOBILE_TARGET_KEY, JSON.stringify({ ...target, at: Date.now() }))
+  }
+  catch {}
+}
+
+export function takePendingMobileTarget(): PendingMobileTarget | null {
+  try {
+    const raw = readCraftStorage(PENDING_MOBILE_TARGET_KEY)
+    if (!raw)
+      return null
+    removeCraftStorage(PENDING_MOBILE_TARGET_KEY)
+    const parsed = JSON.parse(raw) as PendingMobileTarget & { at?: number }
+    if (parsed.at && Date.now() - parsed.at > 60_000)
+      return null
+    return {
+      boardId: parsed.boardId ?? null,
+      cardId: parsed.cardId ?? null,
+      cardKey: parsed.cardKey ?? null,
+    }
+  }
+  catch {
+    return null
+  }
+}
+
+export function navigateMobileTab(path: string): boolean {
+  try {
+    const nav = craftHandle()?.navigation
+    if (typeof nav?.open === 'function') {
+      void nav.open(path)
+      return true
+    }
+    if (typeof nav?.navigate === 'function') {
+      void nav.navigate(path)
+      return true
+    }
+  }
+  catch {}
+  return false
+}
+
+export function onNativeOpenUrl(handler: (urls: string[]) => void): () => void {
+  const cleanups: Array<() => void> = []
+  try {
+    const craft = craftHandle()
+    const desktop = craft?.desktop
     if (typeof desktop?.takeOpenedURLs === 'function') {
       void Promise.resolve(desktop.takeOpenedURLs())
         .then((urls: unknown) => {
@@ -300,11 +353,37 @@ export function onNativeOpenUrl(handler: (urls: string[]) => void): () => void {
     if (typeof desktop?.onOpenURL === 'function') {
       const stop = desktop.onOpenURL(handler)
       if (typeof stop === 'function')
-        return stop
+        cleanups.push(stop)
+    }
+    const deepLinks = craft?.deepLinks
+    if (typeof deepLinks?.getInitialURL === 'function') {
+      void Promise.resolve(deepLinks.getInitialURL())
+        .then((url: unknown) => {
+          if (typeof url === 'string' && url.trim())
+            handler([url])
+        })
+        .catch(() => {})
+    }
+    if (typeof deepLinks?.onLink === 'function') {
+      const stop = deepLinks.onLink((url: unknown) => {
+        if (typeof url === 'string' && url.trim())
+          handler([url])
+        else if (url && typeof url === 'object' && typeof (url as any).url === 'string')
+          handler([String((url as any).url)])
+      })
+      if (typeof stop === 'function')
+        cleanups.push(stop)
     }
   }
   catch {}
-  return () => {}
+  return () => {
+    for (const stop of cleanups) {
+      try {
+        stop()
+      }
+      catch {}
+    }
+  }
 }
 
 export function onAppLifecycleChange(handler: (state: string) => void): () => void {
