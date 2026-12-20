@@ -16,72 +16,66 @@ catch {
 const features = [
   {
     icon: 'i-hugeicons-kanban',
-    accent: 'linear-gradient(135deg, #23284F, #403D6E)',
-    title: 'Fast Kanban boards',
-    body: 'Drag cards across custom columns with WIP limits, priority rails, checklists, and inline quick-add.',
+    title: 'Keyboard-first Boards & Lists',
+    body: 'Triage issues at full speed with J/K navigation, single-key pickers (P/S/A/L/D/E), ⌘K command menu, swimlanes, and bulk actions.',
   },
   {
     icon: 'i-hugeicons-github',
-    accent: 'linear-gradient(135deg, #403D6E, #826897)',
     title: 'Automatic GitHub repo sync',
-    body: 'Discover all personal and organization repositories and pull open and closed issues into mapped columns automatically.',
+    body: 'Discover personal and organization repositories and pull open and closed issues into mapped columns with ETag caching.',
   },
   {
-    icon: 'i-hugeicons-arrow-up-right-01',
-    accent: 'linear-gradient(135deg, #826897, #DBA29E)',
-    title: 'Two-way issue posting',
-    body: 'Create new GitHub Issues right from a card, close or reopen issues by dragging across columns, and sync comments.',
+    icon: 'i-hugeicons-git-pull-request',
+    title: 'Two-way issues & PR transitions',
+    body: 'Create GitHub Issues from any card, auto-transition issues to In Review or Done on PR events, and sync comments both ways.',
   },
   {
     icon: 'i-hugeicons-timer-02',
-    accent: 'linear-gradient(135deg, #23284F, #826897)',
-    title: 'Sprints and cycles',
-    body: 'Plan focused two-week cycles with story points, backlog grooming, velocity tracking, and automatic rollover.',
+    title: 'Cycles, scope & burndown',
+    body: 'Plan focused cycles with live scope burndown charts, story point tracking, backlog grooming, and automatic carryover.',
   },
   {
-    icon: 'i-hugeicons-list-view',
-    accent: 'linear-gradient(135deg, #403D6E, #DBA29E)',
-    title: 'Dense list and roadmap views',
-    body: 'Switch between Kanban, grouped table list with bulk actions, and timeline roadmap without losing context.',
+    icon: 'i-hugeicons-calendar-03',
+    title: 'Roadmap & live Inbox',
+    body: 'Switch between Fit, Month, Quarter, and Year timeline zoom, project lanes, and a real-time SSE Inbox for assignments and mentions.',
   },
   {
     icon: 'i-hugeicons-database-01',
-    accent: 'linear-gradient(135deg, #826897, #F4C99E)',
     title: 'Local SQLite, zero bloat',
-    body: 'Powered by native Stacks models on local SQLite. Fast single-node deploys with complete data ownership.',
+    body: 'Powered by native Stacks models on local SQLite with native macOS and iOS apps. Fast deploys with complete data ownership.',
   },
 ]
 
 const workflow = [
   { num: '01', verb: 'Connect', body: 'Link your GitHub token once to discover personal and organization repositories with zero manual config.' },
   { num: '02', verb: 'Sync', body: 'Issues flow into Kanban columns automatically by state and label, cached with conditional ETags.' },
-  { num: '03', verb: 'Ship', body: 'Drag cards to Done to close GitHub issues, post new issues from any column, and comment in either tool.' },
+  { num: '03', verb: 'Ship', body: 'Drag cards to Done to close GitHub issues, auto-transition on PR merge, and comment from either tool.' },
 ]
 
 const previewColumns = [
   {
     name: 'In Progress',
-    color: '#f59e0b',
+    kind: 'in_progress',
     count: '2',
     cards: [
-      { key: 'PHQ-14', title: 'Bidirectional comment sync for org repos', priority: '#e11d48', repo: 'hqorgs/projectshq#42', pts: '3 pts' },
-      { key: 'BUG#188', title: 'Filter noisy extension frames in stack traces', priority: '#f59e0b', repo: 'hqorgs/bughq#188', pts: '2 pts' },
+      { key: 'PHQ-14', title: 'Bidirectional comment sync for org repos', priority: 'urgent', repo: 'hqorgs/projectshq#42', pts: '3p' },
+      { key: 'BUG-188', title: 'Filter noisy extension frames in stack traces', priority: 'high', repo: 'hqorgs/bughq#188', pts: '2p' },
     ],
   },
   {
     name: 'In Review',
-    color: '#8b5cf6',
+    kind: 'in_review',
     count: '1',
     cards: [
-      { key: 'STK#3571', title: 'Clean minimal SQLite migration bootstrap', priority: '#826897', repo: 'stacksjs/stacks#3571', pts: '5 pts' },
+      { key: 'STK-3571', title: 'Clean minimal SQLite migration bootstrap', priority: 'medium', repo: 'stacksjs/stacks#3571', pts: '5p' },
     ],
   },
   {
     name: 'Done',
-    color: '#10b981',
+    kind: 'done',
     count: '1',
     cards: [
-      { key: 'PHQ-9', title: 'Deploy projectshq.org with Porkbun DNS + TLS', priority: '#10b981', repo: 'hqorgs/projectshq#9', pts: '2 pts' },
+      { key: 'PHQ-9', title: 'Deploy projectshq.org with Porkbun DNS + TLS', priority: 'low', repo: 'hqorgs/projectshq#9', pts: '2p' },
     ],
   },
 ]
@@ -91,6 +85,7 @@ const previewColumns = [
 const colorMode = useColorMode()
 const theme = state(colorMode.mode)
 const isDark = derived(() => theme() === 'dark')
+const mobileNavOpen = state(false)
 onMount(() => {
   const stop = colorMode.subscribe(() => theme.set(colorMode.mode))
   return stop
@@ -121,13 +116,24 @@ function toggleTheme(): void {
           <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
           <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
         </button>
+        <button type="button" @click="mobileNavOpen.set(!mobileNavOpen())" class="flex md:hidden items-center justify-center h-9 w-9 btn-ghost" aria-label="Toggle navigation menu" :aria-expanded="mobileNavOpen()">
+          <i class="h-4 w-4 i-hugeicons-menu-01"></i>
+        </button>
         @if(signedIn)
           <a href="/dashboard" class="px-4 py-2 text-sm btn-primary">Open workspace</a>
         @else
-          <a href="/login" class="px-3.5 py-2 text-sm btn-ghost">Log in</a>
+          <a href="/login" class="hidden sm:inline-flex px-3.5 py-2 text-sm btn-ghost">Log in</a>
           <a href="/register" class="px-4 py-2 text-sm btn-primary">Get started</a>
         @endif
       </div>
+    </div>
+    <div :if="mobileNavOpen()" class="flex md:hidden flex-col gap-1 px-6 py-3 text-sm bg-surface border-line border-t">
+      <a href="#features" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">Features</a>
+      <a href="#workflow" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">How it works</a>
+      <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">GitHub</a>
+      @if(!signedIn)
+        <a href="/login" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">Log in</a>
+      @endif
     </div>
   </header>
 
@@ -143,7 +149,7 @@ function toggleTheme(): void {
           Project management for teams <span class="text-indigo-hour">who ship.</span>
         </h1>
         <p class="mt-5 leading-relaxed text-base text-muted">
-          Trello-speed Kanban boards, Jira-grade sprints, and Asana list views in one crisp workspace. Automatically sync every GitHub repository issue and post updates straight back to GitHub.
+          Keyboard-first issue tracking, cycles, roadmaps, and dense board &amp; list views in one crisp workspace. Automatically sync every GitHub repository issue and pull request.
         </p>
         <div class="flex flex-wrap gap-3 items-center mt-8">
           @if(signedIn)
@@ -174,10 +180,16 @@ function toggleTheme(): void {
               <span class="h-2.5 w-2.5 bg-[#10b981]/80 rounded-full"></span>
               <span class="ml-2 text-subtle text-xs mono">projectshq.org / hq-engineering</span>
             </div>
-            <span class="inline-flex gap-1.5 items-center px-2.5 py-0.5 text-[11px] text-muted bg-surface border border-line mono pill">
-              <i class="h-3 w-3 text-[#10b981] i-hugeicons-refresh"></i>
-              <span>12 repos synced</span>
-            </span>
+            <div class="flex gap-2 items-center">
+              <span class="hidden sm:inline-flex gap-1 items-center px-2 py-0.5 text-[10px] text-subtle bg-surface border border-line rounded mono">
+                <i class="h-2.5 w-2.5 i-hugeicons-search-01"></i>
+                <span>⌘K</span>
+              </span>
+              <span class="inline-flex gap-1.5 items-center px-2.5 py-0.5 text-[11px] text-muted bg-surface border border-line mono pill">
+                <i class="h-3 w-3 text-[#10b981] i-hugeicons-refresh"></i>
+                <span>12 repos synced</span>
+              </span>
+            </div>
           </div>
 
           <div class="grid grid-cols-12 min-h-[340px]">
@@ -187,6 +199,11 @@ function toggleTheme(): void {
                 <div class="flex gap-1.5 items-center mb-2 px-1.5 h-7 font-semibold text-[11px] text-ink">
                   <span class="flex items-center justify-center h-4 w-4 text-[9px] text-white bg-[#5e6ad2] rounded">HQ</span>
                   <span class="truncate">HQ Engineering</span>
+                </div>
+                <div class="text-[11px] phq-nav-item">
+                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-inbox"></i>
+                  <span class="flex-1">Inbox</span>
+                  <span class="px-1 text-[9px] text-white bg-[#5e6ad2] rounded-full mono">3</span>
                 </div>
                 <div class="text-[11px] phq-nav-item phq-nav-item-active">
                   <i class="h-3.5 w-3.5 text-subtle i-hugeicons-kanban"></i>
@@ -222,7 +239,13 @@ function toggleTheme(): void {
                 <div class="flex flex-col gap-2 p-2 bg-recessed/60 border border-subtle rounded-lg">
                   <div class="flex items-center justify-between px-1">
                     <div class="flex gap-1.5 items-center">
-                      <span class="h-2.5 w-2.5 rounded-full" style="background: {{ col.color }}"></span>
+                      @if(col.kind === 'done')
+                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="#5e6ad2"/><path d="M4.5 7.2L6.2 8.9L9.6 5.3" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                      @elseif(col.kind === 'in_review')
+                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#10b981" stroke-width="1.4"/><path d="M7 3.2A3.8 3.8 0 1 1 3.2 7H7V3.2Z" fill="#10b981"/></svg>
+                      @else
+                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#f59e0b" stroke-width="1.4"/><path d="M7 3.2A3.8 3.8 0 0 1 7 10.8V3.2Z" fill="#f59e0b"/></svg>
+                      @endif
                       <span class="font-medium text-ink text-xs">{{ col.name }}</span>
                     </div>
                     <span class="text-[11px] text-subtle mono">{{ col.count }}</span>
@@ -230,7 +253,16 @@ function toggleTheme(): void {
                   @foreach(col.cards as card)
                     <div class="flex flex-col gap-1.5 p-2.5 phq-card">
                       <div class="flex gap-1 items-center justify-between text-[10px] text-subtle mono">
-                        <span>{{ card.key }}</span>
+                        <span class="flex gap-1 items-center">
+                          @if(card.priority === 'urgent')
+                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2.5" fill="#e5484d"/><path d="M7 4.2V7.6" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/><circle cx="7" cy="9.9" r="0.9" fill="#ffffff"/></svg>
+                          @elseif(card.priority === 'high')
+                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2" y="8" width="2.3" height="4" rx="0.8" fill="#f97316"/><rect x="5.85" y="5.5" width="2.3" height="6.5" rx="0.8" fill="#f97316"/><rect x="9.7" y="3" width="2.3" height="9" rx="0.8" fill="#f97316"/></svg>
+                          @else
+                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2" y="8" width="2.3" height="4" rx="0.8" fill="currentColor" fill-opacity="0.75"/><rect x="5.85" y="5.5" width="2.3" height="6.5" rx="0.8" fill="currentColor" fill-opacity="0.75"/><rect x="9.7" y="3" width="2.3" height="9" rx="0.8" fill="currentColor" fill-opacity="0.2"/></svg>
+                          @endif
+                          <span>{{ card.key }}</span>
+                        </span>
                         <span class="flex items-center justify-center h-4 w-4 font-semibold text-[8px] text-white bg-[#5e6ad2] rounded-full">CB</span>
                       </div>
                       <div class="font-medium leading-snug text-ink text-xs">{{ card.title }}</div>
@@ -294,7 +326,7 @@ function toggleTheme(): void {
       <div>
         <h2 class="font-display font-semibold text-2xl text-ink tracking-tight">Run every board and repo from one place.</h2>
         <p class="mt-1.5 text-muted text-sm">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
-        <p class="mt-3 text-ink text-sm">ProjectsHQ stays free. <a class="text-[var(--accent)] underline underline-offset-4" href="https://hqorgs.com/?projectshq=free#bundle">Explore Stacks bundle discounts on paid HQ apps.</a> Run <code>buddy hq:connect bughq</code> in your Stacks project and select the bundle check to verify eligible monthly Stripe plans.</p>
+        <p class="mt-3 text-ink text-sm">ProjectsHQ stays free. <a class="text-[var(--accent)] underline underline-offset-4" href="https://hqorgs.com/?projectshq=free#bundle">Explore Stacks bundle discounts on paid HQ apps.</a> Run <code class="px-1.5 py-0.5 text-xs bg-recessed border border-line rounded mono">buddy hq:connect bughq</code> in your Stacks project and select the bundle check to verify eligible monthly Stripe plans.</p>
       </div>
       <div class="flex gap-2.5 items-center shrink-0">
         @if(signedIn)

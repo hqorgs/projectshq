@@ -10,8 +10,9 @@ import {
   userInitials,
 } from '../../resources/functions/projectshq-api'
 import {
-  bulkUpdate, cardChanges, captureDestination, dashboardLogin, indexBoard, insertionIndex,
-  latestRequest, renderMarkdownSafe, roadmapAxis, sprintTotals,
+  buildBoardSwimlanes, buildBurndownSvg, buildListGroups, bulkUpdate, cardChanges, captureDestination,
+  dashboardLogin, indexBoard, insertionIndex, latestRequest, matchesSmartSearch, renderMarkdownSafe,
+  roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask,
 } from '../../resources/functions/projectshq-dashboard'
 
 describe('web dashboard', () => {
@@ -117,5 +118,91 @@ describe('web dashboard', () => {
     expect(axis.gridTicks.length).toBeGreaterThan(2)
     expect(axis.todayPct).toBeGreaterThan(40)
     expect(axis.todayPct).toBeLessThan(60)
+  })
+
+  test('smart search operators, dynamic grouping, swimlanes, sorting, GFM markdown, and burndown SVG work cleanly', () => {
+    const sampleCards = [
+      {
+        id: 1,
+        board_id: 1,
+        column_id: 10,
+        card_key: 'PHQ-1',
+        title: 'Fix login redirect',
+        priority: 'urgent',
+        card_type: 'bug',
+        position: 1,
+        story_points: 5,
+        due_date: '2026-01-01',
+        assignee_user_id: 7,
+        assignee_name: 'Chris',
+        sprint_id: 100,
+        github_issue_number: 42,
+        github_repo: 'hqorgs/projectshq',
+        labels: [{ name: 'Auth', color: '#5e6ad2' }],
+        updated_at: '2026-12-19T12:00:00Z',
+        created_at: '2026-12-01T12:00:00Z',
+      },
+      {
+        id: 2,
+        board_id: 1,
+        column_id: 20,
+        card_key: 'PHQ-2',
+        title: 'Write docs',
+        priority: 'low',
+        card_type: 'task',
+        position: 0,
+        story_points: 1,
+        due_date: null,
+        assignee_user_id: null,
+        assignee_name: null,
+        sprint_id: null,
+        github_issue_number: null,
+        github_repo: null,
+        labels: [],
+        updated_at: '2026-12-10T12:00:00Z',
+        created_at: '2026-12-02T12:00:00Z',
+      },
+    ] as any[]
+    const cols = [
+      { id: 10, board_id: 1, name: 'In Progress', slug: 'in-progress', color: '#f59e0b', position: 0, wip_limit: null, github_state_mapping: 'open', github_label_mapping: null },
+      { id: 20, board_id: 1, name: 'Done', slug: 'done', color: '#10b981', position: 1, wip_limit: null, github_state_mapping: 'closed', github_label_mapping: null },
+    ] as any[]
+    const sprints = [{ id: 100, board_id: 1, name: 'Cycle 1', goal: null, status: 'active', start_date: '2026-12-01', end_date: '2026-12-14' }] as any[]
+
+    expect(matchesSmartSearch(sampleCards[0], 'is:urgent has:github is:overdue assignee:me label:auth', 7, '2026-12-20')).toBe(true)
+    expect(matchesSmartSearch(sampleCards[1], 'is:urgent', 7, '2026-12-20')).toBe(false)
+    expect(matchesSmartSearch(sampleCards[1], 'assignee:none docs', 7, '2026-12-20')).toBe(true)
+
+    expect(sortDashboardCards(sampleCards, 'priority', 'asc').map(c => c.card_key)).toEqual(['PHQ-1', 'PHQ-2'])
+    expect(sortDashboardCards(sampleCards, 'estimate', 'asc').map(c => c.card_key)).toEqual(['PHQ-1', 'PHQ-2'])
+    expect(sortDashboardCards(sampleCards, 'title', 'desc').map(c => c.card_key)).toEqual(['PHQ-2', 'PHQ-1'])
+
+    const prioGroups = buildListGroups(sampleCards, cols, sprints, 'priority', false)
+    expect(prioGroups.map(g => g.id)).toEqual(['prio-urgent', 'prio-low'])
+    const sprintGroups = buildListGroups(sampleCards, cols, sprints, 'sprint', false)
+    expect(sprintGroups.map(g => g.id)).toEqual(['sprint-100', 'sprint-backlog'])
+    const assigneeLanes = buildBoardSwimlanes(sampleCards, 'assignee')
+    expect(assigneeLanes.map(l => l.label)).toEqual(['Chris', 'Unassigned'])
+
+    const gfm = renderMarkdownSafe('- [ ] Ship PHQ-14\n- [x] Done ~~old~~\n\n---\n\n```ts\nconst x = 1\n```\n\n| A | B |\n| - | - |\n| 1 | 2 |')
+    expect(gfm).toContain('data-md-task="0"')
+    expect(gfm).toContain('data-issue-ref="PHQ-14"')
+    expect(gfm).toContain('<del>old</del>')
+    expect(gfm).toContain('<hr />')
+    expect(gfm).toContain('data-copy-code="1"')
+    expect(gfm).toContain('<table>')
+    expect(toggleMarkdownTask('- [ ] First\n- [x] Second', 0)).toBe('- [x] First\n- [x] Second')
+
+    const svg = buildBurndownSvg([
+      { date: '2026-12-01', ideal: 0, scope: 10, completed: 2 },
+      { date: '2026-12-14', ideal: 10, scope: 10, completed: 8 },
+    ], 10)
+    expect(svg).not.toBeNull()
+    expect(svg?.startLabel).toBe('12-01')
+    expect(svg?.endLabel).toBe('12-14')
+    expect(svg?.completedPath).toContain(',')
+
+    const quarterAxis = roadmapAxis(sprints, [], new Date('2026-12-07T12:00:00Z'), 'quarter')
+    expect(quarterAxis.gridTicks.length).toBeGreaterThan(3)
   })
 })
