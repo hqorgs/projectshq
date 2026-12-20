@@ -39,6 +39,70 @@ export interface PhqInboxItem extends PhqActivity {
   board_color?: string | null
   reason?: 'mention' | 'assigned' | 'comment' | 'activity' | null
   unread?: boolean
+  read_at?: string | null
+  archived_at?: string | null
+  snoozed_until?: string | null
+}
+
+export interface PhqCycleVelocity {
+  cycles: Array<{
+    id: number
+    name: string
+    start_date: string | null
+    end_date: string | null
+    committed_cards: number
+    delivered_cards: number
+    carried_cards: number
+    committed_points: number
+    delivered_points: number
+    carried_points: number
+  }>
+  average_delivered_points: number
+  average_delivered_cards: number
+}
+
+export interface PhqCycleInsights {
+  sprint_id: number
+  total_cards: number
+  done_cards: number
+  total_points: number
+  done_points: number
+  completion_rate: number
+  unassigned_cards: number
+  blocked_cards: number
+  avg_cycle_time_hours: number | null
+}
+
+export interface PhqWorkspaceWebhook {
+  id: number
+  workspace_id: number
+  name: string
+  url: string
+  events: string[]
+  is_enabled: boolean
+  last_delivery_status?: string | null
+  last_delivered_at?: string | null
+  secret?: string
+  secret_preview?: string
+}
+
+export interface PhqGithubWebhookDelivery {
+  id: number
+  delivery_id: string
+  event_type: string
+  repo_full_name?: string | null
+  status: string
+  error?: string | null
+  received_at?: string | null
+  processed_at?: string | null
+}
+
+export interface PhqMyIssuesCounts {
+  assigned: number
+  created: number
+  activity: number
+  completed: number
+  unassigned: number
 }
 
 export interface PhqBurndownPoint {
@@ -67,6 +131,7 @@ export interface PhqUser {
   name: string
   email: string
   avatar?: string | null
+  github_login?: string | null
 }
 
 export interface PhqWorkspace {
@@ -125,6 +190,9 @@ export interface PhqCard extends CardIdentity {
   github_pr_number?: number | null
   github_pr_url?: string | null
   github_pr_state?: 'draft' | 'open' | 'merged' | 'closed' | null
+  github_pr_review_state?: 'approved' | 'changes_requested' | 'commented' | null
+  github_ci_status?: 'success' | 'failure' | 'pending' | null
+  github_ci_url?: string | null
   github_branch?: string | null
   parent_card_id?: number | null
   completed_at?: string | null

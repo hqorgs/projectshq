@@ -32,10 +32,14 @@ import type {
   PhqColumn,
   PhqComment,
   PhqCommentReaction,
+  PhqCycleInsights,
+  PhqCycleVelocity,
   PhqGithubRepo,
   PhqGithubStatus,
+  PhqGithubWebhookDelivery,
   PhqInboxItem,
   PhqLabel,
+  PhqMyIssuesCounts,
   PhqSavedView,
   PhqSearchResult,
   PhqSprint,
@@ -44,6 +48,7 @@ import type {
   PhqWorkspace,
   PhqWorkspaceLabel,
   PhqWorkspacePayload,
+  PhqWorkspaceWebhook,
   WorkspaceSection,
 } from '../functions/projectshq-api'
 import {
@@ -211,6 +216,31 @@ const recentOpenedCards = useLocalStorage<Array<{ id: number, board_id: number, 
 const selectedInboxId = state<number | null>(null)
 const selectedInboxItem = derived(() => visibleInboxItems().find(i => i.id === selectedInboxId()) ?? visibleInboxItems()[0] ?? null)
 const mentionMenuOpen = state<'desc' | 'comment' | null>(null)
+
+// Wave O1: Cycle Velocity/Insights/Rollover, Import/Export, Outbound Webhooks, GitHub Deliveries, User Profile
+const cycleVelocity = state<PhqCycleVelocity | null>(null)
+const cycleInsights = state<PhqCycleInsights | null>(null)
+const rolloverTargetId = state<string>('')
+const exportMenuOpen = state(false)
+const importModalOpen = state(false)
+const importText = state('')
+const importFormat = state<'csv' | 'json'>('csv')
+const importBusy = state(false)
+const workspaceWebhooks = state<PhqWorkspaceWebhook[]>([])
+const webhooksLoading = state(false)
+const newHookName = state('')
+const newHookUrl = state('')
+const newHookEvents = state('*')
+const newHookSecret = state('')
+const lastCreatedHookSecret = state('')
+const hookTestingId = state<number | null>(null)
+const ghDeliveries = state<PhqGithubWebhookDelivery[]>([])
+const ghDeliveriesOpen = state(false)
+const ghDeliveriesLoading = state(false)
+const profileModalOpen = state(false)
+const profileNameDraft = state('')
+const profileGhLoginDraft = state('')
+const profileSaving = state(false)
 
 // Persisted Display preferences
 const showEmptyColumns = useLocalStorage('phq_disp_empty', true)
@@ -1399,19 +1429,243 @@ const completedVelocityCycles = derived(() =>
 )
 
 async function loadActiveBurndown(): Promise<void> {
+  const b = activeBoard()
+  if (b) {
+    void apiJson<PhqCycleVelocity>(`/api/boards/${b.id}/sprints/velocity`)
+      .then((v) => {
+        if (activeBoard()?.id === b.id)
+          cycleVelocity.set(v)
+      })
+      .catch(() => {})
+  }
   const sp = activeSprint()
   if (!sp) {
     activeBurndown.set(null)
+    cycleInsights.set(null)
     return
   }
   try {
-    const data = await apiJson<PhqBurndown>(`/api/sprints/${sp.id}/burndown`)
-    if (activeSprint()?.id === sp.id)
-      activeBurndown.set(data)
+    const [bd, ins] = await Promise.all([
+      apiJson<PhqBurndown>(`/api/sprints/${sp.id}/burndown`),
+      apiJson<PhqCycleInsights>(`/api/sprints/${sp.id}/insights`).catch(() => null),
+    ])
+    if (activeSprint()?.id === sp.id) {
+      activeBurndown.set(bd)
+      cycleInsights.set(ins)
+    }
   }
   catch {
     activeBurndown.set(null)
+    cycleInsights.set(null)
   }
+}
+
+async function loadWorkspaceWebhooks(): Promise<void> {
+  if (!canManageGithub())
+    return
+  webhooksLoading.set(true)
+  try {
+    const res = await apiJson<{ webhooks: PhqWorkspaceWebhook[] }>('/api/webhooks')
+    workspaceWebhooks.set(res.webhooks ?? [])
+  }
+  catch {}
+  finally {
+    webhooksLoading.set(false)
+  }
+}
+
+async function createWorkspaceWebhook(e: Event): Promise<void> {
+  e.preventDefault()
+  const name = newHookName().trim()
+  const url = newHookUrl().trim()
+  if (!name || !url)
+    return
+  const events = newHookEvents().split(',').map(s => s.trim()).filter(Boolean)
+  try {
+    const res = await apiJson<{ webhook: PhqWorkspaceWebhook }>('/api/webhooks', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        url,
+        events: events.length ? events : ['*'],
+        ...(newHookSecret().trim() ? { secret: newHookSecret().trim() } : {}),
+      }),
+    })
+    workspaceWebhooks.set([res.webhook, ...workspaceWebhooks()])
+    newHookName.set('')
+    newHookUrl.set('')
+    newHookSecret.set('')
+    if (res.webhook.secret)
+      lastCreatedHookSecret.set(res.webhook.secret)
+    flashNotice(`Created webhook "${res.webhook.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create webhook')
+  }
+}
+
+async function toggleWorkspaceWebhook(hook: PhqWorkspaceWebhook): Promise<void> {
+  try {
+    const res = await apiJson<{ webhook: PhqWorkspaceWebhook }>(`/api/webhooks/${hook.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ is_enabled: !hook.is_enabled }),
+    })
+    workspaceWebhooks.set(workspaceWebhooks().map(h => h.id === hook.id ? res.webhook : h))
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update webhook')
+  }
+}
+
+async function testWorkspaceWebhook(hook: PhqWorkspaceWebhook): Promise<void> {
+  hookTestingId.set(hook.id)
+  try {
+    const res = await apiJson<{ ok: boolean, status: string }>(`/api/webhooks/${hook.id}/test`, { method: 'POST' })
+    flashNotice(`Webhook "${hook.name}" test: ${res.status}.`)
+    void loadWorkspaceWebhooks()
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Webhook test failed')
+    void loadWorkspaceWebhooks()
+  }
+  finally {
+    hookTestingId.set(null)
+  }
+}
+
+async function deleteWorkspaceWebhook(hook: PhqWorkspaceWebhook): Promise<void> {
+  try {
+    await apiJson(`/api/webhooks/${hook.id}`, { method: 'DELETE' })
+    workspaceWebhooks.set(workspaceWebhooks().filter(h => h.id !== hook.id))
+    flashNotice(`Deleted webhook "${hook.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not delete webhook')
+  }
+}
+
+async function loadGhDeliveries(): Promise<void> {
+  ghDeliveriesLoading.set(true)
+  try {
+    const res = await apiJson<{ deliveries: PhqGithubWebhookDelivery[] }>('/api/github/webhooks/deliveries')
+    ghDeliveries.set(res.deliveries ?? [])
+  }
+  catch {}
+  finally {
+    ghDeliveriesLoading.set(false)
+  }
+}
+
+function openProfileModal(): void {
+  profileNameDraft.set(user()?.name || '')
+  profileGhLoginDraft.set(user()?.github_login || '')
+  profileModalOpen.set(true)
+}
+
+async function saveUserProfile(e: Event): Promise<void> {
+  e.preventDefault()
+  if (profileSaving())
+    return
+  profileSaving.set(true)
+  try {
+    const res = await apiJson<{ user: PhqUser }>('/api/me/profile', {
+      method: 'PATCH',
+      body: JSON.stringify({
+        name: profileNameDraft().trim() || undefined,
+        github_login: profileGhLoginDraft().trim().replace(/^@/, '') || null,
+      }),
+    })
+    user.set({ ...(user() || res.user), ...res.user })
+    profileModalOpen.set(false)
+    flashNotice('Profile updated.')
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update profile')
+  }
+  finally {
+    profileSaving.set(false)
+  }
+}
+
+const importPreviewRows = derived(() => {
+  const raw = importText().trim()
+  if (!raw)
+    return [] as string[]
+  if (importFormat() === 'json') {
+    try {
+      const parsed = JSON.parse(raw)
+      const arr = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.issues) ? parsed.issues : [])
+      return arr.slice(0, 5).map((item: any, idx: number) => `${idx + 1}. ${String(item?.title || '(untitled)')} [${String(item?.priority || 'medium')}]`)
+    }
+    catch {
+      return ['Invalid JSON syntax']
+    }
+  }
+  const lines = raw.split(/\r?\n/).filter(l => l.trim())
+  return lines.slice(1, 6).map((l, idx) => `${idx + 1}. ${l.slice(0, 96)}`)
+})
+
+function handleImportFileChange(e: Event): void {
+  const input = e.target as HTMLInputElement | null
+  const file = input?.files?.[0]
+  if (!file)
+    return
+  if (file.name.toLowerCase().endsWith('.json'))
+    importFormat.set('json')
+  else
+    importFormat.set('csv')
+  void file.text().then(txt => importText.set(txt))
+}
+
+async function submitBoardImport(e: Event): Promise<void> {
+  e.preventDefault()
+  const b = activeBoard()
+  const raw = importText().trim()
+  if (!b || !raw || importBusy())
+    return
+  importBusy.set(true)
+  try {
+    let payload: Record<string, unknown>
+    if (importFormat() === 'json') {
+      const parsed = JSON.parse(raw)
+      payload = { issues: Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.issues) ? parsed.issues : []) }
+    }
+    else {
+      payload = { csv: raw }
+    }
+    const res = await apiJson<{ imported: number }>(`/api/boards/${b.id}/import`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    })
+    importModalOpen.set(false)
+    importText.set('')
+    await loadWorkspace(true)
+    flashNotice(`Imported ${res.imported} issue${res.imported === 1 ? '' : 's'} into ${b.name}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Import failed')
+  }
+  finally {
+    importBusy.set(false)
+  }
+}
+
+function ciStatusColor(status?: string | null): string {
+  if (status === 'success')
+    return '#10b981'
+  if (status === 'failure')
+    return '#ef4444'
+  return '#f59e0b'
+}
+
+function prReviewLabel(reviewState?: string | null): string {
+  if (reviewState === 'approved')
+    return 'Approved'
+  if (reviewState === 'changes_requested')
+    return 'Changes requested'
+  if (reviewState === 'commented')
+    return 'Reviewed'
+  return ''
 }
 
 const activeBurndownSvg = derived(() => {
@@ -3644,14 +3898,22 @@ async function completeSprint(sprintId: number): Promise<void> {
   if (!b)
     return
   if (completingSprintId() !== sprintId) {
+    rolloverTargetId.set('')
     completingSprintId.set(sprintId)
     return
   }
+  const targetRollover = rolloverTargetId().trim() ? Number(rolloverTargetId().trim()) : null
+  const targetName = targetRollover ? (sprints().find(s => s.id === targetRollover)?.name || 'selected cycle') : null
   completingSprintId.set(null)
+  rolloverTargetId.set('')
   try {
-    await apiJson(`/api/sprints/${sprintId}/complete`, { method: 'POST' })
+    await apiJson(`/api/sprints/${sprintId}/complete`, {
+      method: 'POST',
+      body: JSON.stringify(targetRollover ? { rollover_sprint_id: targetRollover } : {}),
+    })
     await refreshBoard(b.id)
-    flashNotice('Cycle completed. Unfinished issues moved back to backlog.')
+    void loadActiveBurndown()
+    flashNotice(targetName ? `Cycle completed. Unfinished issues rolled over to ${targetName}.` : 'Cycle completed. Unfinished issues moved back to backlog.')
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not complete cycle')
@@ -4001,7 +4263,11 @@ const dialogId = derived(() =>
           ? 'peek-dialog'
           : labelsModalOpen()
             ? 'labels-dialog'
-            : projectSettingsOpen()
+            : profileModalOpen()
+              ? 'profile-dialog'
+              : importModalOpen()
+                ? 'import-dialog'
+                : projectSettingsOpen()
               ? 'project-settings-dialog'
               : archivedDrawerOpen()
                 ? 'archived-dialog'
@@ -4031,6 +4297,7 @@ function isTypingTarget(target: EventTarget | null): boolean {
 function closeAllPopovers(): void {
   if (switcherOpen()) switcherOpen.set(false)
   if (displayMenuOpen()) displayMenuOpen.set(false)
+  if (exportMenuOpen()) exportMenuOpen.set(false)
   if (filterMenuOpen()) filterMenuOpen.set(false)
   if (colMenuId() !== null) colMenuId.set(null)
   if (inlineMenu()) inlineMenu.set(null)
@@ -4106,6 +4373,10 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       newBoardOpen.set(false)
     else if (labelsModalOpen())
       labelsModalOpen.set(false)
+    else if (profileModalOpen())
+      profileModalOpen.set(false)
+    else if (importModalOpen())
+      importModalOpen.set(false)
     else if (projectSettingsOpen())
       projectSettingsOpen.set(false)
     else if (archivedDrawerOpen())
@@ -4655,7 +4926,7 @@ onDestroy(() => {
             type="button"
             class="w-full text-left phq-nav-item"
             :class="activeSection() === 'github' ? 'phq-nav-item-active' : ''"
-            @click="activeSection.set('github'); sidebarOpen.set(false)"
+            @click="activeSection.set('github'); sidebarOpen.set(false); void loadWorkspaceWebhooks()"
           >
             <i class="h-3.5 w-3.5 text-subtle i-hugeicons-github"></i>
             <span class="flex-1 truncate">GitHub Sync</span>
@@ -4752,10 +5023,11 @@ onDestroy(() => {
         </button>
 
         <div class="flex gap-1 items-center justify-between px-1">
-          <div class="flex gap-1.5 items-center min-w-0">
+          <button type="button" class="flex flex-1 gap-1.5 items-center px-1 py-0.5 min-w-0 text-left hover:bg-[var(--hover)] rounded transition-colors" title="Edit profile & GitHub handle" @click="openProfileModal()">
             <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(user()?.name || 'U')" :text="userInitials(user()?.name || 'U')"></span>
             <span class="text-[12px] text-muted truncate" :text="user()?.name || ''"></span>
-          </div>
+            <span :if="user()?.github_login" class="hidden xl:inline text-[10px] text-subtle truncate mono" :text="'@' + user()?.github_login"></span>
+          </button>
           <div class="flex gap-0.5 items-center shrink-0">
             <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Toggle theme">
               <i :if="isDark()" class="h-3.5 w-3.5 i-hugeicons-sun-03"></i>
@@ -4807,14 +5079,23 @@ onDestroy(() => {
             <span class="h-1.5 w-1.5 bg-[var(--warn)] rounded-full"></span>
             <span>Reconnecting…</span>
           </span>
-          <a
-            :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
-            :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'"
-            class="hidden lg:inline-flex gap-1 items-center px-2 h-7 text-[11px] btn-subtle"
-            title="Export board issues as CSV"
-          >
-            <span>CSV</span>
-          </a>
+          <div :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')" class="relative" data-phq-popover>
+            <button
+              type="button"
+              class="inline-flex gap-1 items-center px-2 h-7 text-[11px] btn-subtle"
+              title="Import or export board issues"
+              @click="exportMenuOpen.set(!exportMenuOpen()); displayMenuOpen.set(false); filterMenuOpen.set(false)"
+            >
+              <span>Export</span>
+            </button>
+            <div :if="exportMenuOpen()" class="flex absolute right-0 top-8 z-30 flex-col gap-1 p-1.5 w-44 text-xs phq-popover">
+              <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export CSV</a>
+              <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=json'" target="_blank" rel="noreferrer" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export JSON</a>
+              <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=md'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export Markdown</a>
+              <div class="my-0.5 h-px bg-line"></div>
+              <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
+            </div>
+          </div>
           <button
             :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
             type="button"
@@ -5973,6 +6254,20 @@ onDestroy(() => {
                       >
                         <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(card.github_pr_state)"></i>
                         <span :text="'PR #' + card.github_pr_number"></span>
+                        <span :if="card.github_pr_review_state === 'approved'" class="text-[#10b981]" title="PR approved">✓</span>
+                        <span :if="card.github_pr_review_state === 'changes_requested'" class="text-[var(--danger)]" title="Changes requested">!</span>
+                      </a>
+                      <a
+                        :if="showCardGithub() && card.github_ci_status"
+                        :href="card.github_ci_url || card.github_pr_url || '#'"
+                        target="_blank"
+                        rel="noreferrer"
+                        class="hover:text-ink mono phq-chip"
+                        :title="'CI: ' + card.github_ci_status"
+                        @click.stop
+                      >
+                        <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + ciStatusColor(card.github_ci_status)"></span>
+                        <span :text="'CI ' + card.github_ci_status"></span>
                       </a>
                       <span :if="showCardGithub() && card.github_issue_number" class="mono phq-chip" :title="card.github_repo || 'GitHub Issue'">
                         <i class="h-3 w-3 i-hugeicons-github"></i>
@@ -6267,6 +6562,20 @@ onDestroy(() => {
                 >
                   <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(card.github_pr_state)"></i>
                   <span :text="'PR #' + card.github_pr_number"></span>
+                  <span :if="card.github_pr_review_state === 'approved'" class="text-[#10b981]" title="PR approved">✓</span>
+                  <span :if="card.github_pr_review_state === 'changes_requested'" class="text-[var(--danger)]" title="Changes requested">!</span>
+                </a>
+                <a
+                  :if="showCardGithub() && card.github_ci_status"
+                  :href="card.github_ci_url || card.github_pr_url || '#'"
+                  target="_blank"
+                  rel="noreferrer"
+                  class="hover:text-ink mono phq-chip"
+                  :title="'CI: ' + card.github_ci_status"
+                  @click.stop
+                >
+                  <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + ciStatusColor(card.github_ci_status)"></span>
+                  <span :text="card.github_ci_status"></span>
                 </a>
                 <a
                   :if="showCardGithub() && card.github_url"
@@ -6379,20 +6688,22 @@ onDestroy(() => {
           </div>
         </form>
 
-        <!-- Cycle Velocity History -->
-        <div :if="completedVelocityCycles().length > 0" class="flex flex-col gap-3 p-4 panel">
+        <!-- Cycle Velocity History (Server /boards/:id/sprints/velocity) -->
+        <div :if="(cycleVelocity()?.cycles?.length || completedVelocityCycles().length) > 0" class="flex flex-col gap-3 p-4 panel">
           <div class="flex flex-wrap gap-2 items-center justify-between">
             <div>
               <h3 class="font-semibold text-[13px] text-ink">Cycle Velocity History</h3>
-              <p class="text-[11px] text-subtle">Committed vs. delivered scope across recent completed cycles.</p>
+              <p class="text-[11px] text-subtle">Committed vs. delivered scope across up to 10 recent completed cycles.</p>
             </div>
-            <div class="flex gap-3 items-center text-[11px] text-subtle">
+            <div class="flex flex-wrap gap-2 items-center text-[11px] text-subtle">
+              <span :if="cycleVelocity()" class="mono phq-chip" :text="'Avg ' + (cycleVelocity()?.average_delivered_points ?? 0) + ' pts/cycle'"></span>
+              <span :if="cycleVelocity()" class="mono phq-chip" :text="'Avg ' + (cycleVelocity()?.average_delivered_cards ?? 0) + ' issues/cycle'"></span>
               <span class="flex gap-1.5 items-center"><span class="inline-block h-2 w-2 bg-line rounded-sm"></span>Committed</span>
               <span class="flex gap-1.5 items-center"><span class="inline-block h-2 w-2 bg-[var(--accent)] rounded-sm"></span>Delivered</span>
             </div>
           </div>
-          <div class="grid gap-2.5 grid-cols-2 sm:grid-cols-3 md:grid-cols-6">
-            <div :for="vc in completedVelocityCycles()" class="flex flex-col gap-1.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
+          <div class="grid gap-2.5 grid-cols-2 sm:grid-cols-3 md:grid-cols-5">
+            <div :for="vc in (cycleVelocity()?.cycles?.length ? cycleVelocity()!.cycles : completedVelocityCycles())" class="flex flex-col gap-1.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
               <span class="font-medium text-[11px] text-ink truncate" :text="vc.name"></span>
               <div class="overflow-hidden h-1.5 w-full bg-recessed rounded-full">
                 <div class="h-full bg-[var(--accent)] rounded-full" :style="'width: ' + Math.min(100, vc.committed_cards ? Math.round(((vc.delivered_cards || 0) / vc.committed_cards) * 100) : 0) + '%'"></div>
@@ -6437,6 +6748,38 @@ onDestroy(() => {
               <button :if="sp.status === 'active'" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="completeSprint(sp.id)" :text="completingSprintId() === sp.id ? 'Confirm complete' : 'Complete Cycle'"></button>
               <button :if="sp.status !== 'active'" type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="deleteSprint(sp.id)" :text="deletingSprintId() === sp.id ? 'Confirm delete' : 'Delete'"></button>
             </div>
+          </div>
+
+          <div :if="completingSprintId() === sp.id" class="flex flex-wrap gap-2 items-center justify-between p-2.5 text-xs bg-recessed/60 border border-subtle rounded-md">
+            <span class="text-muted">Move unfinished issues to:</span>
+            <div class="flex flex-wrap gap-2 items-center">
+              <select class="px-2 h-7 text-xs phq-input" aria-label="Rollover target cycle" :value="rolloverTargetId()" @change="rolloverTargetId.set(readInputVal($event))">
+                <option value="">Backlog</option>
+                <option :for="pl in sprints().filter(x => x.status === 'planned' && x.id !== sp.id)" :value="String(pl.id)" :text="pl.name"></option>
+              </select>
+              <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="completeSprint(sp.id)">Complete &amp; Move</button>
+              <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="completingSprintId.set(null)">Cancel</button>
+            </div>
+          </div>
+
+          <!-- Cycle Insights 4-Stat Strip -->
+          <div :if="sp.status === 'active' && cycleInsights() && cycleInsights()?.sprint_id === sp.id" class="grid gap-2 grid-cols-2 sm:grid-cols-4">
+            <div class="flex flex-col gap-0.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
+              <span class="text-[10px] text-subtle">Completion</span>
+              <span class="font-semibold text-ink text-sm mono" :text="(cycleInsights()?.completion_rate ?? 0) + '%'"></span>
+            </div>
+            <div class="flex flex-col gap-0.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
+              <span class="text-[10px] text-subtle">Avg Cycle Time</span>
+              <span class="font-semibold text-ink text-sm mono" :text="cycleInsights()?.avg_cycle_time_hours != null ? (cycleInsights()!.avg_cycle_time_hours! >= 24 ? (Math.round((cycleInsights()!.avg_cycle_time_hours! / 24) * 10) / 10 + 'd') : (Math.round(cycleInsights()!.avg_cycle_time_hours!) + 'h')) : '—'"></span>
+            </div>
+            <div class="flex flex-col gap-0.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
+              <span class="text-[10px] text-subtle">Blocked</span>
+              <span class="font-semibold text-sm mono" :class="(cycleInsights()?.blocked_cards ?? 0) > 0 ? 'text-[var(--danger)]' : 'text-ink'" :text="String(cycleInsights()?.blocked_cards ?? 0)"></span>
+            </div>
+            <button type="button" class="flex flex-col gap-0.5 p-2.5 text-left bg-recessed/50 hover:bg-[var(--hover)] border border-subtle rounded-md" @click="sprintFilter.set(String(sp.id)); assigneeFilter.set('unassigned'); activeSection.set('board')">
+              <span class="text-[10px] text-subtle">Unassigned</span>
+              <span class="font-semibold text-ink text-sm mono" :text="String(cycleInsights()?.unassigned_cards ?? 0)"></span>
+            </button>
           </div>
 
           <form :if="editingSprintId() === sp.id" class="grid gap-2 grid-cols-1 md:grid-cols-4 p-3 bg-recessed/60 border border-subtle rounded-md" @submit="submitEditSprint(sp.id, $event)">
@@ -6882,8 +7225,68 @@ onDestroy(() => {
               <span>Copy URL</span>
             </button>
           </div>
-          <div class="mt-2.5 px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="'POST ' + webhookUrl() + ' · Events: issues, issue_comment, pull_request'"></div>
+          <div class="mt-2.5 px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="'POST ' + webhookUrl() + ' · Events: issues, issue_comment, pull_request, pull_request_review, check_suite'"></div>
+          <div class="flex gap-2 items-center justify-between mt-3 pt-2.5 border-subtle border-t">
+            <button type="button" class="text-muted text-xs hover:text-ink" @click="ghDeliveriesOpen.set(!ghDeliveriesOpen()); if (ghDeliveriesOpen()) void loadGhDeliveries()" :text="ghDeliveriesOpen() ? 'Hide recent deliveries' : 'View recent webhook deliveries'"></button>
+            <button :if="ghDeliveriesOpen()" type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="void loadGhDeliveries()">Refresh</button>
+          </div>
+          <div :if="ghDeliveriesOpen()" class="flex flex-col gap-1.5 mt-2">
+            <p :if="ghDeliveriesLoading()" class="text-[11px] text-subtle">Loading deliveries…</p>
+            <p :if="!ghDeliveriesLoading() && ghDeliveries().length === 0" class="text-[11px] text-subtle">No inbound GitHub webhook deliveries recorded yet.</p>
+            <div :for="d in ghDeliveries().slice(0, 15)" class="flex flex-wrap gap-2 items-center justify-between px-2.5 py-1.5 text-[11px] bg-recessed/50 border border-subtle rounded">
+              <div class="flex gap-2 items-center min-w-0">
+                <span class="px-1.5 py-0.5 font-medium rounded mono" :class="d.status === 'processed' ? 'text-[#10b981] bg-[#10b981]/10' : d.status === 'failed' ? 'text-[var(--danger)] bg-[var(--danger)]/10' : 'text-subtle bg-recessed'" :text="d.status"></span>
+                <span class="font-medium text-ink mono" :text="d.event_type"></span>
+                <span :if="d.repo_full_name" class="text-muted truncate mono" :text="d.repo_full_name || ''"></span>
+              </div>
+              <span class="text-[10px] text-subtle mono" :text="formatRelativeDate(d.received_at || undefined)"></span>
+              <p :if="d.error" class="w-full text-[10px] text-[var(--danger)] mono" :text="d.error || ''"></p>
+            </div>
+          </div>
         </div>
+
+        <!-- Outbound Workspace Webhooks (Admin/Owner) -->
+        <section :if="canManageGithub()" class="flex flex-col gap-3 p-4 text-xs panel">
+          <div class="flex flex-wrap gap-2 items-center justify-between">
+            <div>
+              <h3 class="font-semibold text-[13px] text-ink">Outbound Workspace Webhooks</h3>
+              <p class="text-muted">Push signed HMAC-SHA256 JSON events to Slack bots, CI, or custom automation endpoints.</p>
+            </div>
+            <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadWorkspaceWebhooks()">Refresh</button>
+          </div>
+          <div :if="lastCreatedHookSecret()" class="flex flex-wrap gap-2 items-center justify-between p-2.5 bg-[#10b981]/10 border border-[#10b981]/30 rounded-md">
+            <span class="text-ink">Signing secret (shown once): <code class="mono" :text="lastCreatedHookSecret()"></code></span>
+            <div class="flex gap-1.5">
+              <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="copyText(lastCreatedHookSecret(), 'webhook secret')">Copy</button>
+              <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="lastCreatedHookSecret.set('')">Dismiss</button>
+            </div>
+          </div>
+          <form class="grid gap-2 grid-cols-1 md:grid-cols-4" @submit="createWorkspaceWebhook">
+            <input type="text" required class="px-2.5 h-8 text-xs phq-input" placeholder="Webhook name" :value="newHookName()" @input="newHookName.set(readInputVal($event))">
+            <input type="url" required class="px-2.5 h-8 text-xs phq-input" placeholder="https://example.com/hook" :value="newHookUrl()" @input="newHookUrl.set(readInputVal($event))">
+            <input type="text" class="px-2.5 h-8 text-xs mono phq-input" placeholder="Events (e.g. * or card.moved)" :value="newHookEvents()" @input="newHookEvents.set(readInputVal($event))">
+            <button type="submit" class="px-3 h-8 text-xs btn-primary">Add Webhook</button>
+          </form>
+          <div class="flex flex-col gap-1.5">
+            <p :if="webhooksLoading()" class="text-[11px] text-subtle">Loading webhooks…</p>
+            <p :if="!webhooksLoading() && workspaceWebhooks().length === 0" class="text-[11px] text-subtle">No outbound webhooks configured yet.</p>
+            <div :for="hook in workspaceWebhooks()" class="flex flex-wrap gap-2 items-center justify-between px-3 py-2 bg-recessed/50 border border-subtle rounded-md">
+              <div class="flex flex-col gap-0.5 min-w-0">
+                <div class="flex gap-2 items-center">
+                  <span class="font-medium text-ink" :text="hook.name"></span>
+                  <span class="text-[10px] mono phq-chip" :text="hook.is_enabled ? 'Enabled' : 'Paused'"></span>
+                  <span :if="hook.last_delivery_status" class="text-[10px] text-subtle mono" :text="'Last: ' + hook.last_delivery_status"></span>
+                </div>
+                <span class="text-[11px] text-muted truncate mono" :text="hook.url + ' · ' + (hook.events || ['*']).join(', ')"></span>
+              </div>
+              <div class="flex gap-1.5 items-center shrink-0">
+                <button type="button" class="px-2 h-6 text-[11px] btn-ghost" :disabled="hookTestingId() === hook.id" @click="void testWorkspaceWebhook(hook)" :text="hookTestingId() === hook.id ? 'Sending…' : 'Send Test'"></button>
+                <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void toggleWorkspaceWebhook(hook)" :text="hook.is_enabled ? 'Pause' : 'Enable'"></button>
+                <button type="button" class="px-2 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void deleteWorkspaceWebhook(hook)">Delete</button>
+              </div>
+            </div>
+          </div>
+        </section>
 
         <!-- Team Admin: Personal Board Transfer (Moved out of Overview Hero) -->
         <section :if="teamAdmin()" class="flex flex-col gap-2 p-4 text-xs panel">
@@ -7114,18 +7517,36 @@ onDestroy(() => {
 
             <!-- Linked Pull Request & Issue Relations -->
             <div class="flex flex-col gap-2.5 pt-4 border-subtle border-t">
-              <div class="flex items-center justify-between">
+              <div class="flex flex-wrap gap-1.5 items-center justify-between">
                 <h3 class="font-medium text-muted text-xs">Links &amp; Relations</h3>
-                <a
-                  :if="selectedCard()?.github_pr_number"
-                  :href="selectedCard()?.github_pr_url || '#'"
-                  target="_blank"
-                  rel="noreferrer"
-                  class="mono phq-chip"
-                >
-                  <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(selectedCard()?.github_pr_state)"></i>
-                  <span :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open')"></span>
-                </a>
+                <div class="flex flex-wrap gap-1.5 items-center">
+                  <a
+                    :if="selectedCard()?.github_pr_number"
+                    :href="selectedCard()?.github_pr_url || '#'"
+                    target="_blank"
+                    rel="noreferrer"
+                    class="mono phq-chip"
+                  >
+                    <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(selectedCard()?.github_pr_state)"></i>
+                    <span :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open')"></span>
+                  </a>
+                  <span
+                    :if="selectedCard()?.github_pr_review_state"
+                    class="mono phq-chip"
+                    :style="selectedCard()?.github_pr_review_state === 'approved' ? 'color: #10b981; border-color: rgba(16,185,129,0.35)' : (selectedCard()?.github_pr_review_state === 'changes_requested' ? 'color: var(--danger); border-color: rgba(239,68,68,0.35)' : '')"
+                    :text="prReviewLabel(selectedCard()?.github_pr_review_state)"
+                  ></span>
+                  <a
+                    :if="selectedCard()?.github_ci_status"
+                    :href="selectedCard()?.github_ci_url || selectedCard()?.github_pr_url || '#'"
+                    target="_blank"
+                    rel="noreferrer"
+                    class="mono phq-chip"
+                  >
+                    <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + ciStatusColor(selectedCard()?.github_ci_status)"></span>
+                    <span :text="'CI: ' + selectedCard()?.github_ci_status"></span>
+                  </a>
+                </div>
               </div>
               <div class="flex flex-col gap-1.5">
                 <div class="flex items-center justify-between text-[11px] text-subtle">
@@ -8070,6 +8491,57 @@ onDestroy(() => {
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- User Profile & GitHub Handle Modal -->
+    <div :if="profileModalOpen()" role="dialog" aria-modal="true" aria-label="Profile settings" id="profile-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="profileModalOpen.set(false)">
+      <form class="flex flex-col gap-3 p-5 max-w-md w-full phq-popover" @submit="saveUserProfile">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-ink text-sm">Profile &amp; GitHub Handle</h2>
+          <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="profileModalOpen.set(false)">&times;</button>
+        </div>
+        <div class="flex flex-col gap-1">
+          <label for="profileNameInput" class="text-[11px] text-subtle">Display name</label>
+          <input id="profileNameInput" type="text" required data-initial-focus="true" class="px-2.5 h-8 text-xs phq-input" :value="profileNameDraft()" @input="profileNameDraft.set(readInputVal($event))">
+        </div>
+        <div class="flex flex-col gap-1">
+          <label for="profileGhInput" class="text-[11px] text-subtle">GitHub username (for automatic assignee &amp; @mention sync)</label>
+          <input id="profileGhInput" type="text" class="px-2.5 h-8 text-xs mono phq-input" placeholder="octocat" :value="profileGhLoginDraft()" @input="profileGhLoginDraft.set(readInputVal($event))">
+        </div>
+        <div class="flex gap-2 justify-end pt-1">
+          <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="profileModalOpen.set(false)">Cancel</button>
+          <button type="submit" :disabled="profileSaving()" class="px-3 h-7 text-xs btn-primary" :text="profileSaving() ? 'Saving…' : 'Save Profile'"></button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Import CSV / JSON Modal -->
+    <div :if="importModalOpen()" role="dialog" aria-modal="true" aria-label="Import issues" id="import-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="importModalOpen.set(false)">
+      <form class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover" @submit="submitBoardImport">
+        <div class="flex items-center justify-between">
+          <h2 class="font-semibold text-ink text-sm" :text="'Import Issues into ' + (activeBoard()?.name || 'Board')"></h2>
+          <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="importModalOpen.set(false)">&times;</button>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center justify-between text-xs">
+          <div class="flex items-center p-0.5 bg-recessed border border-line rounded-md">
+            <button type="button" class="px-2.5 h-6 rounded" :class="importFormat() === 'csv' ? 'bg-surface text-ink font-medium' : 'text-subtle'" @click="importFormat.set('csv')">CSV</button>
+            <button type="button" class="px-2.5 h-6 rounded" :class="importFormat() === 'json' ? 'bg-surface text-ink font-medium' : 'text-subtle'" @click="importFormat.set('json')">JSON</button>
+          </div>
+          <label class="px-2.5 py-1 text-[11px] cursor-pointer btn-ghost">
+            <span>Upload .csv / .json</span>
+            <input type="file" accept=".csv,.json,text/csv,application/json" class="hidden" @change="handleImportFileChange($event)">
+          </label>
+        </div>
+        <textarea rows="6" data-initial-focus="true" class="p-2.5 text-xs mono phq-input" :placeholder="importFormat() === 'csv' ? 'Title,Description,Status,Priority,Labels\nFix login,Handle edge case,To Do,high,bug' : '[{&quot;title&quot;:&quot;Fix login&quot;,&quot;priority&quot;:&quot;high&quot;}]'" :value="importText()" @input="importText.set(readInputVal($event))"></textarea>
+        <div :if="importPreviewRows().length > 0" class="flex flex-col gap-1 p-2.5 text-[11px] bg-recessed/50 border border-subtle rounded-md">
+          <span class="font-medium text-muted">Preview (first 5 rows)</span>
+          <span :for="row in importPreviewRows()" class="text-subtle truncate mono" :text="row"></span>
+        </div>
+        <div class="flex gap-2 justify-end">
+          <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="importModalOpen.set(false)">Cancel</button>
+          <button type="submit" :disabled="importBusy() || !importText().trim()" class="px-3 h-7 text-xs btn-primary" :text="importBusy() ? 'Importing…' : 'Import Issues'"></button>
+        </div>
+      </form>
     </div>
 
     <!-- Bottom-Right Floating Linear Toast Stack (Zero Layout Shift + Undo) -->
