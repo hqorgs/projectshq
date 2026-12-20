@@ -1844,7 +1844,7 @@ function onMarkdownClick(e: MouseEvent, isDescription: boolean): void {
     return
   const copyBtn = target.closest<HTMLElement>('[data-copy-code]')
   if (copyBtn) {
-    const code = copyBtn.closest('.phq-md-code-wrap')?.querySelector('pre code')?.textContent ?? ''
+    const code = copyBtn.closest('.phq-code-wrap')?.querySelector('pre code')?.textContent ?? ''
     if (code)
       void copyText(code, 'code block')
     return

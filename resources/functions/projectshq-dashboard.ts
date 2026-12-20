@@ -490,7 +490,7 @@ export function matchesSmartSearch(card: PhqCard, rawQuery: string, currentUserI
         return false
       continue
     }
-    if (tok === 'is:unassigned') {
+    if (tok === 'is:unassigned' || tok === 'assignee:none' || tok === 'assignee:unassigned') {
       if (card.assignee_user_id)
         return false
       continue

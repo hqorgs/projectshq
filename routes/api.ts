@@ -1144,7 +1144,7 @@ route.get('/search', async (request: any) => {
   const priority = (url.searchParams.get('priority') || '').trim().toLowerCase()
   const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 25)))
   const params: unknown[] = [workspace.id]
-  let where = 'c.workspace_id = ? AND c.is_archived = 0 AND b.member_user_id IS NULL'
+  let where = 'b.workspace_id = ? AND c.is_archived = 0 AND b.member_user_id IS NULL'
   if (q) {
     const like = `%${q}%`
     where += ' AND (LOWER(c.card_key) LIKE ? OR LOWER(c.title) LIKE ? OR LOWER(COALESCE(c.description, \'\')) LIKE ? OR LOWER(COALESCE(c.labels_json, \'\')) LIKE ?)'
@@ -1204,7 +1204,7 @@ route.get('/me/issues', async (request: any) => {
      FROM cards c
      JOIN boards b ON b.id = c.board_id
      LEFT JOIN board_columns col ON col.id = c.column_id
-     WHERE c.workspace_id = ? AND c.is_archived = 0 AND b.member_user_id IS NULL ${extra}
+     WHERE b.workspace_id = ? AND c.is_archived = 0 AND b.member_user_id IS NULL ${extra}
      ORDER BY CASE c.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, c.updated_at DESC
      LIMIT 120`,
     params,

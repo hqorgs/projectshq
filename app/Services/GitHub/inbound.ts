@@ -182,7 +182,11 @@ async function handlePullRequestWebhook(
   let movedCount = 0
   for (const key of keys) {
     const [card] = await rows<{ id: number, board_id: number, column_id: number, card_key: string }>(
-      'SELECT id, board_id, column_id, card_key FROM cards WHERE workspace_id = ? AND UPPER(card_key) = ? AND is_archived = 0 LIMIT 1',
+      `SELECT c.id, c.board_id, c.column_id, c.card_key
+       FROM cards c
+       JOIN boards b ON b.id = c.board_id
+       WHERE b.workspace_id = ? AND UPPER(c.card_key) = ? AND c.is_archived = 0
+       LIMIT 1`,
       [workspaceId, key],
     )
     if (!card)
