@@ -250,6 +250,7 @@ export interface CardDetailPayload {
   card: ProjectsCard
   checklists: ProjectsChecklistItem[]
   comments: ProjectsComment[]
+  activities?: ProjectsActivity[]
 }
 
 export interface CardFilterOptions {
@@ -1854,6 +1855,10 @@ export async function toggleChecklistItem(profile: ProjectsProfile, itemId: numb
   return apiRequest(profile, `/api/checklists/${itemId}`, { method: 'PATCH', body: { is_completed: isCompleted } })
 }
 
+export async function updateChecklistItemTitle(profile: ProjectsProfile, itemId: number, title: string): Promise<{ item: ProjectsChecklistItem }> {
+  return apiRequest(profile, `/api/checklists/${itemId}`, { method: 'PATCH', body: { title } })
+}
+
 export async function deleteChecklistItem(profile: ProjectsProfile, itemId: number): Promise<{ ok: boolean }> {
   return apiRequest(profile, `/api/checklists/${itemId}`, { method: 'DELETE' })
 }
@@ -1865,12 +1870,36 @@ export async function addCardComment(profile: ProjectsProfile, cardId: number, b
   })
 }
 
+export async function updateCardComment(profile: ProjectsProfile, commentId: number, body: string): Promise<{ comment: ProjectsComment }> {
+  return apiRequest(profile, `/api/comments/${commentId}`, { method: 'PATCH', body: { body } })
+}
+
+export async function deleteCardComment(profile: ProjectsProfile, commentId: number): Promise<{ ok: boolean }> {
+  return apiRequest(profile, `/api/comments/${commentId}`, { method: 'DELETE' })
+}
+
 export async function retryGitHubComment(profile: ProjectsProfile, commentId: number): Promise<{ comment: ProjectsComment }> {
   return apiRequest(profile, `/api/comments/${commentId}/push-github`, { method: 'POST', body: {} })
 }
 
-export async function createSprint(profile: ProjectsProfile, boardId: number, payload: { name: string, goal?: string }): Promise<{ sprint: ProjectsSprint }> {
+export async function createSprint(profile: ProjectsProfile, boardId: number, payload: { name: string, goal?: string, start_date?: string | null, end_date?: string | null }): Promise<{ sprint: ProjectsSprint }> {
   return apiRequest(profile, `/api/boards/${boardId}/sprints`, { method: 'POST', body: payload })
+}
+
+export async function updateSprint(profile: ProjectsProfile, sprintId: number, payload: { name?: string, goal?: string | null, start_date?: string | null, end_date?: string | null }): Promise<{ sprint: ProjectsSprint }> {
+  return apiRequest(profile, `/api/sprints/${sprintId}`, { method: 'PATCH', body: payload })
+}
+
+export async function deleteSprint(profile: ProjectsProfile, sprintId: number): Promise<{ ok: boolean }> {
+  return apiRequest(profile, `/api/sprints/${sprintId}`, { method: 'DELETE' })
+}
+
+export async function fetchSprintBurndown(profile: ProjectsProfile, sprintId: number): Promise<{ sprint_id: number, total_scope: number, points: Array<{ date: string, ideal: number, scope: number, completed: number | null }> }> {
+  return apiRequest(profile, `/api/sprints/${sprintId}/burndown`)
+}
+
+export async function searchWorkspaceCards(profile: ProjectsProfile, query: string, limit = 15): Promise<{ results: ProjectsCard[] }> {
+  return apiRequest(profile, `/api/search?q=${encodeURIComponent(query)}&limit=${limit}`)
 }
 
 export async function startSprint(profile: ProjectsProfile, sprintId: number): Promise<{ sprint: ProjectsSprint }> {

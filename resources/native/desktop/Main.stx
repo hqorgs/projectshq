@@ -54,6 +54,7 @@ import {
   createSprint,
   DEFAULT_PROJECTSHQ_URL,
   deleteCard,
+  deleteCardComment,
   deleteChecklistItem,
   disconnectGitHub,
   discoverGitHubRepos,
@@ -108,7 +109,7 @@ import {
   setNativeDockBadge,
 } from '../desktop-sync'
 
-type Section = 'overview' | 'board' | 'list' | 'sprints' | 'team' | 'member' | 'github'
+type Section = 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'member' | 'github'
 type GitHubRepoFilter = 'all' | 'syncing' | 'paused' | 'issues'
 type GitHubRepoSort = 'issues' | 'synced' | 'name'
 
@@ -116,7 +117,8 @@ const SECTION_LABELS: Record<Section, string> = {
   overview: 'Overview',
   board: 'Kanban Board',
   list: 'List & Triage',
-  sprints: 'Sprints & Backlog',
+  sprints: 'Cycles & Backlog',
+  roadmap: 'Roadmap & Timeline',
   team: 'Team Boards',
   member: 'Member Board',
   github: 'GitHub Two-Way Sync',
@@ -330,6 +332,7 @@ const dragOverColId = state<number | null>(null)
 const inspectorScrollResetKey = state(1)
 const detailChecklists = state<ProjectsChecklistItem[]>([])
 const detailComments = state<ProjectsComment[]>([])
+const detailActivities = state<ProjectsActivity[]>([])
 const detailLoading = state(false)
 const detailBusy = state(false)
 type CardFieldPatch = Partial<Pick<ProjectsCard, 'priority' | 'card_type' | 'sprint_id' | 'assignee_user_id' | 'assignee_name' | 'due_date'>> & {
@@ -360,10 +363,16 @@ const inspectorTab = state<InspectorTab>('details')
 const expandedDescription = state(false)
 const addedStepId = state<number | null>(null)
 const completedChecklistCount = derived(() => detailChecklists().filter(i => i.is_completed).length)
+const roadmapScheduledCards = derived(() =>
+  cards()
+    .filter(c => Boolean(c.due_date))
+    .sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || ''))),
+)
+const roadmapUnscheduledCards = derived(() => cards().filter(c => !c.due_date).slice(0, 20))
 const inspectorTabs = derived(() => [
   { label: 'Details', value: 'details' },
   { label: 'Checklist ' + completedChecklistCount() + '/' + detailChecklists().length, value: 'checklist' },
-  { label: 'Comments ' + detailComments().length, value: 'comments' },
+  { label: 'Activity ' + (detailComments().length + detailActivities().length), value: 'comments' },
 ])
 function switchInspectorTab(tab: InspectorTab): void {
   inspectorTab.set(tab)
@@ -1000,6 +1009,7 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
     { id: 'cmd-board', group: 'Navigation', label: 'Go to Board', meta: '⌘2', symbol: 'rectangle.3.group', run: () => selectSection('board') },
     { id: 'cmd-list', group: 'Navigation', label: 'Go to List & Triage', meta: '⌘3', symbol: 'list.bullet', run: () => selectSection('list') },
     { id: 'cmd-cycles', group: 'Navigation', label: 'Go to Cycles', meta: '⌘4', symbol: 'flag', run: () => selectSection('sprints') },
+    { id: 'cmd-roadmap', group: 'Navigation', label: 'Go to Roadmap', meta: '⌘7', symbol: 'calendar', run: () => selectSection('roadmap') },
     { id: 'cmd-overview', group: 'Navigation', label: 'Go to Overview', meta: '⌘1', symbol: 'square.grid.2x2', run: () => selectSection('overview') },
     { id: 'cmd-team', group: 'Navigation', label: 'Go to Team Boards', meta: '⌘5', symbol: 'person.2', run: () => selectSection('team') },
     { id: 'cmd-github', group: 'Navigation', label: 'Go to GitHub Sync', meta: '⌘6', symbol: 'arrow.triangle.2.circlepath', run: () => selectSection('github') },
@@ -2266,6 +2276,7 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
       return
     detailChecklists.set(payload.checklists ?? [])
     detailComments.set(payload.comments ?? [])
+    detailActivities.set(payload.activities ?? [])
     const latest = payload.card
     if (!preserve || editTitle() === previous.title)
       editTitle.set(latest.title)
@@ -2334,6 +2345,7 @@ function closeCardInspector(remember = true): void {
   commentPostGitHub.set(true)
   detailChecklists.set([])
   detailComments.set([])
+  detailActivities.set([])
 }
 
 function openSwitcher(withNewBoard = false): void {
@@ -2642,7 +2654,8 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     { separator: true },
     { id: 'copy-key', title: 'Copy Issue ID', icon: 'number' },
     { id: 'copy-branch', title: 'Copy Git Branch Name', icon: 'arrow.triangle.branch' },
-    { id: 'copy-link', title: 'Copy Card Link', icon: 'link' },
+    { id: 'copy-link', title: 'Copy Issue Link', icon: 'link' },
+    { id: 'duplicate', title: 'Duplicate Issue', icon: 'plus.square.on.square' },
     { id: 'copy-ai', title: 'Copy AI Implementation Prompt', icon: 'sparkles' },
     ...(card.github_url ? [{ id: 'copy-gh', title: 'Copy GitHub Link', icon: 'link' }] : []),
     ...(card.github_url ? [{ id: 'open-gh', title: `Open GitHub #${card.github_issue_number}`, icon: 'safari' }] : []),
@@ -2665,6 +2678,8 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     await copyAiPromptForCard(card)
   else if (choice === 'copy-link')
     await copyCardLink(card)
+  else if (choice === 'duplicate')
+    await duplicateDesktopCard(card)
   else if (choice === 'copy-branch' && await copyToClipboard(desktopBranchName(card)))
     flashNotice('Copied branch name for ' + card.card_key + '.')
   else if (choice === 'copy-key' && await copyToClipboard(card.card_key))
@@ -2945,6 +2960,26 @@ async function handleAddComment(): Promise<void> {
   finally {
     if (!session?.signal.aborted)
       addingComment.set(false)
+  }
+}
+
+async function handleDeleteComment(comment: ProjectsComment): Promise<void> {
+  const p = profile()
+  const card = selectedCard()
+  if (!p || !card)
+    return
+  const prev = detailComments()
+  const next = prev.filter(c => c.id !== comment.id)
+  detailComments.set(next)
+  patchCardLocally(card.id, { comment_count: next.length })
+  try {
+    await deleteCardComment(p, comment.id)
+    flashNotice('Comment deleted.')
+  }
+  catch {
+    detailComments.set(prev)
+    patchCardLocally(card.id, { comment_count: prev.length })
+    flashNotice('Could not delete comment.')
   }
 }
 
@@ -3726,6 +3761,7 @@ const navigation = derived(() => {
       { id: 'board', label: 'Board', icon: 'rectangle.3.group', badge: formatCount(cards().length), color: 'secondaryLabel' },
       { id: 'list', label: 'List & Triage', icon: 'list.bullet', badge: '', color: 'secondaryLabel' },
       { id: 'sprints', label: 'Cycles', icon: 'flag', badge: '', color: 'secondaryLabel' },
+      { id: 'roadmap', label: 'Roadmap', icon: 'calendar', badge: '', color: 'secondaryLabel' },
       { id: 'team', label: 'Team', icon: 'person.2', badge: formatCount(teamRoster().length), color: 'secondaryLabel' },
       { id: 'github', label: 'GitHub Sync', icon: 'arrow.triangle.2.circlepath', badge: stats().syncedReposCount ? formatCount(stats().syncedReposCount) : '', color: 'secondaryLabel' },
     ],
@@ -3888,9 +3924,10 @@ onMount(() => {
         { id: 'nav-overview', label: 'Overview', shortcut: 'cmd+1', icon: 'sparkles' },
         { id: 'nav-board', label: 'Kanban Board', shortcut: 'cmd+2', icon: 'rectangle.3.group.fill' },
         { id: 'nav-list', label: 'List & Triage', shortcut: 'cmd+3', icon: 'list.bullet.rectangle.portrait.fill' },
-        { id: 'nav-sprints', label: 'Sprints & Backlog', shortcut: 'cmd+4', icon: 'flag.checkered' },
+        { id: 'nav-sprints', label: 'Cycles & Backlog', shortcut: 'cmd+4', icon: 'flag.checkered' },
         { id: 'nav-team', label: 'Team Boards', shortcut: 'cmd+5', icon: 'person.2.fill' },
         { id: 'nav-github', label: 'GitHub Sync', shortcut: 'cmd+6', icon: 'arrow.triangle.2.circlepath.circle.fill' },
+        { id: 'nav-roadmap', label: 'Roadmap & Timeline', shortcut: 'cmd+7', icon: 'calendar' },
         { separator: true },
         { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+k', icon: 'command' },
         { id: 'command-menu-alt', label: 'Command Palette...', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
@@ -4013,6 +4050,8 @@ onMount(() => {
       selectSection('team')
     else if (id === 'nav-github')
       selectSection('github')
+    else if (id === 'nav-roadmap')
+      selectSection('roadmap')
   })
 
   const stopMessages = onDesktopMessage((msg) => {
@@ -4486,7 +4525,7 @@ onMount(() => {
               <Text accessibilityRole="header" class="font-semibold text-[13px]" :numberOfLines="1" :text="activeSprint()?.name || 'Cycle Focus'" />
             </View>
             <Button variant="secondary" class="h-[24px] text-[12px]" style="color: label"
-              :title="activeSprint() ? 'Open Sprints' : 'Plan Sprint'"
+              :title="activeSprint() ? 'Open Cycles' : 'Plan Cycle'"
               @click="selectSection('sprints')"
             />
           </View>
@@ -4966,9 +5005,81 @@ onMount(() => {
             :accessibilityLabel="group.id === 'scope' ? 'Move ' + card.card_key + ' to backlog' : 'Add ' + card.card_key + ' to ' + activeSprint()?.name"
             @click="setCardField(card, { sprint_id: group.id === 'scope' ? null : activeSprint()?.id ?? null })" />
         </View>
-        <Text :if="!group.count" class="py-[12px] text-[13px]" :style="theme().metadata" :text="group.id === 'backlog' ? 'No cards in the backlog.' : activeSprint() ? 'Use + to add cards from the backlog.' : 'Create a sprint to start planning.'" />
+        <Text :if="!group.count" class="py-[12px] text-[13px]" :style="theme().metadata" :text="group.id === 'backlog' ? 'No issues in the backlog.' : activeSprint() ? 'Use + to add issues from the backlog.' : 'Create a cycle to start planning.'" />
         <Button :if="group.id === 'backlog' && group.count > backlogLimit()" testID="more-backlog" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - backlogLimit()) + ' remaining)'" @click="backlogLimit.set(backlogLimit() + 60)" />
       </View>
+    </View>
+  </View>
+
+  <!-- SECTION 4B: ROADMAP & TIMELINE -->
+  <View :if="!showInspectorList() && activeSection() === 'roadmap'" testID="section-roadmap" animationType="fade" class="flex-col gap-[12px]">
+    <View class="flex-row items-center justify-between p-[16px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-1 flex-col gap-[3px]">
+        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Roadmap & Timeline" />
+        <Text class="text-[12px]" style="color: secondaryLabel" :text="sprints().length + ' cycle(s) · ' + roadmapScheduledCards().length + ' scheduled milestone(s)'" />
+      </View>
+      <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" symbol="flag" title="Manage Cycles" @click="selectSection('sprints')" />
+    </View>
+
+    <View :if="sprints().length > 0" class="flex-col gap-[8px] p-[14px] border rounded-[10px]" :style="theme().panel">
+      <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Cycles" />
+      <View :for="sp in sprints()" :key="'rm-sp-' + sp.id" class="flex-col gap-[5px] py-[7px] border-b" :style="theme().lineSubtle">
+        <View class="flex-row gap-[8px] items-center justify-between">
+          <View class="flex-1 flex-row gap-[8px] items-center min-w-0">
+            <Text class="font-medium text-[13px]" :numberOfLines="1" :text="sp.name" />
+            <PhqBadge :label="String(sp.status || 'planned')" :tone="sp.status === 'active' ? 'accent' : 'glass'" size="xs" />
+          </View>
+          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="(sp.starts_at ? sp.starts_at.slice(0, 10) : 'No start') + ' → ' + (sp.ends_at ? sp.ends_at.slice(0, 10) : 'No end')" />
+        </View>
+        <View class="flex-row gap-[10px] items-center">
+          <View class="overflow-hidden flex-1 h-[5px] rounded-full" :style="theme().track">
+            <View class="h-[5px] rounded-full" :style="'background-color: ' + theme().accent.color + '; width: ' + computeSprintProgress(sp, cards(), columns()).pct + '%'" />
+          </View>
+          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="computeSprintProgress(sp, cards(), columns()).pct + '%'" />
+        </View>
+      </View>
+    </View>
+
+    <View class="flex-col gap-[6px] p-[14px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-row items-center justify-between pb-[4px]">
+        <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Scheduled Milestones" />
+        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="roadmapScheduledCards().length + ' due'" />
+      </View>
+      <Pressable
+        :for="card in roadmapScheduledCards()"
+        :key="'rm-due-' + card.id"
+        accessibilityRole="button"
+        :accessibilityLabel="card.card_key + ' ' + card.title + ' due ' + (card.due_date || '')"
+        class="flex-row gap-[8px] items-center px-[8px] py-[7px] border-b"
+        :style="{ ...listRowStyle(card.id), ...theme().lineSubtle }"
+        @click="openCardInspector(card)"
+        @contextmenu="void openCardActionsMenu(card)"
+      >
+        <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
+        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
+        <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
+        <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
+        <Text class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="(card.due_date || '').slice(0, 10)" />
+      </Pressable>
+      <Text :if="roadmapScheduledCards().length === 0" class="py-[10px] text-[12px]" :style="theme().metadata" text="No issues have due dates set yet. Click any issue to set a target date." />
+    </View>
+
+    <View :if="roadmapUnscheduledCards().length > 0" class="flex-col gap-[6px] p-[14px] border rounded-[10px]" :style="theme().panel">
+      <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Unscheduled Issues" />
+      <Pressable
+        :for="card in roadmapUnscheduledCards()"
+        :key="'rm-un-' + card.id"
+        accessibilityRole="button"
+        class="flex-row gap-[8px] items-center px-[8px] py-[6px] border-b"
+        :style="{ ...listRowStyle(card.id), ...theme().lineSubtle }"
+        @click="openCardInspector(card)"
+        @contextmenu="void openCardActionsMenu(card)"
+      >
+        <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
+        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
+        <Text class="flex-1 text-[13px]" :numberOfLines="1" :text="card.title" />
+        <Text class="text-[11px]" :style="theme().metadata" text="Set due date →" />
+      </Pressable>
     </View>
   </View>
 
@@ -5064,6 +5175,7 @@ onMount(() => {
             class="flex-col gap-[5px] p-[9px] rounded-[8px]"
             :style="kanbanCardStyle(card.id)"
             @click="openCardInspector(card)"
+            @contextmenu="void openCardActionsMenu(card)"
             @dragstart="draggingCardId.set(card.id)"
             @dragend="draggingCardId.set(null); dragOverMemberKey.set(null)"
             @drag-over="dragOverMemberKey.set('member-' + lane.member.user_id)"
@@ -5120,6 +5232,7 @@ onMount(() => {
             class="flex-col gap-[5px] p-[9px] rounded-[8px]"
             :style="kanbanCardStyle(card.id)"
             @click="openCardInspector(card)"
+            @contextmenu="void openCardActionsMenu(card)"
             @dragstart="draggingCardId.set(card.id)"
             @dragend="draggingCardId.set(null); dragOverMemberKey.set(null)"
             @drag-over="dragOverMemberKey.set('unassigned')"
@@ -5213,7 +5326,10 @@ onMount(() => {
             <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
             <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="col.name" />
           </View>
-          <Text class="font-medium font-mono text-[11px]" style="color: secondaryLabel" :text="String(memberCardsInColumn(col.id).length)" />
+          <View class="flex-row gap-[4px] items-center">
+            <Text class="font-medium font-mono text-[11px]" style="color: secondaryLabel" :text="String(memberCardsInColumn(col.id).length)" />
+            <Button variant="toolbar" iconOnly symbol="plus" class="h-[20px] w-[20px] text-[11px]" style="color: secondaryLabel" title="Add issue" tooltip="Add issue to member board" @click="focusNativeControl('member-quick-add-input')" />
+          </View>
         </Pressable>
 
         <View class="flex-col gap-[6px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
@@ -5600,7 +5716,15 @@ onMount(() => {
       </View>
 
       <View :if="inspectorTab() === 'comments'" testID="inspector-comments" class="flex-col gap-[12px]">
-        <Text :if="!detailComments().length" class="text-[13px]" style="color: secondaryLabel" text="No comments yet." />
+        <Text :if="!detailComments().length && !detailActivities().length" class="text-[13px]" style="color: secondaryLabel" text="No activity or comments yet." />
+        <View :if="detailActivities().length > 0" class="flex-col gap-[6px] p-[10px] rounded-[8px]" :style="theme().panel">
+          <Text class="font-medium text-[11px]" :style="theme().metadata" text="Recent Activity" />
+          <View :for="act in detailActivities().slice(0, 8)" :key="'act-' + act.id" class="flex-row gap-[6px] items-center">
+            <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: theme().accent.color }" aria-hidden="true" />
+            <Text class="flex-1 text-[11px]" style="color: secondaryLabel" :numberOfLines="2" :text="act.actor_name + ' · ' + (act.summary || act.action)" />
+            <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(act.created_at)" />
+          </View>
+        </View>
         <View :for="cm in detailComments()" :key="'cm-' + cm.id" :testID="'comment-' + cm.id" class="flex-row gap-[9px] items-start pb-[12px] border-b" :style="theme().line">
           <View class="items-center justify-center h-[28px] w-[28px] rounded-full" :style="{ backgroundColor: theme().link.color }">
             <Text class="font-semibold text-[11px] text-white" :text="memberInitials(cm.author_name)" />
@@ -5609,6 +5733,7 @@ onMount(() => {
             <View class="flex-row gap-[8px] items-center">
               <Text class="flex-1 font-semibold text-[13px]" :numberOfLines="1" :text="cm.author_name" />
               <Text class="text-[11px]" style="color: secondaryLabel" :text="formatRelativeTime(cm.created_at)" />
+              <Button iconOnly variant="ghost" symbol="trash" class="h-[20px] w-[20px] text-[11px]" style="color: secondaryLabel" title="Delete comment" :accessibilityLabel="'Delete comment by ' + cm.author_name" @click="void handleDeleteComment(cm)" />
             </View>
             <Text class="text-[13px]" :text="cm.body" />
           </View>

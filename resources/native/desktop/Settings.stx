@@ -1,4 +1,5 @@
 <script client>
+import { desktopAppearance } from './appearance'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import type { CardPriority, ProjectsProfile } from '../projectshq-client'
@@ -36,6 +37,8 @@ import {
 } from '../desktop-sync'
 
 const currentPane = state(getInitialWindowParam('pane') || 'workspaces')
+const darkMode = useMediaQuery('(prefers-color-scheme: dark)')
+const theme = derived(() => desktopAppearance(darkMode()))
 const profile = state<ProjectsProfile | null>(activeProfile())
 const profiles = state<ProjectsProfile[]>(loadProfiles().profiles)
 
@@ -424,53 +427,90 @@ onMount(() => {
     </SettingsGroup>
 
     <SettingsGroup header="Keyboard Shortcuts">
-      <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Sprints, Team, and GitHub Sync (hold ⌘ to preview)." setting="sc-sections">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘1 to ⌘6'" />
+      <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Cycles, Team, GitHub Sync, and Roadmap." setting="sc-sections">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘1 – ⌘7" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Command menu" description="Jump to commands, projects, teams, and issues from anywhere." setting="sc-command-menu">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘K" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Switch teams" description="Open the quick team and project switcher." setting="sc-switcher">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘T" />
+        </View>
+      </SettingsRow>
+      <SettingsRow label="Undo last change" description="Revert the most recent status, priority, or assignment change." setting="sc-undo">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘Z" />
+        </View>
       </SettingsRow>
       <SettingsRow label="Show or hide sidebar" setting="sc-sidebar">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⌃⌘S" />
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌃⌘S" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Save card changes" setting="sc-save">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⌘S" />
+      <SettingsRow label="Save issue changes" setting="sc-save">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘S" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Switch teams" description="Search for a team or create a project." setting="sc-switcher">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘K'" />
+      <SettingsRow label="Focus search" description="Jump straight to the issue or repository search field." setting="sc-search">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘F" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Command menu" description="Jump to commands, projects, and issues from anywhere." setting="sc-command-menu">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘P'" />
+      <SettingsRow label="Create new issue" description="Start an issue in the current project." setting="sc-new-card">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘N" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Focus search" description="Jump straight to the card or repository search field." setting="sc-search">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘F'" />
+      <SettingsRow label="Navigate issues" description="Move selection to the previous or next issue." setting="sc-nav-cards">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘↑ / ⌘↓" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Create new card" description="Start a card in the current project." setting="sc-new-card">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘N'" />
+      <SettingsRow label="Move issue between columns" description="Move the inspected issue left or right by one Kanban column." setting="sc-move-card">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘[ / ⌘]" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Navigate cards" description="Move selection to the previous or next card." setting="sc-nav-cards">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘↑ / ⌘↓'" />
+      <SettingsRow label="Close inspector or clear selection" setting="sc-close">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="Esc" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Move card between columns" description="Move the inspected card left or right by one Kanban column." setting="sc-move-card">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘[ / ⌘]'" />
-      </SettingsRow>
-      <SettingsRow label="Close inspector or panel" setting="sc-close">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="Esc" />
-      </SettingsRow>
-      <SettingsRow label="Copy link" setting="sc-link">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⇧⌘L" />
+      <SettingsRow label="Copy shareable issue link" setting="sc-link">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘L" />
+        </View>
       </SettingsRow>
       <SettingsRow label="Open in browser" setting="sc-web">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" text="⇧⌘O" />
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘O" />
+        </View>
       </SettingsRow>
       <SettingsRow label="Sync all GitHub repositories" description="Pull latest GitHub issues across all enabled repositories." setting="sc-github-sync">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘G'" />
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘G" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Copy AI implementation prompt" description="Copy a structured Markdown engineering prompt for the selected card." setting="sc-ai-prompt">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘C'" />
+      <SettingsRow label="Copy AI implementation prompt" description="Copy a structured Markdown engineering prompt for the selected issue." setting="sc-ai-prompt">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘C" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Copy board Markdown digest" description="Copy a formatted Markdown table of visible cards." setting="sc-digest">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⇧⌘D'" />
+      <SettingsRow label="Copy board Markdown digest" description="Copy a formatted Markdown table of visible issues." setting="sc-digest">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘D" />
+        </View>
       </SettingsRow>
-      <SettingsRow label="Refresh workspace" description="Fetch latest boards, sprints, and GitHub sync status." setting="sc-refresh">
-        <Text class="font-semibold text-[12px]" style="color: secondaryLabel" :text="'⌘R'" />
+      <SettingsRow label="Refresh workspace" description="Fetch latest boards, cycles, and GitHub sync status." setting="sc-refresh">
+        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
+          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘R" />
+        </View>
       </SettingsRow>
     </SettingsGroup>
 
