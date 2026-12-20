@@ -2,16 +2,17 @@
 export const mono = $bool($props.mono)
 const extraClass = String($props.className || $props.class || '').trim()
 export const rootClasses = `shrink-0 flex-row gap-[4px] items-center justify-center rounded-full ${extraClass}`.trim()
-export const textClasses = mono ? 'font-bold font-mono text-center' : 'font-bold text-center'
+export const textClasses = mono ? 'font-medium font-mono text-center' : 'font-medium text-center'
 </script>
 <script client>
 const asText = (value: unknown): string => (value == null ? '' : String(value))
 const labelProp = useReactiveProp('label', '', { parse: asText })
 const dotColor = useReactiveProp('dotColor', '', { parse: asText })
 const symbol = useReactiveProp('symbol', '', { parse: asText })
-const iconColor = useReactiveProp('iconColor', '#ffffff', { parse: asText })
+const iconColor = useReactiveProp('iconColor', '', { parse: asText })
 const tone = useReactiveProp('tone', 'neutral', { parse: asText })
 const bgProp = useReactiveProp('bg', '', { parse: asText })
+const borderProp = useReactiveProp('borderColor', '', { parse: asText })
 const colorProp = useReactiveProp('color', '', { parse: asText })
 const sizeProp = useReactiveProp('size', 'sm', { parse: asText })
 const minWidthProp = useReactiveProp('minWidth', '', { parse: asText })
@@ -22,28 +23,35 @@ const palette = derived(() => {
   switch (tone()) {
     case 'danger':
     case 'urgent':
-      return { bg: '#a32c42', fg: '#ffffff' }
+      return { bg: '#dc26261e', fg: '#f87171', border: '#dc262644' }
     case 'accent':
     case 'info':
-      return { bg: '#2557b0', fg: '#ffffff' }
+      return { bg: '#5e6ad222', fg: '#6e7bf2', border: '#5e6ad248' }
+    case 'outline':
+    case 'hairline':
+      return { bg: '#00000000', fg: 'secondaryLabel', border: '#85858f36' }
     default:
-      return { bg: '#85858f25', fg: 'label' }
+      return { bg: '#85858f1c', fg: 'secondaryLabel', border: '#85858f24' }
   }
 })
 
 const boxStyle = derived(() => {
   const s = sizeProp()
-  const h = s === 'xs' ? 18 : 22
-  const px = s === 'xs' ? 5 : 6
+  const h = s === 'xs' ? 18 : 21
+  const px = s === 'xs' ? 6 : 7
   const mw = minWidthProp() ? `; min-width: ${minWidthProp()}` : `; min-width: ${h}px`
-  return `background-color: ${bgProp() || palette().bg}; height: ${h}px; padding-left: ${px}px; padding-right: ${px}px${mw}`
+  const border = borderProp() || palette().border
+  const borderStyle = border ? `; border-width: 1px; border-color: ${border}` : ''
+  return `background-color: ${bgProp() || palette().bg}; height: ${h}px; padding-left: ${px}px; padding-right: ${px}px${mw}${borderStyle}`
 })
 
 const textStyle = derived(() => {
   const s = sizeProp()
   const fs = s === 'xs' ? 10 : 11
-  return `color: ${colorProp() || palette().fg}; font-size: ${fs}px; padding-top: 2px; text-align: center`
+  return `color: ${colorProp() || palette().fg}; font-size: ${fs}px; text-align: center`
 })
+
+const resolvedIconColor = derived(() => iconColor() || colorProp() || palette().fg)
 </script>
 
 <View
@@ -53,7 +61,7 @@ const textStyle = derived(() => {
   :aria-hidden="a11yHiddenProp() ? 'true' : undefined"
 >
   <View :if="Boolean(dotColor())" class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: dotColor() }" aria-hidden="true" />
-  <Icon :if="Boolean(symbol())" :symbol="symbol()" class="h-[11px] w-[11px]" :style="{ color: iconColor() }" aria-hidden="true" />
+  <Icon :if="Boolean(symbol())" :symbol="symbol()" class="h-[11px] w-[11px]" :style="{ color: resolvedIconColor() }" aria-hidden="true" />
   <Text
     class="{{ textClasses }}"
     :style="textStyle()"

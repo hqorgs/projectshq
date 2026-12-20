@@ -26,40 +26,40 @@ const resolvedBg = derived(() => {
     return bgProp()
   const v = variantProp()
   if (v === 'primary' || activeProp())
-    return '#ffffff'
+    return '#5e6ad2'
   if (v === 'danger')
-    return '#D7585E'
+    return '#dc2626'
   if (v === 'success')
-    return '#10b981'
-  return '#ffffff1c'
+    return '#16a34a'
+  return '#85858f1c'
 })
 
 const resolvedColor = derived(() => {
   if (colorProp())
     return colorProp()
   const v = variantProp()
-  if (v === 'primary' || activeProp())
-    return '#23284F'
-  return '#ffffff'
+  if (v === 'primary' || activeProp() || v === 'danger' || v === 'success')
+    return '#ffffff'
+  return 'label'
 })
 
 const resolvedHeight = derived(() => {
   if (heightProp())
     return heightProp()
-  return '28px'
+  return '26px'
 })
 
 const resolvedRadius = derived(() => {
   if (roundedProp())
     return roundedProp()
-  return variantProp() === 'pill' ? '9999px' : '8px'
+  return variantProp() === 'pill' ? '9999px' : '6px'
 })
 
 const containerStyle = derived(() => {
   const hasIcon = Boolean(symbolProp())
-  const pl = hasIcon ? 11 : 8
+  const pl = hasIcon ? 9 : 8
   const pr = 8
-  const opacity = disabledProp() ? '; opacity: 0.55' : ''
+  const opacity = disabledProp() ? '; opacity: 0.5' : ''
   return `background-color: ${resolvedBg()}; height: ${resolvedHeight()}; border-radius: ${resolvedRadius()}; padding-left: ${pl}px; padding-right: ${pr}px${opacity}`
 })
 
@@ -67,9 +67,8 @@ const labelTextStyle = derived(() => {
   const v = variantProp()
   const isPill = v === 'pill'
   const fs = isPill ? 12 : 11
-  const pt = isPill ? 2 : 3
-  const fw = (v === 'primary' || activeProp()) ? '700' : '600'
-  return `color: ${resolvedColor()}; font-size: ${fs}px; font-weight: ${fw}; padding-top: ${pt}px; text-align: center`
+  const fw = (v === 'primary' || activeProp()) ? '600' : '500'
+  return `color: ${resolvedColor()}; font-size: ${fs}px; font-weight: ${fw}; text-align: center`
 })
 
 const resolvedA11yLabel = derived(() => a11yLabelProp() || labelProp() || 'Button')
