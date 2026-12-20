@@ -72,8 +72,8 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
     if (sprint.status !== 'active')
       return conflict('Start this sprint before completing it.')
     const totals = await first(`SELECT COUNT(*) AS committed, COALESCE(SUM(c.story_points),0) AS points,
-      COUNT(CASE WHEN col.github_state_mapping = 'closed' THEN 1 END) AS delivered,
-      COALESCE(SUM(CASE WHEN col.github_state_mapping = 'closed' THEN c.story_points END),0) AS done
+      COUNT(CASE WHEN col.state_category IN ('completed', 'canceled') OR col.github_state_mapping = 'closed' THEN 1 END) AS delivered,
+      COALESCE(SUM(CASE WHEN col.state_category IN ('completed', 'canceled') OR col.github_state_mapping = 'closed' THEN c.story_points END),0) AS done
       FROM cards c JOIN board_columns col ON col.id = c.column_id
       WHERE c.sprint_id = ? AND c.board_id = ? AND c.is_archived = 0`, [sprint.id, sprint.board_id])
     const completed = await first(`UPDATE sprints SET status = 'completed', end_date = COALESCE(end_date, ?),
@@ -82,7 +82,7 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
       totals.points, totals.done, totals.points - totals.done, now, sprint.id])
     await db.unsafe(`UPDATE cards SET sprint_id = NULL, updated_at = ?, revision = revision + 1
       WHERE sprint_id = ? AND board_id = ? AND column_id IN
-      (SELECT id FROM board_columns WHERE board_id = ? AND github_state_mapping != 'closed')`,
+      (SELECT id FROM board_columns WHERE board_id = ? AND COALESCE(state_category, CASE WHEN github_state_mapping = 'closed' THEN 'completed' ELSE 'unstarted' END) NOT IN ('completed', 'canceled'))`,
     [now, sprint.id, sprint.board_id, sprint.board_id])
     publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: sprint.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ sprint: completed })

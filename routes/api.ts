@@ -188,18 +188,47 @@ async function hydrateCardCounts(cardIds: number[]) {
   return { checklistMap, commentMap }
 }
 
+async function hasParentCycle(cardId: number, candidateParentId: number): Promise<boolean> {
+  const ancestors = await rows<{ id: number, depth: number }>(
+    `WITH RECURSIVE chain(id, depth) AS (
+       SELECT parent_card_id, 1 FROM cards WHERE id = ? AND parent_card_id IS NOT NULL
+       UNION ALL
+       SELECT c.parent_card_id, chain.depth + 1
+         FROM cards c JOIN chain ON c.id = chain.id
+        WHERE c.parent_card_id IS NOT NULL AND chain.depth < 10
+     ) SELECT id, depth FROM chain`,
+    [candidateParentId],
+  )
+  return ancestors.some(a => Number(a.id) === Number(cardId)) || ancestors.some(a => Number(a.depth) >= 10)
+}
+
+async function deleteCardInTx(cardId: number): Promise<void> {
+  await db.unsafe(
+    'DELETE FROM card_comment_reactions WHERE comment_id IN (SELECT id FROM card_comments WHERE card_id = ?)',
+    [cardId],
+  )
+  await db.unsafe('DELETE FROM deployment_cards WHERE card_id = ?', [cardId])
+  await db.unsafe('DELETE FROM github_comment_tombstones WHERE card_id = ?', [cardId])
+  await db.unsafe('DELETE FROM card_checklists WHERE card_id = ?', [cardId])
+  await db.unsafe('DELETE FROM card_comments WHERE card_id = ?', [cardId])
+  await db.unsafe('DELETE FROM card_relations WHERE source_card_id = ? OR target_card_id = ?', [cardId, cardId])
+  await db.unsafe('UPDATE cards SET parent_card_id = NULL, revision = revision + 1 WHERE parent_card_id = ?', [cardId])
+  await db.unsafe('DELETE FROM cards WHERE id = ?', [cardId])
+}
+
 async function hydrateBoardData(boardId: number, options: ReturnType<typeof pageOptions>) {
   const archivedFlag = options.archived ? 1 : 0
-  const [columns, rawCards, sprints] = await Promise.all([
+  const [rawColumns, rawCards, sprints] = await Promise.all([
     db.unsafe(
       'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
       [boardId],
     ) as unknown as Promise<any[]>,
     db.unsafe(
       options.compact
-        ? `SELECT id, board_id, column_id, sprint_id, card_key, title, substr(description,1,240) AS description,
-            priority, card_type, position, story_points, due_date, assignee_name, assignee_avatar, assignee_user_id,
+        ? `SELECT id, board_id, column_id, sprint_id, parent_card_id, card_key, title, substr(description,1,240) AS description,
+            priority, card_type, position, story_points, due_date, completed_at, assignee_name, assignee_avatar, assignee_user_id,
             labels_json, cover_color, is_archived, github_repo, github_issue_number, github_url, github_state, github_is_pr,
+            github_pr_number, github_pr_url, github_pr_state, github_branch,
             github_assignee, github_sync_status, github_sync_error, github_synced_at, revision, created_at, updated_at
             FROM cards WHERE board_id = ? AND is_archived = ? ORDER BY position, id DESC LIMIT ? OFFSET ?`
         : 'SELECT * FROM cards WHERE board_id = ? AND is_archived = ? ORDER BY position, id DESC LIMIT ? OFFSET ?',
@@ -215,8 +244,12 @@ async function hydrateBoardData(boardId: number, options: ReturnType<typeof page
   const hasMore = options.limit > 0 && rawCards.length > options.limit
   if (hasMore)
     rawCards.pop()
+  const columns = (rawColumns ?? []).map(col => ({
+    ...col,
+    state_category: inferStateCategory(col.name, col.github_state_mapping, col.state_category),
+  }))
   const cards = (rawCards ?? []).map(c => formatCard(c, checklistMap.get(Number(c.id)), commentMap.get(Number(c.id)) ?? 0, options))
-  return { columns: columns ?? [], cards, sprints: sprints ?? [], nextOffset: hasMore ? options.offset + options.limit : null }
+  return { columns, cards, sprints: sprints ?? [], nextOffset: hasMore ? options.offset + options.limit : null }
 }
 
 // Health check
@@ -240,13 +273,16 @@ route.get('/workspace', async (request: any) => {
   const workspace = await ensureUserWorkspace(user, request, teamContext)
 
   const manager = !teamContext.activeTeam || ['owner', 'admin'].includes(teamContext.activeTeam.role)
+  const closedSql = `(col.state_category IN ('completed', 'canceled') OR (col.state_category IS NULL AND col.github_state_mapping = 'closed'))`
+  const openSql = `NOT ${closedSql}`
+  const startedSql = `(col.state_category = 'started' OR (col.state_category IS NULL AND col.slug = 'in-progress'))`
   const [boards, activities, conn, statsRows, priorityRows] = await Promise.all([
     db.unsafe(
       `SELECT b.*,
               (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.is_archived = 0) AS card_count,
               (SELECT COUNT(*) FROM cards c
                  JOIN board_columns col ON col.id = c.column_id
-                WHERE c.board_id = b.id AND c.is_archived = 0 AND col.github_state_mapping != 'closed') AS open_count
+                WHERE c.board_id = b.id AND c.is_archived = 0 AND ${openSql}) AS open_count
          FROM boards b
         WHERE b.workspace_id = ? AND b.is_archived = 0
         ORDER BY b.position ASC, b.id ASC`,
@@ -260,9 +296,9 @@ route.get('/workspace', async (request: any) => {
     db.unsafe(
       `SELECT
          COUNT(*) AS total_cards,
-         SUM(CASE WHEN col.github_state_mapping = 'closed' THEN 1 ELSE 0 END) AS done_cards,
-         SUM(CASE WHEN col.slug = 'in-progress' AND col.github_state_mapping != 'closed' THEN 1 ELSE 0 END) AS in_progress_cards,
-         SUM(CASE WHEN c.priority = 'urgent' AND col.github_state_mapping != 'closed' THEN 1 ELSE 0 END) AS urgent_open,
+         SUM(CASE WHEN ${closedSql} THEN 1 ELSE 0 END) AS done_cards,
+         SUM(CASE WHEN ${startedSql} AND ${openSql} THEN 1 ELSE 0 END) AS in_progress_cards,
+         SUM(CASE WHEN c.priority = 'urgent' AND ${openSql} THEN 1 ELSE 0 END) AS urgent_open,
          SUM(CASE WHEN c.github_issue_number IS NOT NULL THEN 1 ELSE 0 END) AS github_synced_cards
        FROM cards c
        JOIN boards b ON b.id = c.board_id
@@ -275,7 +311,7 @@ route.get('/workspace', async (request: any) => {
          FROM cards c
          JOIN boards b ON b.id = c.board_id
          JOIN board_columns col ON col.id = c.column_id
-        WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND col.github_state_mapping != 'closed'
+        WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND ${openSql}
         GROUP BY c.priority`,
       [workspace.id],
     ) as unknown as Promise<Array<{ priority: string, count: number }>>,
@@ -452,6 +488,7 @@ route.post('/boards', async (request: any) => {
       summary: `Created board ${name} (${keyPrefix}).`,
     })
 
+    publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, boardId: board.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ board, columns }, 201)
   })
 })
@@ -559,13 +596,21 @@ route.post('/boards/:boardId/columns/reorder', async (request: any) => {
   if (!board)
     return jsonResponse({ error: 'Board not found' }, 404)
   const body = await readJsonBody(request)
-  const columnIds = Array.isArray(body.column_ids) ? body.column_ids.map(Number).filter(n => Number.isSafeInteger(n) && n > 0) : []
-  if (!columnIds.length)
+  const submitted = Array.isArray(body.column_ids)
+    ? [...new Set<number>(body.column_ids.map(Number).filter(n => Number.isSafeInteger(n) && n > 0))]
+    : []
+  if (!submitted.length)
     return invalid('column_ids', 'Provide an ordered list of column IDs.')
   const now = new Date().toISOString()
   await db.transaction(async () => {
-    for (let i = 0; i < columnIds.length; i++) {
-      await db.unsafe('UPDATE board_columns SET position = ?, updated_at = ? WHERE id = ? AND board_id = ?', [i, now, columnIds[i], board.id])
+    const existing = await rows<{ id: number }>('SELECT id FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC', [board.id])
+    const validSet = new Set(existing.map(c => Number(c.id)))
+    const ordered = [
+      ...submitted.filter(id => validSet.has(id)),
+      ...existing.map(c => Number(c.id)).filter(id => !submitted.includes(id)),
+    ]
+    for (let i = 0; i < ordered.length; i++) {
+      await db.unsafe('UPDATE board_columns SET position = ?, updated_at = ? WHERE id = ? AND board_id = ?', [i, now, ordered[i], board.id])
     }
   })
   const columns = await rows('SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC', [board.id])
@@ -616,7 +661,8 @@ route.delete('/columns/:columnId', async (request: any) => {
   if (!col)
     return jsonResponse({ error: 'Column not found' }, 404)
 
-  return db.transaction(async () => {
+  const board = await first('SELECT workspace_id FROM boards WHERE id = ?', [col.board_id])
+  const res = await db.transaction(async () => {
     const siblings = ((await db.unsafe('SELECT id FROM board_columns WHERE board_id = ? AND id != ? ORDER BY position ASC', [col.board_id, col.id])) as unknown as Array<{ id: number }>) ?? []
     const fallbackSibling = siblings[0]
     if (!fallbackSibling)
@@ -627,6 +673,9 @@ route.delete('/columns/:columnId', async (request: any) => {
     await db.unsafe('DELETE FROM board_columns WHERE id = ?', [col.id])
     return jsonResponse({ ok: true })
   })
+  if (res.status === 200 && board)
+    publishWorkspaceEvent({ type: 'column.updated', workspaceId: board.workspace_id, boardId: col.board_id, actorUserId: user.id, actorName: user.name })
+  return res
 })
 
 // Cards
@@ -686,8 +735,8 @@ route.post('/boards/:boardId/cards', async (request: any) => {
       if (!Number.isSafeInteger(pid) || pid <= 0)
         return invalid('parent_card_id', 'Invalid parent issue.')
       const parent = await findOwnedCard(user, pid)
-      if (!parent || parent.workspace_id !== board.workspace_id)
-        return invalid('parent_card_id', 'Parent issue not found in workspace.')
+      if (!parent || parent.workspace_id !== board.workspace_id || parent.is_archived)
+        return invalid('parent_card_id', 'Active parent issue not found in workspace.')
       parentCardId = pid
     }
 
@@ -796,10 +845,23 @@ route.post('/cards/:cardId/relations', async (request: any) => {
   if (!target || target.workspace_id !== card.workspace_id)
     return jsonResponse({ error: 'Target card not found' }, 404)
   const now = new Date().toISOString()
+  // Canonicalize directional & symmetric relations so inverse duplicates can never accumulate.
+  let sourceId = card.id
+  let destId = target.id
+  let storedType = relationType
+  if (relationType === 'blocked_by') {
+    sourceId = target.id
+    destId = card.id
+    storedType = 'blocks'
+  }
+  else if (relationType === 'relates_to' && sourceId > destId) {
+    sourceId = target.id
+    destId = card.id
+  }
   await db.unsafe(
     `INSERT OR IGNORE INTO card_relations (source_card_id, target_card_id, relation_type, created_by, created_at)
      VALUES (?, ?, ?, ?, ?)`,
-    [card.id, target.id, relationType, user.id, now],
+    [sourceId, destId, storedType, user.id, now],
   )
   await recordActivity({
     workspaceId: card.workspace_id,
@@ -871,8 +933,10 @@ async function editCard(request: any, move: boolean) {
         if (!Number.isSafeInteger(pid) || pid <= 0 || pid === card.id)
           return invalid('parent_card_id', 'Choose another issue as parent.')
         const parent = await findOwnedCard(user, pid)
-        if (!parent || parent.workspace_id !== card.workspace_id)
-          return invalid('parent_card_id', 'Parent issue not found in workspace.')
+        if (!parent || parent.workspace_id !== card.workspace_id || parent.is_archived)
+          return invalid('parent_card_id', 'Active parent issue not found in workspace.')
+        if (await hasParentCycle(card.id, pid))
+          return invalid('parent_card_id', 'Cannot create a circular parent issue hierarchy.')
         nextParentId = pid
       }
     }
@@ -892,10 +956,9 @@ async function editCard(request: any, move: boolean) {
     if (!updated)
       throw new Error('Concurrent card update')
     if (changedLane) {
-      const dest = await first('SELECT name FROM board_columns WHERE id = ?', [col])
       await recordActivity({ workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id,
-        actorName: user.name, action: 'card.moved', summary: `Moved ${card.card_key} to ${dest.name}.`,
-        metadata: { field: 'column_id', from: card.column_id, to: col, to_name: dest?.name } })
+        actorName: user.name, action: 'card.moved', summary: `Moved ${card.card_key} to ${destCol?.name || 'column'}.`,
+        metadata: { field: 'column_id', from: card.column_id, to: col, to_name: destCol?.name } })
     }
     if (updated.priority !== card.priority) {
       await recordActivity({ workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id,
@@ -988,22 +1051,40 @@ route.post('/cards/:cardId/archive', async (request: any) => {
   const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
+  const body = await readJsonBody(request)
+  const targetArchive = body.archive === false ? false : true
+  if (Boolean(card.is_archived) === targetArchive)
+    return jsonResponse({ ok: true, card: await formatUpdatedCard(card) })
   const now = new Date().toISOString()
-  const updated = await first(
-    'UPDATE cards SET is_archived = 1, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
-    [now, card.id],
-  )
-  await compactLane(card.column_id)
+  let updated: any
+  if (targetArchive) {
+    updated = await first(
+      'UPDATE cards SET is_archived = 1, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
+      [now, card.id],
+    )
+    await compactLane(card.column_id)
+  }
+  else {
+    const posRow = await first<{ pos: number }>(
+      'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0',
+      [card.column_id],
+    )
+    updated = await first(
+      'UPDATE cards SET is_archived = 0, position = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
+      [Number(posRow?.pos ?? 0), now, card.id],
+    )
+    await compactLane(card.column_id)
+  }
   await recordActivity({
     workspaceId: card.workspace_id,
     boardId: card.board_id,
     cardId: card.id,
     actorName: user.name,
-    action: 'card.archived',
-    summary: `Archived ${card.card_key}.`,
+    action: targetArchive ? 'card.archived' : 'card.unarchived',
+    summary: targetArchive ? `Archived ${card.card_key}.` : `Restored ${card.card_key} from archive.`,
   })
   publishWorkspaceEvent({ type: 'card.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
-  return jsonResponse({ card: formatCard(updated) })
+  return jsonResponse({ ok: true, card: await formatUpdatedCard(updated) })
 })
 
 route.post('/cards/:cardId/unarchive', async (request: any) => {
@@ -1013,14 +1094,21 @@ route.post('/cards/:cardId/unarchive', async (request: any) => {
   const card = await findOwnedCard(user, Number(request.params?.cardId))
   if (!card)
     return jsonResponse({ error: 'Card not found' }, 404)
-  const updated = await first(
-    'UPDATE cards SET is_archived = 0, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
-    [new Date().toISOString(), card.id],
+  if (!card.is_archived)
+    return jsonResponse({ ok: true, card: await formatUpdatedCard(card) })
+  const posRow = await first<{ pos: number }>(
+    'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0',
+    [card.column_id],
   )
+  const updated = await first(
+    'UPDATE cards SET is_archived = 0, position = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
+    [Number(posRow?.pos ?? 0), new Date().toISOString(), card.id],
+  )
+  await compactLane(card.column_id)
   await recordActivity({ workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id,
     actorName: user.name, action: 'card.unarchived', summary: `Restored ${card.card_key} from archive.` })
-  publishWorkspaceEvent({ type: 'card.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorName: user.name })
-  return jsonResponse({ card: await formatUpdatedCard(updated) })
+  publishWorkspaceEvent({ type: 'card.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ ok: true, card: await formatUpdatedCard(updated) })
 })
 
 route.post('/cards/:cardId/push-github', async (request: any) => {
@@ -1093,10 +1181,7 @@ route.post('/cards/bulk', async (request: any) => {
           continue
         }
         lanes.add(card.column_id)
-        await db.unsafe('DELETE FROM card_checklists WHERE card_id = ?', [card.id])
-        await db.unsafe('DELETE FROM card_comments WHERE card_id = ?', [card.id])
-        await db.unsafe('DELETE FROM card_relations WHERE source_card_id = ? OR target_card_id = ?', [card.id, card.id])
-        await db.unsafe('DELETE FROM cards WHERE id = ?', [card.id])
+        await deleteCardInTx(card.id)
         touchedWorkspaces.set(card.workspace_id, card.board_id)
         changedIds.push(card.id)
         continue
@@ -1173,11 +1258,8 @@ route.delete('/cards/:cardId', async (request: any) => {
     return jsonResponse({ error: 'Card not found' }, 404)
 
   const res = await db.transaction(async () => {
-    await db.unsafe('DELETE FROM deployment_cards WHERE card_id = ?', [card.id])
-    await db.unsafe('DELETE FROM github_comment_tombstones WHERE card_id = ?', [card.id])
-    await db.unsafe('DELETE FROM card_checklists WHERE card_id = ?', [card.id])
-    await db.unsafe('DELETE FROM card_comments WHERE card_id = ?', [card.id])
-    await db.unsafe('DELETE FROM cards WHERE id = ?', [card.id])
+    await deleteCardInTx(card.id)
+    await compactLane(card.column_id)
     return jsonResponse({ ok: true })
   })
   publishWorkspaceEvent({ type: 'card.deleted', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
@@ -1204,6 +1286,7 @@ route.post('/cards/:cardId/checklists', async (request: any) => {
     'INSERT INTO card_checklists (card_id, title, is_completed, position, created_at, updated_at) VALUES (?, ?, 0, ?, ?, ?) RETURNING *',
     [card.id, title, Number(posRow?.pos ?? 0), now, now],
   )
+  publishWorkspaceEvent({ type: 'checklist.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ item: { ...item, is_completed: Boolean(item.is_completed) } }, 201)
 })
 
@@ -1221,6 +1304,9 @@ route.patch('/checklists/:itemId', async (request: any) => {
   const completed = typeof body.is_completed === 'boolean' ? (body.is_completed ? 1 : 0) : item.is_completed
   await db.unsafe('UPDATE card_checklists SET title = ?, is_completed = ?, updated_at = ? WHERE id = ?', [title, completed, new Date().toISOString(), item.id])
   const updated = ((await db.unsafe('SELECT * FROM card_checklists WHERE id = ? LIMIT 1', [item.id])) as unknown as any[])[0]
+  const card = await findOwnedCard(user, item.card_id)
+  if (card)
+    publishWorkspaceEvent({ type: 'checklist.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ item: { ...updated, is_completed: Boolean(updated.is_completed) } })
 })
 
@@ -1232,7 +1318,10 @@ route.delete('/checklists/:itemId', async (request: any) => {
   const item = await findOwnedChecklistItem(user, itemId)
   if (!item)
     return jsonResponse({ error: 'Checklist item not found' }, 404)
+  const card = await findOwnedCard(user, item.card_id)
   await db.unsafe('DELETE FROM card_checklists WHERE id = ?', [item.id])
+  if (card)
+    publishWorkspaceEvent({ type: 'checklist.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ ok: true })
 })
 
@@ -1342,6 +1431,7 @@ route.delete('/comments/:commentId', async (request: any) => {
         [card.id, String(comment.github_comment_id)],
       )
     }
+    await db.unsafe('DELETE FROM card_comment_reactions WHERE comment_id = ?', [comment.id])
     await db.unsafe('DELETE FROM card_comments WHERE id = ?', [comment.id])
   })
   publishWorkspaceEvent({ type: 'comment.deleted', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
@@ -1390,6 +1480,7 @@ route.delete('/comments/:commentId/reactions/:emoji', async (request: any) => {
   const emoji = decodeURIComponent(String(request.params?.emoji || '')).trim().slice(0, 16)
   await db.unsafe('DELETE FROM card_comment_reactions WHERE comment_id = ? AND user_id = ? AND emoji = ?', [comment.id, user.id, emoji])
   const map = await hydrateCommentReactions([comment.id], user.id)
+  publishWorkspaceEvent({ type: 'comment.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ ok: true, comment_id: comment.id, reactions: map.get(comment.id) ?? [] })
 })
 
@@ -1462,6 +1553,11 @@ route.patch('/labels/:labelId', async (request: any) => {
   const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name
   const nextColor = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color.toLowerCase() : existing.color
   const nextDesc = body.description !== undefined ? (String(body.description || '').trim().slice(0, 200) || null) : existing.description
+  if (nextName.toLowerCase() !== String(existing.name).toLowerCase()) {
+    const dup = await first('SELECT id FROM workspace_labels WHERE workspace_id = ? AND LOWER(name) = LOWER(?) AND id != ?', [workspace.id, nextName, existing.id])
+    if (dup)
+      return jsonResponse({ error: `A label named "${nextName}" already exists.` }, 409)
+  }
   const now = new Date().toISOString()
   const label = await db.transaction(async () => {
     const updated = await first(
@@ -1470,8 +1566,10 @@ route.patch('/labels/:labelId', async (request: any) => {
     )
     const oldLower = String(existing.name).toLowerCase()
     const affected = await rows<{ id: number, labels_json: string }>(
-      'SELECT c.id, c.labels_json FROM cards c JOIN boards b ON b.id = c.board_id WHERE b.workspace_id = ? AND c.labels_json LIKE ?',
-      [workspace.id, `%${existing.name}%`],
+      `SELECT c.id, c.labels_json FROM cards c JOIN boards b ON b.id = c.board_id
+        WHERE b.workspace_id = ?
+          AND EXISTS (SELECT 1 FROM json_each(c.labels_json) WHERE LOWER(json_extract(value, '$.name')) = ?)`,
+      [workspace.id, oldLower],
     )
     for (const c of affected) {
       const parsed = safeJsonArray(c.labels_json)
@@ -1484,10 +1582,11 @@ route.patch('/labels/:labelId', async (request: any) => {
         return l
       })
       if (changed)
-        await db.unsafe('UPDATE cards SET labels_json = ?, updated_at = ? WHERE id = ?', [JSON.stringify(rewritten), now, c.id])
+        await db.unsafe('UPDATE cards SET labels_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?', [JSON.stringify(rewritten), now, c.id])
     }
     return updated
   })
+  publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
   return jsonResponse({ label })
 })
 
@@ -1623,7 +1722,7 @@ route.get('/sprints/:sprintId/burndown', async (request: any) => {
     return jsonResponse({ error: 'Sprint not found' }, 404)
   const cols = ((await db.unsafe('SELECT id, state_category, github_state_mapping FROM board_columns WHERE board_id = ?', [sprint.board_id])) as unknown as any[]) ?? []
   const closedColIds = new Set(cols.filter(c => c.state_category === 'completed' || c.github_state_mapping === 'closed').map(c => Number(c.id)))
-  const sprintCards = ((await db.unsafe('SELECT id, column_id, story_points, completed_at, created_at, updated_at FROM cards WHERE sprint_id = ? AND is_archived = 0', [sprint.id])) as unknown as any[]) ?? []
+  const sprintCards = ((await db.unsafe('SELECT id, column_id, story_points, completed_at, created_at, updated_at FROM cards WHERE board_id = ? AND sprint_id = ? AND is_archived = 0', [sprint.board_id, sprint.id])) as unknown as any[]) ?? []
   const fallbackStart = new Date().toISOString().slice(0, 10)
   const rawStartStr = String(sprint.start_date || sprint.created_at || fallbackStart).slice(0, 10)
   const parsedStart = Date.parse(`${rawStartStr}T00:00:00Z`)
@@ -1711,41 +1810,78 @@ route.get('/me/issues', async (request: any) => {
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
   const tab = (new URL(request.url, 'http://localhost').searchParams.get('tab') || 'assigned').toLowerCase()
-  let extra = 'AND c.assignee_user_id = ? AND COALESCE(col.github_state_mapping, \'open\') != \'closed\''
+  const closedSql = `(col.state_category IN ('completed', 'canceled') OR (col.state_category IS NULL AND col.github_state_mapping = 'closed'))`
+  const openSql = `NOT ${closedSql}`
+  let extra = `AND c.assignee_user_id = ? AND ${openSql}`
   const params: unknown[] = [workspace.id]
   if (tab === 'assigned') {
     params.push(user.id)
   }
   else if (tab === 'completed') {
-    extra = 'AND c.assignee_user_id = ? AND col.github_state_mapping = \'closed\''
+    extra = `AND c.assignee_user_id = ? AND ${closedSql}`
     params.push(user.id)
   }
   else if (tab === 'unassigned') {
-    extra = 'AND c.assignee_user_id IS NULL AND COALESCE(col.github_state_mapping, \'open\') != \'closed\''
+    extra = `AND c.assignee_user_id IS NULL AND ${openSql}`
+  }
+  else if (tab === 'created') {
+    extra = `AND EXISTS (SELECT 1 FROM activity_logs al WHERE al.card_id = c.id AND al.action = 'card.created' AND LOWER(al.actor_name) = LOWER(?))`
+    params.push(user.name || '')
+  }
+  else if (tab === 'activity') {
+    extra = `AND (c.assignee_user_id = ? OR EXISTS (SELECT 1 FROM activity_logs al WHERE al.card_id = c.id AND LOWER(al.actor_name) = LOWER(?)))`
+    params.push(user.id, user.name || '')
   }
   else {
     extra = 'AND c.assignee_user_id = ?'
     params.push(user.id)
   }
-  const found = ((await db.unsafe(
-    `SELECT c.*, b.name AS board_name, b.key_prefix AS board_key_prefix, col.name AS column_name, col.color AS column_color, col.github_state_mapping
-     FROM cards c
-     JOIN boards b ON b.id = c.board_id
-     LEFT JOIN board_columns col ON col.id = c.column_id
-     WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND b.member_user_id IS NULL ${extra}
-     ORDER BY CASE c.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, c.updated_at DESC
-     LIMIT 120`,
-    params,
-  )) as unknown as any[]) ?? []
-  const { checklistMap, commentMap } = await hydrateCardCounts(found.map(r => Number(r.id)))
+  const [found, countRow] = await Promise.all([
+    db.unsafe(
+      `SELECT c.*, b.name AS board_name, b.key_prefix AS board_key_prefix, col.name AS column_name, col.color AS column_color,
+              col.state_category AS column_state_category, col.github_state_mapping
+       FROM cards c
+       JOIN boards b ON b.id = c.board_id
+       LEFT JOIN board_columns col ON col.id = c.column_id
+       WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND b.member_user_id IS NULL ${extra}
+       ORDER BY CASE c.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, c.updated_at DESC
+       LIMIT 120`,
+      params,
+    ) as unknown as Promise<any[]>,
+    first<{ assigned: number, created: number, activity: number, completed: number, unassigned: number }>(
+      `SELECT
+         SUM(CASE WHEN c.assignee_user_id = ? AND ${openSql} THEN 1 ELSE 0 END) AS assigned,
+         SUM(CASE WHEN c.assignee_user_id = ? AND ${closedSql} THEN 1 ELSE 0 END) AS completed,
+         SUM(CASE WHEN c.assignee_user_id IS NULL AND ${openSql} THEN 1 ELSE 0 END) AS unassigned,
+         SUM(CASE WHEN EXISTS (SELECT 1 FROM activity_logs al WHERE al.card_id = c.id AND al.action = 'card.created' AND LOWER(al.actor_name) = LOWER(?)) THEN 1 ELSE 0 END) AS created,
+         SUM(CASE WHEN c.assignee_user_id = ? OR EXISTS (SELECT 1 FROM activity_logs al WHERE al.card_id = c.id AND LOWER(al.actor_name) = LOWER(?)) THEN 1 ELSE 0 END) AS activity
+       FROM cards c
+       JOIN boards b ON b.id = c.board_id
+       LEFT JOIN board_columns col ON col.id = c.column_id
+       WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND b.member_user_id IS NULL`,
+      [user.id, user.id, user.name || '', user.id, user.name || '', workspace.id],
+    ),
+  ])
+  const { checklistMap, commentMap } = await hydrateCardCounts((found ?? []).map(r => Number(r.id)))
+  const hydrated = (found ?? []).map(r => ({
+    ...formatCard(r, checklistMap.get(Number(r.id)), commentMap.get(Number(r.id)) ?? 0),
+    board_name: r.board_name,
+    board_key_prefix: r.board_key_prefix,
+    column_name: r.column_name,
+    column_color: r.column_color,
+    column_state_category: inferStateCategory(r.column_name || '', r.github_state_mapping, r.column_state_category),
+  }))
   return jsonResponse({
-    issues: found.map(r => ({
-      ...formatCard(r, checklistMap.get(Number(r.id)), commentMap.get(Number(r.id)) ?? 0),
-      board_name: r.board_name,
-      board_key_prefix: r.board_key_prefix,
-      column_name: r.column_name,
-      column_color: r.column_color,
-    })),
+    tab,
+    issues: hydrated,
+    cards: hydrated,
+    counts: {
+      assigned: Number(countRow?.assigned || 0),
+      created: Number(countRow?.created || 0),
+      activity: Number(countRow?.activity || 0),
+      completed: Number(countRow?.completed || 0),
+      unassigned: Number(countRow?.unassigned || 0),
+    },
   })
 })
 
@@ -1754,12 +1890,16 @@ route.get('/inbox', async (request: any) => {
   if (!user)
     return jsonResponse({ error: 'Unauthorized' }, 401)
   const workspace = await ensureUserWorkspace(user, request)
+  const url = new URL(request.url, 'http://localhost')
+  const rawLimit = Number(url.searchParams.get('limit'))
+  const limit = Math.max(1, Math.min(100, Number.isFinite(rawLimit) && rawLimit > 0 ? Math.trunc(rawLimit) : 50))
   const firstName = String(user.name || '').trim().toLowerCase().split(/\s+/)[0] || ''
   const emailHandle = String(user.email || '').trim().toLowerCase().split('@')[0] || ''
   const mentionA = firstName ? `%@${firstName}%` : '%@__never__%'
   const mentionB = emailHandle ? `%@${emailHandle}%` : '%@__never__%'
-  const items = ((await db.unsafe(
-    `SELECT a.*, c.card_key, c.title AS card_title, c.board_id AS card_board_id, c.priority AS card_priority, b.name AS board_name
+  const rawItems = ((await db.unsafe(
+    `SELECT a.*, c.card_key, c.title AS card_title, c.board_id AS card_board_id, c.priority AS card_priority,
+            c.assignee_user_id AS card_assignee_user_id, b.name AS board_name, b.color AS board_color
      FROM activity_logs a
      LEFT JOIN cards c ON c.id = a.card_id
      LEFT JOIN boards b ON b.id = COALESCE(c.board_id, a.board_id)
@@ -1772,10 +1912,34 @@ route.get('/inbox', async (request: any) => {
          OR a.action = 'github.pr_linked'
        )
      ORDER BY a.id DESC
-     LIMIT 50`,
-    [workspace.id, user.name || '', user.id, mentionA, mentionB],
+     LIMIT ?`,
+    [workspace.id, user.name || '', user.id, mentionA, mentionB, limit],
   )) as unknown as any[]) ?? []
-  return jsonResponse({ items })
+
+  const items = rawItems.map((item) => {
+    const summaryLower = String(item.summary || '').toLowerCase()
+    const isMention = (firstName && summaryLower.includes(`@${firstName}`))
+      || (emailHandle && summaryLower.includes(`@${emailHandle}`))
+    const reason: 'mention' | 'assigned' | 'comment' | 'activity' = isMention
+      ? 'mention'
+      : item.action === 'card.assigned' || Number(item.card_assignee_user_id) === Number(user.id)
+        ? 'assigned'
+        : String(item.action || '').startsWith('comment.')
+          ? 'comment'
+          : 'activity'
+    return {
+      ...item,
+      board_id: item.card_board_id ?? item.board_id,
+      reason,
+      unread: true,
+    }
+  })
+
+  return jsonResponse({
+    items,
+    unreadCount: items.length,
+    lastSeenAt: null,
+  })
 })
 
 route.get('/events/stream', async (request: any) => {
@@ -2087,4 +2251,4 @@ route.post('/webhooks/github', async (request) => {
     return jsonResponse({ ok: true, event: 'ping' })
   const result = await processGitHubWebhook(eventName, payload, ids)
   return jsonResponse({ ok: true, ...result })
-}).parseBody(false).skipCsrf().rateLimit(120, 'minute')
+}).parseBody(false).maxBodySize(2 * 1024 * 1024).skipCsrf().rateLimit(120, 'minute')
