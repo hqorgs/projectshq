@@ -8,6 +8,7 @@ import {
   completeSprint,
   createCard,
   createColumn,
+  createMyToken,
   createSavedView,
   createSprint,
   createWorkspaceWebhook,
@@ -17,13 +18,17 @@ import {
   fetchBoard,
   fetchBoardVelocity,
   fetchCardActivityPage,
+  fetchMyTokens,
   fetchSavedViews,
+  fetchServerVersion,
   fetchSprintInsights,
   fetchTriage,
   fetchWorkspace,
+  fetchWorkspaceWebhookDeliveries,
   fetchWorkspaceWebhooks,
   importBoardIssues,
   markAllInboxReadServer,
+  revokeMyToken,
   searchWorkspaceCards,
   triageCardAction,
   updateInboxItemState,
@@ -144,12 +149,23 @@ describe('Layer 2: Native Client -> Real API Contract E2E', () => {
     const ra = await markAllInboxReadServer(profile, [actId])
     expect(ra.ok).toBe(true)
 
-    // Webhooks CRUD
+    // Webhooks CRUD + deliveries
     const hook = await createWorkspaceWebhook(profile, { name: 'Native Hook', url: 'https://hooks.example.com/native', events: ['card.created'] })
     expect(hook.webhook.secret).toBeTruthy()
     const hooks = await fetchWorkspaceWebhooks(profile)
     expect(hooks.webhooks.some(h => h.id === hook.webhook.id)).toBe(true)
+    const dels = await fetchWorkspaceWebhookDeliveries(profile, hook.webhook.id)
+    expect(Array.isArray(dels.deliveries)).toBe(true)
     await deleteWorkspaceWebhook(profile, hook.webhook.id)
+
+    // Server version & PAT management
+    const ver = await fetchServerVersion(profile)
+    expect(ver.version).toBe('1.0.0')
+    const pat = await createMyToken(profile, { name: 'Native Settings PAT', expires_in_days: 30 })
+    expect(pat.token.access_token).toBeTruthy()
+    const patList = await fetchMyTokens(profile)
+    expect(patList.tokens.some(t => t.id === pat.token.id)).toBe(true)
+    await revokeMyToken(profile, pat.token.id)
 
     // Export + Import
     const csv = await exportBoardIssues(profile, boardId, 'csv')

@@ -193,7 +193,7 @@ jobs:
       # Needs @stacksjs/ts-cloud 0.16.34 or newer for --all and --only-if-live.
       - name: Post-deploy smoke test
         id: smoke
-        if: steps.check.outputs.configured == 'true' && steps.deploy.outcome == 'success'
+        if: steps.check.outputs.configured == 'true' && steps.deploy.outcome == 'success' && (github.event.inputs.environment == '' || github.event.inputs.environment == 'production')
         run: |
           curl -fsS --max-time 15 "https://projectshq.org/api/health?deep=1" | grep -q '"ok":true'
           curl -fsS --max-time 15 "https://projectshq.org/api/version" | grep -q '"version"'

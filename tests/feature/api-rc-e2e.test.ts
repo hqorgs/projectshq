@@ -325,12 +325,51 @@ describe('Layer 1: 1.0 RC Full HTTP API Lifecycle & Security E2E', () => {
     // Last owner cannot be demoted or removed
     await reqJson('/team/members/1', 'PATCH', { role: 'member' }, ownerToken, 409, teamHeader)
     await reqJson('/team/members/1', 'DELETE', undefined, ownerToken, 409, teamHeader)
-    // Owner can invite, list, and revoke
+    // Owner can invite, list, preview, accept, and guard against admin privilege escalation
     const { json: inv } = await reqJson('/team/invitations', 'POST', { email: 'newdev@rc.test', role: 'admin' }, ownerToken, 201, teamHeader)
     expect(inv.invite_url).toContain('/register?invite=')
+    const { json: preview } = await reqJson(`/team/invitations/preview?token=${encodeURIComponent(inv.invite_token)}`, 'GET', undefined, '', 200)
+    expect(preview.invitation.team_name).toBe('Core Team')
+    expect(preview.invitation.role).toBe('admin')
+
+    // Invited user accepts invitation cleanly
+    await db.unsafe('INSERT INTO users (id, name, email, password, created_at, updated_at) VALUES (3, ?, ?, ?, ?, ?)', ['New Dev', 'newdev@rc.test', 'hash', now, now])
+    const newDevToken = (await mintPersonalAccessTokenByEmail({ email: 'newdev@rc.test', name: 'newdev', scopes: ['*'] })).access_token
+    const { json: acceptedInv } = await reqJson('/team/invitations/accept', 'POST', { token: inv.invite_token }, newDevToken, 200)
+    expect(acceptedInv.ok).toBe(true)
+    expect(acceptedInv.team_id).toBe(10)
+
+    // Duplicate invite for already-active member returns 409
+    await reqJson('/team/invitations', 'POST', { email: 'newdev@rc.test', role: 'member' }, ownerToken, 409, teamHeader)
+
+    // Admin privilege escalation guard: admin (user 3) cannot promote self to owner or demote/remove owner (user 1)
+    await reqJson('/team/members/3', 'PATCH', { role: 'owner' }, newDevToken, 403, teamHeader)
+    await reqJson('/team/members/1', 'PATCH', { role: 'member' }, newDevToken, 403, teamHeader)
+    await reqJson('/team/members/1', 'DELETE', undefined, newDevToken, 403, teamHeader)
+
+    // Revoke a separate pending invite
+    const { json: inv2 } = await reqJson('/team/invitations', 'POST', { email: 'temp@rc.test', role: 'member' }, ownerToken, 201, teamHeader)
     const { json: invList } = await reqJson('/team/invitations', 'GET', undefined, ownerToken, 200, teamHeader)
-    expect(invList.invitations.some((i: any) => i.id === inv.invitation.id)).toBe(true)
-    await reqJson(`/team/invitations/${inv.invitation.id}`, 'DELETE', undefined, ownerToken, 200, teamHeader)
+    expect(invList.invitations.some((i: any) => i.id === inv2.invitation.id)).toBe(true)
+    await reqJson(`/team/invitations/${inv2.invitation.id}`, 'DELETE', undefined, ownerToken, 200, teamHeader)
+
+    // Card relations cycle guard & 404 delete guard (on active team board)
+    const teamColId = teamBoard.columns[0].id
+    const cA = (await reqJson(`/boards/${teamBoardId}/cards`, 'POST', { title: 'Rel A', column_id: teamColId }, ownerToken, 201, teamHeader)).json.card
+    const cB = (await reqJson(`/boards/${teamBoardId}/cards`, 'POST', { title: 'Rel B', column_id: teamColId }, ownerToken, 201, teamHeader)).json.card
+    await reqJson(`/cards/${cA.id}/relations`, 'POST', { target_card_id: cB.id, relation_type: 'blocks' }, ownerToken, 201, teamHeader)
+    await reqJson(`/cards/${cB.id}/relations`, 'POST', { target_card_id: cA.id, relation_type: 'blocks' }, ownerToken, 409, teamHeader)
+    await reqJson(`/cards/${cA.id}/relations/999999`, 'DELETE', undefined, ownerToken, 404, teamHeader)
+
+    // Workspace activity & analytics + post-rename /me/issues?tab=created
+    await reqJson('/me/profile', 'PATCH', { name: 'Chris Renamed' }, ownerToken, 200, teamHeader)
+    const { json: wsAct } = await reqJson('/workspace/activity?limit=10', 'GET', undefined, ownerToken, 200, teamHeader)
+    expect(Array.isArray(wsAct.activities)).toBe(true)
+    expect(wsAct.activities.length).toBeGreaterThanOrEqual(1)
+    const { json: wsAnalytics } = await reqJson('/workspace/analytics', 'GET', undefined, ownerToken, 200, teamHeader)
+    expect(wsAnalytics.total_cards).toBeGreaterThanOrEqual(2)
+    const { json: createdTab } = await reqJson('/me/issues?tab=created', 'GET', undefined, ownerToken, 200, teamHeader)
+    expect(createdTab.issues.some((c: any) => c.id === cA.id)).toBe(true)
   })
 
   it('streams SSE connected event and sends reset on restart epoch gap', async () => {
