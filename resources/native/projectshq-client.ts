@@ -225,6 +225,8 @@ export interface ProjectsGitHubStatus {
   token_scopes?: string | null
   watched_orgs?: string[]
   auto_sync_enabled?: boolean
+  sync_interval_minutes?: number
+  webhook_configured?: boolean
   auto_push_enabled?: boolean
   sync_prs?: boolean
   last_synced_at?: string | null
@@ -232,6 +234,83 @@ export interface ProjectsGitHubStatus {
   last_sync_summary?: string | null
   has_env_token?: boolean
   repos: ProjectsGitHubRepo[]
+}
+
+export interface ProjectsSavedView {
+  id: number
+  workspace_id: number
+  board_id?: number | null
+  owner_user_id: number
+  is_shared: boolean
+  name: string
+  icon?: string | null
+  filters: Record<string, any>
+  display: Record<string, any>
+}
+
+export interface ProjectsCycleVelocity {
+  cycles: Array<{
+    id: number
+    name: string
+    start_date: string | null
+    end_date: string | null
+    committed_cards: number
+    delivered_cards: number
+    carried_cards: number
+    committed_points: number
+    delivered_points: number
+    carried_points: number
+  }>
+  average_delivered_points: number
+  average_delivered_cards: number
+}
+
+export interface ProjectsCycleInsights {
+  sprint_id: number
+  total_cards: number
+  done_cards: number
+  total_points: number
+  done_points: number
+  completion_rate: number
+  unassigned_cards: number
+  blocked_cards: number
+  avg_cycle_time_hours: number | null
+}
+
+export interface ProjectsWorkspaceWebhook {
+  id: number
+  workspace_id: number
+  name: string
+  url: string
+  events: string[]
+  is_enabled: boolean
+  last_delivery_status?: string | null
+  last_delivered_at?: string | null
+  secret?: string
+  secret_preview?: string
+}
+
+export interface ProjectsGitHubWebhookDelivery {
+  id: number
+  delivery_id: string
+  event_type: string
+  repo_full_name?: string | null
+  status: string
+  error?: string | null
+  received_at?: string | null
+  processed_at?: string | null
+}
+
+export interface SearchFacets {
+  priority?: string
+  board_id?: number
+  assignee_id?: number
+  label?: string
+  state_category?: string
+  has_pr?: boolean
+  due_before?: string
+  due_after?: string
+  include_archived?: boolean
 }
 
 export interface ProjectsWorkspaceStats {
@@ -291,6 +370,9 @@ export interface ProjectsInboxItem {
   summary: string
   created_at: string
   unread?: boolean
+  read_at?: string | null
+  archived_at?: string | null
+  snoozed_until?: string | null
   reason?: 'mention' | 'assigned' | 'comment' | 'activity'
 }
 
@@ -300,10 +382,13 @@ export interface ProjectsInboxResponse {
   lastSeenAt: string | null
 }
 
+export type MyIssuesTab = 'assigned' | 'created' | 'activity' | 'completed' | 'unassigned'
+
 export interface ProjectsMyIssuesResponse {
-  tab: 'assigned' | 'created' | 'activity'
-  cards: ProjectsCard[]
-  counts: { assigned: number, created: number, activity: number }
+  tab: MyIssuesTab
+  cards?: ProjectsCard[]
+  issues?: ProjectsCard[]
+  counts: { assigned: number, created: number, activity: number, completed?: number, unassigned?: number }
 }
 
 export interface ProjectsStreamEvent {
@@ -317,7 +402,7 @@ export interface ProjectsStreamEvent {
 }
 
 export interface WorkspaceBootstrap {
-  user: { id: number, name: string, email: string, avatar?: string | null }
+  user: { id: number, name: string, email: string, avatar?: string | null, github_login?: string | null }
   workspace: ProjectsWorkspaceSummary
   team?: {
     id: number
@@ -500,7 +585,7 @@ export interface ParsedDeepLink {
   cardId?: number
   cardKey?: string
   memberUserId?: number
-  section?: 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'inbox' | 'my-issues' | 'team' | 'github'
+  section?: 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'inbox' | 'triage' | 'my-issues' | 'team' | 'github'
   pane?: string
 }
 
@@ -532,7 +617,7 @@ export function parseDeepLink(rawUrl: string): ParsedDeepLink | null {
           return { kind: 'card', cardId }
         return { kind: 'card', cardKey: rest }
       }
-      if (head === 'inbox' || head === 'sprints' || head === 'github' || head === 'roadmap' || head === 'team' || head === 'my-issues' || head === 'overview')
+      if (head === 'inbox' || head === 'triage' || head === 'sprints' || head === 'github' || head === 'roadmap' || head === 'team' || head === 'my-issues' || head === 'overview')
         return { kind: 'section', section: head }
     }
     const host = parsed.hostname.toLowerCase()
@@ -555,9 +640,9 @@ export function parseDeepLink(rawUrl: string): ParsedDeepLink | null {
       if (Number.isFinite(memberUserId) && memberUserId > 0)
         return { kind: 'member', memberUserId }
     }
-    if (target === 'section' || target === 'overview' || target === 'list' || target === 'sprints' || target === 'roadmap' || target === 'inbox' || target === 'my-issues' || target === 'team' || target === 'github') {
+    if (target === 'section' || target === 'overview' || target === 'list' || target === 'sprints' || target === 'roadmap' || target === 'inbox' || target === 'triage' || target === 'my-issues' || target === 'team' || target === 'github') {
       const sec = (target === 'section' ? arg : target).toLowerCase()
-      if (sec === 'overview' || sec === 'board' || sec === 'list' || sec === 'sprints' || sec === 'roadmap' || sec === 'inbox' || sec === 'my-issues' || sec === 'team' || sec === 'github')
+      if (sec === 'overview' || sec === 'board' || sec === 'list' || sec === 'sprints' || sec === 'roadmap' || sec === 'inbox' || sec === 'triage' || sec === 'my-issues' || sec === 'team' || sec === 'github')
         return { kind: 'section', section: sec }
     }
     if (target === 'settings')
@@ -2050,12 +2135,25 @@ export async function fetchArchivedCards(profile: ProjectsProfile, boardId: numb
   return { cards: Array.isArray(data.cards) ? data.cards.filter(c => c.is_archived) : [] }
 }
 
-export async function fetchInbox(profile: ProjectsProfile, limit = 60, signal?: AbortSignal): Promise<ProjectsInboxResponse> {
-  return apiRequest(profile, `/api/inbox?limit=${limit}`, { signal })
+export async function fetchInbox(profile: ProjectsProfile, limit = 60, signal?: AbortSignal, includeArchived = false): Promise<ProjectsInboxResponse> {
+  return apiRequest(profile, `/api/inbox?limit=${limit}${includeArchived ? '&include_archived=1' : ''}`, { signal })
 }
 
-export async function fetchMyIssues(profile: ProjectsProfile, tab: 'assigned' | 'created' | 'activity' = 'assigned', signal?: AbortSignal): Promise<ProjectsMyIssuesResponse> {
-  return apiRequest(profile, `/api/me/issues?tab=${encodeURIComponent(tab)}`, { signal })
+export async function updateInboxItemState(
+  profile: ProjectsProfile,
+  activityId: number,
+  patch: { read?: boolean, archive?: boolean, snooze_until?: string | null },
+): Promise<{ ok: boolean, activity_log_id: number, read_at?: string | null, archived_at?: string | null, snoozed_until?: string | null }> {
+  return apiRequest(profile, `/api/inbox/${activityId}/state`, { method: 'POST', body: patch })
+}
+
+export async function markAllInboxReadServer(profile: ProjectsProfile, ids?: number[]): Promise<{ ok: boolean, marked: number }> {
+  return apiRequest(profile, '/api/inbox/read-all', { method: 'POST', body: ids ? { ids } : {} })
+}
+
+export async function fetchMyIssues(profile: ProjectsProfile, tab: MyIssuesTab = 'assigned', signal?: AbortSignal): Promise<ProjectsMyIssuesResponse & { cards: ProjectsCard[] }> {
+  const res = await apiRequest<ProjectsMyIssuesResponse>(profile, `/api/me/issues?tab=${encodeURIComponent(tab)}`, { signal })
+  return { ...res, cards: res.cards ?? res.issues ?? [] }
 }
 
 export function subscribeWorkspaceStream(
@@ -2075,6 +2173,7 @@ export function subscribeWorkspaceStream(
 
   let retryMs = 1500
   let retryTimer: ReturnType<typeof setTimeout> | null = null
+  let lastEventId = ''
 
   const connect = async (): Promise<void> => {
     if (controller.signal.aborted)
@@ -2083,27 +2182,30 @@ export function subscribeWorkspaceStream(
     const base = normalizeBaseUrl(profile.url)
     const registered = matchingProfile(profile)
     const source = registered ?? profile
-    const teamQuery = profile.activeTeamId ? `?team=${encodeURIComponent(String(profile.activeTeamId))}` : ''
+    const params = new URLSearchParams()
+    if (profile.activeTeamId)
+      params.set('team', String(profile.activeTeamId))
+    if (lastEventId)
+      params.set('lastEventId', lastEventId)
+    const queryStr = params.toString() ? `?${params.toString()}` : ''
+    const buildHeaders = (token: string): Record<string, string> => ({
+      'Accept': 'text/event-stream',
+      'Authorization': `Bearer ${token}`,
+      ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
+      ...(lastEventId ? { 'Last-Event-ID': lastEventId } : {}),
+    })
     try {
-      let res = await fetch(`${base}/api/events/stream${teamQuery}`, {
+      let res = await fetch(`${base}/api/events/stream${queryStr}`, {
         method: 'GET',
-        headers: {
-          'Accept': 'text/event-stream',
-          'Authorization': `Bearer ${source.token}`,
-          ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
-        },
+        headers: buildHeaders(source.token),
         signal: controller.signal,
       })
       if (res.status === 401 && source.refreshToken && !controller.signal.aborted) {
         const refreshed = await refreshAccessToken(source, controller.signal)
         if (refreshed && !controller.signal.aborted) {
-          res = await fetch(`${base}/api/events/stream${teamQuery}`, {
+          res = await fetch(`${base}/api/events/stream${queryStr}`, {
             method: 'GET',
-            headers: {
-              'Accept': 'text/event-stream',
-              'Authorization': `Bearer ${refreshed.token}`,
-              ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
-            },
+            headers: buildHeaders(refreshed.token),
             signal: controller.signal,
           })
         }
@@ -2122,21 +2224,31 @@ export function subscribeWorkspaceStream(
         const { done, value } = await reader.read()
         if (done)
           break
-        buffer += decoder.decode(value, { stream: true })
+        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n')
         let splitIdx = buffer.indexOf('\n\n')
         while (splitIdx !== -1) {
           const chunk = buffer.slice(0, splitIdx)
           buffer = buffer.slice(splitIdx + 2)
-          let dataLine = ''
+          const dataLines: string[] = []
           for (const line of chunk.split('\n')) {
-            if (line.startsWith('data:'))
-              dataLine += line.slice(5).trim()
+            if (line.startsWith('id:')) {
+              const idVal = line.slice(3).trim()
+              if (idVal)
+                lastEventId = idVal
+            }
+            else if (line.startsWith('data:')) {
+              dataLines.push(line.slice(5).trimStart())
+            }
           }
-          if (dataLine) {
+          const dataPayload = dataLines.join('\n')
+          if (dataPayload) {
             try {
-              const parsed = JSON.parse(dataLine) as ProjectsStreamEvent
-              if (parsed && typeof parsed.type === 'string')
+              const parsed = JSON.parse(dataPayload) as ProjectsStreamEvent
+              if (parsed && typeof parsed.type === 'string') {
+                if (parsed.id != null)
+                  lastEventId = String(parsed.id)
                 onEvent(parsed)
+              }
             }
             catch {}
           }
@@ -2242,16 +2354,158 @@ export async function fetchSprintBurndown(profile: ProjectsProfile, sprintId: nu
   return apiRequest(profile, `/api/sprints/${sprintId}/burndown`)
 }
 
-export async function searchWorkspaceCards(profile: ProjectsProfile, query: string, limit = 15): Promise<{ results: ProjectsCard[] }> {
-  return apiRequest(profile, `/api/search?q=${encodeURIComponent(query)}&limit=${limit}`)
+export async function searchWorkspaceCards(
+  profile: ProjectsProfile,
+  query: string,
+  limit = 15,
+  facets?: SearchFacets,
+  signal?: AbortSignal,
+): Promise<{ results: ProjectsCard[] }> {
+  const params = new URLSearchParams()
+  if (query.trim())
+    params.set('q', query.trim())
+  params.set('limit', String(limit))
+  if (facets?.priority) params.set('priority', facets.priority)
+  if (facets?.board_id) params.set('board_id', String(facets.board_id))
+  if (facets?.assignee_id) params.set('assignee_id', String(facets.assignee_id))
+  if (facets?.label) params.set('label', facets.label)
+  if (facets?.state_category) params.set('state_category', facets.state_category)
+  if (facets?.has_pr) params.set('has_pr', '1')
+  if (facets?.due_before) params.set('due_before', facets.due_before)
+  if (facets?.due_after) params.set('due_after', facets.due_after)
+  if (facets?.include_archived) params.set('include_archived', '1')
+  return apiRequest(profile, `/api/search?${params.toString()}`, { signal })
 }
 
 export async function startSprint(profile: ProjectsProfile, sprintId: number): Promise<{ sprint: ProjectsSprint }> {
   return apiRequest(profile, `/api/sprints/${sprintId}/start`, { method: 'POST', body: {} })
 }
 
-export async function completeSprint(profile: ProjectsProfile, sprintId: number): Promise<{ sprint: ProjectsSprint }> {
-  return apiRequest(profile, `/api/sprints/${sprintId}/complete`, { method: 'POST', body: {} })
+export async function completeSprint(profile: ProjectsProfile, sprintId: number, rolloverSprintId?: number | null): Promise<{ sprint: ProjectsSprint, rollover_sprint_id?: number | null }> {
+  return apiRequest(profile, `/api/sprints/${sprintId}/complete`, {
+    method: 'POST',
+    body: rolloverSprintId ? { rollover_sprint_id: rolloverSprintId } : {},
+  })
+}
+
+export async function fetchBoardVelocity(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<ProjectsCycleVelocity> {
+  return apiRequest(profile, `/api/boards/${boardId}/sprints/velocity`, { signal })
+}
+
+export async function fetchSprintInsights(profile: ProjectsProfile, sprintId: number, signal?: AbortSignal): Promise<ProjectsCycleInsights> {
+  return apiRequest(profile, `/api/sprints/${sprintId}/insights`, { signal })
+}
+
+export async function fetchTriage(profile: ProjectsProfile, signal?: AbortSignal): Promise<{ items: ProjectsCard[] }> {
+  return apiRequest(profile, '/api/triage', { signal })
+}
+
+export async function triageCardAction(
+  profile: ProjectsProfile,
+  cardId: number,
+  action: 'accept' | 'decline' | 'duplicate' | 'snooze',
+  payload: Record<string, unknown> = {},
+): Promise<{ ok: boolean, card: ProjectsCard }> {
+  return apiRequest(profile, `/api/triage/${cardId}/${action}`, { method: 'POST', body: payload })
+}
+
+export async function fetchSavedViews(profile: ProjectsProfile, signal?: AbortSignal): Promise<{ views: ProjectsSavedView[] }> {
+  return apiRequest(profile, '/api/views', { signal })
+}
+
+export async function createSavedView(profile: ProjectsProfile, payload: {
+  name: string
+  board_id?: number | null
+  is_shared?: boolean
+  icon?: string | null
+  filters?: Record<string, unknown>
+  display?: Record<string, unknown>
+}): Promise<{ view: ProjectsSavedView }> {
+  return apiRequest(profile, '/api/views', { method: 'POST', body: payload })
+}
+
+export async function updateSavedView(profile: ProjectsProfile, viewId: number, patch: {
+  name?: string
+  is_shared?: boolean
+  icon?: string | null
+  filters?: Record<string, unknown>
+  display?: Record<string, unknown>
+}): Promise<{ view: ProjectsSavedView }> {
+  return apiRequest(profile, `/api/views/${viewId}`, { method: 'PATCH', body: patch })
+}
+
+export async function deleteSavedView(profile: ProjectsProfile, viewId: number): Promise<{ ok: boolean, id: number }> {
+  return apiRequest(profile, `/api/views/${viewId}`, { method: 'DELETE' })
+}
+
+export async function updateMyProfile(profile: ProjectsProfile, payload: {
+  name?: string
+  github_login?: string | null
+  avatar?: string | null
+}): Promise<{ user: { id: number, name: string, email: string, avatar?: string | null, github_login?: string | null } }> {
+  return apiRequest(profile, '/api/me/profile', { method: 'PATCH', body: payload })
+}
+
+export async function fetchWorkspaceWebhooks(profile: ProjectsProfile, signal?: AbortSignal): Promise<{ webhooks: ProjectsWorkspaceWebhook[] }> {
+  return apiRequest(profile, '/api/webhooks', { signal })
+}
+
+export async function createWorkspaceWebhook(profile: ProjectsProfile, payload: {
+  name: string
+  url: string
+  events?: string[]
+  secret?: string
+}): Promise<{ webhook: ProjectsWorkspaceWebhook }> {
+  return apiRequest(profile, '/api/webhooks', { method: 'POST', body: payload })
+}
+
+export async function updateWorkspaceWebhook(profile: ProjectsProfile, webhookId: number, patch: {
+  name?: string
+  url?: string
+  events?: string[]
+  is_enabled?: boolean
+  rotate_secret?: boolean
+}): Promise<{ webhook: ProjectsWorkspaceWebhook }> {
+  return apiRequest(profile, `/api/webhooks/${webhookId}`, { method: 'PATCH', body: patch })
+}
+
+export async function deleteWorkspaceWebhook(profile: ProjectsProfile, webhookId: number): Promise<{ ok: boolean, id: number }> {
+  return apiRequest(profile, `/api/webhooks/${webhookId}`, { method: 'DELETE' })
+}
+
+export async function testWorkspaceWebhook(profile: ProjectsProfile, webhookId: number): Promise<{ ok: boolean, status: string }> {
+  return apiRequest(profile, `/api/webhooks/${webhookId}/test`, { method: 'POST', body: {} })
+}
+
+export async function fetchGitHubWebhookDeliveries(profile: ProjectsProfile, signal?: AbortSignal): Promise<{ deliveries: ProjectsGitHubWebhookDelivery[] }> {
+  return apiRequest(profile, '/api/github/webhooks/deliveries', { signal })
+}
+
+export async function exportBoardIssues(profile: ProjectsProfile, boardId: number, format: 'csv' | 'json' | 'md'): Promise<string> {
+  const base = normalizeBaseUrl(profile.url)
+  const source = matchingProfile(profile) ?? profile
+  const res = await fetch(`${base}/api/boards/${boardId}/export?format=${format}`, {
+    method: 'GET',
+    headers: {
+      'Authorization': `Bearer ${source.token}`,
+      ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
+    },
+  })
+  if (!res.ok)
+    throw new RequestError(`Export failed (${res.status}).`, res.status)
+  return await res.text()
+}
+
+export async function importBoardIssues(
+  profile: ProjectsProfile,
+  boardId: number,
+  payload: { csv?: string, issues?: Array<Record<string, unknown>> },
+): Promise<{ ok: boolean, imported: number, cards: ProjectsCard[] }> {
+  return apiRequest(profile, `/api/boards/${boardId}/import`, { method: 'POST', body: payload, timeoutMs: SYNC_REQUEST_TIMEOUT_MS })
+}
+
+export async function cloneCard(profile: ProjectsProfile, cardId: number, payload: { include_checklists?: boolean, title?: string } = {}): Promise<{ ok: boolean, card: ProjectsCard }> {
+  return apiRequest(profile, `/api/cards/${cardId}/clone`, { method: 'POST', body: payload })
 }
 
 export async function syncSprintMilestone(profile: ProjectsProfile, sprintId: number): Promise<{ ok: boolean, sprint: ProjectsSprint, milestone: { number: number, title: string, state: string } }> {
@@ -2347,6 +2601,9 @@ export async function updateGitHubSettings(profile: ProjectsProfile, payload: {
   auto_sync_enabled?: boolean
   auto_push_enabled?: boolean
   sync_prs?: boolean
+  sync_interval_minutes?: number
+  watched_orgs?: string[]
+  webhook_secret?: string | null
 }): Promise<{ ok: boolean }> {
   return apiRequest(profile, '/api/github/settings', { method: 'PATCH', body: payload })
 }
