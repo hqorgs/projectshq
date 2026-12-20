@@ -2,6 +2,7 @@ import type { ColumnRow } from '../../Support/access'
 import type { GitHubComment, GitHubIssue } from './client'
 import type { RepositoryJob } from './repository'
 import { db } from '@stacksjs/database/runtime'
+import { publishWorkspaceEvent } from '../../Support/events'
 import { boardColumns, ensureBoardForRepo, inferCardTypeFromLabels, inferPriorityFromLabels, normalizeLabels, pickColumnForIssue } from './boards'
 import { rows, withRepository } from './repository'
 
@@ -160,6 +161,62 @@ export async function importComment(cardId: number, comment: GitHubComment, acti
   return changed.length > 0
 }
 
+function extractCardKeysFromText(text: string): string[] {
+  const matches = text.match(/\b([A-Z]{2,8}-\d+)\b/g) || []
+  return [...new Set(matches.map(k => k.toUpperCase()))]
+}
+
+async function handlePullRequestWebhook(
+  workspaceId: number,
+  action: string,
+  pr: Record<string, any>,
+): Promise<number> {
+  const merged = action === 'closed' && Boolean(pr.merged)
+  const opened = action === 'opened' || action === 'reopened' || action === 'ready_for_review'
+  if (!merged && !opened)
+    return 0
+  const searchText = `${pr.title || ''} ${pr.body || ''} ${pr.head?.ref || ''}`
+  const keys = extractCardKeysFromText(searchText)
+  if (!keys.length)
+    return 0
+  let movedCount = 0
+  for (const key of keys) {
+    const [card] = await rows<{ id: number, board_id: number, column_id: number, card_key: string }>(
+      'SELECT id, board_id, column_id, card_key FROM cards WHERE workspace_id = ? AND UPPER(card_key) = ? AND is_archived = 0 LIMIT 1',
+      [workspaceId, key],
+    )
+    if (!card)
+      continue
+    const cols = await boardColumns(card.board_id)
+    const target = merged
+      ? (cols.find(c => c.github_state_mapping === 'closed') ?? cols.find(c => /done|closed|complete/i.test(c.name)))
+      : (cols.find(c => /review/i.test(c.name)) ?? cols.find(c => /progress|doing/i.test(c.name)))
+    if (target && Number(target.id) !== Number(card.column_id)) {
+      const now = new Date().toISOString()
+      await db.unsafe('UPDATE cards SET column_id = ?, revision = revision + 1, updated_at = ? WHERE id = ?', [target.id, now, card.id])
+      await db.unsafe(
+        `INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, metadata_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          workspaceId,
+          card.board_id,
+          card.id,
+          String(pr.user?.login || 'github'),
+          'github.pr_linked',
+          merged
+            ? `PR #${pr.number} merged — moved ${card.card_key} to ${target.name}.`
+            : `PR #${pr.number} opened — moved ${card.card_key} to ${target.name}.`,
+          JSON.stringify({ pr_number: pr.number, pr_url: pr.html_url || null, merged }),
+          now,
+        ],
+      )
+      publishWorkspaceEvent({ type: 'card.moved', workspaceId, boardId: card.board_id, cardId: card.id, actorName: String(pr.user?.login || 'github') })
+      movedCount++
+    }
+  }
+  return movedCount
+}
+
 /** HTTP callers pass the verified connection IDs. An empty set never matches. */
 export async function processGitHubWebhook(
   eventName: string,
@@ -168,11 +225,33 @@ export async function processGitHubWebhook(
 ): Promise<{ handled: boolean, summary: string }> {
   const repoId = payload.repository?.id
   const name = String(payload.repository?.full_name ?? '').trim()
+  if (!name && !repoId)
+    return { handled: false, summary: 'Ignored unsupported GitHub event' }
+
+  if (eventName === 'pull_request' && payload.pull_request) {
+    const repos = await rows<{ id: number, connection_id: number }>(
+      `SELECT id, connection_id FROM github_repos WHERE sync_enabled = 1 AND is_archived = 0
+       AND ${repoId ? 'github_repo_id = ?' : 'full_name = ? COLLATE NOCASE'}`,
+      [repoId ? String(repoId) : name],
+    )
+    let transitioned = 0
+    for (const row of repos) {
+      if (connectionIds && !connectionIds.includes(row.connection_id))
+        continue
+      await withRepository(row.connection_id, row.id, job => job.lease.commit(async () => {
+        if (!job.repo.sync_enabled)
+          return
+        transitioned += await handlePullRequestWebhook(job.conn.workspace_id, String(payload.action || ''), payload.pull_request)
+      }))
+    }
+    return { handled: transitioned > 0, summary: `Processed pull_request (${transitioned} issue transition(s)).` }
+  }
+
   const issue = payload.issue as GitHubIssue
   const comment = payload.comment as GitHubComment
   const issueEvent = eventName === 'issues' && !['deleted', 'transferred'].includes(payload.action)
   const commentEvent = eventName === 'issue_comment' && comment?.id && ['created', 'edited', 'deleted'].includes(payload.action)
-  if ((!name && !repoId) || !issue?.number || (!issueEvent && !commentEvent))
+  if (!issue?.number || (!issueEvent && !commentEvent))
     return { handled: false, summary: 'Ignored unsupported GitHub event' }
 
   const repos = await rows<{ id: number, connection_id: number }>(
