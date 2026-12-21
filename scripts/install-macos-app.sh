@@ -14,7 +14,7 @@ for arg in "$@"; do
 done
 
 export MACOS_APP_VERSION="${MACOS_APP_VERSION:-1.0.0}"
-export APPLE_BUILD_NUMBER="${APPLE_BUILD_NUMBER:-92}"
+export APPLE_BUILD_NUMBER="${APPLE_BUILD_NUMBER:-93}"
 
 if [[ -z "${STX_NATIVE_SRC:-}" && -f "/Users/chris/Code/Tools/stx/packages/stx/src/native/index.ts" && -d "/Users/chris/Code/Tools/stx/node_modules/@stacksjs/ts-css" ]]; then
   export STX_NATIVE_SRC="/Users/chris/Code/Tools/stx/packages/stx/src/native/index.ts"

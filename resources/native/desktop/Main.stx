@@ -6570,7 +6570,7 @@ onMount(() => {
         </View>
         <Button testID="kpi-urgent-open" :if="stats().urgentOpen" variant="secondary" symbol="exclamationmark.circle" class="h-[26px] text-[12px]" :style="theme().danger" :title="formatCount(stats().urgentOpen) + ' urgent'" @click="clearAllFilters(); priorityFilter.set('urgent'); selectSection('list')" />
         <Button testID="overview-open-list" variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Triage List" @click="selectSection('list')" />
-        <Button testID="overview-open-board" variant="primary" style="color: #ffffff" class="h-[26px] font-medium text-[12px]" title="Open Board" @click="selectSection('board')" />
+        <Button testID="overview-open-board" variant="primary" :style="theme().primaryCta" class="h-[26px] px-[12px] rounded-[6px] font-medium text-[12px]" title="Open Board" @click="selectSection('board')" />
       </View>
       <View accessibilityRole="progressbar" accessibilityLabel="Workspace completion" :accessibilityValue="completionPct() + '%'" class="overflow-hidden flex-row h-[5px] rounded-full" :style="theme().track">
         <View :if="overviewProgressSegments().donePct" :style="{ width: overviewProgressSegments().donePct + '%', backgroundColor: '#26b569' }" />
