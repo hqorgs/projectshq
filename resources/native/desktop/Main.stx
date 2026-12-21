@@ -1,5 +1,5 @@
 <script client>
-import { desktopAppearance } from './appearance'
+import { desktopAppearance, selectedTheme } from './appearance'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
@@ -201,7 +201,9 @@ const activeSection = state<Section>('overview')
 const shortWindow = useMediaQuery('(max-height: 690px)')
 const narrowWindow = useMediaQuery('(max-width: 1219px)')
 const darkMode = useMediaQuery('(prefers-color-scheme: dark)')
-const theme = derived(() => desktopAppearance(darkMode()))
+const lightThemeId = state(selectedTheme('light'))
+const darkThemeId = state(selectedTheme('dark'))
+const theme = derived(() => desktopAppearance(darkMode(), darkMode() ? darkThemeId() : lightThemeId()))
 const sidebarHidden = state(false)
 const profile = state<ProjectsProfile | null>(activeProfile())
 const rootCanvasStyle = derived(() => theme().canvas)
@@ -6076,6 +6078,11 @@ onMount(() => {
   })
 
   const stopMessages = onDesktopMessage((msg) => {
+    if (msg.type === 'projectshq:theme' && typeof msg.id === 'string') {
+      if (msg.scheme === 'light') lightThemeId.set(msg.id)
+      else if (msg.scheme === 'dark') darkThemeId.set(msg.id)
+      return
+    }
     if (msg.type === 'projectshq:sync') {
       if (msg.reason === 'priority-default') {
         const priority = getDefaultCardPriority()
@@ -6226,8 +6233,37 @@ onMount(() => {
         <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="projectBusy() || !newBoardName().trim()" title="Create Project" @click="handleCreateBoard()" />
       </View>
     </View>
-    <NativeSidebar testID="workspace-navigation" accessibilityLabel="Workspace and projects" class="flex-1 min-h-0" rowHeight="28" contentInset="8" selectionInset="2"
-      :sections="navigation()" :selected="activeSection() === 'member' ? 'team' : activeSection()" @change="chooseNavigation($event.value)" />
+    <ScrollView testID="workspace-navigation" class="flex-1 min-h-0">
+      <View class="flex-col gap-[8px] px-[2px] py-[4px]">
+        <View :for="sec in navigation()" :key="sec.header" class="flex-col gap-[2px]">
+          <Text class="px-[8px] pb-[2px] font-semibold text-[11px]" :style="theme().caption" :text="sec.header" />
+          <DesktopSidebarList>
+            <DesktopSidebarItem
+              :for="item in sec.items"
+              :key="item.id"
+              :testID="'nav-' + item.id"
+              :accessibilityLabel="item.label"
+              :accessibilityState="{ selected: (activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId() }"
+              :style="((activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId()) ? theme().selection : theme().plain"
+              @click="chooseNavigation(item.id)"
+            >
+              <Image
+                :testID="'sidebar-icon-' + item.id"
+                :source="'bundle://sidebar/' + (item.id.startsWith('project-') ? 'project' : item.id) + '.svg'"
+                class="shrink-0 h-[17px] w-[20px] rounded-[5px]"
+                :style="theme().sidebarIcon"
+                :accessibilityHidden="true"
+              />
+              <DesktopSidebarLabel
+                :style="((activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId()) ? theme().text : theme().sidebarText"
+                :text="item.label"
+              />
+              <Text :if="item.badge" class="font-medium text-[11px]" :style="theme().secondary" :text="item.badge" />
+            </DesktopSidebarItem>
+          </DesktopSidebarList>
+        </View>
+      </View>
+    </ScrollView>
     <View class="flex-col gap-[4px] px-[8px]">
       <Button testID="add-project" variant="ghost" symbol="plus" title="New Project" class="h-[26px] text-[12px] text-left" style="color: secondaryLabel" @click="openSwitcher(true)" />
       <Button testID="nav-settings" variant="ghost" symbol="gearshape" title="Settings" tooltip="Settings (⌘,)" class="h-[26px] text-[12px] text-left" style="color: secondaryLabel" @click="openProjectsSettings('workspaces')" />
