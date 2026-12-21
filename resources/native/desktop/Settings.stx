@@ -482,10 +482,12 @@ onMount(() => {
   </template>
 
   <SettingsPane id="workspaces" title="Accounts" :active="true" keywords="accounts workspaces switch">
-    <View class="flex-col items-center mb-[10px] p-[22px] bg-[#000000]/4 dark:bg-[#ffffff]/5 rounded-[12px]">
-      <Image testID="accounts-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" class="overflow-hidden h-[48px] w-[48px] rounded-[12px]" />
+    <View class="flex-col items-center mb-[10px] p-[22px] border rounded-[14px]" :style="theme().panel">
+      <View :style="theme().authIconFrame" class="rounded-[12px]">
+        <Image testID="accounts-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" class="overflow-hidden h-[52px] w-[52px] rounded-[12px]" />
+      </View>
       <Text accessibilityRole="header" class="mt-[10px] font-semibold text-[17px] text-center" style="color: label" text="ProjectsHQ Accounts" />
-      <Text class="mt-[4px] text-[13px] text-center" style="color: secondaryLabel" text="Switch between connected ProjectsHQ accounts or self-hosted servers." />
+      <Text class="mt-[4px] text-[12.5px] text-center" style="color: secondaryLabel" text="Switch between connected ProjectsHQ accounts or self-hosted servers." />
     </View>
 
     <SettingsGroup header="Active Account">
@@ -541,7 +543,7 @@ onMount(() => {
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
-        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="settings-open-signin" title="Sign In" accessibilityLabel="Open Sign In pane" @click="currentPane.set('connect')" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] px-[12px] rounded-[6px] font-semibold text-[12px]" testID="settings-open-signin" title="Sign In" accessibilityLabel="Open Sign In pane" @click="currentPane.set('connect')" />
       </SettingsRow>
 
       <SettingsRow
@@ -592,7 +594,7 @@ onMount(() => {
         <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-token-input" :disabled="connectBusy()" accessibilityLabel="Personal access token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste a personal access token" :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void submitAccount()" />
       </SettingsRow>
       <SettingsRow label="" setting="connect-actions">
-        <Button variant="primary" style="color: #ffffff" class="h-[28px] text-[13px]" testID="settings-signin-btn" :disabled="connectBusy()" :title="submitLabel(connectMode(), connectBusy())" @click="submitAccount()" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[30px] px-[14px] rounded-[7px] font-semibold text-[13px]" testID="settings-signin-btn" :disabled="connectBusy()" :title="submitLabel(connectMode(), connectBusy())" @click="submitAccount()" />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>

@@ -6132,51 +6132,63 @@ onMount(() => {
 
 <View class="relative flex-1">
 <View testID="projectshq-main" class="flex-1 flex-row" :style="rootCanvasStyle()" @escape="handleEscapeDismiss()">
-  <View :if="!profile()" testID="auth-stage" class="flex-1 flex-col items-center justify-center">
-    <View class="flex-col gap-[18px] p-[24px] w-[404px] border rounded-[12px]" :style="theme().panel">
+  <View :if="!profile()" testID="auth-stage" class="flex-1 flex-col gap-[14px] items-center justify-center p-[24px]">
+    <View class="flex-col gap-[18px] p-[28px] w-[420px] border rounded-[16px]" :style="theme().authCard">
       <View class="flex-col gap-[10px] items-center">
-        <Image testID="auth-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" :class="shortWindow() ? 'h-[52px] w-[52px] rounded-[12px]' : 'h-[76px] w-[76px] rounded-[18px]'" />
-        <Text accessibilityRole="header" class="font-bold text-[24px] text-center" style="color: label" text="ProjectsHQ" />
+        <View :style="theme().authIconFrame" :class="shortWindow() ? 'rounded-[12px]' : 'rounded-[15px]'">
+          <Image testID="auth-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" :class="shortWindow() ? 'h-[48px] w-[48px] rounded-[12px]' : 'h-[62px] w-[62px] rounded-[15px]'" />
+        </View>
+        <View class="flex-col gap-[3px] items-center">
+          <Text accessibilityRole="header" class="font-bold text-[22px] text-center" style="color: label" text="ProjectsHQ" />
+          <Text class="text-[12.5px] text-center" style="color: secondaryLabel" text="Issues, cycles, and two-way GitHub sync" />
+        </View>
       </View>
-      <NativeSegmentedControl testID="auth-mode" accessibilityLabel="Authentication mode" class="h-[34px] text-[13px]" controlSize="large"
+      <NativeSegmentedControl testID="auth-mode" accessibilityLabel="Authentication mode" class="h-[32px] text-[13px]" controlSize="large"
         :items="authOptions" :value="authMode()" :disabled="authBusy()" @change="selectAuthMode($event.value)" />
       <View class="flex-col gap-[12px]">
         <View :if="authMode() !== 'login'" class="flex-col gap-[5px]">
-          <Text class="font-medium text-[13px]" style="color: label" :text="authMode() === 'register' ? 'Full name' : 'Account label (optional)'" />
-          <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-name-input" :disabled="authBusy()" :autoFocus="authMode() === 'register'" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Your name' : 'Account name'" :value="authName()" @input="authName.set(readEventText($event))" @submit="focusNativeControl(authMode() === 'register' ? 'auth-email-input' : 'auth-token-input')" />
+          <Text class="font-medium text-[12px]" style="color: secondaryLabel" :text="authMode() === 'register' ? 'Full name' : 'Account label (optional)'" />
+          <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" testID="auth-name-input" :disabled="authBusy()" :autoFocus="authMode() === 'register'" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Your name' : 'e.g. Work or Personal'" :value="authName()" @input="authName.set(readEventText($event))" @submit="focusNativeControl(authMode() === 'register' ? 'auth-email-input' : 'auth-token-input')" />
         </View>
         <View :if="authMode() !== 'token'" class="flex-col gap-[5px]">
-          <Text class="font-medium text-[13px]" style="color: label" text="Email" />
-          <TextInput class="h-[34px] text-[14px]" controlSize="large" type="email" testID="auth-email-input" :disabled="authBusy()" :autoFocus="authMode() === 'login'" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" @submit="focusNativeControl('auth-password-input')" />
+          <Text class="font-medium text-[12px]" style="color: secondaryLabel" text="Email" />
+          <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" type="email" testID="auth-email-input" :disabled="authBusy()" :autoFocus="authMode() === 'login'" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" @submit="focusNativeControl('auth-password-input')" />
         </View>
         <View :if="authMode() !== 'token'" class="flex-col gap-[5px]">
-          <View class="flex-row items-center justify-between h-[20px]">
-            <Text class="font-medium text-[13px]" style="color: label" text="Password" />
-            <Button :if="authMode() === 'login'" testID="auth-forgot" variant="ghost" class="h-[22px] text-[12px]" :style="theme().link" title="Forgot password?" accessibilityLabel="Reset password on the web" @click="openExternalUrl(normalizeBaseUrl(authUrl()) + '/forgot-password')" />
+          <View class="flex-row items-center justify-between h-[18px]">
+            <Text class="font-medium text-[12px]" style="color: secondaryLabel" text="Password" />
+            <Button :if="authMode() === 'login'" testID="auth-forgot" variant="ghost" class="h-[20px] text-[12px]" :style="theme().link" title="Forgot password?" accessibilityLabel="Reset password on the web" @click="openExternalUrl(normalizeBaseUrl(authUrl()) + '/forgot-password')" />
           </View>
-          <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-password-input" :disabled="authBusy()" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" :placeholder="authMode() === 'register' ? 'Create a password' : 'Enter password'" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
+          <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" testID="auth-password-input" :disabled="authBusy()" accessibilityLabel="Password" secureTextEntry="true" type="password" returnKeyType="go" :placeholder="authMode() === 'register' ? 'Create a password' : 'Enter password'" :value="authPassword()" @input="authPassword.set(readEventText($event))" @submit="void handleAuthSubmit()" />
         </View>
         <View :if="authMode() === 'token'" class="flex-col gap-[5px]">
-          <Text class="font-medium text-[13px]" style="color: label" text="Access token" />
-          <TextInput class="h-[34px] text-[14px]" controlSize="large" testID="auth-token-input" :disabled="authBusy()" :autoFocus="true" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
+          <Text class="font-medium text-[12px]" style="color: secondaryLabel" text="Personal access token" />
+          <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" testID="auth-token-input" :disabled="authBusy()" :autoFocus="true" accessibilityLabel="Personal access token" secureTextEntry="true" type="password" returnKeyType="go" placeholder="Paste a personal access token" :value="authToken()" @input="authToken.set(readEventText($event))" @submit="void handleAuthSubmit()" />
+          <Text class="text-[11px]" :style="theme().mutedHint" text="Generate one in Web → Profile → API Tokens or run ./buddy auth:mint-token." />
         </View>
-        <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[8px] border rounded-[8px]" :style="theme().error">
+        <Text :if="authMode() === 'register'" class="text-[11px]" :style="theme().mutedHint" text="Creates your workspace and signs you into ProjectsHQ automatically." />
+        <View :if="errorText()" testID="auth-error" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[8px] items-center p-[10px] border rounded-[8px]" :style="theme().error">
           <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[16px] w-[16px]" :style="theme().danger" />
-          <Text class="flex-1 text-[13px]" style="color: label" :numberOfLines="3" :tooltip="errorText()" :text="errorText()" />
+          <Text class="flex-1 text-[12.5px]" style="color: label" :numberOfLines="3" :tooltip="errorText()" :text="errorText()" />
           <Button testID="dismiss-auth-error" variant="ghost" symbol="xmark.circle.fill" iconOnly title="Dismiss error" class="h-[22px] w-[22px] text-[14px]" style="color: secondaryLabel" @click="errorText.set('')" />
         </View>
       </View>
-      <Button testID="auth-submit-btn" variant="primary" style="color: #ffffff" controlSize="large" class="h-[36px] font-semibold text-[14px]"
+      <Button testID="auth-submit-btn" variant="primary" :style="theme().primaryCta" controlSize="large" class="h-[38px] rounded-[8px] font-semibold text-[14px]"
         :disabled="authBusy()" :title="submitLabel(authMode(), authBusy())"
         @click="handleAuthSubmit()" />
-      <View class="flex-col gap-[6px]">
-        <View class="flex-row gap-[6px] items-center">
-          <Icon aria-hidden="true" symbol="globe" class="h-[14px] w-[14px]" style="color: secondaryLabel" />
-          <Text class="flex-1 text-[12px]" style="color: secondaryLabel" :numberOfLines="1" :text="editServer() ? 'Server URL' : normalizeBaseUrl(authUrl()).replace('https://', '')" />
+      <View class="flex-col gap-[8px] pt-[12px] border-t" :style="theme().lineSubtle">
+        <View class="flex-row gap-[8px] items-center">
+          <View class="h-[7px] w-[7px] rounded-[4px]" :style="normalizeBaseUrl(authUrl()) === 'https://projectshq.org' ? theme().statusDotOnline : theme().statusDotCustom" />
+          <Icon aria-hidden="true" symbol="globe" class="h-[13px] w-[13px]" style="color: secondaryLabel" />
+          <Text class="flex-1 text-[12px] font-medium" style="color: secondaryLabel" :numberOfLines="1" :text="editServer() ? 'Server URL' : normalizeBaseUrl(authUrl()).replace('https://', '').replace('http://', '')" />
           <Button testID="auth-server" variant="ghost" :disabled="authBusy()" :title="editServer() ? 'Done' : 'Change Server…'" :accessibilityLabel="editServer() ? 'Close server settings' : 'Edit server URL'" :accessibilityState="{ expanded: editServer() }" class="h-[24px] text-[12px]" :style="theme().link" @click="editServer.set(!editServer())" />
         </View>
-        <TextInput :if="editServer()" class="h-[30px] text-[13px]" type="url" testID="auth-url-input" :disabled="authBusy()" :autoFocus="true" :selectTextOnFocus="true" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" @submit="editServer.set(false)" />
+        <TextInput :if="editServer()" class="h-[32px] text-[13px]" :style="theme().authInput" type="url" testID="auth-url-input" :disabled="authBusy()" :autoFocus="true" :selectTextOnFocus="true" accessibilityLabel="Server URL" placeholder="https://projectshq.org" :value="authUrl()" @input="authUrl.set(readEventText($event))" @submit="editServer.set(false)" />
       </View>
+    </View>
+    <View :if="!shortWindow()" class="flex-row gap-[5px] items-center justify-center">
+      <Icon aria-hidden="true" symbol="lock.shield.fill" class="h-[11px] w-[11px]" :style="theme().mutedHint" />
+      <Text class="text-[11px]" :style="theme().mutedHint" text="Sessions are stored securely in macOS Keychain" />
     </View>
   </View>
   <div data-native="SplitView" testID="workspace-split" :class="profile() ? 'flex-1' : 'hidden'" dividerStyle="thin" dividerColor="#00000000" autosaveName="projectshq-navigation"
