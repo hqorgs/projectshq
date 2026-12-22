@@ -502,8 +502,8 @@ onMount(() => {
       <View :style="theme().authIconFrame" class="rounded-[12px]">
         <Image testID="accounts-app-icon" src="bundle://AppIcon.icns" aria-hidden="true" class="overflow-hidden h-[52px] w-[52px] rounded-[12px]" />
       </View>
-      <Text accessibilityRole="header" class="mt-[10px] font-semibold text-[17px] text-center" style="color: label" text="ProjectsHQ Accounts" />
-      <Text class="mt-[4px] text-[12.5px] text-center" style="color: secondaryLabel" text="Switch between connected ProjectsHQ accounts or self-hosted servers." />
+      <Text accessibilityRole="header" class="mt-[10px] font-semibold text-[17px] text-center" :style="theme().text" text="ProjectsHQ Accounts" />
+      <Text class="mt-[4px] text-[12.5px] text-center" :style="theme().secondary" text="Switch between connected ProjectsHQ accounts or self-hosted servers." />
     </View>
 
     <SettingsGroup header="Active Account">
@@ -515,14 +515,14 @@ onMount(() => {
         setting="active-account"
       >
         <View :if="profile()" class="flex-row gap-[6px] items-center">
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :title="pingBusy() ? 'Testing...' : 'Test'"
+          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="pingBusy() ? 'Testing...' : 'Test'"
             testID="settings-test-connection"
             accessibilityLabel="Test workspace connection"
             tooltip="Measure API latency and verify workspace access"
             :disabled="pingBusy()"
             @click="runConnectionTest()"
           />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :title="copiedToken() ? 'Copied' : 'Copy Token'"
+          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="copiedToken() ? 'Copied' : 'Copy Token'"
             testID="settings-copy-token"
             accessibilityLabel="Copy active session token"
             tooltip="Copy active Bearer token to clipboard"
@@ -536,13 +536,13 @@ onMount(() => {
         <View class="flex-row gap-[6px] items-center">
           <TextInput class="h-[26px] w-[118px] text-[12px]" placeholder="Display name" :value="profileNameInput()" @input="profileNameInput.set(readEventText($event))" />
           <TextInput class="h-[26px] w-[112px] text-[12px]" placeholder="@github_login" :value="profileGhInput()" @input="profileGhInput.set(readEventText($event))" @submit="void saveDesktopProfile()" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="profileBusy()" :title="profileBusy() ? 'Saving…' : 'Save'" @click="void saveDesktopProfile()" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="profileBusy()" :title="profileBusy() ? 'Saving…' : 'Save'" @click="void saveDesktopProfile()" />
         </View>
       </SettingsRow>
       <SettingsRow :if="profile()" label="API Tokens (PAT)" :description="myTokens().length + ' active token' + (myTokens().length === 1 ? '' : 's') + ' · Minting copies token to clipboard'" setting="personal-tokens">
         <View class="flex-row gap-[6px] items-center">
           <TextInput class="h-[26px] w-[140px] text-[12px]" placeholder="New token name" :value="newTokenName()" @input="newTokenName.set(readEventText($event))" @submit="void handleCreateDesktopToken()" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="tokenBusy() || !newTokenName().trim()" :title="tokenBusy() ? 'Minting…' : 'Mint Token'" @click="void handleCreateDesktopToken()" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="tokenBusy() || !newTokenName().trim()" :title="tokenBusy() ? 'Minting…' : 'Mint Token'" @click="void handleCreateDesktopToken()" />
         </View>
       </SettingsRow>
       <SettingsRow
@@ -570,7 +570,7 @@ onMount(() => {
         :setting="'acc-' + item.id"
       >
         <View class="flex-row gap-[8px] items-center">
-          <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Use"
+          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Use"
             :if="!isProfileActive(item)"
             :accessibilityLabel="'Switch active account to ' + accountLabel(item)"
             @click="chooseWorkspace(item.id)"
@@ -588,7 +588,7 @@ onMount(() => {
   <SettingsPane id="connect" title="Sign In" keywords="login register token host">
     <View :if="connectNotice()" testID="settings-connect-error" accessibilityRole="alert" class="flex-row gap-[8px] items-center mb-[10px] p-[10px] border rounded-[8px]" :style="theme().error">
       <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[15px] w-[15px]" :style="theme().danger" />
-      <Text class="flex-1 text-[12px]" style="color: label" :text="connectNotice()" />
+      <Text class="flex-1 text-[12px]" :style="theme().text" :text="connectNotice()" />
     </View>
     <SettingsGroup header="Connect an account" footer="Use projectshq.org or enter your own server URL.">
       <SettingsRow label="Method" setting="connect-method">
@@ -630,7 +630,7 @@ onMount(() => {
 
     <SettingsGroup header="Local Cache & Storage" footer="Compact offline snapshots are capped to keep startup instant and disk footprint minimal.">
       <SettingsRow label="Clear cached board snapshots" description="Removes cached workspace and board snapshots without signing you out." setting="clear-cache">
-        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :title="cacheBusy() ? 'Clearing...' : 'Clear Cache'"
+        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="cacheBusy() ? 'Clearing...' : 'Clear Cache'"
           testID="settings-clear-cache"
           accessibilityLabel="Clear cached board snapshots"
           :disabled="cacheBusy()"
@@ -678,10 +678,10 @@ onMount(() => {
 
     <SettingsGroup header="About" :footer="updateStatus()">
       <SettingsRow label="Version" :description="appVersion" setting="version">
-        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" :disabled="updateBusy()" :title="updateBusy() ? 'Checking…' : 'Check for Updates'" @click="void handleCheckUpdates()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="updateBusy()" :title="updateBusy() ? 'Checking…' : 'Check for Updates'" @click="void handleCheckUpdates()" />
       </SettingsRow>
       <SettingsRow label="ProjectsHQ Web Dashboard" description="Open your boards in your default browser." setting="open-web">
-        <Button variant="secondary" class="h-[26px] text-[12px]" style="color: label" title="Open Web"
+        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Open Web"
           accessibilityLabel="Open ProjectsHQ Web Dashboard in browser"
           @click="openExternalUrl(dashboardUrl())"
         />
@@ -693,37 +693,37 @@ onMount(() => {
     <SettingsGroup header="Navigation & Views">
       <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Cycles, Team, GitHub, Roadmap, Inbox, and My Issues." setting="sc-sections">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘1 – ⌘9" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘1 – ⌘9" />
         </View>
       </SettingsRow>
       <SettingsRow label="Command menu" description="Jump to commands, projects, teams, and workspace-wide issues." setting="sc-command-menu">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘K / ⇧⌘P" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘K / ⇧⌘P" />
         </View>
       </SettingsRow>
       <SettingsRow label="Open Settings" description="Open ProjectsHQ Settings window." setting="sc-settings">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘," />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘," />
         </View>
       </SettingsRow>
       <SettingsRow label="Switch teams" description="Open the quick team and project switcher." setting="sc-switcher">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘T" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘T" />
         </View>
       </SettingsRow>
       <SettingsRow label="Show or hide sidebar" setting="sc-sidebar">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌃⌘S" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌃⌘S" />
         </View>
       </SettingsRow>
       <SettingsRow label="Focus search" description="Jump straight to the issue or repository search field." setting="sc-search">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘F" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘F" />
         </View>
       </SettingsRow>
       <SettingsRow label="Close inspector or clear selection" setting="sc-close">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="Esc" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="Esc" />
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -731,42 +731,42 @@ onMount(() => {
     <SettingsGroup header="Issue Editing & Triage">
       <SettingsRow label="Create new issue" description="Start an issue in the current project." setting="sc-new-card">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘N" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘N" />
         </View>
       </SettingsRow>
       <SettingsRow label="Save issue changes" setting="sc-save">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘S" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘S" />
         </View>
       </SettingsRow>
       <SettingsRow label="Assign issue to me" description="Immediately assign the inspected issue to yourself." setting="sc-assign-me">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘M" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘M" />
         </View>
       </SettingsRow>
       <SettingsRow label="Archive selected issue" description="Archive the inspected issue (undoable with ⇧⌘Z)." setting="sc-archive">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘⌫" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘⌫" />
         </View>
       </SettingsRow>
       <SettingsRow label="Undo last change" description="Revert the most recent status, priority, assignment, or archive action." setting="sc-undo">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘Z" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘Z" />
         </View>
       </SettingsRow>
       <SettingsRow label="Navigate issues" description="Move selection to the previous or next issue." setting="sc-nav-cards">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘↑ / ⌘↓" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘↑ / ⌘↓" />
         </View>
       </SettingsRow>
       <SettingsRow label="Move issue between columns" description="Move the inspected issue left or right by one Kanban column." setting="sc-move-card">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘[ / ⌘]" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘[ / ⌘]" />
         </View>
       </SettingsRow>
       <SettingsRow label="Multi-select cards on Board" description="Hold ⌘ or ⇧ while clicking cards to select for bulk actions." setting="sc-multi">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘+Click" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘+Click" />
         </View>
       </SettingsRow>
     </SettingsGroup>
@@ -774,32 +774,32 @@ onMount(() => {
     <SettingsGroup header="Sharing & GitHub Sync">
       <SettingsRow label="Copy shareable issue link" setting="sc-link">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘L" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘L" />
         </View>
       </SettingsRow>
       <SettingsRow label="Copy AI implementation prompt" description="Copy a structured Markdown engineering prompt for the selected issue." setting="sc-ai-prompt">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘C" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘C" />
         </View>
       </SettingsRow>
       <SettingsRow label="Copy board Markdown digest" description="Copy a formatted Markdown table of visible issues." setting="sc-digest">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘D" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘D" />
         </View>
       </SettingsRow>
       <SettingsRow label="Sync all GitHub repositories" description="Pull latest GitHub issues across all enabled repositories." setting="sc-github-sync">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘G" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘G" />
         </View>
       </SettingsRow>
       <SettingsRow label="Open in browser" setting="sc-web">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⇧⌘O" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘O" />
         </View>
       </SettingsRow>
       <SettingsRow label="Refresh workspace" description="Fetch latest boards, cycles, and GitHub sync status." setting="sc-refresh">
         <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" style="color: secondaryLabel" text="⌘R" />
+          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘R" />
         </View>
       </SettingsRow>
     </SettingsGroup>
