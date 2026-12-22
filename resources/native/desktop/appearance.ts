@@ -1,4 +1,4 @@
-import type { DesktopScheme } from '@stacksjs/stx/native/desktop'
+import type { DesktopScheme, DesktopSidebarIconMode } from '@stacksjs/stx/native/desktop'
 import { createDesktopAppearance } from '@stacksjs/stx/native/desktop'
 import { notifyOtherWindows, readCraftStorage, writeCraftStorage } from '../desktop-sync'
 
@@ -96,4 +96,36 @@ export function desktopAppearance(dark: boolean, id?: string | null) {
       low: { label: 'Low', bg: rex.surfaceSubtle, fg: rex.contentSecondary, icon: 'minus' },
     },
   }
+}
+
+export const sidebarIconModeOptions = appearance.sidebarIconModeOptions
+export const selectedSidebarIconMode = appearance.selectedSidebarIconMode
+export const selectSidebarIconMode = appearance.selectSidebarIconMode
+export const sidebarIconUri = appearance.sidebarIconUri
+
+export const SIDEBAR_ICON_PATHS: Readonly<Record<string, string>> = {
+  "board": "M11 11h18v12H11z M17 11v12 M23 11v8",
+  "github": "M14 14a7 7 0 0 1 11.5 1 M26 11v4h-4 M26 20a7 7 0 0 1-11.5-1 M14 23v-4h4",
+  "inbox": "M11 18l3-7h12l3 7v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 11 23z M11 18h5l1.5 2.5h5L24 18h5",
+  "list": "M12 12h.1 M16 12h12 M12 17h.1 M16 17h12 M12 22h.1 M16 22h12",
+  "my-issues": "M20 10a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 15.5a2 2 0 1 0 0-4 2 2 0 1 0 0 4z M15.5 22a5 5 0 0 1 9 0",
+  "overview": "M12 10h6v5h-6z M22 10h6v5h-6z M12 19h6v5h-6z M22 19h6v5h-6z",
+  "project": "M11 13a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H13a2 2 0 0 1-2-2z M11 16h18",
+  "roadmap": "M12 12h16v12H12z M12 16h16 M16 10v3 M24 10v3 M16 20h3",
+  "sprints": "M14 24V10 M14 11h12l-2.5 3.5L26 18H14",
+  "team": "M16.5 15.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 1 0 0 5z M11 23a5.5 5.5 0 0 1 11 0 M24.5 16a2 2 0 1 0 0-4 M25 23a4.5 4.5 0 0 0-2-3.7",
+  "triage": "M11 19h5l1.5 2.5h5L24 19h5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 11 23z M20 9v7 M16.5 13l3.5 3.5 3.5-3.5",
+}
+
+export function sidebarIcon(
+  id: string,
+  scheme: DesktopScheme,
+  themeId: string,
+  mode?: DesktopSidebarIconMode,
+  active = false,
+): string {
+  const path = SIDEBAR_ICON_PATHS[id]
+  return path
+    ? appearance.sidebarIconUri(path, scheme, themeId, { mode, active })
+    : `bundle://sidebar/${id}.svg`
 }

@@ -1,5 +1,8 @@
 <script client>
-import { desktopAppearance, desktopTheme, selectedTheme, selectTheme, themeOptions } from './appearance'
+import { desktopAppearance, desktopTheme, selectedTheme, selectedSidebarIconMode,
+  selectSidebarIconMode,
+  selectTheme,
+  sidebarIconModeOptions, themeOptions } from './appearance'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import type { CardPriority, ProjectsProfile } from '../projectshq-client'
@@ -68,6 +71,8 @@ const lightThemes = themeOptions('light')
 const darkThemes = themeOptions('dark')
 const lightId = state(selectedTheme('light'))
 const darkId = state(selectedTheme('dark'))
+const iconMode = state(selectedSidebarIconMode())
+const iconModeOptions = sidebarIconModeOptions
 const scheme = state(desktopScheme())
 const theme = derived(() => desktopAppearance(darkMode(), darkMode() ? darkId() : lightId()))
 const rexTheme = derived(() => desktopTheme(scheme(), scheme() === 'dark' ? darkId() : lightId()))
@@ -650,6 +655,9 @@ onMount(() => {
       </SettingsRow>
       <SettingsRow label="Dark theme" symbol="moon" tone="indigo" setting="dark-theme" keywords="appearance colors rex theme dark">
         <Picker testID="dark-theme" accessibilityLabel="Dark theme" class="h-[26px] w-[180px]" :options="darkThemes" :value="darkId()" @change="darkId.set(selectTheme('dark', readEventText($event)))" />
+      </SettingsRow>
+      <SettingsRow label="Sidebar icons" symbol="square.grid.2x2" tone="grey" setting="sidebar-icon-mode" keywords="icons color green monochrome rex theme sidebar">
+        <Picker testID="sidebar-icon-mode" accessibilityLabel="Sidebar icons" class="h-[26px] w-[180px]" :options="iconModeOptions" :value="iconMode()" @change="iconMode.set(selectSidebarIconMode(readEventText($event)))" />
       </SettingsRow>
     </SettingsGroup>
     <SettingsGroup header="Startup & Dock">

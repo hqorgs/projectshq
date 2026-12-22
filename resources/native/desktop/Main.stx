@@ -1,5 +1,5 @@
 <script client>
-import { desktopAppearance, selectedTheme } from './appearance'
+import { desktopAppearance, selectedSidebarIconMode, selectedTheme, sidebarIcon } from './appearance'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
@@ -203,6 +203,7 @@ const narrowWindow = useMediaQuery('(max-width: 1219px)')
 const darkMode = useMediaQuery('(prefers-color-scheme: dark)')
 const lightThemeId = state(selectedTheme('light'))
 const darkThemeId = state(selectedTheme('dark'))
+const iconMode = state(selectedSidebarIconMode())
 const theme = derived(() => desktopAppearance(darkMode(), darkMode() ? darkThemeId() : lightThemeId()))
 const sidebarHidden = state(false)
 const profile = state<ProjectsProfile | null>(activeProfile())
@@ -6078,9 +6079,13 @@ onMount(() => {
   })
 
   const stopMessages = onDesktopMessage((msg) => {
-    if (msg.type === 'projectshq:theme' && typeof msg.id === 'string') {
-      if (msg.scheme === 'light') lightThemeId.set(msg.id)
-      else if (msg.scheme === 'dark') darkThemeId.set(msg.id)
+    if (msg.type === 'projectshq:theme') {
+      if (typeof msg.id === 'string') {
+        if (msg.scheme === 'light') lightThemeId.set(msg.id)
+        else if (msg.scheme === 'dark') darkThemeId.set(msg.id)
+      }
+      if (msg.iconMode === 'theme' || msg.iconMode === 'rex-green' || msg.iconMode === 'monochrome')
+        iconMode.set(msg.iconMode)
       return
     }
     if (msg.type === 'projectshq:sync') {
@@ -6249,7 +6254,7 @@ onMount(() => {
             >
               <Image
                 :testID="'sidebar-icon-' + item.id"
-                :source="'bundle://sidebar/' + (item.id.startsWith('project-') ? 'project' : item.id) + '.svg'"
+                :source="sidebarIcon(item.id.startsWith('project-') ? 'project' : item.id, darkMode() ? 'dark' : 'light', darkMode() ? darkThemeId() : lightThemeId(), iconMode(), activeSection() === item.id || item.id === 'project-' + activeBoardId())"
                 class="shrink-0 h-[17px] w-[20px] rounded-[5px]"
                 :style="theme().sidebarIcon"
                 :accessibilityHidden="true"
