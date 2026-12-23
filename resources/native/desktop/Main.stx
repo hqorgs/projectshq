@@ -1,5 +1,5 @@
 <script client>
-import { desktopAppearance, selectedSidebarIconMode, selectedTheme, sidebarIconPath, sidebarIconStroke, sidebarIconTile } from './appearance'
+import { desktopAppearance, selectedSidebarIconMode, selectedTheme, sidebarIconPath, sidebarIconStroke, sidebarIconFrameStyle, sidebarIconScreenStyle } from './appearance'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
@@ -6252,12 +6252,13 @@ onMount(() => {
               :style="((activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId()) ? theme().selection : theme().plain"
               @click="chooseNavigation(item.id)"
             >
-              <svg :testID="'sidebar-icon-' + item.id" viewBox="0 0 40 34" class="shrink-0 h-[17px] w-[20px]">
-  <rect :if="(darkMode() ? 'dark' : 'light') === 'light'" x="1.25" y="1.25" width="37.5" height="31.5" rx="9.25" fill="none" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9" />
-  <rect x="2" y="2" width="36" height="30" rx="8.5" :fill="sidebarIconTile((darkMode() ? 'dark' : 'light'))" :fill-opacity="(darkMode() ? 'dark' : 'light') === 'dark' ? 0.82 : 0.9" stroke="#000000" :stroke-opacity="(darkMode() ? 'dark' : 'light') === 'dark' ? 0.45 : 0.24" stroke-width="0.85" />
-  <rect x="2.7" y="2.7" width="34.6" height="28.6" rx="7.9" fill="none" stroke="#ffffff" :stroke-opacity="(darkMode() ? 'dark' : 'light') === 'dark' ? 0.22 : 0.38" stroke-width="0.85" />
-  <path :d="sidebarIconPath(item.id.startsWith('project-') ? 'project' : item.id)" fill="none" :stroke="sidebarIconStroke((darkMode() ? 'dark' : 'light'), (darkMode() ? darkThemeId() : lightThemeId()), iconMode())" :stroke-opacity="(activeSection() === item.id || item.id === 'project-' + activeBoardId()) ? 1 : 0.92" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-</svg>
+              <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle((darkMode() ? 'dark' : 'light'), (darkMode() ? darkThemeId() : lightThemeId()), iconMode(), (activeSection() === item.id || item.id === 'project-' + activeBoardId()))">
+  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle((darkMode() ? 'dark' : 'light'), (darkMode() ? darkThemeId() : lightThemeId()), iconMode(), (activeSection() === item.id || item.id === 'project-' + activeBoardId()))">
+    <svg :testID="'sidebar-icon-' + item.id" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
+      <path :d="sidebarIconPath(item.id.startsWith('project-') ? 'project' : item.id)" fill="none" :stroke="sidebarIconStroke((darkMode() ? 'dark' : 'light'), (darkMode() ? darkThemeId() : lightThemeId()), iconMode(), (activeSection() === item.id || item.id === 'project-' + activeBoardId()))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+  </View>
+</View>
               <DesktopSidebarLabel
                 :style="((activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId()) ? theme().text : theme().sidebarText"
                 :text="item.label"
