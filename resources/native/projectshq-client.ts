@@ -1925,7 +1925,7 @@ export async function fetchWorkspace(profile: ProjectsProfile, signal?: AbortSig
     throw new RequestError('Server returned a different team. Refresh your team list.', 403)
   const snapshot: WorkspaceBootstrap = {
     ...data,
-    fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    fetchedAt: 'just now',
   }
   saveCachedWorkspace(profileScope(profile), snapshot)
   return snapshot
@@ -1935,7 +1935,7 @@ export async function fetchBoard(profile: ProjectsProfile, boardId: number, sign
   const data = await loadBoardPages(boardId, url => apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, url, { signal }))
   const snapshot: BoardSnapshot = {
     ...data,
-    fetchedAt: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    fetchedAt: 'just now',
   }
   saveCachedBoard(profileScope(profile), boardId, snapshot)
   return snapshot
