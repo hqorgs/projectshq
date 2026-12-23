@@ -1,4 +1,6 @@
 <script client>
+import type { LaunchSplashFrame, LaunchSplashPhase } from '@stacksjs/stx/native/desktop'
+import { computeLaunchSplashVisuals, playLaunchSplash, takeLaunchSplash } from '@stacksjs/stx/native/desktop'
 import { desktopAppearance, selectedSidebarIconMode, selectedTheme, sidebarIconPath, sidebarIconStroke, sidebarIconFrameStyle, sidebarIconScreenStyle } from './appearance'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
@@ -5853,6 +5855,50 @@ function openProject(id: number): void {
     void loadBoardById(id)
 }
 
+
+const _initialLaunchSplash = takeLaunchSplash()
+const _splashPhase = state<LaunchSplashPhase>(_initialLaunchSplash ? 'full' : 'done')
+const _splashCollapse = state(_initialLaunchSplash ? 0 : 1)
+const _splashOpacity = state(_initialLaunchSplash ? 1 : 0)
+const _splashExit = state(_initialLaunchSplash ? 0 : 1)
+const _splashGlyphs = [
+  { char: "P", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 0, cx: 12.28 },
+  { char: "r", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 24.6, cx: 31.36 },
+  { char: "o", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 38.1, cx: 49.12 },
+  { char: "j", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 60.1, cx: 64.58 },
+  { char: "e", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 69.1, cx: 79.85 },
+  { char: "c", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 90.6, cx: 101.22 },
+  { char: "t", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 111.8, cx: 118.58 },
+  { char: "s", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 125.4, cx: 135.35 },
+  { char: "H", base: [56, 189, 248] as const, muted: [26, 84, 118] as const, x: 145.3, cx: 159.61 },
+  { char: "Q", base: [56, 189, 248] as const, muted: [26, 84, 118] as const, x: 173.9, cx: 188.86 },
+] as const
+const splash = derived(() => computeLaunchSplashVisuals({
+  phase: _splashPhase(),
+  collapse: _splashCollapse(),
+  opacity: _splashOpacity(),
+  exit: _splashExit(),
+  scheme: darkMode() ? 'dark' : 'light',
+  backgroundHex: theme().backgroundHex || '#121214',
+  cursorHex: theme().cursorHex,
+  darkStartRgb: [12, 32, 54],
+  lightStartRgb: [12, 32, 54],
+  glyphs: _splashGlyphs,
+  stageWidth: 296,
+}))
+const dashboardShellStyle = derived(() => splash().dashboardStyle(rootCanvasStyle()))
+onMount(() => {
+  if (_splashPhase() === 'done')
+    return
+  return playLaunchSplash((frame: LaunchSplashFrame) => {
+    batch(() => {
+      _splashPhase.set(frame.phase)
+      _splashCollapse.set(frame.collapse)
+      _splashOpacity.set(frame.opacity)
+      _splashExit.set(frame.exit)
+    })
+  })
+})
 onMount(() => {
   void cleanupLegacyStorageCaches()
   const landing = getDefaultLandingSection()
@@ -6143,7 +6189,7 @@ onMount(() => {
 </script>
 
 <View class="relative flex-1">
-<View testID="projectshq-main" class="flex-1 flex-row" :style="rootCanvasStyle()" @escape="handleEscapeDismiss()">
+<View testID="projectshq-main" class="flex-1 flex-row" :style="dashboardShellStyle()" @escape="handleEscapeDismiss()">
   <View :if="!profile()" testID="auth-stage" class="flex-1 flex-col gap-[14px] items-center justify-center p-[24px]">
     <View class="flex-col gap-[18px] p-[28px] w-[420px] border rounded-[16px]" :style="theme().authCard">
       <View class="flex-col gap-[10px] items-center">
@@ -8390,4 +8436,5 @@ onMount(() => {
   </View>
   </div>
 </View>
+  <NativeLaunchSplash :splash="splash()" baseBgClass="bg-[#0c2036]" :stageWidth="296" :wordmarkWidth="210" />
 </View>

@@ -35,7 +35,7 @@ const config: DesktopConfig = {
       trafficLights: [16, 16],
     },
     icon: 'resources/desktop/icon.png',
-    assets: { sidebar: 'resources/desktop/sidebar' },
+    assets: { sidebar: 'resources/desktop/sidebar', 'launch-lockup.png': 'resources/desktop/launch-lockup.png' },
     sandbox: true,
     entitlements: {
       'com.apple.security.files.user-selected.read-write': true,
