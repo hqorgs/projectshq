@@ -209,7 +209,7 @@ const iconMode = state(selectedSidebarIconMode())
 const theme = derived(() => desktopAppearance(darkMode(), darkMode() ? darkThemeId() : lightThemeId()))
 const sidebarHidden = state(false)
 const profile = state<ProjectsProfile | null>(activeProfile())
-const rootCanvasStyle = derived(() => theme().canvas)
+const rootCanvasStyle = derived(() => ({ backgroundColor: theme().backgroundHex }))
 
 const workspace = state<WorkspaceBootstrap | null>(null)
 const boardData = state<BoardSnapshot | null>(null)
