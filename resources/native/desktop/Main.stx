@@ -6188,7 +6188,7 @@ onMount(() => {
 })
 </script>
 
-<View class="relative flex-1">
+<DesktopWindow testID="projectshq-window">
 <View testID="projectshq-main" class="flex-1 flex-row" :style="dashboardShellStyle()" @escape="handleEscapeDismiss()">
   <View :if="!profile()" testID="auth-stage" class="flex-1 flex-col gap-[14px] items-center justify-center p-[24px]">
     <View class="flex-col gap-[18px] p-[28px] w-[420px] border rounded-[16px]" :style="theme().authCard">
@@ -8437,4 +8437,4 @@ onMount(() => {
   </div>
 </View>
   <NativeLaunchSplash :splash="splash()" baseBgClass="bg-[#0c2036]" :stageWidth="296" :wordmarkWidth="210" />
-</View>
+</DesktopWindow>
