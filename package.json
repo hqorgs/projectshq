@@ -74,7 +74,7 @@
     "postinstall": "./buddy generate:types"
   },
   "dependencies": {
-    "@stacksjs/stx": "0.2.1067",
+    "@stacksjs/stx": "0.2.1071",
     "stacks": "^0.75.886",
     "@stacksjs/env": "^0.75.886",
     "@stacksjs/path": "^0.75.886",
@@ -94,9 +94,9 @@
   },
   "devDependencies": {
     "@actions/expressions": "0.3.61",
-    "@stacksjs/components": "0.2.1067",
+    "@stacksjs/components": "0.2.1071",
     "better-dx": "^0.2.42",
-    "bun-plugin-stx": "0.2.1067"
+    "bun-plugin-stx": "0.2.1071"
   },
   "overrides": {
     "ts-images": "0.2.36",
