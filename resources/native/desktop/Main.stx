@@ -664,7 +664,7 @@ const addedStepId = state<number | null>(null)
 const completedChecklistCount = derived(() => detailChecklists().filter(i => i.is_completed).length)
 const roadmapScheduledCards = derived(() =>
   cards()
-    .filter(c => Boolean(c.due_date))
+    .filter(c => Boolean(c.due_date) && !c.is_archived && !isColumnClosed(columnByIdMap().get(Number(c.column_id))))
     .sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || ''))),
 )
 const roadmapUnscheduledLimit = state(20)
@@ -7776,7 +7776,7 @@ onMount(() => {
   <!-- SECTION 4B: ROADMAP & TIMELINE -->
   <View :if="!showInspectorList() && activeSection() === 'roadmap'" testID="section-roadmap" animationType="fade" class="flex-col gap-[12px]">
     <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
-      <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="counted(sprints().length, 'cycle') + ' · ' + counted(roadmapScheduledCards().length, 'scheduled milestone')" />
+      <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="counted(sprints().length, 'cycle') + ' · ' + counted(roadmapScheduledCards().length, 'scheduled issue')" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" symbol="flag" title="Manage Cycles" @click="selectSection('sprints')" />
     </View>
 
@@ -7801,8 +7801,8 @@ onMount(() => {
 
     <View class="flex-col gap-[6px] p-[14px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-row items-center justify-between pb-[4px]">
-        <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Scheduled Milestones" />
-        <Text class="text-[11px]" :style="theme().metadata" :text="roadmapScheduledCards().length + ' due'" />
+        <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Scheduled" />
+        <Text class="text-[11px]" :style="theme().metadata" :text="String(roadmapScheduledCards().length)" />
       </View>
       <Pressable
         :for="card in roadmapScheduledCards()"
@@ -7815,29 +7815,33 @@ onMount(() => {
         @contextmenu="void openCardActionsMenu(card)"
       >
         <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
-        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
+        <Text class="w-[66px] font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
         <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
         <Text class="text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
       </Pressable>
-      <Text :if="roadmapScheduledCards().length === 0" class="py-[10px] text-[12px]" :style="theme().metadata" text="No issues have due dates set yet. Click any issue to set a target date." />
+      <Text :if="roadmapScheduledCards().length === 0" class="py-[10px] text-[12px]" :style="theme().metadata" text="No open issues have a due date. Open one to set it." />
     </View>
 
     <View :if="roadmapUnscheduledCards().length > 0" class="flex-col gap-[6px] p-[14px] border rounded-[10px]" :style="theme().panel">
-      <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Unscheduled Issues" />
+      <View class="flex-row items-center justify-between pb-[4px]">
+        <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Unscheduled" />
+        <Text class="text-[11px]" :style="theme().metadata" :text="String(roadmapAllUnscheduledCards().length)" />
+      </View>
       <Pressable
         :for="card in roadmapUnscheduledCards()"
         :key="'rm-un-' + card.id"
         accessibilityRole="button"
-        class="flex-row gap-[8px] items-center px-[8px] py-[6px] border-b"
+        :accessibilityLabel="card.card_key + ' ' + card.title + ', no due date'"
+        class="flex-row gap-[8px] items-center px-[8px] py-[7px] border-b"
         :style="{ ...listRowStyle(card.id), ...theme().lineSubtle }"
         @click="openCardInspector(card)"
         @contextmenu="void openCardActionsMenu(card)"
       >
         <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
-        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
-        <Text class="flex-1 text-[13px]" :numberOfLines="1" :text="card.title" />
-        <Text class="text-[11px]" :style="theme().metadata" text="Set due date →" />
+        <Text class="w-[66px] font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+        <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
+        <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
       </Pressable>
       <Button :if="roadmapAllUnscheduledCards().length > roadmapUnscheduledLimit()" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (roadmapAllUnscheduledCards().length - roadmapUnscheduledLimit()) + ' remaining)'" @click="roadmapUnscheduledLimit.set(roadmapUnscheduledLimit() + 25)" />
     </View>
