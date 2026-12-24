@@ -1631,10 +1631,6 @@ async function loadInbox(silent = false): Promise<void> {
   }
 }
 
-async function handleDesktopInboxState(itemId: number, patch: { read?: boolean, archive?: boolean, snooze_until?: string | null }): Promise<void> {
-  const p = profile()
-  if (!p)
-    return
 /** The archive's answer also holds snoozed items, so going into or out of it reads the list again. */
 function filterInbox(next: ReturnType<typeof inboxFilter>): void {
   const reload = (next === 'archived') !== (inboxFilter() === 'archived')
@@ -1643,6 +1639,10 @@ function filterInbox(next: ReturnType<typeof inboxFilter>): void {
     void loadInbox()
 }
 
+async function handleDesktopInboxState(itemId: number, patch: { read?: boolean, archive?: boolean, snooze_until?: string | null }): Promise<void> {
+  const p = profile()
+  if (!p)
+    return
   try {
     const res = await updateInboxItemState(p, itemId, patch)
     if (patch.read === false)
@@ -2889,10 +2889,6 @@ const backlogCards = derived<ProjectsCard[]>(() => {
 })
 
 const backlogLimit = state(60)
-const sprintGroups = derived(() => [
-  { id: 'scope', label: 'Cycle Scope', cards: activeSprintCards(), count: activeSprintCards().length },
-  { id: 'backlog', label: 'Backlog', cards: backlogCards().slice(0, backlogLimit()), count: backlogCards().length },
-])
 /** What needs a look in the cycle, leaving out every count that is zero. */
 const cycleFacts = derived(() => {
   const [insights, velocity] = [desktopCycleInsights(), desktopCycleVelocity()]
@@ -2905,6 +2901,10 @@ const cycleFacts = derived(() => {
   ].filter(Boolean).join(' · ')
 })
 
+const sprintGroups = derived(() => [
+  { id: 'scope', label: 'Cycle Scope', cards: activeSprintCards(), count: activeSprintCards().length },
+  { id: 'backlog', label: 'Backlog', cards: backlogCards().slice(0, backlogLimit()), count: backlogCards().length },
+])
 
 const wipOverages = derived(() => {
   let count = 0
@@ -3007,11 +3007,11 @@ const visibleGitHubRepoRows = derived<GitHubRepoRowView[]>(() => {
 
 const remainingGitHubRepos = derived<number>(() => Math.max(0, filteredGitHubRepos().length - ghRepoLimit()))
 
+const repoBoardOptions = [{ label: 'Shared board', value: 'shared' }, { label: 'Own board', value: 'own' }]
 const repoSortOptions = [
   { label: 'Open issues', value: 'issues' },
   { label: 'Recent sync', value: 'synced' },
   { label: 'Name', value: 'name' },
-const repoBoardOptions = [{ label: 'Shared board', value: 'shared' }, { label: 'Own board', value: 'own' }]
 ]
 
 // Team Board roster & computed lanes
@@ -3609,10 +3609,10 @@ function toggleCompactCards(): void {
 
 async function openBoardToolsMenu(): Promise<void> {
   const choice = await openNativeContextMenu([
+    ...(foldBoardTools() ? [{ id: 'select', title: bulkSelectMode() ? 'Done Selecting' : 'Select Issues', icon: 'checkmark.circle' }] : []),
     ...(activeSection() === 'board' && foldBoardTools()
       ? [
           { id: 'density', title: compactCards() ? 'Show Full Cards' : 'Show Compact Cards', icon: compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical' },
-    ...(foldBoardTools() ? [{ id: 'select', title: bulkSelectMode() ? 'Done Selecting' : 'Select Issues', icon: 'checkmark.circle' }] : []),
           { separator: true },
         ]
       : []),
@@ -4002,6 +4002,12 @@ async function refresh(silent = false): Promise<void> {
     }
     if (ws.team && ['overview', 'team', 'member'].includes(activeSection()))
       void refreshTeamBoards(false, 0, activeSection() === 'overview')
+    if (activeSection() === 'member' && memberBoardData())
+      void refreshMemberBoard()
+    else if (activeSection() === 'inbox')
+      void loadInbox(true)
+    else if (activeSection() === 'my-issues')
+      void loadMyIssues()
     lastRefreshAt = Date.now()
     loadSucceeded()
   }
@@ -4019,12 +4025,6 @@ async function refresh(silent = false): Promise<void> {
     if (!signal.aborted) {
       refreshInFlight = false
       loading.set(false)
-    if (activeSection() === 'member' && memberBoardData())
-      void refreshMemberBoard()
-    else if (activeSection() === 'inbox')
-      void loadInbox(true)
-    else if (activeSection() === 'my-issues')
-      void loadMyIssues()
     }
   }
 }
@@ -6940,7 +6940,7 @@ onMount(() => {
           <Text accessibilityRole="header" class="font-semibold text-[22px]" :text="stats().openCards === 0 ? 'No open issues' : (formatCount(stats().openCards) + (stats().openCards === 1 ? ' open issue' : ' open issues'))" />
         </View>
         <Button testID="kpi-urgent-open" :if="stats().urgentOpen" variant="secondary" symbol="exclamationmark.circle" class="h-[26px] text-[12px]" :style="theme().danger" :title="formatCount(stats().urgentOpen) + ' urgent'" @click="clearAllFilters(); priorityFilter.set('urgent'); selectSection('list')" />
-        <Button testID="overview-open-list" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Triage List" @click="selectSection('list')" />
+        <Button testID="overview-open-list" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Open List" @click="selectSection('list')" />
         <Button testID="overview-open-board" variant="primary" :style="theme().primaryCta" class="h-[26px] px-[12px] font-medium text-[12px]" title="Open Board" @click="selectSection('board')" />
       </View>
       <View accessibilityRole="progressbar" accessibilityLabel="Workspace completion" :accessibilityValue="completionPct() + '%'" class="overflow-hidden flex-row h-[5px] rounded-full" :style="theme().track">
@@ -6989,7 +6989,7 @@ onMount(() => {
         <View class="flex-row gap-[8px] items-center justify-between">
           <View class="flex-row gap-[7px] items-center min-w-0">
             <Icon symbol="chart.bar.xaxis" aria-hidden="true" class="h-[13px] w-[13px]" :style="theme().metadata" />
-            <Text accessibilityRole="header" class="font-semibold text-[13px]" :numberOfLines="1" :text="'Board activity'" />
+            <Text accessibilityRole="header" class="font-semibold text-[13px]" :numberOfLines="1" :text="'Board Activity'" />
           </View>
           <DesktopBadge :theme="theme()" :label="formatCount(cards().length) + (cards().length === 1 ? ' issue' : ' issues')" />
         </View>
@@ -7010,7 +7010,7 @@ onMount(() => {
           >
             <View class="flex-row gap-[8px] items-center justify-between">
               <View class="flex-row gap-[7px] items-center min-w-0">
-                <View class="shrink-0 h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: stage.color }" />
+                <Icon :symbol="columnSymbol(columnByIdMap().get(stage.id))" class="shrink-0 h-[13px] w-[13px]" :style="{ color: columnSymbolColor(columnByIdMap().get(stage.id)) }" aria-hidden="true" />
                 <Text class="font-medium text-[12px]" :numberOfLines="1" :text="stage.name" />
               </View>
               <View class="flex-row gap-[6px] items-center shrink-0">
@@ -7022,7 +7022,7 @@ onMount(() => {
               <View
                 :if="stage.pct > 0"
                 class="h-[4px] rounded-full"
-                :style="{ width: stage.pct + '%', backgroundColor: stage.overWip ? theme().danger.color : stage.color }"
+                :style="{ width: stage.pct + '%', backgroundColor: stage.overWip ? theme().danger.color : columnSymbolColor(columnByIdMap().get(stage.id)) }"
               />
             </View>
           </Pressable>
@@ -7155,7 +7155,7 @@ onMount(() => {
       <View class="flex-1 flex-col gap-[10px] p-[16px] border rounded-[10px]" :style="theme().panel">
         <View class="flex-row items-center justify-between">
           <View class="flex-row gap-[8px] items-center">
-            <Text accessibilityRole="header" class="font-semibold text-[13px]" :text="'Team projects'" />
+            <Text accessibilityRole="header" class="font-semibold text-[13px]" :text="'Team Projects'" />
             <Text class="text-[11px]" :style="theme().secondary" :text="projects().length + ' total'" />
           </View>
           <Button variant="secondary" class="h-[24px] text-[12px]" :style="theme().text"
@@ -7479,11 +7479,11 @@ onMount(() => {
         :style="{ ...listRowStyle(card.id), ...theme().lineSubtle }"
       >
         <Checkbox
+          :if="bulkSelectMode() || selectedBulkIds().length > 0"
           :testID="'select-card-' + card.id"
           :accessibilityLabel="'Select ' + card.card_key + ' for bulk action'"
           :checked="isBulkSelected(card.id)"
           class="h-[16px] w-[16px]"
-          :if="bulkSelectMode() || selectedBulkIds().length > 0"
           @change="toggleBulkSelect(card.id)"
         />
         <Pressable
@@ -7569,7 +7569,7 @@ onMount(() => {
     <Text :if="inboxLoading() && !filteredInboxItems().length" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading inbox…" />
     <View :if="!inboxLoading() && filteredInboxItems().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
       <Icon symbol="tray" class="h-[24px] w-[24px]" :style="theme().metadata" />
-      <Text class="font-medium text-[13px]" text="Inbox zero" />
+      <Text class="font-medium text-[13px]" :text="inboxFilter() === 'archived' ? 'Nothing archived' : inboxFilter() === 'all' ? 'You are all caught up' : 'Nothing here'" />
       <Text class="text-[12px]" :style="theme().metadata" text="Mentions, assignments, and updates across your workspace appear here." />
     </View>
     <View :if="filteredInboxItems().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
@@ -7599,14 +7599,13 @@ onMount(() => {
 
   <!-- SECTION 0A-2: TRIAGE QUEUE -->
   <View :if="!showInspectorList() && activeSection() === 'triage'" testID="section-triage" animationType="fade" class="flex-col gap-[12px]">
-    <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
+    <View :if="desktopTriageItems().length" class="flex-row gap-[12px] items-center justify-between px-[2px]">
       <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="desktopTriageItems().length + ' incoming issue' + (desktopTriageItems().length === 1 ? '' : 's') + ' awaiting review'" />
-      <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Refresh" @click="void loadDesktopTriage()" />
     </View>
     <Text :if="desktopTriageLoading() && !desktopTriageItems().length" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading triage queue…" />
     <View :if="!desktopTriageLoading() && desktopTriageItems().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
       <Icon symbol="tray.and.arrow.down" class="h-[24px] w-[24px]" :style="theme().metadata" />
-      <Text class="font-medium text-[13px]" text="Triage zero" />
+      <Text class="font-medium text-[13px]" text="Nothing to triage" />
       <Text class="text-[12px]" :style="theme().metadata" text="Issues placed in a Triage column appear here for quick review." />
     </View>
     <View :if="desktopTriageItems().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
@@ -7859,7 +7858,6 @@ onMount(() => {
       <View class="flex-row gap-[12px] items-center">
         <Text accessibilityRole="header" class="flex-1 font-semibold text-[18px]" :numberOfLines="1" :text="teamName() + ' boards'" />
         <Picker testID="team-focus" accessibilityLabel="Filter team boards by member" class="h-[26px] w-[196px] text-[12px]" :options="teamFocusOptions()" :value="String(focusedTeamMemberId() ?? 'all')" @change="focusTeamMember($event.value)" />
-        <Button variant="secondary" testID="team-refresh-btn" class="h-[26px] text-[12px]" :style="theme().text" symbol="arrow.clockwise" title="Refresh" @click="refreshTeamBoards()" />
       </View>
       <View class="flex-row gap-[8px] items-center">
         <Text class="flex-1 text-[12px]" :style="theme().secondary" text="Drag an issue to another member to reassign it." />
@@ -7922,7 +7920,7 @@ onMount(() => {
             <Button variant="secondary" class="h-[24px] text-[12px]" :style="theme().text"
               :testID="'member-board-btn-' + lane.member.user_id"
               :disabled="Number(teamBusyMemberId()) === Number(lane.member.user_id)"
-              :title="Number(teamBusyMemberId()) === Number(lane.member.user_id) ? 'Opening…' : (lane.board ? 'Open Board' : '+ Create Board')"
+              :title="Number(teamBusyMemberId()) === Number(lane.member.user_id) ? 'Opening…' : (lane.board ? 'Open Board' : 'Create Board')"
               :accessibilityLabel="(lane.board ? 'Open personal board for ' : 'Create personal board for ') + lane.member.name"
               @click="handleOpenOrCreateMemberBoard(lane.member, true)"
             />
@@ -8035,24 +8033,11 @@ onMount(() => {
             <DesktopBadge :theme="theme()" :label="titled(activeMemberLane()?.member.role || 'member')" tone="accent" />
             <DesktopBadge :theme="theme()" :if="memberBoardData()?.board?.name && memberBoardData()?.board?.name !== activeMemberLane()?.member.name" :label="memberBoardData()?.board?.name || ''" />
           </View>
-          <Text class="text-[12px]" :style="theme().secondary" :numberOfLines="1" :text="(activeMemberLane()?.member.email || '') + ' · ' + memberStats().open + ' open · ' + memberStats().inProgress + ' in progress · ' + memberStats().done + ' done'" />
+          <Text class="text-[12px]" :style="theme().secondary" :numberOfLines="1" :text="(activeMemberLane()?.member.email || '') + (!memberBoardData() ? '' : ' · ' + memberStats().open + ' open · ' + memberStats().inProgress + ' in progress · ' + memberStats().done + ' done')" />
         </View>
       </View>
       <View class="flex-row gap-[8px] items-center">
         <NativeSegmentedControl testID="member-view" accessibilityLabel="Member board view" class="h-[26px] w-[130px] text-[12px]" :items="cardViewOptions" :value="memberBoardView()" @change="memberBoardView.set($event.value)" />
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
-          testID="member-refresh-board-btn"
-          symbol="arrow.clockwise"
-          :disabled="memberBoardLoading()"
-          :title="memberBoardLoading() ? 'Loading…' : 'Refresh'"
-          @click="refreshMemberBoard()"
-        />
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
-          testID="member-back-team-btn"
-          symbol="chevron.left"
-          title="All Members"
-          @click="selectSection('team')"
-        />
       </View>
     </View>
 
@@ -8071,6 +8056,12 @@ onMount(() => {
     <View :if="memberBoardView() === 'board' && memberColumns().length > 0" class="flex-row gap-[8px] items-center">
       <Text class="text-[12px]" :style="theme().secondary" text="Show" />
       <Picker testID="member-column" accessibilityLabel="Focus member column" class="h-[26px] w-[210px]" :options="memberColumnOptions()" :value="String(memberFocusedColumnId() ?? 'all')" @change="memberFocusedColumnId.set($event.value === 'all' ? null : Number($event.value))" />
+    </View>
+
+    <View :if="memberBoardView() === 'board' && memberVisibleColumns().length === 0" testID="member-board-empty" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
+      <Icon symbol="rectangle.3.group" class="h-[24px] w-[24px]" :style="theme().metadata" />
+      <Text class="font-medium text-[13px]" :text="memberBoardLoading() ? 'Loading board…' : memberBoardData() ? 'This board has no columns' : 'This board could not be loaded'" />
+      <Button :if="!memberBoardLoading()" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Try Again" @click="void refreshMemberBoard()" />
     </View>
 
     <!-- Member Personal 5-Column Drag-and-Drop Kanban Board -->
