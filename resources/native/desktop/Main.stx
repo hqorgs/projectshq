@@ -7,6 +7,7 @@ import { destinationCommand, destinationFor, destinationGroups, destinationMenu,
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
+import { isoDay, parseDay } from '../../shared/dates'
 import { coalesce } from '../../shared/revalidate'
 import type {
   BoardSnapshot,
@@ -1151,7 +1152,7 @@ function setDuePreset(daysFromToday: number | null): void {
   }
   const d = new Date()
   d.setDate(d.getDate() + daysFromToday)
-  const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+  const iso = isoDay(d)
   editDueDate.set(iso)
   void setCardField(card, { due_date: iso })
   fireHaptic('selection')
@@ -1211,6 +1212,30 @@ function calendarDay(raw: string | null | undefined): Date | null {
     return null
   date.setHours(0, 0, 0, 0)
   return date
+}
+
+/** A typed day, null when the field is empty, or undefined (saying why) when it cannot be read. */
+function readDay(text: string): string | null | undefined {
+  if (!text.trim())
+    return null
+  const day = parseDay(text)
+  if (day)
+    return day
+  setError(`"${text.trim()}" is not a date. Try "fri", "Dec 28" or "+1w".`)
+  return undefined
+}
+
+/** A cycle's typed dates, or null (saying why) when they cannot be used. */
+function readCycleDates(startText: string, endText: string): { start_date: string | null, end_date: string | null } | null {
+  const start = readDay(startText)
+  const end = start === undefined ? undefined : readDay(endText)
+  if (start === undefined || end === undefined)
+    return null
+  if (start && end && end < start) {
+    setError('A cycle cannot end before it starts.')
+    return null
+  }
+  return { start_date: start, end_date: end }
 }
 
 /** `Dec 20`, with the year only when it is not this one. */
@@ -2529,13 +2554,15 @@ async function handleSaveSprintEdit(): Promise<void> {
   const name = editSprintName().trim()
   if (!p || !sp || !name || editSprintBusy())
     return
+  const dates = readCycleDates(editSprintStart(), editSprintEnd())
+  if (!dates)
+    return
   editSprintBusy.set(true)
   try {
     const res = await updateSprint(p, sp.id, {
       name,
       goal: editSprintGoal().trim() || null,
-      start_date: editSprintStart().trim() || null,
-      end_date: editSprintEnd().trim() || null,
+      ...dates,
     })
     const snap = boardData()
     if (snap)
@@ -2751,12 +2778,11 @@ async function handleInspectorDueDateSave(): Promise<void> {
   const card = selectedCard()
   if (!card)
     return
-  const raw = editDueDate().trim()
-  if (raw && !/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
-    errorText.set('Use YYYY-MM-DD for due dates.')
+  const due = readDay(editDueDate())
+  if (due === undefined)
     return
-  }
-  await setCardField(card, { due_date: raw || null })
+  editDueDate.set(due ?? '')
+  await setCardField(card, { due_date: due })
 }
 
 async function handleAddInspectorLabel(): Promise<void> {
@@ -4339,6 +4365,9 @@ async function handleComposerSubmit(): Promise<void> {
   const title = composerTitle().trim()
   if (!p || !b || !title || composerBusy())
     return
+  const due = readDay(composerDueDate())
+  if (due === undefined)
+    return
   const context = account.signal
   composerBusy.set(true)
   try {
@@ -4354,7 +4383,7 @@ async function handleComposerSubmit(): Promise<void> {
       story_points: parseStoryPoints(composerPoints()),
       ...(asgId != null ? { assignee_user_id: asgId, assignee_name: asgMember?.name ?? null } : {}),
       ...(spId != null ? { sprint_id: spId } : {}),
-      ...(composerDueDate().trim() ? { due_date: composerDueDate().trim() } : {}),
+      ...(due ? { due_date: due } : {}),
       ...(composerTemplateId() ? { template_id: Number(composerTemplateId()) } : {}),
       ...(composerTemplateLabels().length ? { labels: composerTemplateLabels() } : {}),
       ...(composerTemplateChecklist().length ? { checklist: composerTemplateChecklist() } : {}),
@@ -5131,8 +5160,10 @@ async function handleBulkAddLabel(labelName: string): Promise<void> {
 async function handleBulkDueDate(): Promise<void> {
   const p = profile()
   const ids = selectedBulkIds()
-  const due = bulkDueDateDraft().trim()
-  if (!p || !ids.length || !due || bulkBusy())
+  if (!p || !ids.length || bulkBusy())
+    return
+  const due = readDay(bulkDueDateDraft())
+  if (!due)
     return
   bulkBusy.set(true)
   try {
@@ -5226,12 +5257,14 @@ async function handleCreateSprint(): Promise<void> {
   const name = newSprintName().trim()
   if (!p || !b || !name)
     return
+  const dates = readCycleDates(newSprintStart(), newSprintEnd())
+  if (!dates)
+    return
   try {
     const res = await createSprint(p, b.id, {
       name,
       goal: newSprintGoal().trim() || undefined,
-      start_date: newSprintStart().trim() || null,
-      end_date: newSprintEnd().trim() || null,
+      ...dates,
     })
     newSprintName.set('')
     newSprintGoal.set('')
@@ -6752,7 +6785,7 @@ onMount(() => {
           <Picker :if="boardTemplates().length > 0" testID="composer-template" accessibilityLabel="Issue template" class="h-[24px] w-[142px] text-[11px]" :options="composerTemplateOptions()" :value="composerTemplateId()" @change="applyDesktopComposerTemplate($event.value)" />
           <Picker :if="composerAssigneeOptions().length > 1" testID="composer-assignee" accessibilityLabel="Assignee" class="h-[24px] w-[142px] text-[11px]" :options="composerAssigneeOptions()" :value="composerAssigneeId()" @change="composerAssigneeId.set($event.value)" />
           <Picker :if="composerSprintOptions().length > 1" testID="composer-sprint" accessibilityLabel="Cycle" class="h-[24px] w-[142px] text-[11px]" :options="composerSprintOptions()" :value="composerSprintId()" @change="composerSprintId.set($event.value)" />
-          <TextInput testID="composer-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="Due YYYY-MM-DD" class="h-[24px] w-[124px] text-[11px]" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+          <TextInput testID="composer-due-input" accessibilityLabel="Due date" placeholder="Due, e.g. fri" tooltip="Try fri, Dec 28, +1w or 2026-12-28" class="h-[24px] w-[124px] text-[11px]" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
         <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[8px]' : 'flex-row gap-[8px] items-center justify-between'">
           <View class="flex-row flex-wrap gap-[6px] items-center">
@@ -6780,7 +6813,7 @@ onMount(() => {
         <Picker :if="bulkAssigneeOptions().length > 2" testID="bulk-assignee-picker" accessibilityLabel="Assign selected issues" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkAssigneeOptions()" value="" @change="if ($event.value) void handleBulkAssignee($event.value)" />
         <Picker :if="bulkSprintOptions().length > 2" testID="bulk-sprint-picker" accessibilityLabel="Assign selected issues to cycle" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkSprintOptions()" value="" @change="if ($event.value) void handleBulkSprint($event.value === 'none' ? null : Number($event.value))" />
         <Picker :if="bulkLabelOptions().length > 1" testID="bulk-label-picker" accessibilityLabel="Add label to selected issues" class="h-[25px] w-[116px] text-[12px]" :disabled="bulkBusy()" :options="bulkLabelOptions()" value="" @change="if ($event.value) void handleBulkAddLabel($event.value)" />
-        <TextInput testID="bulk-due-input" accessibilityLabel="Bulk due date YYYY-MM-DD" placeholder="Due YYYY-MM-DD" class="h-[25px] w-[108px] text-[11px]" :value="bulkDueDateDraft()" @input="bulkDueDateDraft.set(readEventText($event))" @submit="void handleBulkDueDate()" />
+        <TextInput testID="bulk-due-input" accessibilityLabel="Due date for the selected issues" placeholder="Due, e.g. fri" tooltip="Try fri, Dec 28, +1w or 2026-12-28" class="h-[25px] w-[108px] text-[11px]" :value="bulkDueDateDraft()" @input="bulkDueDateDraft.set(readEventText($event))" @submit="void handleBulkDueDate()" />
         <Button variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Archive" @click="handleBulkArchive()" />
         <Button :if="workspace()?.team?.role === 'owner' || workspace()?.team?.role === 'admin' || !workspace()?.team" variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Delete" @click="void handleBulkDelete()" />
         <Button variant="secondary" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().text" title="Clear" @click="selectedBulkIds.set([])" />
@@ -7616,8 +7649,8 @@ onMount(() => {
     <View :if="editSprintOpen() && activeSprint()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
       <TextInput class="h-[26px] w-[170px] text-[12px]" placeholder="Cycle name" :value="editSprintName()" @input="editSprintName.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
       <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Cycle goal" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
-      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))" />
-      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="Start date" placeholder="Start, e.g. mon" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="End date" placeholder="End, e.g. +2w" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))" />
       <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="editSprintBusy() || !editSprintName().trim()" title="Save" @click="void handleSaveSprintEdit()" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="editSprintOpen.set(false)" />
     </View>
@@ -7625,8 +7658,8 @@ onMount(() => {
     <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
       <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[180px] text-[13px]" accessibilityLabel="Cycle name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
       <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Cycle goal" placeholder="Cycle goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
-      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" accessibilityLabel="Start date" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
-      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" accessibilityLabel="End date" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="Start date" placeholder="Start, e.g. mon" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="End date" placeholder="End, e.g. +2w" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="!newSprintName().trim()" title="Create" @click="handleCreateSprint()" />
     </View>
 
@@ -8348,7 +8381,7 @@ onMount(() => {
             <View class="flex-row gap-[8px] items-center">
               <Icon symbol="calendar" class="h-[14px] w-[14px]" :style="inspectorDeadline()?.tone || theme().metadata" aria-hidden="true" />
               <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Due date" />
-              <TextInput testID="inspector-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="YYYY-MM-DD" class="flex-1 h-[24px] text-[12px]" :value="editDueDate()" @input="editDueDate.set(readEventText($event))" @submit="void handleInspectorDueDateSave()" />
+              <TextInput testID="inspector-due-input" accessibilityLabel="Due date" placeholder="None" tooltip="Try fri, Dec 28, +1w or 2026-12-28" class="flex-1 h-[24px] text-[12px]" :value="editDueDate()" @input="editDueDate.set(readEventText($event))" @submit="void handleInspectorDueDateSave()" />
               <Button :if="dueDateDirty()" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" title="Set" :disabled="detailBusy() || editConflict()" @click="void handleInspectorDueDateSave()" />
             </View>
             <View class="flex-row flex-wrap gap-[4px] pl-[108px]">

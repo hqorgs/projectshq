@@ -772,6 +772,11 @@ it('opens the desktop command menu, switches cycles, and edits inspector due dat
     screen.press(screen.byTestID('inspector-due-input')!, 'onSubmitEditing', {})
     await screen.waitFor(() => patches.length === 1, 'due date patch')
     expect(patches[0]?.body.due_date).toBe('2026-12-31')
+    screen.type(screen.byTestID('inspector-due-input')!, 'someday')
+    screen.press(screen.byTestID('inspector-due-input')!, 'onSubmitEditing', {})
+    await screen.settle()
+    expect(screen.texts().some(t => t.includes('"someday" is not a date'))).toBe(true)
+    expect(patches).toHaveLength(1)
 
     screen.type(screen.byTestID('inspector-label-input')!, 'Auth')
     screen.press(screen.byTestID('inspector-label-input')!, 'onSubmitEditing', {})
