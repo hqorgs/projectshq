@@ -624,7 +624,7 @@ const roadmapScheduledCards = derived(() =>
     .sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || ''))),
 )
 const roadmapUnscheduledLimit = state(20)
-const roadmapAllUnscheduledCards = derived(() => cards().filter(c => !c.is_archived && !c.due_date))
+const roadmapAllUnscheduledCards = derived(() => cards().filter(c => !c.is_archived && !c.due_date && !isColumnClosed(columnByIdMap().get(Number(c.column_id)))))
 const roadmapUnscheduledCards = derived(() => roadmapAllUnscheduledCards().slice(0, roadmapUnscheduledLimit()))
 const inspectorTabs = derived(() => [
   { label: 'Details', value: 'details' },
@@ -2754,7 +2754,7 @@ const activeSprintCards = derived<ProjectsCard[]>(() => {
 })
 
 const backlogCards = derived<ProjectsCard[]>(() => {
-  return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id), 'priority')
+  return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id && !isColumnClosed(columnByIdMap().get(Number(c.column_id)))), 'priority')
 })
 
 const backlogLimit = state(60)
