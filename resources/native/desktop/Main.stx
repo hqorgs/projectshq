@@ -1047,13 +1047,13 @@ const sprintOptions = derived(() => {
     .map(s => ({ label: s.name, value: String(s.id) }))
   if (id != null && !options.some(o => o.value === String(id)))
     options.push({ label: `Cycle #${id}`, value: String(id) })
-  return [{ label: 'Backlog', value: 'backlog' }, ...options]
+  return [{ label: 'No cycle', value: 'backlog' }, ...options]
 })
 const composerSprintOptions = derived(() => {
   const options = sprints()
     .filter(s => s.status !== 'completed')
     .map(s => ({ label: s.name, value: String(s.id) }))
-  return [{ label: 'Backlog', value: '' }, ...options]
+  return [{ label: 'No cycle', value: '' }, ...options]
 })
 const composerTemplateOptions = derived(() => [
   { label: 'Template…', value: '' },
@@ -1221,11 +1221,20 @@ function dayLabel(date: Date): string {
 function cycleDates(cycle: ProjectsSprint): string {
   const [start, end] = [calendarDay(cycle.start_date || cycle.starts_at), calendarDay(cycle.end_date || cycle.ends_at)]
   if (start && end)
-    return dayLabel(start) + ' to ' + dayLabel(end)
+    return (start.getFullYear() === end.getFullYear() ? dayLabel(start).replace(/,? \d{4}$/, '') : dayLabel(start)) + ' to ' + dayLabel(end)
   return start ? 'From ' + dayLabel(start) : end ? 'Until ' + dayLabel(end) : 'No dates'
 }
 
 function counted(count: number, noun: string): string {
+/** A status or role as a label: "active" reads "Active". */
+function titled(word: string | null | undefined): string {
+  return word ? word.charAt(0).toUpperCase() + word.slice(1) : ''
+}
+
+function pointsLabel(points: number): string {
+  return points + (points === 1 ? ' pt' : ' pts')
+}
+
   return count + ' ' + noun + (count === 1 ? '' : 's')
 }
 
@@ -1344,7 +1353,7 @@ const activeSprint = derived<ProjectsSprint | null>(() => {
 })
 
 const sprintSelectorOptions = derived(() => sprints().map(sp => ({
-  label: `${sp.name} (${sp.status})`,
+  label: `${sp.name} · ${titled(sp.status)}`,
   value: String(sp.id),
 })))
 
@@ -2621,7 +2630,7 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
         id: 'team-' + t.id,
         group: 'Teams',
         label: `Switch team: ${t.name}`,
-        meta: workspace()?.team?.id === t.id ? 'Current' : t.role,
+        meta: workspace()?.team?.id === t.id ? 'Current' : titled(t.role),
         symbol: 'person.2.fill',
         run: () => { void switchTeam(t.id) },
       })
@@ -7216,7 +7225,7 @@ onMount(() => {
               <Icon symbol="arrow.triangle.branch" class="h-[11px] w-[11px]" :style="theme().metadata" />
               <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'#' + card.github_issue_number" />
             </View>
-            <Text :if="!compactCards() && card.story_points != null" class="font-mono text-[10px]" :style="theme().metadata" :text="card.story_points + 'p'" />
+            <Text :if="!compactCards() && card.story_points != null" class="text-[10px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
             <View :if="card.checklist_total || card.comment_count" :testID="'card-counts-' + card.id" class="flex-row gap-[6px] items-center">
               <Pressable :if="(card.checklist_total ?? 0) > 0" :testID="'card-checklist-' + card.id" class="flex-row gap-[2px] items-center h-[18px] rounded-[4px]" :style="theme().plain"
                 :accessibilityLabel="'Open checklist for ' + card.card_key" tooltip="Open checklist" @click.stop="openCardInspector(card, false, 'checklist')">
@@ -7291,7 +7300,7 @@ onMount(() => {
             <View class="flex-row gap-[5px] items-center">
               <Icon :symbol="prioritySymbol(card.priority)" class="h-[11px] w-[11px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
               <Text class="flex-1 font-mono text-[10px]" :style="theme().metadata" :text="card.card_key" />
-              <Text :if="card.story_points != null" class="font-mono text-[10px]" :style="theme().metadata" :text="card.story_points + 'p'" />
+              <Text :if="card.story_points != null" class="text-[10px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
             </View>
             <Text class="font-medium text-[12px]" :numberOfLines="2" :text="card.title" />
           </Pressable>
@@ -7360,8 +7369,8 @@ onMount(() => {
             <Text class="text-[10px]" :numberOfLines="1" :style="theme().metadata" :text="cardLabels(card)" />
           </View>
           <Text :if="!stackedBoard() && card.github_issue_number" class="font-mono text-[11px]" :style="theme().metadata" :text="'#' + card.github_issue_number" />
-          <Text :if="!stackedBoard() && card.story_points != null" class="font-mono text-[11px]" :style="theme().metadata" :text="card.story_points + 'p'" />
-          <Text :if="showBoardDue() && !stackedBoard() && boardDeadlines().get(card.id)" class="font-mono text-[11px]" :style="boardDeadlines().get(card.id)?.tone" :text="boardDeadlines().get(card.id)?.label" />
+          <Text :if="!stackedBoard() && card.story_points != null" class="text-[11px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
+          <Text :if="showBoardDue() && !stackedBoard() && boardDeadlines().get(card.id)" class="text-[11px]" :style="boardDeadlines().get(card.id)?.tone" :text="boardDeadlines().get(card.id)?.label" />
           <View :if="stackedBoard()" class="flex-row flex-wrap gap-[6px] items-center">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
             <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
@@ -7618,7 +7627,7 @@ onMount(() => {
               <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
               <Text class="font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
               <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
-              <Text class="flex-1 text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="columnNameById(card.column_id) + (card.story_points != null ? ' · ' + card.story_points + 'p' : '') + (card.assignee_name ? ' · ' + card.assignee_name : '')" />
+              <Text class="flex-1 text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="columnNameById(card.column_id) + (card.story_points != null ? ' · ' + pointsLabel(card.story_points) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '')" />
             </View>
             <Text class="font-medium text-[13px]" :numberOfLines="2" :text="card.title" />
           </Pressable>
@@ -7650,7 +7659,7 @@ onMount(() => {
         <View class="flex-row gap-[8px] items-center justify-between">
           <View class="flex-1 flex-row gap-[8px] items-center min-w-0">
             <Text class="font-medium text-[13px]" :numberOfLines="1" :text="sp.name" />
-            <DesktopBadge :theme="theme()" :label="String(sp.status || 'planned')" :tone="sp.status === 'active' ? 'accent' : 'neutral'" />
+            <DesktopBadge :theme="theme()" :label="titled(sp.status || 'planned')" :tone="sp.status === 'active' ? 'accent' : 'neutral'" />
           </View>
           <Text class="font-mono text-[11px]" :style="theme().metadata" :text="cycleDates(sp)" />
         </View>
@@ -7769,7 +7778,7 @@ onMount(() => {
               <Text class="font-semibold text-[13px]" :numberOfLines="1" :text="lane.member.name" />
               <Text class="text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="lane.openCount + ' open' + (lane.urgentCount > 0 ? (' · ' + lane.urgentCount + ' urgent') : '')" />
             </View>
-            <DesktopBadge :theme="theme()" :label="lane.member.role || 'member'" />
+            <DesktopBadge :theme="theme()" :label="titled(lane.member.role || 'member')" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="lane.board ? (lane.board.name === lane.member.name ? 'Personal board' : lane.board.name) : 'No board yet'" />
@@ -7813,7 +7822,7 @@ onMount(() => {
             <View class="flex-row flex-wrap gap-[6px] items-center">
               <Text :if="card.github_issue_number" class="font-medium font-mono text-[11px]" :style="theme().link" :text="'#' + card.github_issue_number" />
               <Text class="text-[11px]" :style="theme().metadata" :text="columnByIdMap().get(Number(card.column_id))?.name || cardTypeLabel(card.card_type)" />
-              <Text :if="card.story_points != null" class="font-mono text-[11px]" :style="theme().metadata" :text="card.story_points + 'pt'" />
+              <Text :if="card.story_points != null" class="text-[11px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
             </View>
           </Pressable>
 
@@ -7886,7 +7895,7 @@ onMount(() => {
         <View class="flex-1 flex-col gap-[3px] min-w-0">
           <View class="flex-row gap-[8px] items-center">
             <Text accessibilityRole="header" class="font-semibold text-[18px]" :numberOfLines="1" :text="activeMemberLane()?.member.name || 'Member'" />
-            <DesktopBadge :theme="theme()" :label="activeMemberLane()?.member.role || 'member'" tone="accent" />
+            <DesktopBadge :theme="theme()" :label="titled(activeMemberLane()?.member.role || 'member')" tone="accent" />
             <DesktopBadge :theme="theme()" :if="memberBoardData()?.board?.name && memberBoardData()?.board?.name !== activeMemberLane()?.member.name" :label="memberBoardData()?.board?.name || ''" />
           </View>
           <Text class="text-[12px]" :style="theme().secondary" :numberOfLines="1" :text="(activeMemberLane()?.member.email || '') + ' · ' + memberStats().open + ' open · ' + memberStats().inProgress + ' in progress · ' + memberStats().done + ' done'" />
@@ -7985,7 +7994,7 @@ onMount(() => {
             <View class="flex-row flex-wrap gap-[6px] items-center">
               <Text :if="card.github_issue_number" class="font-medium font-mono text-[11px]" :style="theme().link" :text="'#' + card.github_issue_number" />
               <Text class="text-[11px]" :style="theme().secondary" :text="cardTypeLabel(card.card_type)" />
-              <Text :if="card.story_points != null" class="font-mono text-[11px]" :style="theme().secondary" :text="card.story_points + 'pt'" />
+              <Text :if="card.story_points != null" class="text-[11px]" :style="theme().secondary" :text="pointsLabel(card.story_points)" />
             </View>
           </Pressable>
 
@@ -8570,7 +8579,7 @@ onMount(() => {
           <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" accessibilityRole="button" :accessibilityLabel="'Select team ' + t.name" :accessibilityState="{ selected: workspace()?.team?.id === t.id }" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="workspace()?.team?.id === t.id ? theme().track : theme().plain" @click="switchTeam(t.id)">
             <Icon :symbol="workspace()?.team?.id === t.id ? 'checkmark' : 'person.2'" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
             <Text class="flex-1 font-medium text-[12px]" :style="theme().text" :numberOfLines="1" :text="t.name" />
-            <Text class="text-[11px]" :style="theme().secondary" :text="t.role" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="titled(t.role)" />
           </Pressable>
         </View>
       </ScrollView>
