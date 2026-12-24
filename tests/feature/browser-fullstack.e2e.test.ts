@@ -5,8 +5,9 @@ import { refreshDatabase } from '@stacksjs/testing/database'
 import { expect, test } from 'bun:test'
 import { renderDashboard } from '../support/dashboard'
 import { mintPersonalAccessTokenByEmail } from '../../app/Commands/AuthToken'
-import '../../routes/api'
-import '../../routes/hq'
+
+// Registered the way the app does it, `/api` prefix included, so files sharing a process agree on the paths.
+await route.importRoutes()
 
 test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chrome E2E', async () => {
   await refreshDatabase()
@@ -44,14 +45,13 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
       if (url.pathname === '/dashboard')
         return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
       if (url.pathname.startsWith('/api/')) {
-        const stripped = new URL(url.pathname.replace(/^\/api/, '') + url.search, url.origin)
         const headers = new Headers(req.headers)
         if (!headers.has('authorization'))
           headers.set('authorization', `Bearer ${bearer1}`)
         if (!headers.has('origin'))
           headers.set('origin', url.origin)
         const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer()
-        return route.handleRequest(new Request(stripped, { method: req.method, headers, body, signal: req.signal }))
+        return route.handleRequest(new Request(url, { method: req.method, headers, body, signal: req.signal }))
       }
       return new Response('Not found', { status: 404 })
     },

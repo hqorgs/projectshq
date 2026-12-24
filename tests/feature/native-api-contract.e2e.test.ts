@@ -36,8 +36,9 @@ import {
   updateSavedView,
   type ProjectsProfile,
 } from '../../resources/native/projectshq-client'
-import '../../routes/api'
-import '../../routes/hq'
+
+// Registered the way the app does it, `/api` prefix included, so files sharing a process agree on the paths.
+await route.importRoutes()
 
 const realFetch = globalThis.fetch
 let profile: ProjectsProfile
@@ -57,13 +58,11 @@ describe('Layer 2: Native Client -> Real API Contract E2E', () => {
     }
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const req = input instanceof Request ? input : new Request(String(input), init)
-      const url = new URL(req.url)
-      const rewritten = new URL(url.pathname.replace(/^\/api/, '') + url.search, 'http://localhost')
       const headers = new Headers(req.headers)
       if (!headers.has('origin'))
         headers.set('origin', 'http://localhost')
       const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.text()
-      return route.handleRequest(new Request(rewritten, { method: req.method, headers, body }))
+      return route.handleRequest(new Request(req.url, { method: req.method, headers, body }))
     }) as typeof fetch
   })
 
