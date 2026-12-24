@@ -30,7 +30,7 @@ describe('Wave C Linear parity backend features', () => {
 
     await db.unsafe(
       `INSERT INTO boards (workspace_id, name, slug, key_prefix, color, next_card_number, is_archived, created_at, updated_at)
-       VALUES (?, 'Engineering', 'eng-wave-c', 'ENG', '#5e6ad2', 2, 0, ?, ?)`,
+       VALUES (?, 'Engineering', 'eng-wave-c', 'ENG', '#4a52d6', 2, 0, ?, ?)`,
       [workspaceId, now, now],
     )
     const b = ((await db.unsafe('SELECT id FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1', [workspaceId, 'eng-wave-c'])) as unknown as Array<{ id: number }>)[0]
@@ -40,7 +40,7 @@ describe('Wave C Linear parity backend features', () => {
       `INSERT INTO board_columns (board_id, name, slug, color, position, github_state_mapping, created_at, updated_at)
        VALUES (?, 'To Do', 'to-do', '#3b82f6', 0, 'open', ?, ?),
               (?, 'In Review', 'in-review', '#10b981', 1, 'open', ?, ?),
-              (?, 'Done', 'done', '#5e6ad2', 2, 'closed', ?, ?)`,
+              (?, 'Done', 'done', '#4a52d6', 2, 'closed', ?, ?)`,
       [boardId, now, now, boardId, now, now, boardId, now, now],
     )
     const cols = ((await db.unsafe('SELECT id, slug FROM board_columns WHERE board_id = ? ORDER BY position ASC', [boardId])) as unknown as Array<{ id: number, slug: string }>)

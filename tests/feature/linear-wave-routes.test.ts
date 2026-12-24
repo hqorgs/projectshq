@@ -35,7 +35,7 @@ describe('Round 4 Linear Capabilities Regression Suite', () => {
 
     await db.unsafe(
       `INSERT INTO boards (workspace_id, name, slug, key_prefix, color, next_card_number, is_archived, created_at, updated_at)
-       VALUES (?, 'Core', 'core-r4', 'COR', '#5e6ad2', 2, 0, ?, ?)`,
+       VALUES (?, 'Core', 'core-r4', 'COR', '#4a52d6', 2, 0, ?, ?)`,
       [workspaceId, now, now],
     )
     const b = ((await db.unsafe('SELECT id FROM boards WHERE workspace_id = ? AND slug = ? LIMIT 1', [workspaceId, 'core-r4'])) as unknown as Array<{ id: number }>)[0]
@@ -45,7 +45,7 @@ describe('Round 4 Linear Capabilities Regression Suite', () => {
       `INSERT INTO board_columns (board_id, name, slug, color, position, state_category, github_state_mapping, created_at, updated_at)
        VALUES (?, 'Triage', 'triage', '#f97316', 0, 'triage', 'open', ?, ?),
               (?, 'To Do', 'to-do', '#3b82f6', 1, 'unstarted', 'open', ?, ?),
-              (?, 'Done', 'done', '#5e6ad2', 2, 'completed', 'closed', ?, ?)`,
+              (?, 'Done', 'done', '#4a52d6', 2, 'completed', 'closed', ?, ?)`,
       [boardId, now, now, boardId, now, now, boardId, now, now],
     )
     const cols = ((await db.unsafe('SELECT id, slug FROM board_columns WHERE board_id = ? ORDER BY position ASC', [boardId])) as unknown as Array<{ id: number, slug: string }>)

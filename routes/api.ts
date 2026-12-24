@@ -125,7 +125,7 @@ function sanitizeLabelList(raw: unknown): Array<{ name: string, color: string }>
       continue
     seen.add(name.toLowerCase())
     const rawColor = typeof item === 'string' ? '' : String(item?.color || '').trim()
-    const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : '#5e6ad2'
+    const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : '#4a52d6'
     out.push({ name, color })
   }
   return out
@@ -1954,7 +1954,7 @@ route.get('/labels', async (request: any) => {
       if (!name)
         continue
       const key = name.toLowerCase()
-      const cur = usage.get(key) ?? { name, color: String(l?.color || '#5e6ad2'), count: 0 }
+      const cur = usage.get(key) ?? { name, color: String(l?.color || '#4a52d6'), count: 0 }
       cur.count++
       usage.set(key, cur)
     }
@@ -1980,7 +1980,7 @@ route.post('/labels', async (request: any) => {
   const name = String(body.name || '').trim().slice(0, 80)
   if (!name)
     return invalid('name', 'Label name is required.')
-  const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color.toLowerCase() : '#5e6ad2'
+  const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color.toLowerCase() : '#4a52d6'
   const description = typeof body.description === 'string' ? body.description.trim().slice(0, 200) || null : null
   const now = new Date().toISOString()
   const label = await first(
