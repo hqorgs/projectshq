@@ -5129,27 +5129,27 @@ effect(() => {
   const b = activeBoard()
   const sec = activeSection()
   if (open)
-    document.title = `${open.card_key} · ${open.title} — ProjectsHQ`
+    document.title = `${open.card_key} · ${open.title} - ProjectsHQ`
   else if (sec === 'inbox')
-    document.title = unreadInboxCount() > 0 ? `(${unreadInboxCount()}) Inbox — ProjectsHQ` : 'Inbox — ProjectsHQ'
+    document.title = unreadInboxCount() > 0 ? `(${unreadInboxCount()}) Inbox - ProjectsHQ` : 'Inbox - ProjectsHQ'
   else if (sec === 'triage')
-    document.title = triageItems().length > 0 ? `(${triageItems().length}) Triage — ProjectsHQ` : 'Triage — ProjectsHQ'
+    document.title = triageItems().length > 0 ? `(${triageItems().length}) Triage - ProjectsHQ` : 'Triage - ProjectsHQ'
   else if (sec === 'my-issues')
-    document.title = 'My Issues — ProjectsHQ'
+    document.title = 'My Issues - ProjectsHQ'
   else if (sec === 'team')
-    document.title = 'Team Workload — ProjectsHQ'
+    document.title = 'Team Workload - ProjectsHQ'
   else if (sec === 'overview')
-    document.title = 'Overview — ProjectsHQ'
+    document.title = 'Overview - ProjectsHQ'
   else if (sec === 'sprints')
-    document.title = b ? `Cycles · ${b.name} — ProjectsHQ` : 'Cycles — ProjectsHQ'
+    document.title = b ? `Cycles · ${b.name} - ProjectsHQ` : 'Cycles - ProjectsHQ'
   else if (sec === 'roadmap')
-    document.title = b ? `Roadmap · ${b.name} — ProjectsHQ` : 'Roadmap — ProjectsHQ'
+    document.title = b ? `Roadmap · ${b.name} - ProjectsHQ` : 'Roadmap - ProjectsHQ'
   else if (sec === 'github')
-    document.title = 'GitHub Sync — ProjectsHQ'
+    document.title = 'GitHub Sync - ProjectsHQ'
   else if (b)
-    document.title = `${b.name} — ProjectsHQ`
+    document.title = `${b.name} - ProjectsHQ`
   else
-    document.title = 'Workspace — ProjectsHQ'
+    document.title = 'Workspace - ProjectsHQ'
 })
 
 effect(() => {
