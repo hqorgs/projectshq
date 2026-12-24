@@ -106,20 +106,26 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
     await ready(`!!document.querySelector('#commands input, [role="dialog"] input[type="search"], [role="dialog"] input')`, 4000)
 
     // 5. Exercise real FTS5 Search, Saved View & CSV Export from inside Chrome's fetch context
-    const browserRoundtripOk = await read(`(async () => {
+    // A cookie-carrying write needs the CSRF header, exactly as the dashboard's own client sends it.
+    const roundtrip = await read(`(async () => {
+      const csrf = document.cookie.match(/(?:^|;\\s*)X-CSRF-Token=([^;]+)/)?.[1] ?? ''
       const s = await (await fetch('/api/search?q=Live+Browser&priority=urgent')).json()
-      if (!s.results?.some(c => c.title === 'Live Browser SSE Issue')) return false
-      const r = await fetch('/api/views', {
+      const saveView = headers => fetch('/api/views', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({ name: 'Chrome View', board_id: ${boardId}, filters: { priority: 'urgent' } }),
       })
-      if (!r.ok) return false
-      const d = await r.json()
+      const forged = await saveView({})
+      const saved = await saveView({ 'X-CSRF-Token': csrf })
       const csv = await (await fetch('/api/boards/${boardId}/export?format=csv')).text()
-      return Boolean(d.view?.id) && csv.includes('Live Browser SSE Issue')
+      return {
+        found: Boolean(s.results?.some(c => c.title === 'Live Browser SSE Issue')),
+        forged: forged.status,
+        saved: saved.status,
+        exported: csv.includes('Live Browser SSE Issue'),
+      }
     })()`)
-    expect(browserRoundtripOk).toBe(true)
+    expect(roundtrip).toEqual({ found: true, forged: 403, saved: 201, exported: true })
   }
   finally {
     await close().catch(() => {})
