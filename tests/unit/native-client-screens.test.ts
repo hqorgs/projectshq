@@ -195,7 +195,7 @@ it('renders the desktop board and binds saves to the current full card only', as
     await screen.waitFor(() => screen.texts().includes('Older server'), 'read-only card from a pre-revision server')
     expect(screen.byTestID('inspector-title-input')).toBeUndefined()
     expect(screen.byTestID('inspector-save-btn')).toBeUndefined()
-    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
+    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close issue inspector')!)
     await screen.settle()
     screen.press(screen.byTestID('nav-list')!)
     await screen.settle()
@@ -381,7 +381,7 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
       { revision: 3, sprint_id: 4 },
       { revision: 4, title: 'Local edit', skip_github_push: true },
     ])
-    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
+    screen.press(screen.find(n => n.props.accessibilityLabel === 'Close issue inspector')!)
     await screen.settle()
     screen.press(screen.byTestID('nav-team')!)
     await screen.settle()
@@ -406,8 +406,8 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
     expect(created).toEqual([expect.objectContaining({ title: 'Sixth member', assignee_user_id: 6, assignee_name: 'Member 6' })])
     screen.press(screen.byTestID('nav-overview')!)
     await screen.settle()
-    expect(screen.texts()).toContain('3 open cards')
-    expect(screen.find(n => n.props.accessibilityLabel === 'Open board My board, 3 open cards')).toBeDefined()
+    expect(screen.texts()).toContain('3 open issues')
+    expect(screen.find(n => n.props.accessibilityLabel === 'Open board My board, 3 open issues')).toBeDefined()
     expect(screen.mutationErrors).toHaveLength(0)
   }
   finally {
@@ -444,7 +444,7 @@ it('opens an existing personal board from Team even when absent from the project
     expect(screen.requests.map(request => request.split('?')[0])).toContain('GET /api/boards/3')
     expect(screen.requests.some(request => request.startsWith('POST '))).toBe(false)
     expect(screen.byTestID('member-kanban-board')).toBeDefined()
-    expect(screen.byTestID('member-quick-add-input')?.props.placeholder).toBe('Add card to Sam Chen’s board…')
+    expect(screen.byTestID('member-quick-add-input')?.props.placeholder).toBe('Add issue to Sam Chen’s board…')
     expect(screen.mutationErrors).toHaveLength(0)
   }
   finally {

@@ -210,7 +210,7 @@ it('opens the team menu over the page and closes it from outside', async () => {
 }, 30000)
 
 it('counts only open work in Team Pulse, and uses the team totals once they load', async () => {
-  const label = (count: number) => `Open personal board for Ada Park, ${count} open cards`
+  const label = (count: number) => `Open personal board for Ada Park, ${count} open issues`
   const local = launch('Main', { teamBoards: () => { throw new Error('offline') } })
   await local.screen.waitFor(() => !!local.screen.find(n => n.props.accessibilityLabel === label(2)), 'open cards on this board')
   await local.screen.settle()

@@ -1106,7 +1106,7 @@ const inspectorSequence = derived(() => {
 const inspectorIndex = derived(() => inspectorSequence().findIndex(card => card.id === selectedCardId()))
 const resultCount = derived(() => {
   const count = activeSection() === 'board' ? boardSequence().length : filteredCards().length
-  return (hasActiveFilters() ? count + ' of ' + cards().length : count) + (cards().length === 1 ? ' card' : ' cards')
+  return (hasActiveFilters() ? count + ' of ' + cards().length : count) + (cards().length === 1 ? ' issue' : ' issues')
 })
 const filterCount = derived(() => Number(priorityFilter() !== 'all') + Number(typeFilter() !== 'all') + Number(githubOnly()) + Number(assigneeFilter() !== 'all') + Number(activeSection() === 'board' && focusedColumnId() !== null))
 const destinationOptions = derived(() => columns().map(col => ({ label: col.name, value: String(col.id) })))
@@ -2367,7 +2367,7 @@ async function handleDeleteColumn(col: ProjectsColumn): Promise<void> {
     return
   const ok = await confirmNativeAction({
     title: `Remove column "${col.name}"?`,
-    message: 'Cards in this column will be moved to the first remaining column.',
+    message: 'Issues in this column will be moved to the first remaining column.',
     confirmLabel: 'Remove',
     cancelLabel: 'Cancel',
     destructive: true,
@@ -2585,7 +2585,7 @@ async function handleDeleteSprint(sprint: ProjectsSprint | null): Promise<void> 
     return
   const ok = await confirmNativeAction({
     title: `Delete cycle "${sprint.name}"?`,
-    message: 'Assigned cards will return to the backlog.',
+    message: 'Assigned issues will return to the backlog.',
     confirmLabel: 'Delete Cycle',
     cancelLabel: 'Cancel',
     destructive: true,
@@ -2812,7 +2812,7 @@ async function handleRemoveInspectorLabel(name: string): Promise<void> {
 const activeSprintStats = derived(() => computeSprintProgress(activeSprint(), cards(), columns()))
 const sprintCompletion = derived(() => {
   const { doneCards, totalCards } = activeSprintStats()
-  return `${doneCards} of ${totalCards} ${totalCards === 1 ? 'card' : 'cards'}`
+  return `${doneCards} of ${totalCards} ${totalCards === 1 ? 'issue' : 'issues'}`
 })
 
 const activeSprintCards = derived<ProjectsCard[]>(() => {
@@ -3139,9 +3139,9 @@ const memberStats = derived(() => {
 const memberQuickAddPlaceholder = derived(() => {
   const boardName = memberBoardData()?.board?.name
   if (boardName && boardName !== activeMemberLane()?.member.name)
-    return `Add card to ${boardName}…`
+    return `Add issue to ${boardName}…`
   const memberName = activeMemberLane()?.member.name || 'Member'
-  return `Add card to ${memberName}’s board…`
+  return `Add issue to ${memberName}’s board…`
 })
 
 const memberCrossBoardCards = derived<ProjectsCard[]>(() => {
@@ -3862,7 +3862,7 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
     void loadDesktopWorkspaceLabels(p)
     if (activeSection() === 'sprints')
       void loadSprintBurndown()
-    announceForAccessibility(`Loaded board ${snap.board.name} with ${snap.cards.length} cards.`)
+    announceForAccessibility(`Loaded board ${snap.board.name} with ${snap.cards.length} issues.`)
   }
   catch (err) {
     if (!signal.aborted) {
@@ -4038,7 +4038,7 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
     inspectorTab.set(tab)
   inspectorScrollResetKey.set(inspectorScrollResetKey() + 1)
   detailLoading.set(true)
-  announceForAccessibility(`Inspecting card ${card.card_key}: ${card.title}`)
+  announceForAccessibility(`Inspecting issue ${card.card_key}: ${card.title}`)
   try {
     const payload: CardDetailPayload = await inspectCard(p, card.id, controller.signal)
     if (controller.signal.aborted)
@@ -4074,7 +4074,7 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
   }
   catch (err) {
     if (!controller.signal.aborted)
-      setError(err instanceof Error ? err.message : 'Could not load card details.')
+      setError(err instanceof Error ? err.message : 'Could not load issue details.')
   }
   finally {
     if (!controller.signal.aborted)
@@ -4243,7 +4243,7 @@ function handleEscapeDismiss(): void {
   }
   if (newSprintOpen()) {
     newSprintOpen.set(false)
-    announceForAccessibility('Closed new sprint form.')
+    announceForAccessibility('Closed new cycle form.')
     return
   }
   if (selectedBulkIds().length > 0 || bulkSelectMode()) {
@@ -4352,7 +4352,7 @@ async function handleQuickCapture(): Promise<void> {
   }
   catch (err) {
     if (!context.aborted)
-      setError(err instanceof Error ? err.message : 'Could not create card.')
+      setError(err instanceof Error ? err.message : 'Could not create issue.')
   }
   finally {
     composerBusy.set(false)
@@ -4407,7 +4407,7 @@ async function handleComposerSubmit(): Promise<void> {
   }
   catch (err) {
     if (!context.aborted)
-      setError(err instanceof Error ? err.message : 'Could not create card.')
+      setError(err instanceof Error ? err.message : 'Could not create issue.')
   }
   finally {
     composerBusy.set(false)
@@ -4580,7 +4580,7 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     ...(card.github_url ? [{ id: 'open-gh', title: `Open GitHub #${card.github_issue_number}`, icon: 'safari' }] : []),
     { separator: true },
     { id: 'archive', title: 'Archive Issue', icon: 'archivebox' },
-    { id: 'delete', title: 'Delete Card...', icon: 'trash' },
+    { id: 'delete', title: 'Delete Issue…', icon: 'trash' },
   ])
   if (!choice || context.aborted)
     return
@@ -4678,7 +4678,7 @@ async function saveInspectorCard(): Promise<void> {
       return
     if (err instanceof RequestError && err.status === 409)
       editConflict.set(true)
-    setError(err instanceof Error ? err.message : 'Could not update card.')
+    setError(err instanceof Error ? err.message : 'Could not update issue.')
   }
   finally {
     if (!session.signal.aborted)
@@ -4778,7 +4778,7 @@ async function handleDeleteCard(card: ProjectsCard | null): Promise<void> {
   const ok = await confirmNativeAction({
     title: `Delete ${card.card_key}?`,
     message: `"${card.title}" and its checklists and comments will be permanently deleted from ProjectsHQ.`,
-    confirmLabel: 'Delete Card',
+    confirmLabel: 'Delete Issue',
     cancelLabel: 'Cancel',
     destructive: true,
   })
@@ -4828,7 +4828,7 @@ async function handleDeleteCard(card: ProjectsCard | null): Promise<void> {
     flashNotice(`Deleted ${card.card_key}.`)
   }
   catch (err) {
-    flashNotice(err instanceof Error ? err.message : 'Could not delete card.')
+    flashNotice(err instanceof Error ? err.message : 'Could not delete issue.')
   }
   finally {
     detailBusy.set(false)
@@ -5077,23 +5077,23 @@ async function handleBulkSprint(sprintId: number | null): Promise<void> {
 }
 
 const bulkMoveOptions = derived(() => [
-  { value: '', label: 'Move to...' },
+  { value: '', label: 'Move to…' },
   ...columns().map(col => ({ value: String(col.id), label: col.name })),
 ])
 const bulkPriorityOptions = [
-  { value: '', label: 'Priority...' },
+  { value: '', label: 'Priority…' },
   { value: 'urgent', label: 'Urgent' },
   { value: 'high', label: 'High' },
   { value: 'medium', label: 'Medium' },
   { value: 'low', label: 'Low' },
 ]
 const bulkSprintOptions = derived(() => [
-  { value: '', label: 'Cycle...' },
+  { value: '', label: 'Cycle…' },
   { value: 'none', label: 'Remove from cycle' },
   ...sprints().filter(sp => sp.status !== 'completed').map(sp => ({ value: String(sp.id), label: sp.name })),
 ])
 const bulkAssigneeOptions = derived(() => [
-  { value: '', label: 'Assignee...' },
+  { value: '', label: 'Assignee…' },
   { value: 'none', label: 'Unassigned' },
   ...teamRoster().map(m => ({ value: String(m.user_id), label: m.name })),
 ])
@@ -5298,7 +5298,7 @@ async function handleStartSprint(sprint: ProjectsSprint | null): Promise<void> {
     flashNotice(`Started ${sprint.name}.`)
   }
   catch (err) {
-    setError(err instanceof Error ? err.message : 'Could not start sprint.')
+    setError(err instanceof Error ? err.message : 'Could not start cycle.')
   }
 }
 
@@ -5313,7 +5313,7 @@ async function handleCompleteSprint(sprint: ProjectsSprint | null): Promise<void
     title: `Complete ${sprint.name}?`,
     message: rolloverName
       ? `Unfinished cards in this cycle will roll over to ${rolloverName}.`
-      : 'Unfinished cards in this cycle will return to the backlog.',
+      : 'Unfinished issues in this cycle will return to the backlog.',
     confirmLabel: 'Complete Cycle',
     cancelLabel: 'Cancel',
   })
@@ -5327,7 +5327,7 @@ async function handleCompleteSprint(sprint: ProjectsSprint | null): Promise<void
     flashNotice(rolloverName ? `Completed ${sprint.name}; unfinished moved to ${rolloverName}.` : `Completed ${sprint.name}.`)
   }
   catch (err) {
-    setError(err instanceof Error ? err.message : 'Could not complete sprint.')
+    setError(err instanceof Error ? err.message : 'Could not complete cycle.')
   }
 }
 
@@ -5593,7 +5593,7 @@ async function handleMemberQuickCreateCard(): Promise<void> {
   }
   catch (err) {
     if (!context.aborted)
-      setError(err instanceof Error ? err.message : 'Could not create card on member board.')
+      setError(err instanceof Error ? err.message : 'Could not create issue on member board.')
   }
   finally {
     composerBusy.set(false)
@@ -5683,7 +5683,7 @@ async function handleTeamQuickCreate(): Promise<void> {
   }
   catch (err) {
     if (!context.aborted)
-      setError(err instanceof Error ? err.message : 'Could not create team card.')
+      setError(err instanceof Error ? err.message : 'Could not create team issue.')
   }
   finally {
     composerBusy.set(false)
@@ -5798,7 +5798,7 @@ async function handleDisconnectGitHub(): Promise<void> {
   const context = account.signal
   const ok = await confirmNativeAction({
     title: 'Disconnect GitHub?',
-    message: 'Automatic two-way GitHub issue sync will stop. Existing Kanban cards will stay on your boards.',
+    message: 'Automatic two-way GitHub issue sync will stop. Existing issues will stay on your boards.',
     confirmLabel: 'Disconnect',
     cancelLabel: 'Cancel',
     destructive: true,
@@ -5955,9 +5955,9 @@ function installMenus(): void {
       items: [
         ...destinationMenu(),
         { separator: true },
-        { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+k', icon: 'command' },
-        { id: 'command-menu-alt', label: 'Command Palette...', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
-        { id: 'switcher', label: 'Switch Team...', shortcut: 'cmd+shift+t', icon: 'folder.fill' },
+        { id: 'command-menu', label: 'Command Menu…', shortcut: 'cmd+k', icon: 'command' },
+        { id: 'command-menu-alt', label: 'Command Palette…', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
+        { id: 'switcher', label: 'Switch Team…', shortcut: 'cmd+shift+t', icon: 'folder.fill' },
       ],
     },
     {
@@ -5984,9 +5984,9 @@ function installMenus(): void {
       items: [
         ...desktopInterfaceMenu(prefs()),
         { separator: true },
-        { id: 'focus-search', label: 'Search Cards or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
+        { id: 'focus-search', label: 'Search Issues or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
         { id: 'toggle-archived', label: 'Archived Issues', icon: 'archivebox' },
-        { id: 'project-settings', label: 'Project Settings...', icon: 'slider.horizontal.3' },
+        { id: 'project-settings', label: 'Project Settings…', icon: 'slider.horizontal.3' },
         { separator: true },
         { id: 'close-overlay', label: 'Close Inspector / Panel', shortcut: 'escape', icon: 'xmark.circle' },
       ],
@@ -6091,7 +6091,7 @@ function handleDeepLinks(urls: string[]): void {
 async function openLinkedCard(cardId: number): Promise<void> {
   const p = profile()
   if (!p) {
-    setError('Sign in to open this card.')
+    setError('Sign in to open this issue.')
     return
   }
   const existing = cards().find(c => Number(c.id) === Number(cardId))
@@ -6117,11 +6117,11 @@ async function openLinkedCard(cardId: number): Promise<void> {
     if (target)
       await openCardInspector(target)
     else
-      setError('This card is unavailable.')
+      setError('This issue is unavailable.')
   }
   catch {
     if (!controller.signal.aborted)
-      setError('This card is unavailable or you no longer have access.')
+      setError('This issue is unavailable or you no longer have access.')
   }
 }
 
@@ -6620,10 +6620,10 @@ onMount(() => {
         <NativeSegmentedControl testID="project-view" accessibilityLabel="Project view" class="h-[26px] w-[128px] text-[12px]" :items="cardViewOptions" :value="activeSection()" @change="chooseNavigation($event.value)" />
         <Text :if="!narrowWindow()" class="text-[11px]" :style="theme().metadata" :text="resultCount()" />
         <View :if="!narrowWindow()" class="flex-1" />
-        <TextInput :class="narrowWindow() ? 'flex-1 h-[26px] text-[12px]' : 'w-[216px] h-[26px] text-[12px]'" type="search" testID="board-search-input" accessibilityLabel="Search cards by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search cards" :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
+        <TextInput :class="narrowWindow() ? 'flex-1 h-[26px] text-[12px]' : 'w-[216px] h-[26px] text-[12px]'" type="search" testID="board-search-input" accessibilityLabel="Search issues by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search issues" :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
         <Button testID="toggle-filters" :tooltip="resultCount()" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[26px] text-[12px]" :style="filterCount() ? theme().link : theme().text" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
-        <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
+        <Picker testID="board-sort" accessibilityLabel="Sort issues by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
         <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display, swimlanes & saved views" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
         <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-select-mode" :symbol="bulkSelectMode() || selectedBulkIds().length > 0 ? 'checkmark.circle.fill' : 'checkmark.circle'" :title="bulkSelectMode() ? 'Done Selecting' : 'Select Issues'" :tooltip="bulkSelectMode() ? 'Exit multi-select mode' : 'Toggle bulk selection mode'" :style="bulkSelectMode() || selectedBulkIds().length > 0 ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="toggleBulkSelectMode()" />
         <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="compactCards.set(!compactCards())" />
@@ -6645,7 +6645,7 @@ onMount(() => {
       </View>
       <View :if="filtersOpen()" testID="filter-options" class="flex-row flex-wrap gap-[8px] items-center">
         <Picker testID="board-priority" accessibilityLabel="Filter by priority" class="h-[26px] w-[112px] text-[12px]" :options="filterPriorities" :value="priorityFilter()" @change="priorityFilter.set($event.value); resetMainScroll()" />
-        <Picker testID="board-type" accessibilityLabel="Filter by card type" class="h-[26px] w-[96px] text-[12px]" :options="filterTypes" :value="typeFilter()" @change="typeFilter.set($event.value); resetMainScroll()" />
+        <Picker testID="board-type" accessibilityLabel="Filter by issue type" class="h-[26px] w-[96px] text-[12px]" :options="filterTypes" :value="typeFilter()" @change="typeFilter.set($event.value); resetMainScroll()" />
         <Picker testID="board-assignee" accessibilityLabel="Filter by assignee" class="h-[26px] w-[126px] text-[12px]" :options="filterAssignees()" :value="assigneeFilter()" @change="assigneeFilter.set($event.value); resetMainScroll()" />
         <Picker :if="activeSection() === 'board' && columns().length" testID="board-column" accessibilityLabel="Focus column" class="h-[26px] w-[118px] text-[12px]" :options="filterColumns()" :value="String(focusedColumnId() ?? 'all')" @change="filterColumn($event.value)" />
         <View class="flex-row gap-[4px] items-center">
@@ -6776,11 +6776,11 @@ onMount(() => {
       <!-- Collapsible New Card Composer -->
       <View :if="composerOpen()" testID="card-composer" animationType="fade-scale" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
         <View class="flex-row gap-[8px]">
-          <Picker testID="composer-column" accessibilityLabel="New card column" class="h-[26px] w-[140px] text-[12px]" :options="destinationOptions()" :value="String(composerColumnId())" @change="composerColumnId.set(Number($event.value))" />
-          <TextInput class="flex-1 h-[26px] text-[13px]" testID="composer-title-input" :autoFocus="true" accessibilityLabel="New card title" placeholder="Issue title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+          <Picker testID="composer-column" accessibilityLabel="New issue column" class="h-[26px] w-[140px] text-[12px]" :options="destinationOptions()" :value="String(composerColumnId())" @change="composerColumnId.set(Number($event.value))" />
+          <TextInput class="flex-1 h-[26px] text-[13px]" testID="composer-title-input" :autoFocus="true" accessibilityLabel="New issue title" placeholder="Issue title…" :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
           <TextInput class="h-[26px] w-[88px] text-[12px]" testID="composer-points-input" accessibilityLabel="Story points" inputMode="numeric" placeholder="Points" :value="composerPoints()" @input="composerPoints.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
-        <TextInput class="h-[26px] text-[12px]" testID="composer-desc-input" accessibilityLabel="Card description" placeholder="Optional description or acceptance criteria..." :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+        <TextInput class="h-[26px] text-[12px]" testID="composer-desc-input" accessibilityLabel="Issue description" placeholder="Optional description or acceptance criteria…" :value="composerDesc()" @input="composerDesc.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         <View class="flex-row flex-wrap gap-[8px] items-center">
           <Picker :if="boardTemplates().length > 0" testID="composer-template" accessibilityLabel="Issue template" class="h-[24px] w-[142px] text-[11px]" :options="composerTemplateOptions()" :value="composerTemplateId()" @change="applyDesktopComposerTemplate($event.value)" />
           <Picker :if="composerAssigneeOptions().length > 1" testID="composer-assignee" accessibilityLabel="Assignee" class="h-[24px] w-[142px] text-[11px]" :options="composerAssigneeOptions()" :value="composerAssigneeId()" @change="composerAssigneeId.set($event.value)" />
@@ -6789,8 +6789,8 @@ onMount(() => {
         </View>
         <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[8px]' : 'flex-row gap-[8px] items-center justify-between'">
           <View class="flex-row flex-wrap gap-[6px] items-center">
-            <NativeSegmentedControl testID="composer-priority" accessibilityLabel="Card priority" class="h-[24px] w-[240px] text-[11px]" :items="priorityOptions" :value="composerPriority()" @change="composerPriority.set($event.value)" />
-            <NativeSegmentedControl testID="composer-type" accessibilityLabel="Card type" class="h-[24px] w-[272px] text-[11px]" :items="typeOptions" :value="composerType()" @change="composerType.set($event.value)" />
+            <NativeSegmentedControl testID="composer-priority" accessibilityLabel="Issue priority" class="h-[24px] w-[240px] text-[11px]" :items="priorityOptions" :value="composerPriority()" @change="composerPriority.set($event.value)" />
+            <NativeSegmentedControl testID="composer-type" accessibilityLabel="Issue type" class="h-[24px] w-[272px] text-[11px]" :items="typeOptions" :value="composerType()" @change="composerType.set($event.value)" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-end">
             <View :if="quickDestination()" class="flex-row gap-[6px] items-center">
@@ -6798,7 +6798,7 @@ onMount(() => {
               <Switch variant="mac" :accessibilityLabel="'Post to ' + quickDestination()" :checked="composerPostGitHub()" @change="composerPostGitHub.set($event)" />
             </View>
             <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="composerOpen.set(false)" />
-            <Button variant="primary" class="h-[26px] text-[12px]" :style="theme().primaryCta" testID="composer-submit-btn" :disabled="composerBusy() || !composerTitle().trim()" :title="composerBusy() ? 'Creating...' : 'Create Issue'" @click="handleComposerSubmit()" />
+            <Button variant="primary" class="h-[26px] text-[12px]" :style="theme().primaryCta" testID="composer-submit-btn" :disabled="composerBusy() || !composerTitle().trim()" :title="composerBusy() ? 'Creating…' : 'Create Issue'" @click="handleComposerSubmit()" />
           </View>
         </View>
       </View>
@@ -6829,7 +6829,7 @@ onMount(() => {
     :scrollPosition="workspacePosition()" @scroll="trackBoardScroll($event)">
   <View :class="activeSection() === 'board' ? 'flex-1 flex-col p-[12px]' : compactDetail() ? 'flex-col gap-[12px] pb-[24px] pt-[10px] px-[10px]' : 'flex-col gap-[16px] pb-[32px] pt-[14px] px-[16px]'">
   <View :if="showInspectorList()" testID="inspector-card-list" class="flex-col gap-[6px]">
-    <Text class="font-semibold text-[13px]" :text="activeSection() === 'overview' ? 'Needs Attention' : 'Cards'" />
+    <Text class="font-semibold text-[13px]" :text="activeSection() === 'overview' ? 'Needs Attention' : 'Issues'" />
     <Pressable :for="item in nearbyCards()" :key="'nearby-' + item.id" :testID="'nearby-card-' + item.id"
       class="flex-col gap-[6px] p-[12px] rounded-[10px]" :style="kanbanCardStyle(item.id)" accessibilityRole="button"
       :accessibilityLabel="item.card_key + ', ' + item.title" @click="openCardInspector(item)">
@@ -6850,7 +6850,7 @@ onMount(() => {
       <View class="flex-row flex-wrap gap-[12px] items-center">
         <View class="flex-1 flex-col gap-[3px]">
           <Text class="font-medium text-[12px]" :style="theme().secondary" :numberOfLines="1" :text="overviewSubtitle()" />
-          <Text accessibilityRole="header" class="font-semibold text-[22px]" :text="stats().openCards === 0 ? 'No open cards' : (formatCount(stats().openCards) + (stats().openCards === 1 ? ' open card' : ' open cards'))" />
+          <Text accessibilityRole="header" class="font-semibold text-[22px]" :text="stats().openCards === 0 ? 'No open issues' : (formatCount(stats().openCards) + (stats().openCards === 1 ? ' open issue' : ' open issues'))" />
         </View>
         <Button testID="kpi-urgent-open" :if="stats().urgentOpen" variant="secondary" symbol="exclamationmark.circle" class="h-[26px] text-[12px]" :style="theme().danger" :title="formatCount(stats().urgentOpen) + ' urgent'" @click="clearAllFilters(); priorityFilter.set('urgent'); selectSection('list')" />
         <Button testID="overview-open-list" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Triage List" @click="selectSection('list')" />
@@ -6865,7 +6865,7 @@ onMount(() => {
         <Text class="font-medium text-[12px]" :style="theme().success" :text="formatCount(overviewProgressSegments().done) + ' done (' + completionPct() + '%)'" />
         <Text class="font-medium text-[12px]" :style="theme().warning" :text="formatCount(overviewProgressSegments().inProg) + ' in progress'" />
         <Text class="font-medium text-[12px]" :style="theme().link" :text="formatCount(overviewProgressSegments().queued) + ' queued'" />
-        <Text :if="stats().totalCards" class="flex-1 text-[12px] text-right" :style="theme().metadata" :tooltip="'Health score ' + health().score + '/100 based on completion, urgent cards and column limits'" :text="'Health · ' + (health().label.charAt(0) + health().label.slice(1).toLowerCase())" />
+        <Text :if="stats().totalCards" class="flex-1 text-[12px] text-right" :style="theme().metadata" :tooltip="'Health score ' + health().score + '/100 based on completion, urgent issues and column limits'" :text="'Health · ' + (health().label.charAt(0) + health().label.slice(1).toLowerCase())" />
       </View>
     </View>
 
@@ -6877,11 +6877,11 @@ onMount(() => {
     <View :if="activeBoard()" :class="narrowWindow() && quickDestination() ? 'flex-col gap-[8px]' : 'flex-row gap-[8px] items-center'">
       <View :class="narrowWindow() && quickDestination() ? 'flex-row gap-[8px] items-center' : 'flex-1 flex-row gap-[8px] items-center'">
         <DesktopBadge :theme="theme()" :dotColor="activeBoard()?.color || theme().accentSolid" :label="activeBoard()?.key_prefix || 'Project'" />
-        <TextInput class="flex-1 h-[26px] text-[13px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
+        <TextInput class="flex-1 h-[26px] text-[13px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture issue onto ' + (activeBoard()?.name || 'board')" placeholder="New issue title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
       </View>
       <View class="flex-row gap-[8px] items-center">
-        <Picker testID="quick-capture-priority" accessibilityLabel="Card priority" class="h-[26px] w-[98px] text-[12px]" :options="priorityOptions" :value="quickCapturePriority()" @change="quickCapturePriority.set($event.value)" />
-        <Picker testID="quick-capture-type" accessibilityLabel="Card type" class="h-[26px] w-[92px] text-[12px]" :options="typeOptions" :value="quickCaptureType()" @change="quickCaptureType.set($event.value)" />
+        <Picker testID="quick-capture-priority" accessibilityLabel="Issue priority" class="h-[26px] w-[98px] text-[12px]" :options="priorityOptions" :value="quickCapturePriority()" @change="quickCapturePriority.set($event.value)" />
+        <Picker testID="quick-capture-type" accessibilityLabel="Issue type" class="h-[26px] w-[92px] text-[12px]" :options="typeOptions" :value="quickCaptureType()" @change="quickCaptureType.set($event.value)" />
         <View :if="quickDestination()" :class="narrowWindow() ? 'flex-1 flex-row gap-[6px] items-center' : 'flex-row gap-[6px] items-center w-[210px]'">
           <Text class="flex-1 min-w-0 text-[12px]" :numberOfLines="1" :tooltip="'Post to ' + quickDestination()" :text="'Post to ' + quickDestination()" />
           <Switch variant="mac" :accessibilityLabel="'Post to ' + quickDestination()" :checked="quickPublish()" @change="quickPublish.set($event)" />
@@ -6889,7 +6889,7 @@ onMount(() => {
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
           testID="quick-capture-submit"
           :disabled="composerBusy() || !quickCaptureTitle().trim()"
-          :title="composerBusy() ? 'Adding...' : 'Add Card'"
+          :title="composerBusy() ? 'Adding…' : 'Add Issue'"
           @click="handleQuickCapture()"
         />
       </View>
@@ -6904,7 +6904,7 @@ onMount(() => {
             <Icon symbol="chart.bar.xaxis" aria-hidden="true" class="h-[13px] w-[13px]" :style="theme().metadata" />
             <Text accessibilityRole="header" class="font-semibold text-[13px]" :numberOfLines="1" :text="'Board activity'" />
           </View>
-          <DesktopBadge :theme="theme()" :label="formatCount(cards().length) + (cards().length === 1 ? ' card' : ' cards')" />
+          <DesktopBadge :theme="theme()" :label="formatCount(cards().length) + (cards().length === 1 ? ' issue' : ' issues')" />
         </View>
 
         <View :if="overviewColumnPipeline().length === 0" class="py-[10px]">
@@ -6916,7 +6916,7 @@ onMount(() => {
             :for="stage in overviewColumnPipeline()"
             :key="'ov-pipe-' + stage.id"
             accessibilityRole="button"
-            :accessibilityLabel="stage.name + ', ' + stage.count + ' cards. Click to open column.'"
+            :accessibilityLabel="stage.name + ', ' + stage.count + ' issues. Click to open column.'"
             class="flex-col gap-[5px] px-[10px] py-[7px] rounded-[7px]"
             :style="theme().item"
             @click="clearAllFilters(); focusedColumnId.set(stage.id); selectSection('board')"
@@ -6949,7 +6949,7 @@ onMount(() => {
               :for="chip in row.items"
               :key="'ov-prio-' + chip.priority"
               accessibilityRole="button"
-              :accessibilityLabel="chip.label + ' priority: ' + chip.count + ' open cards'"
+              :accessibilityLabel="chip.label + ' priority: ' + chip.count + ' open issues'"
               class="flex-1 flex-row gap-[5px] items-center justify-center h-[26px] rounded-full"
               :style="chip.count ? { backgroundColor: chip.background } : theme().track"
               @click="clearAllFilters(); priorityFilter.set(chip.priority); selectSection('list')"
@@ -6991,7 +6991,7 @@ onMount(() => {
           </View>
 
           <View :if="!activeSprint()" class="flex-row items-center justify-between py-[4px]">
-            <Text class="flex-1 text-[12px]" :style="theme().secondary" :text="'Plan a cycle to group the next set of cards.'" />
+            <Text class="flex-1 text-[12px]" :style="theme().secondary" :text="'Plan a cycle to group the next set of issues.'" />
           </View>
         </View>
 
@@ -7045,7 +7045,7 @@ onMount(() => {
           :for="lane in row.items"
           :key="'ov-tm-' + lane.member.user_id"
           accessibilityRole="button"
-          :accessibilityLabel="'Open personal board for ' + lane.member.name + ', ' + lane.openCount + ' open cards'"
+          :accessibilityLabel="'Open personal board for ' + lane.member.name + ', ' + lane.openCount + ' open issues'"
           class="flex-1 flex-row gap-[8px] items-center px-[10px] py-[7px] min-w-0 rounded-[8px]"
           :style="theme().item"
           @click="openMemberSubpage(lane.member)"
@@ -7080,7 +7080,7 @@ onMount(() => {
           :for="row in overviewBoardRows()"
           :key="'ov-b-' + row.board.id"
           accessibilityRole="button"
-          :accessibilityLabel="'Open board ' + row.board.name + ', ' + row.openCount + ' open cards'"
+          :accessibilityLabel="'Open board ' + row.board.name + ', ' + row.openCount + ' open issues'"
           :accessibilityState="{ selected: row.isActive }"
           :class="narrowWindow() || compactDetail() ? 'flex-col gap-[6px] p-[8px] rounded-[8px]' : 'flex-col gap-[6px] p-[10px] rounded-[8px]'"
           :style="row.isActive ? theme().selected : theme().item"
@@ -7114,7 +7114,7 @@ onMount(() => {
           <Text class="text-[11px]" :style="theme().secondary" :text="((workspace()?.activities ?? []).length) + ' events'" />
         </View>
         <View :if="(workspace()?.activities ?? []).length === 0" class="py-[14px]">
-          <Text class="text-[12px]" :style="theme().secondary" :text="'Activity appears here as cards move and GitHub syncs.'" />
+          <Text class="text-[12px]" :style="theme().secondary" :text="'Activity appears here as issues move and GitHub syncs.'" />
         </View>
         <View class="flex-col">
           <View
@@ -7143,7 +7143,7 @@ onMount(() => {
   <!-- SECTION 2: KANBAN BOARD (native drag-and-drop between columns) -->
   <View :if="profile() && (activeSection() === 'board' || activeSection() === 'list') && noMatches()" testID="no-matches" class="flex-col gap-[10px] items-center justify-center px-[12px] py-[58px]">
     <Icon symbol="magnifyingglass" class="h-[30px] w-[30px]" :style="theme().metadata" />
-    <Text class="font-semibold text-[16px]" text="No matching cards" />
+    <Text class="font-semibold text-[16px]" text="No matching issues" />
     <Text class="text-[13px] text-center" :style="theme().metadata" text="Try another search or clear the current filters." />
     <Button testID="reset-results" variant="secondary" title="Clear Search and Filters" class="h-[28px] text-[13px]" @click="clearAllFilters()" />
   </View>
@@ -7179,7 +7179,7 @@ onMount(() => {
       <Pressable
         :testID="'focus-column-' + col.id"
         accessibilityRole="button"
-        :accessibilityLabel="col.name + ' column, ' + cardsInColumn(col.id).length + ' cards' + (isColumnOverWip(col) ? ', over WIP limit' : '') + '. Click to toggle full-width focus.'"
+        :accessibilityLabel="col.name + ' column, ' + cardsInColumn(col.id).length + ' issues' + (isColumnOverWip(col) ? ', over WIP limit' : '') + '. Click to toggle full-width focus.'"
         :accessibilityState="{ expanded: Number(focusedColumnId()) === Number(col.id) }"
         tooltip="Click to focus or unfocus this column"
         class="flex-1 flex-row gap-[6px] items-center"
@@ -7193,7 +7193,7 @@ onMount(() => {
         <Icon :if="focusedColumnId() === col.id" symbol="arrow.down.right.and.arrow.up.left" class="h-[11px] w-[11px]" :style="theme().link" />
       </Pressable>
       <Button variant="toolbar" iconOnly symbol="ellipsis" :testID="'column-menu-' + col.id" :title="'Options for ' + col.name" :tooltip="'Options for ' + col.name" class="h-[24px] w-[24px] text-[13px]" :style="theme().secondary" @click="void openColumnMenu(col)" />
-      <Button variant="toolbar" iconOnly symbol="plus" :testID="'add-column-card-' + col.id" :title="'Add card to ' + col.name" :tooltip="'Add card to ' + col.name" class="h-[24px] w-[24px] text-[13px]" :style="theme().secondary" @click="openComposer(col.id)" />
+      <Button variant="toolbar" iconOnly symbol="plus" :testID="'add-column-card-' + col.id" :title="'Add issue to ' + col.name" :tooltip="'Add issue to ' + col.name" class="h-[24px] w-[24px] text-[13px]" :style="theme().secondary" @click="openComposer(col.id)" />
       </View>
 
       <View :if="!collapsedBoardColIds().includes(col.id) && editingColId() === col.id" class="flex-col gap-[6px] mb-[6px] mx-[7px] p-[8px] border rounded-[7px]" :style="theme().form">
@@ -7213,7 +7213,7 @@ onMount(() => {
       <ScrollView :if="!collapsedBoardColIds().includes(col.id)" :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
         :scrollTarget="selectedCard()?.column_id === col.id ? laneScrollTarget() : null"
         :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
-      <View :class="compactCards() ? 'flex-col gap-[5px] pb-[14px] pt-[3px] px-[7px]' : 'flex-col gap-[7px] pb-[14px] pt-[3px] px-[7px]'" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
+      <View :class="compactCards() ? 'flex-col gap-[5px] pb-[14px] pt-[3px] px-[7px]' : 'flex-col gap-[7px] pb-[14px] pt-[3px] px-[7px]'" accessibilityRole="list" :accessibilityLabel="col.name + ' issues'">
         <Pressable
           :for="card in visibleCardsInColumn(col.id)"
           :key="'card-' + card.id"
@@ -7303,13 +7303,13 @@ onMount(() => {
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
           :if="remainingCardsInColumn(col.id) > 0"
           :title="'Show more (' + remainingCardsInColumn(col.id) + ' more)'"
-          :accessibilityLabel="'Show 40 more cards in ' + col.name"
+          :accessibilityLabel="'Show 40 more issues in ' + col.name"
           @click="columnCardLimit.set(columnCardLimit() + 40)"
         />
 
         <View :if="cardsInColumn(col.id).length === 0" class="gap-[4px] items-center justify-center px-[8px] py-[14px] border rounded-[7px]" :style="Number(dragOverColId()) === Number(col.id) ? theme().dropColumn : theme().row">
-          <Button :if="Number(dragOverColId()) !== Number(col.id)" :testID="'empty-add-' + col.id" variant="toolbar" symbol="plus" title="Add Issue" :accessibilityLabel="'Add card to ' + col.name" class="h-[24px] text-[12px]" :style="theme().metadata" @click="openComposer(col.id)" />
-          <Text class="text-[11px] text-center" :style="theme().metadata" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop into ' + col.name) : (columnRawCountMap().get(Number(col.id)) ? 'No matching cards' : 'Drop cards here')" />
+          <Button :if="Number(dragOverColId()) !== Number(col.id)" :testID="'empty-add-' + col.id" variant="toolbar" symbol="plus" title="Add Issue" :accessibilityLabel="'Add issue to ' + col.name" class="h-[24px] text-[12px]" :style="theme().metadata" @click="openComposer(col.id)" />
+          <Text class="text-[11px] text-center" :style="theme().metadata" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop into ' + col.name) : (columnRawCountMap().get(Number(col.id)) ? 'No matching issues' : 'Drop issues here')" />
         </View>
       </View>
       </ScrollView>
@@ -7369,7 +7369,7 @@ onMount(() => {
   </View>
 
   <!-- SECTION 3: LINEAR DYNAMIC-GROUPED HIGH-DENSITY LIST VIEW -->
-  <View :if="activeSection() === 'list' && !noMatches()" testID="section-list" animationType="fade" class="flex-col" accessibilityRole="list" accessibilityLabel="Triage card list">
+  <View :if="activeSection() === 'list' && !noMatches()" testID="section-list" animationType="fade" class="flex-col" accessibilityRole="list" accessibilityLabel="Triage issue list">
     <View :for="group in listGroups()" :key="'lgrp-' + group.id" class="flex-col">
       <!-- Slim Collapsible Group Header -->
       <View class="flex-row gap-[8px] items-center px-[12px] h-[30px] border-b" :style="{ ...theme().column, ...theme().lineSubtle }">
@@ -7379,7 +7379,7 @@ onMount(() => {
           <Text class="font-medium text-[12px]" :text="group.label" />
           <Text class="text-[11px]" :style="theme().metadata" :text="String(group.cards.length)" />
         </Pressable>
-        <Button variant="toolbar" iconOnly symbol="plus" :title="'Add card to ' + group.label" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="openComposer(group.colId ?? undefined)" />
+        <Button variant="toolbar" iconOnly symbol="plus" :title="'Add issue to ' + group.label" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="openComposer(group.colId ?? undefined)" />
       </View>
 
       <!-- Single-Line 36px Hairline-Separated Issue Rows (with Inline Pickers) -->
@@ -7582,14 +7582,14 @@ onMount(() => {
         <View
           :if="activeSprint()"
           accessibilityRole="progressbar"
-          accessibilityLabel="Sprint completion progress"
-          :accessibilityValue="sprintCompletion() + ', ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by cards')"
+          accessibilityLabel="Cycle completion progress"
+          :accessibilityValue="sprintCompletion() + ', ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by issues')"
           class="flex-row gap-[10px] items-center pt-[6px]"
         >
           <View class="overflow-hidden flex-1 h-[6px] rounded-full" :style="theme().track">
             <View class="h-[6px] rounded-full" :style="'background-color: ' + theme().accent.color + '; width: ' + activeSprintStats().pct + '%'" />
           </View>
-          <Text class="text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by issues)')" />
         </View>
         <!-- Cycle Insights & Velocity Summary Strip -->
         <View :if="desktopCycleInsights() || desktopCycleVelocity()" class="flex-row flex-wrap gap-[8px] items-center pt-[6px]">
@@ -7657,7 +7657,7 @@ onMount(() => {
 
     <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
       <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[180px] text-[13px]" accessibilityLabel="Cycle name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
-      <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Cycle goal" placeholder="Cycle goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Cycle goal" placeholder="Cycle goal…" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
       <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="Start date" placeholder="Start, e.g. mon" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
       <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="End date" placeholder="End, e.g. +2w" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="!newSprintName().trim()" title="Create" @click="handleCreateSprint()" />
@@ -7772,19 +7772,19 @@ onMount(() => {
         <Button variant="secondary" testID="team-refresh-btn" class="h-[26px] text-[12px]" :style="theme().text" symbol="arrow.clockwise" title="Refresh" @click="refreshTeamBoards()" />
       </View>
       <View class="flex-row gap-[8px] items-center">
-        <Text class="flex-1 text-[12px]" :style="theme().secondary" text="Drag a card to another member to reassign it." />
+        <Text class="flex-1 text-[12px]" :style="theme().secondary" text="Drag an issue to another member to reassign it." />
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
           :if="teamNextOffset() !== null"
           testID="team-more-btn"
           :disabled="loadingTeamPage()"
-          :title="loadingTeamPage() ? 'Loading cards...' : 'Load more cards'"
+          :title="loadingTeamPage() ? 'Loading issues…' : 'Load more issues'"
           @click="refreshTeamBoards(false, teamNextOffset() ?? 0)"
         />
         <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]"
           :if="missingPersonalBoardsCount() > 0"
           testID="team-provision-all"
           :disabled="teamProvisionAllBusy()"
-          :title="teamProvisionAllBusy() ? 'Creating Boards...' : ('Create ' + missingPersonalBoardsCount() + ' Member Board' + (missingPersonalBoardsCount() === 1 ? '' : 's'))"
+          :title="teamProvisionAllBusy() ? 'Creating Boards…' : ('Create ' + missingPersonalBoardsCount() + ' Member Board' + (missingPersonalBoardsCount() === 1 ? '' : 's'))"
           @click="handleProvisionAllMemberBoards()"
         />
       </View>
@@ -7792,12 +7792,12 @@ onMount(() => {
 
     <!-- Quick Assign / Create Card onto a Member's Board -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[8px]" :style="theme().form">
-      <TextInput class="flex-1 h-[26px] text-[13px]" testID="team-quick-input" accessibilityLabel="Quick assign card to a team member" :placeholder="'Add card for ' + (quickAssignee()?.name || 'team member') + '...'" :value="teamQuickTitle()" @input="teamQuickTitle.set(readEventText($event))" @submit="void handleTeamQuickCreate()" />
-      <Picker :if="quickAssignee()" testID="team-quick-assignee" accessibilityLabel="Assign new card to" class="h-[26px] w-[168px] text-[12px]" :options="memberOptions()" :value="String(quickAssignee()?.user_id)" @change="teamQuickTargetUserId.set(Number($event.value))" />
+      <TextInput class="flex-1 h-[26px] text-[13px]" testID="team-quick-input" accessibilityLabel="Quick assign issue to a team member" :placeholder="'Add issue for ' + (quickAssignee()?.name || 'team member') + '…'" :value="teamQuickTitle()" @input="teamQuickTitle.set(readEventText($event))" @submit="void handleTeamQuickCreate()" />
+      <Picker :if="quickAssignee()" testID="team-quick-assignee" accessibilityLabel="Assign new issue to" class="h-[26px] w-[168px] text-[12px]" :options="memberOptions()" :value="String(quickAssignee()?.user_id)" @change="teamQuickTargetUserId.set(Number($event.value))" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
         testID="team-quick-submit"
         :disabled="composerBusy() || !teamQuickTitle().trim()"
-        :title="composerBusy() ? 'Adding...' : 'Assign Card'"
+        :title="composerBusy() ? 'Adding…' : 'Assign Issue'"
         @click="handleTeamQuickCreate()"
       />
     </View>
@@ -7832,7 +7832,7 @@ onMount(() => {
             <Button variant="secondary" class="h-[24px] text-[12px]" :style="theme().text"
               :testID="'member-board-btn-' + lane.member.user_id"
               :disabled="Number(teamBusyMemberId()) === Number(lane.member.user_id)"
-              :title="Number(teamBusyMemberId()) === Number(lane.member.user_id) ? 'Opening...' : (lane.board ? 'Open Board' : '+ Create Board')"
+              :title="Number(teamBusyMemberId()) === Number(lane.member.user_id) ? 'Opening…' : (lane.board ? 'Open Board' : '+ Create Board')"
               :accessibilityLabel="(lane.board ? 'Open personal board for ' : 'Create personal board for ') + lane.member.name"
               @click="handleOpenOrCreateMemberBoard(lane.member, true)"
             />
@@ -7840,7 +7840,7 @@ onMount(() => {
         </View>
 
         <!-- Member's Assigned & Personal Board Cards -->
-        <View class="flex-col gap-[6px]" accessibilityRole="list" :accessibilityLabel="lane.member.name + ' cards'">
+        <View class="flex-col gap-[6px]" accessibilityRole="list" :accessibilityLabel="lane.member.name + ' issues'">
           <Pressable
             :for="card in lane.cards"
             :key="'tm-c-' + lane.member.user_id + '-' + card.id"
@@ -7874,7 +7874,7 @@ onMount(() => {
           </Pressable>
 
           <View :if="lane.cards.length === 0" class="items-center justify-center px-[10px] py-[18px] border rounded-[8px]" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? theme().selected : theme().row">
-            <Text class="text-[11px] text-center" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? theme().text : theme().secondary" :text="dragOverMemberKey() === 'member-' + lane.member.user_id ? ('Drop to assign to ' + lane.member.name) : ('Drop a card here or use Assign Card above')" />
+            <Text class="text-[11px] text-center" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? theme().text : theme().secondary" :text="dragOverMemberKey() === 'member-' + lane.member.user_id ? ('Drop to assign to ' + lane.member.name) : ('Drop an issue here or use Assign Issue above')" />
           </View>
         </View>
       </View>
@@ -7897,7 +7897,7 @@ onMount(() => {
           </View>
           <DesktopBadge :theme="theme()" :label="String(unassignedActiveCards().length)" />
         </View>
-        <View class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="Unassigned cards">
+        <View class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="Unassigned issues">
           <Pressable
             :for="card in unassignedActiveCards().slice(0, unassignedLimit())"
             :key="'tm-un-' + card.id"
@@ -7954,7 +7954,7 @@ onMount(() => {
           testID="member-refresh-board-btn"
           symbol="arrow.clockwise"
           :disabled="memberBoardLoading()"
-          :title="memberBoardLoading() ? 'Loading...' : 'Refresh'"
+          :title="memberBoardLoading() ? 'Loading…' : 'Refresh'"
           @click="refreshMemberBoard()"
         />
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
@@ -7968,14 +7968,14 @@ onMount(() => {
 
     <!-- Member Quick Add & Search Bar -->
     <View class="flex-row flex-wrap gap-[8px] items-center p-[10px] border rounded-[8px]" :style="theme().form">
-      <TextInput class="flex-1 h-[26px] text-[13px]" testID="member-quick-add-input" :accessibilityLabel="'Add card to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'" :placeholder="memberQuickAddPlaceholder()" :value="memberQuickCardTitle()" @input="memberQuickCardTitle.set(readEventText($event))" @submit="void handleMemberQuickCreateCard()" />
+      <TextInput class="flex-1 h-[26px] text-[13px]" testID="member-quick-add-input" :accessibilityLabel="'Add issue to ' + (activeMemberLane()?.member.name || 'member') + ' personal board'" :placeholder="memberQuickAddPlaceholder()" :value="memberQuickCardTitle()" @input="memberQuickCardTitle.set(readEventText($event))" @submit="void handleMemberQuickCreateCard()" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
         testID="member-quick-add-submit"
         :disabled="composerBusy() || !memberQuickCardTitle().trim()"
-        :title="composerBusy() ? 'Adding...' : 'Add Card'"
+        :title="composerBusy() ? 'Adding…' : 'Add Issue'"
         @click="handleMemberQuickCreateCard()"
       />
-      <TextInput class="h-[26px] w-[200px] text-[13px]" type="search" testID="member-search-input" accessibilityLabel="Filter cards on member board" placeholder="Filter cards..." :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
+      <TextInput class="h-[26px] w-[200px] text-[13px]" type="search" testID="member-search-input" accessibilityLabel="Filter issues on member board" placeholder="Filter issues…" :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
     </View>
 
     <View :if="memberBoardView() === 'board' && memberColumns().length > 0" class="flex-row gap-[8px] items-center">
@@ -7997,7 +7997,7 @@ onMount(() => {
       >
         <Pressable
           accessibilityRole="button"
-          :accessibilityLabel="col.name + ' column, ' + memberCardsInColumn(col.id).length + ' cards'"
+          :accessibilityLabel="col.name + ' column, ' + memberCardsInColumn(col.id).length + ' issues'"
           class="flex-row gap-[6px] items-center justify-between"
           :style="kanbanColumnHeaderStyle(col.id)"
           @click="memberFocusedColumnId.set(Number(memberFocusedColumnId()) === Number(col.id) ? null : col.id)"
@@ -8012,7 +8012,7 @@ onMount(() => {
           </View>
         </Pressable>
 
-        <View class="flex-col gap-[6px]" accessibilityRole="list" :accessibilityLabel="col.name + ' cards'">
+        <View class="flex-col gap-[6px]" accessibilityRole="list" :accessibilityLabel="col.name + ' issues'">
           <Pressable
             :for="card in memberCardsInColumn(col.id)"
             :key="'mcard-' + card.id"
@@ -8046,14 +8046,14 @@ onMount(() => {
           </Pressable>
 
           <View :if="memberCardsInColumn(col.id).length === 0" class="items-center justify-center px-[8px] py-[18px] border rounded-[8px]" :style="Number(dragOverColId()) === Number(col.id) ? theme().selected : theme().row">
-            <Text class="text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? theme().text : theme().secondary" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop into ' + col.name) : ('Drop cards here or add above')" />
+            <Text class="text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? theme().text : theme().secondary" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop into ' + col.name) : ('Drop issues here or add above')" />
           </View>
         </View>
       </View>
     </View>
 
     <!-- Member Personal List View -->
-    <View :if="memberBoardView() === 'list'" class="overflow-hidden flex-col border rounded-[8px]" :style="theme().panel" accessibilityRole="list" accessibilityLabel="Member board cards">
+    <View :if="memberBoardView() === 'list'" class="overflow-hidden flex-col border rounded-[8px]" :style="theme().panel" accessibilityRole="list" accessibilityLabel="Member board issues">
       <Pressable
         :for="card in memberFilteredCards()"
         :key="'mlst-' + card.id"
@@ -8069,7 +8069,7 @@ onMount(() => {
         <DesktopBadge :theme="theme()" :label="columnNameById(card.column_id)" aria-hidden="true" />
       </Pressable>
       <View :if="memberFilteredCards().length === 0" class="items-center justify-center py-[24px]">
-        <Text class="text-[12px]" :style="theme().secondary" :text="'No cards on ' + (activeMemberLane()?.member.name || 'this') + ' board yet. Use the bar above to add one.'" />
+        <Text class="text-[12px]" :style="theme().secondary" :text="'No issues on ' + (activeMemberLane()?.member.name || 'this') + ' board yet. Use the bar above to add one.'" />
       </View>
     </View>
 
@@ -8103,7 +8103,7 @@ onMount(() => {
           <Icon symbol="arrow.triangle.2.circlepath.circle.fill" aria-hidden="true" class="h-[34px] w-[34px]" :style="theme().accent" />
           <View class="flex-1 flex-col gap-[3px]">
             <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Connect GitHub" />
-            <Text class="text-[13px]" :style="theme().secondary" text="Sync issues with cards on your boards." />
+            <Text class="text-[13px]" :style="theme().secondary" text="Keep GitHub issues and your boards in step." />
           </View>
         </View>
         <View class="flex-col gap-[6px]">
@@ -8127,7 +8127,7 @@ onMount(() => {
           <Text class="text-[12px]" :style="theme().secondary" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
         </View>
         <View class="flex-row flex-wrap gap-[8px] items-center">
-          <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
+          <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing…' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
           <Button variant="secondary" :style="theme().text" class="h-[26px] text-[12px]" :disabled="syncingGithub()" title="Enable & Sync All" @click="handleSyncAllGitHub(true)" />
           <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="syncingGithub()" title="Discover Repos" @click="handleDiscoverRepos()" />
           <Button variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Disconnect" @click="handleDisconnectGitHub()" />
@@ -8141,8 +8141,8 @@ onMount(() => {
           <Switch variant="mac" :accessibilityLabel="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' minutes'" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
         </View>
         <View class="flex-row gap-[8px] items-center">
-          <Text class="font-medium text-[12px]" text="Push card moves" />
-          <Switch variant="mac" accessibilityLabel="Push card moves" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
+          <Text class="font-medium text-[12px]" text="Push status changes" />
+          <Switch variant="mac" accessibilityLabel="Push status changes" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
         </View>
         <View class="flex-row gap-[8px] items-center">
           <Text class="font-medium text-[12px]" text="Include pull requests" />
@@ -8153,7 +8153,7 @@ onMount(() => {
       <!-- Repo Filter, Quick Status Tabs & Lightweight List -->
       <View class="flex-col gap-[8px]">
         <View class="flex-row gap-[10px] items-center">
-          <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name..." :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
+          <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name…" :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
           <Picker testID="gh-repo-sort" class="h-[26px] w-[140px] text-[12px]" accessibilityLabel="Sort repositories by" :options="repoSortOptions" :value="ghRepoSort()" @change="ghRepoSort.set($event.value); ghRepoLimit.set(18)" />
           <Text class="font-medium text-[12px]" :style="theme().metadata" :text="filteredGitHubRepos().length + (filteredGitHubRepos().length === 1 ? ' repository' : ' repositories')" />
         </View>
@@ -8197,7 +8197,7 @@ onMount(() => {
               @click="handleToggleRepoBoardMode(row.repo)"
             />
             <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
-              :title="ghBusyRepoId() === row.repo.id ? 'Syncing...' : 'Sync'"
+              :title="ghBusyRepoId() === row.repo.id ? 'Syncing…' : 'Sync'"
               :accessibilityLabel="'Sync ' + row.repo.full_name + ' now'"
               :disabled="ghBusyRepoId() === row.repo.id"
               @click="handleSyncSingleRepo(row.repo)"
@@ -8263,17 +8263,17 @@ onMount(() => {
   <View testID="detail-pane" initialSize="392" minSize="366" maxSize="568" collapsible :collapsed="!inspecting() || inspectorCollapsed()" class="flex-col w-[392px]">
   <View :if="!inspecting()" class="flex-1 flex-col gap-[8px] items-center justify-center">
     <Icon symbol="sidebar.right" class="h-[24px] w-[24px]" :style="theme().secondary" aria-hidden="true" />
-    <Text :style="theme().secondary" text="Select a card to inspect it." />
+    <Text :style="theme().secondary" text="Select an issue to inspect it." />
   </View>
   <View :if="inspecting()" testID="card-inspector" class="flex-1 flex-col gap-[10px] px-[16px] py-[12px] min-w-0" :style="theme().inspector">
     <View class="flex-row gap-[5px] items-center">
-      <Button testID="inspector-prev" variant="toolbar" iconOnly symbol="chevron.up" title="Previous Card" tooltip="Previous card (⌘↑)" class="h-[26px] w-[22px] text-[13px]" :style="theme().text" :disabled="inspectorIndex() <= 0" @click="stepSelectedCard(-1)" />
-      <Button testID="inspector-next" variant="toolbar" iconOnly symbol="chevron.down" title="Next Card" tooltip="Next card (⌘↓)" class="h-[26px] w-[22px] text-[13px]" :style="theme().text" :disabled="inspectorIndex() < 0 || inspectorIndex() + 1 >= inspectorSequence().length" @click="stepSelectedCard(1)" />
-      <Text class="flex-1 font-medium text-[12px]" :style="theme().metadata" :text="inspectorIndex() < 0 ? 'Card' : (inspectorIndex() + 1) + ' of ' + inspectorSequence().length" />
+      <Button testID="inspector-prev" variant="toolbar" iconOnly symbol="chevron.up" title="Previous Issue" tooltip="Previous issue (⌘↑)" class="h-[26px] w-[22px] text-[13px]" :style="theme().text" :disabled="inspectorIndex() <= 0" @click="stepSelectedCard(-1)" />
+      <Button testID="inspector-next" variant="toolbar" iconOnly symbol="chevron.down" title="Next Issue" tooltip="Next issue (⌘↓)" class="h-[26px] w-[22px] text-[13px]" :style="theme().text" :disabled="inspectorIndex() < 0 || inspectorIndex() + 1 >= inspectorSequence().length" @click="stepSelectedCard(1)" />
+      <Text class="flex-1 font-medium text-[12px]" :style="theme().metadata" :text="inspectorIndex() < 0 ? 'Issue' : (inspectorIndex() + 1) + ' of ' + inspectorSequence().length" />
       <Button testID="inspector-copy-branch" variant="toolbar" iconOnly symbol="arrow.triangle.branch" class="h-[26px] w-[26px] text-[13px]" :style="theme().secondary" title="Copy Git Branch" tooltip="Copy git branch name" @click="void copySelectedBranch()" />
-      <Button testID="inspector-copy-link" variant="toolbar" iconOnly symbol="link" class="h-[26px] w-[26px] text-[13px]" :style="theme().secondary" title="Copy Card Link" tooltip="Copy card link (⌘⇧L)" @click="copySelectedLink()" />
-      <Button :if="detailReady()" testID="inspector-actions" variant="toolbar" iconOnly symbol="ellipsis.circle" class="h-[26px] w-[26px] text-[15px]" :style="theme().secondary" title="Card Actions" tooltip="Card actions" :disabled="detailBusy()" @click="void openCardActionsMenu(selectedCard(), true)" />
-      <Button variant="toolbar" iconOnly symbol="xmark.circle.fill" class="h-[26px] w-[26px] text-[15px]" :style="theme().secondary" title="Close" tooltip="Close inspector (Esc)" accessibilityLabel="Close card inspector" @click="closeCardInspector()" />
+      <Button testID="inspector-copy-link" variant="toolbar" iconOnly symbol="link" class="h-[26px] w-[26px] text-[13px]" :style="theme().secondary" title="Copy Issue Link" tooltip="Copy issue link (⌘⇧L)" @click="copySelectedLink()" />
+      <Button :if="detailReady()" testID="inspector-actions" variant="toolbar" iconOnly symbol="ellipsis.circle" class="h-[26px] w-[26px] text-[15px]" :style="theme().secondary" title="Issue Actions" tooltip="Issue actions" :disabled="detailBusy()" @click="void openCardActionsMenu(selectedCard(), true)" />
+      <Button variant="toolbar" iconOnly symbol="xmark.circle.fill" class="h-[26px] w-[26px] text-[15px]" :style="theme().secondary" title="Close" tooltip="Close inspector (Esc)" accessibilityLabel="Close issue inspector" @click="closeCardInspector()" />
     </View>
     <View :if="detailReady()" class="flex-col gap-[6px]">
       <View class="flex-row gap-[6px] items-center px-[4px]">
@@ -8284,11 +8284,11 @@ onMount(() => {
         <Text class="flex-1 text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="cardTypeLabel(inspectorFields().card_type)" />
         <Icon :symbol="prioritySymbol(inspectorFields().priority)" :style="prioritySymbolStyle(inspectorFields().priority)" class="h-[13px] w-[13px]" />
       </View>
-      <TextInput placeholder="Card title" tooltip="Edit the card title" :multiline="true" :bordered="false" :autoGrow="true" class="max-h-[82px] min-h-[36px] font-semibold text-[18px]" testID="inspector-title-input" accessibilityLabel="Card title" :value="editTitle()" @input="editTitle.set(readEventText($event))" @submit="void saveInspectorCard()" />
-      <NativeSegmentedControl testID="inspector-tabs" accessibilityLabel="Card sections" class="h-[28px] text-[12px]" :items="inspectorTabs()" :value="inspectorTab()" @change="switchInspectorTab($event.value)" />
+      <TextInput placeholder="Issue title" tooltip="Edit the issue title" :multiline="true" :bordered="false" :autoGrow="true" class="max-h-[82px] min-h-[36px] font-semibold text-[18px]" testID="inspector-title-input" accessibilityLabel="Issue title" :value="editTitle()" @input="editTitle.set(readEventText($event))" @submit="void saveInspectorCard()" />
+      <NativeSegmentedControl testID="inspector-tabs" accessibilityLabel="Issue sections" class="h-[28px] text-[12px]" :items="inspectorTabs()" :value="inspectorTab()" @change="switchInspectorTab($event.value)" />
     </View>
     <ScrollView testID="inspector-scroll" class="flex-1" :scrollTarget="inspectorTab() === 'comments' && detailComments().length ? 'comment-' + detailComments()[detailComments().length - 1]?.id : inspectorTab() === 'checklist' && addedStepId() ? 'step-' + addedStepId() : null" :scrollPosition="{ key: inspectorScrollResetKey(), y: 0 }">
-      <Text :if="detailLoading()" class="text-[12px]" text="Loading full card..." />
+      <Text :if="detailLoading()" class="text-[12px]" text="Loading full issue…" />
       <View :if="detailLoaded() && !detailReady()" testID="inspector-read-only" class="flex-col gap-[14px] pb-[18px]">
         <Text class="font-bold text-[19px]" :text="selectedCard()?.title || ''" />
         <View class="flex-row gap-[8px] items-center p-[10px] rounded-[8px]" :style="theme().tint">
@@ -8302,10 +8302,10 @@ onMount(() => {
           <Text class="text-[12px]" :style="theme().secondary" :text="comment.body" />
         </View>
       </View>
-      <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :if="!detailLoaded() && !detailLoading()" title="Retry loading card" @click="retryInspector(editConflict())" />
+      <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :if="!detailLoaded() && !detailLoading()" title="Retry loading issue" @click="retryInspector(editConflict())" />
       <View :if="detailReady()" class="flex-col gap-[12px] pb-[12px]">
       <View :if="editConflict()" testID="inspector-conflict" class="flex-col gap-[8px] p-[12px] rounded-[10px]" :style="theme().error">
-        <Text class="text-[12px]" text="This card changed. Keep your edits over the latest version or discard your draft." />
+        <Text class="text-[12px]" text="This issue changed. Keep your edits over the latest version or discard your draft." />
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Keep edits and review" @click="retryInspector(true)" />
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" testID="discard-draft" title="Discard edits and reload" @click="retryInspector(false)" />
       </View>
@@ -8317,7 +8317,7 @@ onMount(() => {
             <Button variant="ghost" class="h-[22px] text-[11px]" :style="theme().secondary" :title="inspectorDescPreview() ? 'Write' : 'Preview'" @click="inspectorDescPreview.set(!inspectorDescPreview())" />
             <Button testID="expand-description" iconOnly variant="toolbar" :symbol="expandedDescription() ? 'arrow.down.right.and.arrow.up.left' : 'arrow.up.left.and.arrow.down.right'" :title="expandedDescription() ? 'Shrink description' : 'Expand description'" :tooltip="expandedDescription() ? 'Shrink description' : 'Expand description'" :accessibilityState="{ expanded: expandedDescription() }" class="h-[22px] w-[22px] text-[13px]" :style="theme().metadata" @click="expandedDescription.set(!expandedDescription())" />
           </View>
-          <TextInput :if="!inspectorDescPreview()" :bordered="false" :autoGrow="true" :style="theme().panel" :class="expandedDescription() ? 'max-h-[520px] min-h-[226px] text-[14px] rounded-[9px]' : 'max-h-[168px] min-h-[64px] text-[13px] rounded-[9px]'" testID="inspector-desc-input" accessibilityLabel="Card description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
+          <TextInput :if="!inspectorDescPreview()" :bordered="false" :autoGrow="true" :style="theme().panel" :class="expandedDescription() ? 'max-h-[520px] min-h-[226px] text-[14px] rounded-[9px]' : 'max-h-[168px] min-h-[64px] text-[13px] rounded-[9px]'" testID="inspector-desc-input" accessibilityLabel="Issue description" :multiline="true" placeholder="Add details…" :value="editDescription()" @input="editDescription.set(readEventText($event))" />
           <View :if="inspectorDescPreview()" class="flex-col gap-[4px] p-[10px] rounded-[9px]" :style="theme().panel">
             <Text :if="!editDescription().trim()" class="text-[12px]" :style="theme().metadata" text="No description yet." />
             <Text
@@ -8349,27 +8349,27 @@ onMount(() => {
           <View :if="inspectorColumns().length" class="flex-row gap-[8px] items-center">
             <Icon :symbol="columnSymbol(currentColumn())" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(currentColumn()) }" aria-hidden="true" />
             <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Status" />
-            <Picker testID="inspector-column" accessibilityLabel="Card column" class="flex-1 h-[26px] text-[12px]" :options="columnOptions()" :value="String(selectedCard()?.column_id)" :disabled="detailBusy() || editConflict()" @change="moveCardToColumn(selectedCard(), Number($event.value))" />
+            <Picker testID="inspector-column" accessibilityLabel="Issue column" class="flex-1 h-[26px] text-[12px]" :options="columnOptions()" :value="String(selectedCard()?.column_id)" :disabled="detailBusy() || editConflict()" @change="moveCardToColumn(selectedCard(), Number($event.value))" />
           </View>
           <View class="flex-row gap-[8px] items-center">
             <Icon :symbol="prioritySymbol(inspectorFields().priority)" class="h-[14px] w-[14px]" :style="prioritySymbolStyle(inspectorFields().priority)" aria-hidden="true" />
             <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Priority" />
-            <Picker testID="inspector-priority" accessibilityLabel="Card priority" class="flex-1 h-[26px] text-[12px]" :options="priorityOptions" :disabled="detailBusy() || editConflict()" :value="inspectorFields().priority" @change="setCardField(selectedCard(), { priority: $event.value })" />
+            <Picker testID="inspector-priority" accessibilityLabel="Issue priority" class="flex-1 h-[26px] text-[12px]" :options="priorityOptions" :disabled="detailBusy() || editConflict()" :value="inspectorFields().priority" @change="setCardField(selectedCard(), { priority: $event.value })" />
           </View>
           <View class="flex-row gap-[8px] items-center">
             <Icon :symbol="cardKind(inspectorFields().card_type).symbol" class="h-[14px] w-[14px]" :style="cardKind(inspectorFields().card_type).tone" aria-hidden="true" />
             <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Type" />
-            <Picker testID="inspector-type" accessibilityLabel="Card type" class="flex-1 h-[26px] text-[12px]" :options="typeOptions" :disabled="detailBusy() || editConflict()" :value="inspectorFields().card_type" @change="setCardField(selectedCard(), { card_type: $event.value })" />
+            <Picker testID="inspector-type" accessibilityLabel="Issue type" class="flex-1 h-[26px] text-[12px]" :options="typeOptions" :disabled="detailBusy() || editConflict()" :value="inspectorFields().card_type" @change="setCardField(selectedCard(), { card_type: $event.value })" />
           </View>
           <View :if="assigneeOptions().length > 1" class="flex-row gap-[8px] items-center">
             <Icon symbol="person" class="h-[14px] w-[14px]" :style="theme().secondary" aria-hidden="true" />
             <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Assignee" />
-            <Picker testID="inspector-assignee" accessibilityLabel="Card assignee" class="flex-1 h-[26px] text-[12px]" :options="assigneeOptions()" :value="inspectorAssignee()" :disabled="detailBusy() || editConflict()" @change="chooseAssignee($event.value)" />
+            <Picker testID="inspector-assignee" accessibilityLabel="Issue assignee" class="flex-1 h-[26px] text-[12px]" :options="assigneeOptions()" :value="inspectorAssignee()" :disabled="detailBusy() || editConflict()" @change="chooseAssignee($event.value)" />
           </View>
           <View :if="sprintOptions().length > 1" class="flex-row gap-[8px] items-center">
             <Icon symbol="figure.run" class="h-[14px] w-[14px]" :style="theme().secondary" aria-hidden="true" />
             <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Cycle" />
-            <Picker testID="inspector-sprint" accessibilityLabel="Card sprint" class="flex-1 h-[26px] text-[12px]" :options="sprintOptions()" :value="String(inspectorFields().sprint_id ?? 'backlog')" :disabled="detailBusy() || editConflict()" @change="setCardField(selectedCard(), { sprint_id: $event.value === 'backlog' ? null : Number($event.value) })" />
+            <Picker testID="inspector-sprint" accessibilityLabel="Issue cycle" class="flex-1 h-[26px] text-[12px]" :options="sprintOptions()" :value="String(inspectorFields().sprint_id ?? 'backlog')" :disabled="detailBusy() || editConflict()" @change="setCardField(selectedCard(), { sprint_id: $event.value === 'backlog' ? null : Number($event.value) })" />
           </View>
           <View class="flex-row gap-[8px] items-center">
             <Icon symbol="arrow.up.to.line" class="h-[14px] w-[14px]" :style="theme().secondary" aria-hidden="true" />
@@ -8501,7 +8501,7 @@ onMount(() => {
       </View>
 
       <View :if="inspectorTab() === 'checklist'" testID="inspector-checklist" class="flex-col gap-[12px]">
-        <Text :if="!detailChecklists().length" class="text-[13px]" :style="theme().secondary" text="Add the first step for this card." />
+        <Text :if="!detailChecklists().length" class="text-[13px]" :style="theme().secondary" text="Add the first step for this issue." />
         <View :if="detailChecklists().length" class="flex-row gap-[10px] items-center" accessibilityRole="progressbar" accessibilityLabel="Checklist progress" :accessibilityValue="completedChecklistCount() + ' of ' + detailChecklists().length + ' complete'">
           <View class="overflow-hidden flex-1 flex-row h-[5px] rounded-full" :style="theme().track">
             <View :if="completedChecklistCount()" class="h-[5px] rounded-full" :style="{ flexGrow: completedChecklistCount(), backgroundColor: theme().success.color }" />
@@ -8610,7 +8610,7 @@ onMount(() => {
       <Text :if="inspectorDirty()" class="font-medium text-[12px]" :style="theme().warning" text="Unsaved changes" />
       <View class="flex-1" />
       <Button :if="inspectorDirty() && !editConflict()" variant="secondary" testID="inspector-revert" title="Revert" tooltip="Revert title, description and points" class="h-[26px] text-[12px]" :disabled="detailBusy()" @click="revertInspectorEdits()" />
-      <Button tooltip="Save card changes (⌘S)" variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || Boolean(inspectorEdit().error) || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
+      <Button tooltip="Save issue changes (⌘S)" variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || Boolean(inspectorEdit().error) || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
     </View>
   </View>
   </View>

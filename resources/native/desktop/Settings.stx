@@ -136,7 +136,7 @@ const shortcutGroups = [
       { id: 'sc-undo', label: 'Undo last change', description: 'Revert the most recent status, priority, assignment, or archive action.', keys: '⇧⌘Z' },
       { id: 'sc-nav-cards', label: 'Navigate issues', description: 'Move selection to the previous or next issue.', keys: '⌘↑ / ⌘↓' },
       { id: 'sc-move-card', label: 'Move issue between columns', description: 'Move the inspected issue left or right by one Kanban column.', keys: '⌘[ / ⌘]' },
-      { id: 'sc-multi', label: 'Multi-select cards on Board', description: 'Hold ⌘ or ⇧ while clicking cards to select for bulk actions.', keys: '⌘+Click' },
+      { id: 'sc-multi', label: 'Multi-select issues on Board', description: 'Hold ⌘ or ⇧ while clicking issues to select for bulk actions.', keys: '⌘+Click' },
     ],
   },
   {
@@ -463,7 +463,7 @@ function toggleDefaultPostGitHub(val: boolean): void {
 function chooseDefaultPriority(prio: CardPriority): void {
   defaultPriority.set(prio)
   setDefaultCardPriority(prio)
-  announceForAccessibility(`Default new card priority set to ${prio}.`)
+  announceForAccessibility(`Default new issue priority set to ${prio}.`)
 }
 
 function toggleDockBadge(val: boolean): void {
@@ -613,7 +613,7 @@ onMount(() => {
         setting="active-account"
       >
         <View :if="profile()" class="flex-row gap-[6px] items-center">
-          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="pingBusy() ? 'Testing...' : 'Test'"
+          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="pingBusy() ? 'Testing…' : 'Test'"
             testID="settings-test-connection"
             accessibilityLabel="Test workspace connection"
             tooltip="Measure API latency and verify workspace access"
@@ -715,20 +715,20 @@ onMount(() => {
 
   <SettingsPane id="sync" title="Sync & Defaults" keywords="refresh interval github push priority cache">
     <SettingsGroup header="Background Refresh & Defaults" :footer="statusNotice() || 'Auto-refresh pauses automatically while ProjectsHQ is in the background.'">
-      <SettingsRow label="Auto-refresh interval" description="Keep boards, cards, and GitHub sync status fresh while the app is active." setting="refresh-interval">
+      <SettingsRow label="Auto-refresh interval" description="Keep boards, issues, and GitHub sync status fresh while the app is active." setting="refresh-interval">
         <NativeSegmentedControl testID="settings-refresh" accessibilityLabel="Auto-refresh interval" class="h-[26px] w-[204px] text-[12px]" :items="refreshOptions" :value="String(refreshIntervalSec())" @change="updateRefreshSec(Number($event.value))" />
       </SettingsRow>
-      <SettingsRow label="Post new cards to GitHub by default" description="Automatically check the Post to GitHub toggle when creating cards on synced boards." setting="default-gh-push">
-        <Switch variant="mac" accessibilityLabel="Post new cards to GitHub by default" :checked="defaultPostGitHub()" @change="toggleDefaultPostGitHub($event)" />
+      <SettingsRow label="Post new issues to GitHub by default" description="Automatically check the Post to GitHub toggle when creating issues on synced boards." setting="default-gh-push">
+        <Switch variant="mac" accessibilityLabel="Post new issues to GitHub by default" :checked="defaultPostGitHub()" @change="toggleDefaultPostGitHub($event)" />
       </SettingsRow>
-      <SettingsRow label="Default new card priority" description="Initial priority pre-selected in Quick Capture and New Card." setting="default-priority">
-        <NativeSegmentedControl testID="settings-priority" accessibilityLabel="Default new card priority" class="h-[26px] w-[246px] text-[12px]" :items="priorityOptions" :value="defaultPriority()" @change="chooseDefaultPriority($event.value)" />
+      <SettingsRow label="Default new issue priority" description="Initial priority pre-selected in Quick Capture and New Issue." setting="default-priority">
+        <NativeSegmentedControl testID="settings-priority" accessibilityLabel="Default new issue priority" class="h-[26px] w-[246px] text-[12px]" :items="priorityOptions" :value="defaultPriority()" @change="chooseDefaultPriority($event.value)" />
       </SettingsRow>
     </SettingsGroup>
 
     <SettingsGroup header="Local Cache & Storage" footer="Compact offline snapshots are capped to keep startup instant and disk footprint minimal.">
       <SettingsRow label="Clear cached board snapshots" description="Removes cached workspace and board snapshots without signing you out." setting="clear-cache">
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="cacheBusy() ? 'Clearing...' : 'Clear Cache'"
+        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="cacheBusy() ? 'Clearing…' : 'Clear Cache'"
           testID="settings-clear-cache"
           accessibilityLabel="Clear cached board snapshots"
           :disabled="cacheBusy()"
@@ -758,7 +758,7 @@ onMount(() => {
       <SettingsRow label="macOS notifications" description="Show native notifications for new @mentions and assignments." setting="notifications">
         <Switch variant="mac" accessibilityLabel="macOS notifications" :checked="notificationsEnabled()" @change="toggleNotifications($event)" />
       </SettingsRow>
-      <SettingsRow label="Force Touch haptic feedback" description="Provide subtle trackpad haptics when moving cards, completing steps, and undoing." setting="haptics">
+      <SettingsRow label="Force Touch haptic feedback" description="Provide subtle trackpad haptics when moving issues, completing steps, and undoing." setting="haptics">
         <Switch variant="mac" accessibilityLabel="Force Touch haptic feedback" :checked="hapticsEnabled()" @change="toggleHaptics($event)" />
       </SettingsRow>
     </SettingsGroup>
