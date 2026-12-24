@@ -385,11 +385,23 @@ function resetMainScroll(): void {
   workspacePosition.set({ key: workspacePosition().key + 1, x: 0, y: 0 })
 }
 
+// A page opens with the issues that fit on screen, then draws the rest of its first batch.
+const openingPage = state(false)
+let openingTimer: ReturnType<typeof setTimeout> | null = null
+function openWithFirstRows(): void {
+  openingPage.set(true)
+  if (openingTimer)
+    clearTimeout(openingTimer)
+  openingTimer = setTimeout(() => openingPage.set(false), 160)
+}
+
 function selectSection(next: Section): void {
   closeSwitcher()
   if (activeSection() !== next) {
     if (inspecting() && ['board', 'list'].includes(next) && ['board', 'list'].includes(activeSection()))
       inspectorSection.set(next)
+    if (next === 'board' || next === 'list')
+      openWithFirstRows()
     activeSection.set(next)
     resetMainScroll()
     if (next === 'team')
@@ -970,7 +982,7 @@ function cardsInColumn(columnId: number): ProjectsCard[] {
 
 function visibleCardsInColumn(colId: number): ProjectsCard[] {
   const list = cardsInColumn(colId)
-  const limit = columnCardLimit()
+  const limit = openingPage() ? Math.min(compactCards() ? 24 : 14, columnCardLimit()) : columnCardLimit()
   return list.length <= limit ? list : list.slice(0, limit)
 }
 
@@ -3427,7 +3439,7 @@ interface DesktopListGroup {
 }
 
 const listGroups = derived<DesktopListGroup[]>(() => {
-  const visible = visibleListCards()
+  const visible = openingPage() ? visibleListCards().slice(0, 36) : visibleListCards()
   const mode = listGroupBy()
   if (mode === 'none') {
     return [{ id: 'all', label: 'All Issues', symbol: 'list.bullet', color: theme().metadata.color, colId: columns()[0]?.id ?? null, cards: visible }]
@@ -6560,6 +6572,8 @@ onMount(() => {
           <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" testID="auth-name-input" :disabled="authBusy()" :autoFocus="authMode() === 'register'" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Your name' : 'e.g. Work or Personal'" :value="authName()" @input="authName.set(readEventText($event))" @submit="focusNativeControl(authMode() === 'register' ? 'auth-email-input' : 'auth-token-input')" />
         </View>
         <View :if="authMode() !== 'token'" class="flex-col gap-[5px]">
+    if (openingTimer)
+      clearTimeout(openingTimer)
           <Text class="font-medium text-[12px]" :style="theme().secondary" text="Email" />
           <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" type="email" testID="auth-email-input" :disabled="authBusy()" :autoFocus="authMode() === 'login'" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" @submit="focusNativeControl('auth-password-input')" />
         </View>
