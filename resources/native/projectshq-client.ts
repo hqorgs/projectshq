@@ -1,4 +1,5 @@
 import { loadBoardPages, sprintPercentage } from '../shared/board'
+import { KeptAnswers } from '../shared/revalidate'
 import type { BoardSummary, BulkResult, CardIdentity, CardType, RepoSync, SprintHistory, SyncSummary } from '../shared/contracts'
 import {
   listCraftStorageKeys,
@@ -1503,6 +1504,7 @@ export function loadCachedBoard(profileId: string, boardId: number): BoardSnapsh
 
 export async function clearProfileCaches(profileId?: string): Promise<number> {
   purgeLegacyLocalStorageDuplicates()
+  keptAnswers.forget(profileId ? `${profileId} ` : '')
   const keys = await listCraftStorageKeys()
   let removed = 0
   for (const key of keys) {
@@ -1725,12 +1727,14 @@ export class RequestError extends Error {
 }
 
 const pendingRequests = new Map<AbortController, string>()
+const keptAnswers = new KeptAnswers()
 
 export function cancelProfileRequests(profile: ProjectsProfile): void {
   for (const [controller, scope] of pendingRequests) {
     if (scope === profileScope(profile))
       controller.abort()
   }
+  keptAnswers.forget(`${profileScope(profile)} `)
 }
 
 async function apiRequest<T>(
@@ -1745,6 +1749,9 @@ async function apiRequest<T>(
   const { controller, cleanup } = createTimeoutController(timeoutMs, options.signal)
 
   pendingRequests.set(controller, profileScope(profile))
+  const reading = !options.method || options.method === 'GET'
+  const answerKey = `${profileScope(profile)} ${profile.activeTeamId ?? ''} ${path}`
+  const kept = reading ? keptAnswers.get(answerKey) : undefined
   const run = async (token: string) => fetch(`${base}${path}`, {
     method: options.method || 'GET',
     headers: {
@@ -1752,6 +1759,7 @@ async function apiRequest<T>(
       'Authorization': `Bearer ${token}`,
       ...(profile.activeTeamId ? { 'X-ProjectsHQ-Team': String(profile.activeTeamId) } : {}),
       ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(kept ? { 'If-None-Match': kept.etag } : {}),
     },
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
     signal: controller.signal,
@@ -1765,17 +1773,20 @@ async function apiRequest<T>(
         res = await run(refreshed.token)
     }
 
+    const unchanged = res.status === 304 ? kept : undefined
     const data = res.status === 204 && options.method === 'DELETE'
       ? { ok: true }
-      : await res.json().catch(() => null) as Record<string, any> | null
+      : unchanged ? unchanged.data as Record<string, any> : await res.json().catch(() => null) as Record<string, any> | null
     if (controller.signal.aborted)
       throw controller.signal.reason ?? new Error('Request cancelled')
     if (registered && !matchingProfile(profile))
       throw new Error('Account removed.')
-    if (!res.ok)
+    if (!res.ok && !unchanged)
       throw new RequestError(String(data?.error || data?.message || `Request failed (${res.status})`), res.status)
     if (!data || typeof data !== 'object' || Array.isArray(data) || !Object.keys(data).length)
       throw new RequestError(`Invalid JSON response (${res.status})`, res.status)
+    if (reading && !unchanged)
+      keptAnswers.keep(answerKey, res.headers?.get?.('etag'), data)
     return data as T
   }
   finally {
@@ -1917,28 +1928,39 @@ export async function testConnection(profile: ProjectsProfile): Promise<{ ok: bo
   }
 }
 
+// An unchanged answer is the same object, and gives the same snapshot without
+// writing the disk cache again.
+const snapshots = new WeakMap<object, object>()
+
+function snapshotOf<T extends object>(data: object, build: () => T): T {
+  const known = snapshots.get(data) as T | undefined
+  if (known)
+    return known
+  const snapshot = build()
+  snapshots.set(data, snapshot)
+  return snapshot
+}
+
 export async function fetchWorkspace(profile: ProjectsProfile, signal?: AbortSignal): Promise<WorkspaceBootstrap> {
   const data = await apiRequest<Omit<WorkspaceBootstrap, 'fetchedAt'>>(profile, '/api/workspace', { signal })
   if (!data.workspace?.id || !data.user?.id || !Array.isArray(data.boards) || !Array.isArray(data.github?.repos))
     throw new RequestError('Invalid workspace response.', 200)
   if (profile.activeTeamId && data.team?.id !== profile.activeTeamId)
     throw new RequestError('Server returned a different team. Refresh your team list.', 403)
-  const snapshot: WorkspaceBootstrap = {
-    ...data,
-    fetchedAt: 'just now',
-  }
-  saveCachedWorkspace(profileScope(profile), snapshot)
-  return snapshot
+  return snapshotOf(data, () => {
+    const snapshot: WorkspaceBootstrap = { ...data, fetchedAt: 'just now' }
+    saveCachedWorkspace(profileScope(profile), snapshot)
+    return snapshot
+  })
 }
 
 export async function fetchBoard(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<BoardSnapshot> {
   const data = await loadBoardPages(boardId, url => apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, url, { signal }))
-  const snapshot: BoardSnapshot = {
-    ...data,
-    fetchedAt: 'just now',
-  }
-  saveCachedBoard(profileScope(profile), boardId, snapshot)
-  return snapshot
+  return snapshotOf(data, () => {
+    const snapshot: BoardSnapshot = { ...data, fetchedAt: 'just now' }
+    saveCachedBoard(profileScope(profile), boardId, snapshot)
+    return snapshot
+  })
 }
 
 export async function createBoard(profile: ProjectsProfile, payload: { name: string, key_prefix?: string, description?: string, color?: string, default_view?: string }): Promise<{ board: ProjectsBoard, columns: ProjectsColumn[] }> {

@@ -1,4 +1,5 @@
 import type { BoardSummary, CardIdentity, CardType, SprintHistory } from '../shared/contracts'
+import { KeptAnswers } from '../shared/revalidate'
 
 export type WorkspaceSection = 'inbox' | 'triage' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'github'
 
@@ -335,6 +336,8 @@ export interface PhqWorkspacePayload {
   github: PhqGithubStatus
 }
 
+const keptAnswers = new KeptAnswers()
+
 export async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -346,11 +349,20 @@ export async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T
     if (csrf)
       headers['X-CSRF-Token'] = csrf
   }
+  const reading = url.startsWith('/api/') && (!init.method || init.method === 'GET')
+  const key = `${headers['X-ProjectsHQ-Team'] ?? ''} ${url}`
+  const kept = reading ? keptAnswers.get(key) : undefined
+  if (kept)
+    headers['If-None-Match'] = kept.etag
   const res = await fetch(url, {
     credentials: 'same-origin',
+    // Answers are kept in this page only, never in the browser's disk cache.
+    ...(reading ? { cache: 'no-store' as const } : {}),
     ...init,
     headers,
   })
+  if (res.status === 304 && kept)
+    return kept.data as T
   if (res.status === 204 && init.method === 'DELETE')
     return undefined as T
   const data = await res.json().catch(() => null)
@@ -361,6 +373,8 @@ export async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T
   }
   if (!data || typeof data !== 'object' || Array.isArray(data))
     throw new Error(`Invalid JSON response (${res.status})`)
+  if (reading)
+    keptAnswers.keep(key, res.headers.get('etag'), data)
   return data as T
 }
 
