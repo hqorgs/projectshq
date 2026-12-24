@@ -219,6 +219,28 @@ it('counts only open work in Team Pulse, and uses the team totals once they load
   await team.screen.waitFor(() => !!team.screen.find(n => n.props.accessibilityLabel === label(9)), 'team totals')
 }, 30000)
 
+it('keeps how a board is shown for the next launch, and ignores what it cannot read', async () => {
+  const first = launch('Main')
+  await first.screen.waitFor(() => !!first.node('nav-project-1'), 'projects')
+  first.host.command('nav-board')
+  first.screen.press(first.node('detail-split')!, 'onResize', { sizes: [1000, 0] })
+  await first.screen.waitFor(() => !!first.node('board-density'), 'the board toolbar')
+  first.screen.press(first.node('board-density')!)
+  first.screen.press(first.node('board-sort')!, 'onValueChange', { value: 'due' })
+  await first.screen.settle()
+  const key = 'projectshq.desktop.display.v1'
+  const reopen = async (display: string) => {
+    const { screen, host, node } = launch('Main', { storage: { [key]: display } })
+    await screen.waitFor(() => !!node('nav-project-1'), 'projects')
+    host.command('nav-board')
+    screen.press(node('detail-split')!, 'onResize', { sizes: [1000, 0] })
+    await screen.waitFor(() => !!node('board-density'), 'the board toolbar')
+    return [node('board-density')?.props.title, node('board-sort')?.props.value]
+  }
+  expect(await reopen(first.screen.stored[key]!)).toEqual(['Show full cards', 'due'])
+  expect(await reopen('{"sort":"sideways","collapsed":"x"}')).toEqual(['Show compact cards', 'position'])
+}, 30000)
+
 it('keeps text readable on the brand color in both schemes', () => {
   const channel = (value: number) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
   const luminance = (hex: string) => [1, 3, 5].reduce((sum, at, i) => sum + channel(Number.parseInt(hex.slice(at, at + 2), 16) / 255) * [0.2126, 0.7152, 0.0722][i]!, 0)

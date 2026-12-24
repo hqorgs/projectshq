@@ -291,13 +291,57 @@ const authBusy = state(false)
 // Filters & sort (debounced for 60fps typing on large boards)
 const searchQuery = state('')
 const appliedSearchQuery = state('')
-const compactCards = state(false)
+// How boards and lists are shown is kept between launches.
+const DISPLAY_KEY = 'projectshq.desktop.display.v1'
+interface DisplayChoices {
+  compact: boolean
+  labels: boolean
+  due: boolean
+  assignee: boolean
+  sort: CardSortMode
+  group: 'status' | 'priority' | 'assignee' | 'sprint' | 'none'
+  lanes: 'none' | 'priority' | 'assignee'
+  collapsed: number[]
+}
+function readDisplay(): DisplayChoices {
+  let kept: Partial<DisplayChoices> = {}
+  try {
+    kept = JSON.parse(readCraftStorage(DISPLAY_KEY) || '{}') ?? {}
+  }
+  catch {}
+  const one = <T extends string>(value: T | undefined, known: readonly T[]): T => known.find(item => item === value) ?? known[0]!
+  return {
+    compact: kept.compact === true,
+    labels: kept.labels !== false,
+    due: kept.due !== false,
+    assignee: kept.assignee !== false,
+    sort: one(kept.sort, ['position', 'priority', 'updated', 'points', 'due']),
+    group: one(kept.group, ['status', 'priority', 'assignee', 'sprint', 'none']),
+    lanes: one(kept.lanes, ['none', 'priority', 'assignee']),
+    collapsed: Array.isArray(kept.collapsed) ? kept.collapsed.filter(Number.isFinite) : [],
+  }
+}
+function keepDisplay(): void {
+  const choices: DisplayChoices = {
+    compact: compactCards(),
+    labels: showBoardLabels(),
+    due: showBoardDue(),
+    assignee: showBoardAssignee(),
+    sort: sortBy(),
+    group: listGroupBy(),
+    lanes: boardSwimlane(),
+    collapsed: collapsedBoardColIds(),
+  }
+  writeCraftStorage(DISPLAY_KEY, JSON.stringify(choices))
+}
+const keptDisplay = readDisplay()
+const compactCards = state(keptDisplay.compact)
 const filtersOpen = state(false)
 const priorityFilter = state<'all' | CardPriority>('all')
 const typeFilter = state<'all' | CardType>('all')
 const githubOnly = state(false)
 const assigneeFilter = state('all')
-const sortBy = state<CardSortMode>('position')
+const sortBy = state<CardSortMode>(keptDisplay.sort)
 const focusedColumnId = state<number | null>(null)
 const mainScrollResetKey = state(1)
 const workspacePosition = state({ key: 1, x: 0, y: 0 })
@@ -1394,12 +1438,12 @@ interface DesktopCommandEntry {
 
 const commandMenuIndex = state(0)
 const displayOptionsOpen = state(false)
-const listGroupBy = state<'status' | 'priority' | 'assignee' | 'sprint' | 'none'>('status')
+const listGroupBy = state<DisplayChoices['group']>(keptDisplay.group)
 const collapsedListGroupIds = state<string[]>([])
-const collapsedBoardColIds = state<number[]>([])
-const showBoardLabels = state(true)
-const showBoardDue = state(true)
-const showBoardAssignee = state(true)
+const collapsedBoardColIds = state<number[]>(keptDisplay.collapsed)
+const showBoardLabels = state(keptDisplay.labels)
+const showBoardDue = state(keptDisplay.due)
+const showBoardAssignee = state(keptDisplay.assignee)
 const bulkBusy = state(false)
 const lastBulkAnchorId = state<number | null>(null)
 let shiftKeyHeld = false
@@ -1464,7 +1508,7 @@ const cmdRemoteSearching = state(false)
 let cmdSearchTimer: ReturnType<typeof setTimeout> | null = null
 
 // Board swimlanes & saved views
-const boardSwimlane = state<'none' | 'priority' | 'assignee'>('none')
+const boardSwimlane = state<DisplayChoices['lanes']>(keptDisplay.lanes)
 const boardSwimlaneOptions = [
   { value: 'none', label: 'Swimlane: None' },
   { value: 'priority', label: 'Swimlane: Priority' },
@@ -1693,6 +1737,7 @@ function applyDesktopServerView(v: ProjectsSavedView): void {
     if (v.display.listGroupBy || v.display.groupBy) listGroupBy.set(v.display.listGroupBy || v.display.groupBy)
     if (v.display.swimlane || v.display.swimlaneBy) boardSwimlane.set(v.display.swimlane || v.display.swimlaneBy)
   }
+  keepDisplay()
   displayOptionsOpen.set(false)
   flashNotice(`Applied view "${v.name}".`)
 }
@@ -2053,6 +2098,7 @@ function applySavedView(view: DesktopSavedView): void {
   sortBy.set(view.sortBy)
   listGroupBy.set(view.listGroupBy)
   boardSwimlane.set(view.swimlane)
+  keepDisplay()
   resetMainScroll()
   flashNotice(`Applied view "${view.name}".`)
 }
@@ -2606,6 +2652,7 @@ async function handleDeleteSprint(sprint: ProjectsSprint | null): Promise<void> 
 function toggleCollapsedBoardColumn(colId: number): void {
   const cur = collapsedBoardColIds()
   collapsedBoardColIds.set(cur.includes(colId) ? cur.filter(id => id !== colId) : [...cur, colId])
+  keepDisplay()
 }
 
 function toggleCollapsedListGroup(groupId: string): void {
@@ -2640,7 +2687,7 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
           { id: 'cmd-export-md', group: 'Actions', label: 'Export Board as Markdown', symbol: 'doc.plaintext', run: () => { void handleExportDesktopFormat('md') } },
         ]
       : []),
-    { id: 'cmd-compact', group: 'View', label: compactCards() ? 'Switch to Full Cards' : 'Switch to Compact Cards', symbol: 'rectangle.compress.vertical', run: () => compactCards.set(!compactCards()) },
+    { id: 'cmd-compact', group: 'View', label: compactCards() ? 'Switch to Full Cards' : 'Switch to Compact Cards', symbol: 'rectangle.compress.vertical', run: toggleCompactCards },
     ...(githubInfo().connected
       ? [{ id: 'cmd-sync', group: 'Actions', label: 'Sync All GitHub Repositories', meta: '⌘⇧G', symbol: 'arrow.triangle.2.circlepath', run: () => { void handleSyncAllGitHub(false) } }]
       : []),
@@ -3527,6 +3574,11 @@ function toggleBulkSelectMode(): void {
     selectedBulkIds.set([])
 }
 
+function toggleCompactCards(): void {
+  compactCards.set(!compactCards())
+  keepDisplay()
+}
+
 async function openBoardToolsMenu(): Promise<void> {
   const choice = await openNativeContextMenu([
     ...(activeSection() === 'board' && foldBoardTools()
@@ -3547,7 +3599,7 @@ async function openBoardToolsMenu(): Promise<void> {
   if (choice === 'select')
     toggleBulkSelectMode()
   else if (choice === 'density')
-    compactCards.set(!compactCards())
+    toggleCompactCards()
   else if (choice === 'column')
     newColumnOpen.set(!newColumnOpen())
   else if (choice === 'archived')
@@ -6623,10 +6675,10 @@ onMount(() => {
         <TextInput :class="narrowWindow() ? 'flex-1 h-[26px] text-[12px]' : 'w-[216px] h-[26px] text-[12px]'" type="search" testID="board-search-input" accessibilityLabel="Search issues by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search issues" :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
         <Button testID="toggle-filters" :tooltip="resultCount()" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[26px] text-[12px]" :style="filterCount() ? theme().link : theme().text" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
-        <Picker testID="board-sort" accessibilityLabel="Sort issues by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
+        <Picker testID="board-sort" accessibilityLabel="Sort issues by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); keepDisplay(); resetMainScroll()" />
         <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display, swimlanes & saved views" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
         <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-select-mode" :symbol="bulkSelectMode() || selectedBulkIds().length > 0 ? 'checkmark.circle.fill' : 'checkmark.circle'" :title="bulkSelectMode() ? 'Done Selecting' : 'Select Issues'" :tooltip="bulkSelectMode() ? 'Exit multi-select mode' : 'Toggle bulk selection mode'" :style="bulkSelectMode() || selectedBulkIds().length > 0 ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="toggleBulkSelectMode()" />
-        <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="compactCards.set(!compactCards())" />
+        <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="toggleCompactCards()" />
         <Button variant="toolbar" iconOnly testID="board-more-btn" symbol="ellipsis.circle" title="More" tooltip="More board actions" :style="(foldBoardTools() && bulkSelectMode()) || archivedOpen() || projectSettingsOpen() || newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void openBoardToolsMenu()" />
         <Button variant="primary" :style="theme().primaryCta" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Issue'" tooltip="Create a new issue (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
       </View>
@@ -6660,18 +6712,18 @@ onMount(() => {
       <!-- Desktop Display Options, Swimlanes & Saved Views Strip -->
       <View :if="displayOptionsOpen()" testID="desktop-display-options" class="flex-col gap-[8px] px-[10px] py-[8px] rounded-[8px]" :style="theme().popover">
         <View class="flex-row flex-wrap gap-[10px] items-center">
-          <Picker :if="activeSection() === 'list'" testID="list-group-by" accessibilityLabel="Group list by" class="h-[24px] w-[142px] text-[12px]" :options="listGroupOptions" :value="listGroupBy()" @change="listGroupBy.set($event.value)" />
-          <Picker :if="activeSection() === 'board'" testID="board-swimlane-picker" accessibilityLabel="Board swimlanes" class="h-[24px] w-[150px] text-[12px]" :options="boardSwimlaneOptions" :value="boardSwimlane()" @change="boardSwimlane.set($event.value)" />
+          <Picker :if="activeSection() === 'list'" testID="list-group-by" accessibilityLabel="Group list by" class="h-[24px] w-[142px] text-[12px]" :options="listGroupOptions" :value="listGroupBy()" @change="listGroupBy.set($event.value); keepDisplay()" />
+          <Picker :if="activeSection() === 'board'" testID="board-swimlane-picker" accessibilityLabel="Board swimlanes" class="h-[24px] w-[150px] text-[12px]" :options="boardSwimlaneOptions" :value="boardSwimlane()" @change="boardSwimlane.set($event.value); keepDisplay()" />
           <View class="flex-row gap-[4px] items-center">
-            <Checkbox accessibilityLabel="Show labels" class="h-[16px] w-[16px]" :checked="showBoardLabels()" @change="showBoardLabels.set($event)" />
+            <Checkbox accessibilityLabel="Show labels" class="h-[16px] w-[16px]" :checked="showBoardLabels()" @change="showBoardLabels.set($event); keepDisplay()" />
             <Text class="text-[12px]" text="Labels" />
           </View>
           <View class="flex-row gap-[4px] items-center">
-            <Checkbox accessibilityLabel="Show due dates" class="h-[16px] w-[16px]" :checked="showBoardDue()" @change="showBoardDue.set($event)" />
+            <Checkbox accessibilityLabel="Show due dates" class="h-[16px] w-[16px]" :checked="showBoardDue()" @change="showBoardDue.set($event); keepDisplay()" />
             <Text class="text-[12px]" text="Due dates" />
           </View>
           <View class="flex-row gap-[4px] items-center">
-            <Checkbox accessibilityLabel="Show assignees" class="h-[16px] w-[16px]" :checked="showBoardAssignee()" @change="showBoardAssignee.set($event)" />
+            <Checkbox accessibilityLabel="Show assignees" class="h-[16px] w-[16px]" :checked="showBoardAssignee()" @change="showBoardAssignee.set($event); keepDisplay()" />
             <Text class="text-[12px]" text="Assignee" />
           </View>
         </View>
