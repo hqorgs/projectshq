@@ -233,27 +233,29 @@ it('keeps text readable on the brand color in both schemes', () => {
   }
 })
 
-it('folds the secondary board buttons into one menu when the page is narrow', async () => {
+it('keeps the rarely used board tools in one menu, and folds the rest into it when narrow', async () => {
   const { screen, host, node } = launch('Main')
   await screen.waitFor(() => !!node('nav-project-1'), 'projects')
   host.command('nav-board')
   // A window that opens small folds them before the split view has reported any width.
   await screen.waitFor(() => !!node('board-more-btn'), 'the board toolbar')
-  expect(node('archived-cards-btn')).toBeUndefined()
+  expect(node('board-density')).toBeUndefined()
   screen.press(node('detail-split')!, 'onResize', { sizes: [1000, 0] })
   await screen.settle()
-  expect(node('archived-cards-btn')).toBeDefined()
-  expect(node('board-more-btn')).toBeUndefined()
+  expect(node('board-density')).toBeDefined()
+  screen.press(node('board-more-btn')!)
+  await screen.settle()
+  const tools = ['Add Column', 'Archived Issues', 'Project Settings', 'Export as CSV…', 'Export as Markdown…', 'Export as JSON…']
+  expect(host.shown.filter(Boolean)).toEqual(tools)
   screen.press(node('detail-split')!, 'onResize', { sizes: [690, 0] })
   await screen.settle()
-  for (const id of ['board-select-mode', 'board-density', 'add-column-btn', 'archived-cards-btn', 'project-settings-btn', 'copy-digest-btn'])
+  for (const id of ['board-select-mode', 'board-density'])
     expect(node(id)).toBeUndefined()
   host.choose = 'settings'
   screen.press(node('board-more-btn')!)
   await screen.settle()
-  expect(host.shown).toEqual(['Select Issues', 'Show Compact Cards', 'Add Column', 'Archived Issues', 'Project Settings', 'Export Issues'])
+  expect(host.shown.filter(Boolean)).toEqual(['Select Issues', 'Show Compact Cards', ...tools])
   screen.press(node('detail-split')!, 'onResize', { sizes: [1000, 0] })
   await screen.settle()
-  expect(node('board-more-btn')).toBeUndefined()
-  expect(node('project-settings-btn')).toBeDefined()
+  expect(node('board-density')).toBeDefined()
 }, 30000)
