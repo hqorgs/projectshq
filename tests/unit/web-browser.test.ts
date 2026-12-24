@@ -1,16 +1,10 @@
-import { renderTemplateString } from '@stacksjs/stx'
 import { findChrome, launch, navigate, waitFor } from '@stacksjs/testing/browser'
 import { expect, test } from 'bun:test'
-import { resolve } from 'node:path'
+import { renderDashboard } from '../support/dashboard'
 
-// Run the actual STX client against loopback. This fixture replaces only the
-// server's auth gate and omits the layout so no remote fonts or APIs are used.
+// Run the actual STX client against loopback.
 test.skipIf(!findChrome())('dashboard targets only the current card and publishes only with consent', async () => {
-  const path = resolve(import.meta.dir, '../../resources/views/dashboard.stx')
-  const template = (await Bun.file(path).text())
-    .replace(/^[\s\S]*?<script client>/, '<script server>const authenticated = true; defineClientPayload({ authenticated })</script>\n<script client>')
-    .replace('@endsection', '')
-  const html = await renderTemplateString(template, path)
+  const html = await renderDashboard()
   const board = { id: 1, name: 'Engineering', workspace_id: 5, key_prefix: 'ENG', github_repo_full_name: 'org/web' }
   const columns = [{ id: 1, board_id: 1, name: 'To do', github_state_mapping: 'open', wip_limit: 1 }]
   const cards = [1, 2].map(id => ({

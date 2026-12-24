@@ -1,0 +1,54 @@
+<div :if="labelsModalOpen()" role="dialog" aria-modal="true" aria-label="Manage workspace labels" id="labels-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="labelsModalOpen.set(false)">
+  <div class="flex flex-col gap-3.5 p-5 max-h-[80vh] max-w-md w-full phq-popover">
+    <div class="flex items-center justify-between">
+      <h2 class="font-semibold text-ink text-sm">Workspace Labels</h2>
+      <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="labelsModalOpen.set(false)">&times;</button>
+    </div>
+    <form class="flex flex-col gap-2" @submit="createWorkspaceLabelSubmit">
+      <div class="flex gap-1.5">
+        <input type="text" required class="flex-1 px-2.5 h-8 text-xs phq-input" placeholder="New label name…" :value="newWsLabelName()" @input="newWsLabelName.set(readInputVal($event))">
+        <button type="submit" :disabled="wsLabelBusy() || !newWsLabelName().trim()" class="px-3 h-8 text-xs btn-primary">Add</button>
+      </div>
+      <div class="flex gap-1.5 items-center">
+        <button
+          :for="swatch in PRESET_COLORS"
+          :key="swatch"
+          type="button"
+          class="h-4 w-4 rounded-full"
+          :style="'background: ' + swatch + (newWsLabelColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px ' + swatch : '')"
+          @click="newWsLabelColor.set(swatch)"
+        ></button>
+      </div>
+    </form>
+    <div class="flex overflow-y-auto flex-col gap-1.5 pr-1 max-h-64 phq-scroll">
+      <div :if="workspaceLabels().length === 0" class="py-6 text-center text-subtle text-xs">No workspace labels yet. Create one above to standardize tags across projects.</div>
+      <div :for="lbl in workspaceLabels()" :key="lbl.id" class="flex gap-2 items-center justify-between px-2.5 py-1.5 text-xs bg-recessed/50 border border-subtle rounded-md">
+        <div :if="editingWsLabelId() !== lbl.id" class="flex flex-1 gap-2 items-center min-w-0">
+          <span class="shrink-0 h-2.5 w-2.5 rounded-full" :style="'background: ' + lbl.color"></span>
+          <span class="font-medium text-ink truncate" :text="lbl.name"></span>
+        </div>
+        <form :if="editingWsLabelId() === lbl.id" class="flex flex-1 flex-col gap-1.5" @submit="saveEditWorkspaceLabel(lbl, $event)">
+          <div class="flex gap-1.5 items-center">
+            <input type="text" class="flex-1 px-2 h-6 text-xs phq-input" :value="editWsLabelName()" @input="editWsLabelName.set(readInputVal($event))">
+            <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
+            <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="editingWsLabelId.set(null)">Cancel</button>
+          </div>
+          <div class="flex gap-1 items-center">
+            <button
+              :for="swatch in PRESET_COLORS"
+              :key="swatch"
+              type="button"
+              class="h-3.5 w-3.5 rounded-full"
+              :style="'background: ' + swatch + (editWsLabelColor() === swatch ? '; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px ' + swatch : '')"
+              @click="editWsLabelColor.set(swatch)"
+            ></button>
+          </div>
+        </form>
+        <div class="flex gap-1.5 items-center shrink-0">
+          <button :if="editingWsLabelId() !== lbl.id" type="button" class="text-[11px] text-subtle hover:text-ink" @click="editingWsLabelId.set(lbl.id); editWsLabelName.set(lbl.name); editWsLabelColor.set(lbl.color)">Edit</button>
+          <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete label" @click="void deleteWorkspaceLabelItem(lbl)">&times;</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,26 @@
+<div :if="shortcutsOpen()" role="dialog" aria-modal="true" aria-label="Keyboard shortcuts" id="shortcuts-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[55] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="shortcutsOpen.set(false)">
+  <div class="flex flex-col gap-3 p-5 max-w-xl w-full phq-popover">
+    <div class="flex items-center justify-between">
+      <h2 class="font-semibold text-ink text-sm">Keyboard Shortcuts</h2>
+      <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="shortcutsOpen.set(false)">&times;</button>
+    </div>
+    <div class="grid gap-x-6 grid-cols-1 sm:grid-cols-2 text-xs">
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Command menu</span><span class="phq-kbd">⌘K</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Create new issue</span><span class="phq-kbd">C</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Navigate issues</span><span class="phq-kbd">J / K</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Hop columns (Board)</span><span class="phq-kbd">← / → or ⇧H/⇧L</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Open / Quick-peek issue</span><span class="phq-kbd">↵ / Space</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Select / Select all</span><span class="phq-kbd">X / ⌘A</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Set Priority / Status</span><span class="phq-kbd">P / S</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Assign / Assign to me / Labels</span><span class="phq-kbd">A / M / L</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Due date / Estimate / Archive</span><span class="phq-kbd">D / E / ⌫</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Undo last change</span><span class="phq-kbd">Z / ⌘Z</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Filter / Search</span><span class="phq-kbd">F / /</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Toggle Board / List</span><span class="phq-kbd">V</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Collapse sidebar</span><span class="phq-kbd">[</span></div>
+      <div class="flex items-center justify-between py-2 border-b border-subtle"><span class="text-muted">Copy ID / Title / Branch / Link</span><span class="phq-kbd">⌘. / ⇧C / ⌘⇧. / ⌘⇧L</span></div>
+      <div class="flex items-center justify-between py-2"><span class="text-muted">Go to Inbox / My Issues / Team / Cycles / Board / List / Roadmap / GitHub</span><span class="phq-kbd">G I/M/T/C/B/L/R/G</span></div>
+      <div class="flex items-center justify-between py-2"><span class="text-muted">Save issue changes</span><span class="phq-kbd">⌘S</span></div>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,38 @@
+<div :if="selectedCardIds().length > 0 && (activeSection() === 'board' || activeSection() === 'list')" role="region" aria-label="Bulk issue actions" class="flex bottom-5 fixed left-1/2 z-40 flex-wrap gap-2 items-center px-3 py-2 max-w-[calc(100vw-1.5rem)] w-[max-content] text-xs -translate-x-1/2 phq-popover">
+  <span class="px-1.5 font-semibold text-ink mono" :text="selectedCardIds().length + ' selected'"></span>
+  <span class="h-4 w-px bg-[var(--border)]"></span>
+  <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Move selected cards" @change="if (readInputVal($event)) { void runBulkAction({ column_id: Number(readInputVal($event)) }); ($event.target as HTMLSelectElement).value = '' }">
+    <option value="">Status...</option>
+    <option :for="col in columns()" :key="col.id" :value="String(col.id)" :text="col.name"></option>
+  </select>
+  <select class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set selected priority" @change="if (readInputVal($event)) { void runBulkAction({ priority: readInputVal($event) }); ($event.target as HTMLSelectElement).value = '' }">
+    <option value="">Priority...</option>
+    <option value="urgent">Urgent</option>
+    <option value="high">High</option>
+    <option value="medium">Medium</option>
+    <option value="low">Low</option>
+  </select>
+  <select :if="members().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Assign selected cards" @change="const v = readInputVal($event); if (v) { const m = members().find(x => String(x.user_id) === v); void runBulkAction(v === 'none' ? { assignee_user_id: null, assignee_name: null } : { assignee_user_id: Number(v), assignee_name: m?.name ?? null }); ($event.target as HTMLSelectElement).value = '' }">
+    <option value="">Assignee...</option>
+    <option value="none">Unassigned</option>
+    <option :for="m in members()" :key="m.user_id" :value="String(m.user_id)" :text="m.name"></option>
+  </select>
+  <select :if="openCycles().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Assign selected to cycle" @change="const v = readInputVal($event); if (v) { void runBulkAction({ sprint_id: v === 'none' ? null : Number(v) }); ($event.target as HTMLSelectElement).value = '' }">
+    <option value="">Cycle...</option>
+    <option value="none">Remove from cycle</option>
+    <option :for="sp in openCycles()" :key="sp.id" :value="String(sp.id)" :text="sp.name"></option>
+  </select>
+  <select :if="workspaceLabels().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Add label to selected" @change="const v = readInputVal($event); if (v) { const wl = workspaceLabels().find(x => x.name === v); void runBulkAction({ add_labels: [{ name: v, color: wl?.color || '#4a52d6' }] }); ($event.target as HTMLSelectElement).value = '' }">
+    <option value="">+ Label...</option>
+    <option :for="wl in workspaceLabels()" :key="wl.id" :value="wl.name" :text="wl.name"></option>
+  </select>
+  <select :if="workspaceLabels().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Remove label from selected" @change="const v = readInputVal($event); if (v) { void runBulkAction({ remove_labels: [v] }); ($event.target as HTMLSelectElement).value = '' }">
+    <option value="">− Label...</option>
+    <option :for="wl in workspaceLabels()" :key="wl.id" :value="wl.name" :text="wl.name"></option>
+  </select>
+  <input type="date" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Set due date for selected" :value="bulkDueInput()" @change="const v = readInputVal($event); bulkDueInput.set(''); if (v) void runBulkAction({ due_date: v })">
+  <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ archive: true })" :text="archiveSelection() === selectedCardIds() ? ('Confirm archive of ' + selectedCardIds().length) : 'Archive'"></button>
+  <button :if="canManageGithub()" type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="bulkBusy()" @click="runBulkAction({ delete: true })" :text="bulkDeleteConfirm() ? ('Confirm delete ' + selectedCardIds().length) : 'Delete'"></button>
+  <button :if="archiveSelection() || bulkDeleteConfirm()" type="button" class="px-2 h-7 text-xs btn-ghost" @click="archiveSelection.set(null); bulkDeleteConfirm.set(false)">Cancel</button>
+  <button type="button" class="px-2 h-7 text-xs btn-subtle" :disabled="bulkBusy()" @click="archiveSelection.set(null); bulkDeleteConfirm.set(false); selectedCardIds.set([])">Clear</button>
+</div>

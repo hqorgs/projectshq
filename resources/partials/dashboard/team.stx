@@ -1,0 +1,101 @@
+<section :if="!loading() && activeSection() === 'team'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
+  <div class="flex flex-wrap gap-3 items-center justify-between">
+    <div>
+      <h2 class="font-semibold text-ink text-lg tracking-tight">Team Workload</h2>
+      <p class="text-muted text-xs">Live open, in-progress, urgent, and completed counts per teammate.</p>
+    </div>
+    <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadTeamWorkload()">Refresh</button>
+  </div>
+
+  <div :if="teamWorkloadLoading()" class="grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+    <div class="h-36 phq-skeleton"></div>
+    <div class="h-36 phq-skeleton"></div>
+  </div>
+
+  <div :if="!teamWorkloadLoading() && teamMembersWorkload().length === 0" class="flex flex-col gap-2 items-center py-10 text-center panel">
+    <i class="h-6 w-6 text-subtle i-hugeicons-user-group"></i>
+    <p class="font-medium text-ink text-xs">No team members found yet</p>
+    <p class="text-[11px] text-subtle">Invite teammates below to collaborate on shared boards and cycles.</p>
+  </div>
+
+  <div :if="!teamWorkloadLoading() && teamMembersWorkload().length > 0" class="grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
+    <div :for="member in teamMembersWorkload()" :key="member.user_id" class="flex flex-col gap-3 p-4 panel">
+      <div class="flex gap-2 items-center justify-between">
+        <div class="flex gap-2.5 items-center min-w-0">
+          <span class="flex items-center justify-center shrink-0 h-8 w-8 font-semibold text-white text-xs rounded-full" :style="'background: ' + avatarColor(member.name)" :text="userInitials(member.name)"></span>
+          <div class="min-w-0">
+            <div class="font-semibold text-[13px] text-ink truncate" :text="member.name"></div>
+            <div class="text-[11px] text-subtle truncate" :text="member.role + ' · ' + member.email"></div>
+          </div>
+        </div>
+        <div class="flex gap-1 items-center shrink-0">
+          <button :if="!member.board" type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="provisionMemberBoard(member.user_id, member.name)">+ Board</button>
+          <select :if="team() && canManageGithub() && member.user_id !== user()?.id" class="px-1.5 h-6 text-[11px] phq-input" aria-label="Member role" :value="member.role" @change="void changeTeamMemberRole(member.user_id, readInputVal($event))">
+            <option value="owner">owner</option>
+            <option value="admin">admin</option>
+            <option value="member">member</option>
+          </select>
+          <button :if="team() && canManageGithub() && member.user_id !== user()?.id" type="button" class="px-1.5 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void removeTeamMemberItem(member.user_id, member.name)" :text="removeMemberConfirmId() === member.user_id ? 'Confirm' : 'Remove'"></button>
+        </div>
+      </div>
+      <div class="grid gap-2 grid-cols-4 text-[11px] text-center">
+        <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-ink mono" :text="String(member.open_count)"></div><div class="text-subtle">Open</div></div>
+        <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[#f59e0b] mono" :text="String(member.in_progress_count)"></div><div class="text-subtle">WIP</div></div>
+        <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[var(--danger)] mono" :text="String(member.urgent_count)"></div><div class="text-subtle">Urgent</div></div>
+        <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[var(--accent-text)] mono" :text="String(member.done_count)"></div><div class="text-subtle">Done</div></div>
+      </div>
+      <div class="flex flex-col gap-1">
+        <button
+          :for="mc in (member.cards || []).slice(0, 4)"
+          :key="mc.id"
+          type="button"
+          class="flex gap-2 items-center px-1.5 h-7 text-left text-xs phq-row"
+          @click="openRemoteCard(mc.board_id, mc)"
+        >
+          <span class="flex items-center shrink-0" :html="priorityIconSvg(mc.priority)"></span>
+          <span class="shrink-0 text-[11px] text-subtle mono" :text="mc.card_key"></span>
+          <span class="flex-1 text-ink truncate" :text="mc.title"></span>
+        </button>
+        <div :if="!member.cards || member.cards.length === 0" class="py-2 text-[11px] text-subtle">No active issues assigned.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Team Invitations (Admin/Owner) -->
+  <section :if="team() && canManageGithub()" class="flex flex-col gap-3 p-4 text-xs panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between">
+      <div>
+        <h3 class="font-semibold text-[13px] text-ink">Team Invitations</h3>
+        <p class="text-muted">Invite teammates to this shared workspace with member or admin permissions.</p>
+      </div>
+      <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadTeamInvitations()">Refresh</button>
+    </div>
+    <div :if="lastCreatedInviteUrl()" class="flex flex-wrap gap-2 items-center justify-between p-2.5 bg-[#10b981]/10 border border-[#10b981]/30 rounded-md">
+      <span class="text-ink truncate">Invite link: <code class="mono" :text="lastCreatedInviteUrl()"></code></span>
+      <div class="flex gap-1.5 shrink-0">
+        <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="copyText(lastCreatedInviteUrl(), 'invite link')">Copy Link</button>
+        <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="lastCreatedInviteUrl.set('')">Dismiss</button>
+      </div>
+    </div>
+    <form class="flex flex-wrap gap-2 items-center" @submit="sendTeamInvitation">
+      <input type="email" required class="flex-1 px-2.5 h-8 min-w-[200px] text-xs phq-input" placeholder="teammate@company.com" :value="inviteEmailDraft()" @input="inviteEmailDraft.set(readInputVal($event))">
+      <select class="px-2 h-8 text-xs phq-input" aria-label="Invitation role" :value="inviteRoleDraft()" @change="inviteRoleDraft.set(readInputVal($event) as any)">
+        <option value="member">Member</option>
+        <option value="admin">Admin</option>
+      </select>
+      <button type="submit" :disabled="inviteBusy() || !inviteEmailDraft().trim()" class="px-3 h-8 text-xs btn-primary" :text="inviteBusy() ? 'Creating…' : 'Create Invite Link'"></button>
+    </form>
+    <div class="flex flex-col gap-1.5">
+      <p :if="teamInvitationsLoading()" class="text-[11px] text-subtle">Loading invitations…</p>
+      <p :if="!teamInvitationsLoading() && teamInvitations().length === 0" class="text-[11px] text-subtle">No invitations sent yet.</p>
+      <div :for="inv in teamInvitations()" :key="inv.id" class="flex flex-wrap gap-2 items-center justify-between px-3 py-2 bg-recessed/50 border border-subtle rounded-md">
+        <div class="flex flex-wrap gap-2 items-center min-w-0">
+          <span class="font-medium text-ink truncate" :text="inv.email"></span>
+          <span class="text-[10px] mono phq-chip" :text="inv.role"></span>
+          <span class="text-[10px] mono phq-chip" :text="inv.status"></span>
+        </div>
+        <button :if="inv.status === 'pending'" type="button" class="px-2 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void revokeTeamInvitationItem(inv.id)">Revoke</button>
+      </div>
+    </div>
+  </section>
+</section>

@@ -1,0 +1,27 @@
+<div :if="importModalOpen()" role="dialog" aria-modal="true" aria-label="Import issues" id="import-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="importModalOpen.set(false)">
+  <form class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover" @submit="submitBoardImport">
+    <div class="flex items-center justify-between">
+      <h2 class="font-semibold text-ink text-sm" :text="'Import Issues into ' + (activeBoard()?.name || 'Board')"></h2>
+      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="importModalOpen.set(false)">&times;</button>
+    </div>
+    <div class="flex flex-wrap gap-2 items-center justify-between text-xs">
+      <div class="flex items-center p-0.5 bg-recessed border border-line rounded-md">
+        <button type="button" class="px-2.5 h-6 rounded" :class="importFormat() === 'csv' ? 'bg-surface text-ink font-medium' : 'text-subtle'" @click="importFormat.set('csv')">CSV</button>
+        <button type="button" class="px-2.5 h-6 rounded" :class="importFormat() === 'json' ? 'bg-surface text-ink font-medium' : 'text-subtle'" @click="importFormat.set('json')">JSON</button>
+      </div>
+      <label class="px-2.5 py-1 text-[11px] cursor-pointer btn-ghost">
+        <span>Upload .csv / .json</span>
+        <input type="file" accept=".csv,.json,text/csv,application/json" class="hidden" @change="handleImportFileChange($event)">
+      </label>
+    </div>
+    <textarea rows="6" data-initial-focus="true" class="p-2.5 text-xs mono phq-input" :placeholder="importFormat() === 'csv' ? 'Title,Description,Status,Priority,Labels\nFix login,Handle edge case,To Do,high,bug' : '[{&quot;title&quot;:&quot;Fix login&quot;,&quot;priority&quot;:&quot;high&quot;}]'" :value="importText()" @input="importText.set(readInputVal($event))"></textarea>
+    <div :if="importPreviewRows().length > 0" class="flex flex-col gap-1 p-2.5 text-[11px] bg-recessed/50 border border-subtle rounded-md">
+      <span class="font-medium text-muted">Preview (first 5 rows)</span>
+      <span :for="row in importPreviewRows()" :key="row" class="text-subtle truncate mono" :text="row"></span>
+    </div>
+    <div class="flex gap-2 justify-end">
+      <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="importModalOpen.set(false)">Cancel</button>
+      <button type="submit" :disabled="importBusy() || !importText().trim()" class="px-3 h-7 text-xs btn-primary" :text="importBusy() ? 'Importing…' : 'Import Issues'"></button>
+    </div>
+  </form>
+</div>

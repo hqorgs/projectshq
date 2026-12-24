@@ -1,0 +1,320 @@
+<aside
+  class="flex fixed left-0 top-0 z-40 lg:sticky flex-col justify-between shrink-0 p-2.5 h-[100dvh] w-[228px] duration-150 transition-all select-none phq-sidebar"
+  :class="(sidebarOpen() ? 'translate-x-0' : '-translate-x-full lg:translate-x-0') + (sidebarCollapsed() ? ' lg:hidden' : '')"
+>
+  <div class="flex overflow-y-auto flex-1 flex-col min-h-0 phq-scroll">
+    <!-- Top Triad: Workspace Switcher | Search (⌘K) | Compose (C) -->
+    <div class="relative shrink-0 mb-2" data-phq-popover>
+      <div class="flex gap-1 items-center">
+        <button
+          type="button"
+          aria-label="Switch team"
+          :aria-expanded="switcherOpen()"
+          class="flex flex-1 gap-1.5 items-center px-1.5 h-7 min-w-0 text-left hover:bg-[var(--hover)] rounded-md transition-colors"
+          @click="switcherOpen.set(!switcherOpen()); switcherSearch.set('')"
+        >
+          <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[10px] text-white rounded" :style="'background: ' + avatarColor(team()?.name || workspace()?.name || 'P')" :text="userInitials(team()?.name || workspace()?.name || 'P')"></span>
+          <span class="flex-1 font-semibold text-[13px] text-ink truncate" :text="team()?.name || workspace()?.name || 'Personal'"></span>
+          <i class="shrink-0 h-3.5 w-3.5 text-subtle i-hugeicons-unfold-more"></i>
+        </button>
+        <button
+          type="button"
+          class="flex items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+          title="Command Menu (⌘K)"
+          aria-label="Open command menu"
+          @click="commandOpen.set(true); commandQuery.set(''); commandIndex.set(0)"
+        >
+          <i class="h-3.5 w-3.5 i-hugeicons-search-01"></i>
+        </button>
+        <button
+          :if="activeBoard() && columns().length > 0"
+          type="button"
+          class="flex items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink bg-surface hover:bg-[var(--hover)] border border-line rounded-md transition-colors"
+          title="New issue (C)"
+          aria-label="Create new issue"
+          @click="openCreateModal()"
+        >
+          <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+        </button>
+        <button
+          type="button"
+          class="flex lg:hidden items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+          aria-label="Close sidebar"
+          @click="sidebarOpen.set(false)"
+        >
+          <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
+        </button>
+      </div>
+
+      <!-- Floating Workspace Switcher Popover -->
+      <div :if="switcherOpen()" class="absolute left-0 right-0 top-9 z-30 p-1.5 phq-popover">
+        <input class="mb-1.5 px-2.5 py-1.5 w-full text-xs phq-input" aria-label="Filter teams" @keydown.escape="switcherOpen.set(false)" placeholder="Switch team..." :value="switcherSearch()" @input="switcherSearch.set(readInputVal($event))">
+        <div class="flex overflow-y-auto flex-col max-h-52">
+          <a :for="t in filteredTeams()" :key="t.id" :href="'/dashboard?team=' + t.id" class="flex gap-2 items-center justify-between px-2 py-1.5 text-xs hover:bg-[var(--hover)] rounded-md transition-colors">
+            <span class="font-medium text-ink truncate" :text="t.name"></span>
+            <span class="text-[11px] text-subtle" :text="t.id === team()?.id ? 'Current' : t.role"></span>
+          </a>
+          <span :if="!filteredTeams().length" class="p-2 text-subtle text-xs" :text="teams().length ? 'No matching teams' : 'Personal workspace'"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Primary Monochrome Navigation -->
+    <nav class="flex flex-col gap-0.5">
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'inbox' ? 'phq-nav-item-active' : ''"
+        @click="openInboxSection()"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-inbox"></i>
+        <span class="flex-1 truncate">Inbox</span>
+        <span :if="unreadInboxCount() > 0" class="px-1.5 text-[10px] text-white bg-[var(--accent)] rounded-full mono" :text="String(unreadInboxCount())"></span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'triage' ? 'phq-nav-item-active' : ''"
+        @click="openTriageSection()"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-flag-02"></i>
+        <span class="flex-1 truncate">Triage</span>
+        <span :if="triageItems().length > 0" class="px-1.5 text-[10px] text-white bg-[#f97316] rounded-full mono" :text="String(triageItems().length)"></span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'my-issues' ? 'phq-nav-item-active' : ''"
+        @click="openMyIssuesSection()"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-user"></i>
+        <span class="flex-1 truncate">My Issues</span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'overview' ? 'phq-nav-item-active' : ''"
+        @click="myIssuesOnly.set(false); activeSection.set('overview'); sidebarOpen.set(false)"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-sparkles"></i>
+        <span class="flex-1 truncate">Overview</span>
+      </button>
+
+      <div class="mx-1 my-1.5 h-px bg-[var(--border-2)]"></div>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'board' && !myIssuesOnly() ? 'phq-nav-item-active' : ''"
+        @click="myIssuesOnly.set(false); activeSection.set('board'); sidebarOpen.set(false)"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-kanban"></i>
+        <span class="flex-1 truncate">Board</span>
+        <span :if="(activeBoard()?.open_count ?? stats().openCards) > 0" class="text-[11px] text-subtle mono" :text="String(activeBoard()?.open_count ?? stats().openCards)"></span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'list' && !myIssuesOnly() ? 'phq-nav-item-active' : ''"
+        @click="myIssuesOnly.set(false); activeSection.set('list'); sidebarOpen.set(false)"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-list-view"></i>
+        <span class="flex-1 truncate">List</span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'sprints' ? 'phq-nav-item-active' : ''"
+        @click="activeSection.set('sprints'); sidebarOpen.set(false)"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-timer-02"></i>
+        <span class="flex-1 truncate">Cycles</span>
+        <span :if="activeSprint()" class="h-1.5 w-1.5 bg-[#10b981] rounded-full" title="Active cycle"></span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'roadmap' ? 'phq-nav-item-active' : ''"
+        @click="activeSection.set('roadmap'); sidebarOpen.set(false)"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-calendar-03"></i>
+        <span class="flex-1 truncate">Roadmap</span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'team' ? 'phq-nav-item-active' : ''"
+        @click="openTeamSection()"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-user-group"></i>
+        <span class="flex-1 truncate">Team</span>
+        <span :if="members().length > 1" class="text-[11px] text-subtle mono" :text="String(members().length)"></span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left phq-nav-item"
+        :class="activeSection() === 'github' ? 'phq-nav-item-active' : ''"
+        @click="activeSection.set('github'); sidebarOpen.set(false); void loadWorkspaceWebhooks()"
+      >
+        <i class="h-3.5 w-3.5 text-subtle i-hugeicons-github"></i>
+        <span class="flex-1 truncate">GitHub Sync</span>
+        <span :if="stats().syncedReposCount > 0" class="text-[11px] text-subtle mono" :text="String(stats().syncedReposCount)"></span>
+      </button>
+    </nav>
+
+    <div class="mx-1 my-2 h-px bg-[var(--border-2)]"></div>
+
+    <!-- Saved Custom Views (Server-Synced + Legacy Local) -->
+    <div :if="serverSavedViews().length > 0 || savedViews().length > 0" class="mb-2">
+      <div class="flex items-center justify-between mb-1 px-2">
+        <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink" @click="sidebarViewsCollapsed.set(!sidebarViewsCollapsed())">
+          <i class="h-3 w-3" :class="sidebarViewsCollapsed() ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
+          <span>Views</span>
+        </button>
+      </div>
+      <div :if="!sidebarViewsCollapsed()" class="flex flex-col gap-0.5">
+        <div :for="sv in serverSavedViews()" :key="sv.id" class="flex gap-1 items-center group">
+          <button
+            type="button"
+            class="flex-1 text-left phq-nav-item"
+            @click="applyServerSavedView(sv)"
+          >
+            <i class="shrink-0 h-3 w-3 text-subtle i-hugeicons-layers-01"></i>
+            <span class="flex-1 truncate" :text="sv.name"></span>
+            <span :if="sv.is_shared" class="text-[9px] text-subtle mono" title="Shared with workspace">Team</span>
+          </button>
+          <button
+            type="button"
+            class="px-1 text-[10px] text-subtle hover:text-ink opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+            :title="sv.is_shared ? 'Make view personal' : 'Share view with workspace'"
+            @click="void toggleServerViewShared(sv)"
+            :text="sv.is_shared ? '🔓' : '🔒'"
+          ></button>
+          <button
+            type="button"
+            class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+            :aria-label="'Delete view ' + sv.name"
+            @click="void deleteServerSavedView(sv.id)"
+          >&times;</button>
+        </div>
+        <div :for="sv in savedViews()" :key="sv.id" class="flex gap-1 items-center group">
+          <button
+            type="button"
+            class="flex-1 text-left phq-nav-item"
+            @click="applySavedView(sv)"
+          >
+            <i class="shrink-0 h-3 w-3 text-subtle i-hugeicons-layers-01"></i>
+            <span class="flex-1 truncate" :text="sv.name"></span>
+          </button>
+          <button
+            type="button"
+            class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+            :aria-label="'Delete view ' + sv.name"
+            @click="removeSavedView(sv.id)"
+          >&times;</button>
+        </div>
+      </div>
+      <div class="mx-1 my-2 h-px bg-[var(--border-2)]"></div>
+    </div>
+
+    <!-- Projects List (Collapsible + Pinned Favorites) -->
+    <div class="flex items-center justify-between mb-1 px-2">
+      <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink" @click="sidebarProjectsCollapsed.set(!sidebarProjectsCollapsed())">
+        <i class="h-3 w-3" :class="sidebarProjectsCollapsed() ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
+        <span>Projects</span>
+      </button>
+      <button
+        type="button"
+        class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+        title="New project"
+        aria-label="New project"
+        @click="newBoardOpen.set(true)"
+      >
+        <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+      </button>
+    </div>
+
+    <div :if="!sidebarProjectsCollapsed()" class="flex flex-col gap-0.5">
+      <div :for="b in orderedBoards()" :key="b.id" class="flex gap-0.5 items-center group">
+        <button
+          type="button"
+          class="flex-1 min-w-0 text-left phq-nav-item"
+          :class="activeBoard()?.id === b.id ? 'phq-nav-item-active' : ''"
+          @click="selectBoard(b.id, true)"
+        >
+          <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+          <span class="flex-1 text-[13px] truncate" :text="b.name"></span>
+          <i :if="b.github_repo_full_name" class="h-3 w-3 text-subtle i-hugeicons-github" title="Linked to GitHub"></i>
+          <span class="text-[11px] text-subtle mono" :text="String(b.open_count ?? b.card_count ?? 0)"></span>
+        </button>
+        <button
+          type="button"
+          class="flex items-center justify-center shrink-0 h-6 w-4 text-[10px] text-subtle hover:text-ink rounded opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+          title="Move project up"
+          :aria-label="'Move ' + b.name + ' up'"
+          @click.stop="void moveSidebarBoard(b.id, -1)"
+        >↑</button>
+        <button
+          type="button"
+          class="flex items-center justify-center shrink-0 h-6 w-4 text-[10px] text-subtle hover:text-ink rounded opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+          title="Move project down"
+          :aria-label="'Move ' + b.name + ' down'"
+          @click.stop="void moveSidebarBoard(b.id, 1)"
+        >↓</button>
+        <button
+          type="button"
+          class="flex items-center justify-center shrink-0 h-6 w-5 text-[11px] rounded transition-opacity"
+          :class="pinnedBoardIds().includes(b.id) ? 'text-[#f59e0b] opacity-100' : 'text-subtle hover:text-ink opacity-0 group-hover:opacity-100 focus:opacity-100'"
+          :title="pinnedBoardIds().includes(b.id) ? 'Unpin project' : 'Pin favorite project'"
+          :aria-label="(pinnedBoardIds().includes(b.id) ? 'Unpin ' : 'Pin ') + b.name"
+          @click.stop="togglePinBoard(b.id)"
+          :text="pinnedBoardIds().includes(b.id) ? '★' : '☆'"
+        ></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Compact Linear Sidebar Footer -->
+  <div class="flex flex-col gap-1.5 pt-2 border-subtle border-t">
+    <button
+      type="button"
+      class="flex gap-2 items-center justify-between px-2 h-7 w-full text-left hover:bg-[var(--hover)] rounded-md transition-colors"
+      @click="activeSection.set('github')"
+    >
+      <span class="flex gap-2 items-center min-w-0">
+        <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + (github().connected ? '#10b981' : 'var(--text-3)')"></span>
+        <span class="text-[12px] text-muted truncate" :text="github().connected ? ('@' + github().account_login) : 'Connect GitHub'"></span>
+      </span>
+      <span class="text-[11px] text-subtle mono" :text="github().connected ? (stats().syncedReposCount + '/' + stats().totalReposCount) : ''"></span>
+    </button>
+
+    <div class="flex gap-1 items-center justify-between px-1">
+      <button type="button" class="flex flex-1 gap-1.5 items-center px-1 py-0.5 min-w-0 text-left hover:bg-[var(--hover)] rounded transition-colors" title="Edit profile & API tokens" @click="openProfileModal('profile')">
+        <img :if="user()?.avatar" :src="user()?.avatar || ''" :alt="user()?.name || 'Avatar'" class="object-cover shrink-0 h-5 w-5 rounded-full">
+        <span :if="!user()?.avatar" class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(user()?.name || 'U')" :text="userInitials(user()?.name || 'U')"></span>
+        <span class="text-[12px] text-muted truncate" :text="user()?.name || ''"></span>
+        <span :if="user()?.github_login" class="hidden xl:inline text-[10px] text-subtle truncate mono" :text="'@' + user()?.github_login"></span>
+      </button>
+      <div class="flex gap-0.5 items-center shrink-0">
+        <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Toggle theme">
+          <i :if="isDark()" class="h-3.5 w-3.5 i-hugeicons-sun-03"></i>
+          <i :if="!isDark()" class="h-3.5 w-3.5 i-hugeicons-moon-02"></i>
+        </button>
+        <button type="button" @click="shortcutsOpen.set(!shortcutsOpen())" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+          <i class="h-3.5 w-3.5 i-hugeicons-keyboard"></i>
+        </button>
+        <button type="button" @click="signOut()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Sign out" aria-label="Sign out">
+          <i class="h-3.5 w-3.5 i-hugeicons-logout-01"></i>
+        </button>
+      </div>
+    </div>
+  </div>
+</aside>

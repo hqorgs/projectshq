@@ -1,0 +1,302 @@
+<section :if="!loading() && !boardLoading() && activeSection() === 'list'" class="flex relative flex-1 flex-col min-h-0">
+  <div class="overflow-y-auto flex-1 pb-20 phq-scroll">
+    <div :for="group in visibleGroups()" :key="group.id">
+      <!-- Sticky-Feel Dynamic Group Header (supports Drop when grouped by Status) -->
+      <div
+        class="flex sticky top-0 z-10 items-center justify-between px-4 h-9 bg-recessed/95 border-b border-subtle backdrop-blur-sm transition-colors"
+        :class="group.numericColId && dragOverColumnId() === group.numericColId ? 'bg-[var(--selected)]' : ''"
+        @dragover="if (group.numericColId) onColumnDragOver(group.numericColId, $event)"
+        @dragleave="if (group.numericColId) onColumnDragLeave(group.numericColId)"
+        @drop="if (group.numericColId) onColumnDrop(group.numericColId, $event)"
+      >
+        <button
+          type="button"
+          class="flex gap-2 items-center min-w-0 text-left"
+          :aria-expanded="!collapsed().includes(group.id)"
+          @click="toggleGroup(group.id)"
+        >
+          <i class="h-3.5 w-3.5 text-subtle" :class="collapsed().includes(group.id) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
+          <span :if="group.column" class="flex items-center justify-center" :html="statusIconSvg(group.column)"></span>
+          <span :if="!group.column && group.priority" class="flex items-center justify-center" :html="priorityIconSvg(group.priority)"></span>
+          <span class="font-medium text-[13px] text-ink" :text="group.label"></span>
+          <span class="text-[12px] text-subtle mono" :text="String(group.cards.length)"></span>
+        </button>
+        <button
+          type="button"
+          class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+          :title="'Add issue to ' + group.label"
+          @click="openListQuickAdd(group.id)"
+        >
+          <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+        </button>
+      </div>
+
+      <!-- Inline 38px List Quick-Add Row (Enter chains, Esc closes) -->
+      <form
+        :if="listQuickAddGroupId() === group.id"
+        class="flex gap-2.5 items-center px-4 h-[38px] bg-surface border-[var(--accent)] border-b"
+        @submit="submitListQuickAdd(group, $event)"
+      >
+        <i class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-plus-sign"></i>
+        <input
+          type="text"
+          required
+          data-list-quick-add="true"
+          class="flex-1 text-[13px] text-ink bg-transparent outline-none"
+          :placeholder="'New issue in ' + group.label + ' (Enter to add, Esc to close)...'"
+          :value="listQuickAddTitle()"
+          @input="listQuickAddTitle.set(readInputVal($event))"
+          @keydown.escape="listQuickAddGroupId.set(null)"
+        >
+        <button type="submit" :disabled="listQuickAddBusy()" class="px-2.5 h-6 text-[11px] btn-primary" :text="listQuickAddBusy() ? 'Adding...' : 'Add'"></button>
+        <button type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink" @click="listQuickAddGroupId.set(null)">&times;</button>
+      </form>
+
+      <!-- Locked Single-Line 38px Linear Issue Rows (with DnD & Inline Edit) -->
+      <div
+        :for="card in (collapsed().includes(group.id) ? [] : group.cards)"
+        :key="card.id"
+        :data-card-row="card.id"
+        draggable="true"
+        class="flex gap-2.5 items-center px-4 h-[38px] group phq-row"
+        :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'phq-drop-line ' : '') + (selectedCardIds().includes(card.id) ? 'phq-row-selected ' : '') + (focusedCardId() === card.id ? 'phq-row-focused' : '')"
+        @mouseenter="hoveredCardId.set(card.id)"
+        @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
+        @contextmenu="openContextMenu(card, $event)"
+        @dragstart="onCardDragStart(card.id, $event)"
+        @dragend="stopDragging()"
+        @dragover="onInsertionDrag(card, $event)"
+        @drop="onColumnDrop(group.numericColId || card.column_id, $event, card.id)"
+      >
+        <!-- Hover-Revealed Bulk Select Checkbox -->
+        <input
+          type="checkbox"
+          class="shrink-0 transition-opacity cursor-pointer"
+          :class="selectedCardIds().includes(card.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
+          :disabled="bulkBusy()"
+          :aria-label="'Select ' + card.card_key"
+          :checked="selectedCardIds().includes(card.id)"
+          @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
+        >
+
+        <!-- Inline Clickable Priority Glyph -->
+        <div :if="showCardPriority()" class="relative shrink-0" data-phq-popover>
+          <button
+            type="button"
+            class="flex items-center justify-center h-6 w-6 text-muted hover:text-ink hover:bg-[var(--hover)] rounded"
+            :aria-label="'Priority for ' + card.card_key"
+            :title="'Priority: ' + priorityLabel(card.priority)"
+            @click.stop="toggleInlineMenu(card.id, 'priority')"
+            :html="priorityIconSvg(card.priority)"
+          ></button>
+          <div :if="inlineMenu()?.cardId === card.id && inlineMenu()?.kind === 'priority'" class="flex absolute left-0 top-7 z-30 flex-col p-1 w-32 text-xs phq-popover" @click.stop>
+            <button
+              :for="p in (['urgent', 'high', 'medium', 'low'] as const)"
+              :key="p"
+              type="button"
+              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
+              @click="inlineUpdateCard(card.id, { priority: p })"
+            >
+              <span class="flex items-center" :html="priorityIconSvg(p)"></span>
+              <span :text="priorityLabel(p)"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Muted Tabular Mono Key (Click to Copy ID) -->
+        <button
+          :if="showCardId()"
+          type="button"
+          class="shrink-0 w-[68px] text-[12px] text-left text-subtle truncate hover:text-ink transition-colors mono"
+          :title="'Copy ' + card.card_key"
+          @click.stop="copyText(card.card_key, 'issue ID')"
+          :text="card.card_key"
+        ></button>
+
+        <!-- Inline Clickable Status Ring -->
+        <div class="relative shrink-0" data-phq-popover>
+          <button
+            type="button"
+            class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded"
+            :aria-label="'Move ' + card.card_key"
+            :title="'Status: ' + columnNameById(card.column_id)"
+            @click.stop="toggleInlineMenu(card.id, 'status')"
+            :html="statusIconSvg(columnById().get(card.column_id))"
+          ></button>
+          <div :if="inlineMenu()?.cardId === card.id && inlineMenu()?.kind === 'status'" class="flex absolute left-0 top-7 z-30 flex-col p-1 w-44 text-xs phq-popover" @click.stop>
+            <button
+              :for="col in columns()"
+              :key="col.id"
+              type="button"
+              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
+              @click="moveCardToColumn(card.id, col.id)"
+            >
+              <span class="flex items-center" :html="statusIconSvg(col)"></span>
+              <span class="truncate" :text="col.name"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Crisp Single-Line Title (Double-Click to Inline Rename) -->
+        <form
+          :if="inlineEditTitleCardId() === card.id"
+          class="flex flex-1 gap-1.5 items-center min-w-0"
+          @submit="saveInlineTitleEdit(card, $event)"
+          @click.stop
+        >
+          <input
+            type="text"
+            data-inline-title-input
+            class="flex-1 px-2 h-6 min-w-0 text-[13px] phq-input"
+            aria-label="Inline edit issue title"
+            :value="inlineEditTitleVal()"
+            @input="inlineEditTitleVal.set(readInputVal($event))"
+            @keydown="if ($event.key === 'Escape') { $event.preventDefault(); inlineEditTitleCardId.set(null) }"
+            @blur="void saveInlineTitleEdit(card)"
+          >
+        </form>
+        <button
+          :if="inlineEditTitleCardId() !== card.id"
+          type="button"
+          :data-card-id="card.id"
+          class="flex-1 min-w-0 font-medium text-[13px] text-ink text-left truncate"
+          title="Click to open · Double-click to rename"
+          @click="focusedCardId.set(card.id); openCardDrawer(card)"
+          @dblclick.stop="startInlineTitleEdit(card)"
+          :text="card.title"
+        ></button>
+
+        <!-- Right Metadata Cluster (Clickable Filter / Quick Edit) -->
+        <div class="hidden md:flex gap-1.5 items-center shrink-0">
+          <button
+            :if="showCardLabels()"
+            :for="lbl in (card.labels || []).slice(0, 2)"
+            :key="lbl.name"
+            type="button"
+            class="hover:border-[var(--accent)] transition-colors phq-chip"
+            :title="'Filter by label: ' + lbl.name"
+            @click.stop="labelFilter.set(lbl.name)"
+          >
+            <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
+            <span :text="lbl.name"></span>
+          </button>
+          <span :if="showCardCounts() && (card.sub_issue_total ?? 0) > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Sub-issues">
+            <i class="h-3 w-3 i-hugeicons-layers-01"></i>
+            <span :text="(card.sub_issue_done ?? 0) + '/' + card.sub_issue_total"></span>
+          </span>
+          <span :if="(card.blocked_by_count ?? 0) > 0" class="text-[var(--danger)] border-[var(--danger)]/35 mono phq-chip" :title="'Blocked by ' + card.blocked_by_count + ' open issue(s)'" :text="'Blocked · ' + card.blocked_by_count"></span>
+          <span :if="showCardCounts() && card.checklist_total > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Checklist progress">
+            <i class="h-3 w-3 i-hugeicons-check-list"></i>
+            <span :text="card.checklist_done + '/' + card.checklist_total"></span>
+          </span>
+          <span :if="showCardCounts() && card.comment_count > 0" class="inline-flex gap-1 items-center text-[11px] text-subtle mono" title="Comments">
+            <i class="h-3 w-3 i-hugeicons-comment-01"></i>
+            <span :text="String(card.comment_count)"></span>
+          </span>
+          <a
+            :if="showCardGithub() && card.github_pr_number"
+            :href="card.github_pr_url || '#'"
+            target="_blank"
+            rel="noreferrer"
+            class="hover:text-ink mono phq-chip"
+            :title="'PR #' + card.github_pr_number + ' (' + (card.github_pr_state || 'open') + ')'"
+            @click.stop
+          >
+            <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(card.github_pr_state)"></i>
+            <span :text="'PR #' + card.github_pr_number"></span>
+            <span :if="card.github_pr_review_state === 'approved'" class="text-[#10b981]" title="PR approved">✓</span>
+            <span :if="card.github_pr_review_state === 'changes_requested'" class="text-[var(--danger)]" title="Changes requested">!</span>
+          </a>
+          <a
+            :if="showCardGithub() && card.github_ci_status"
+            :href="card.github_ci_url || card.github_pr_url || '#'"
+            target="_blank"
+            rel="noreferrer"
+            class="hover:text-ink mono phq-chip"
+            :title="'CI: ' + card.github_ci_status"
+            @click.stop
+          >
+            <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + ciStatusColor(card.github_ci_status)"></span>
+            <span :text="card.github_ci_status"></span>
+          </a>
+          <a
+            :if="showCardGithub() && card.github_url"
+            :href="card.github_url"
+            target="_blank"
+            rel="noreferrer"
+            class="hover:text-ink mono phq-chip"
+            @click.stop
+          >
+            <i class="h-3 w-3 i-hugeicons-github"></i>
+            <span :text="'#' + card.github_issue_number"></span>
+          </a>
+          <button
+            :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined"
+            type="button"
+            class="px-1.5 h-5 text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded mono"
+            title="Edit estimate (E)"
+            @click.stop="openQuickPicker('estimate', card.id)"
+            :text="card.story_points + 'p'"
+          ></button>
+          <button
+            :if="showCardDue() && card.due_date"
+            type="button"
+            class="px-1 h-5 min-w-[54px] text-[11px] text-right hover:bg-[var(--hover)] rounded mono"
+            title="Edit due date (D)"
+            :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')"
+            @click.stop="openQuickPicker('due', card.id)"
+            :text="formatShortDate(card.due_date)"
+          ></button>
+        </div>
+
+        <!-- Inline Clickable Assignee Avatar -->
+        <div :if="showCardAssignee()" class="relative shrink-0" data-phq-popover>
+          <button
+            type="button"
+            class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded-full"
+            :title="card.assignee_name || 'Unassigned'"
+            :aria-label="'Assign ' + card.card_key"
+            @click.stop="toggleInlineMenu(card.id, 'assignee')"
+          >
+            <span
+              :if="card.assignee_name"
+              class="flex overflow-hidden items-center justify-center h-[18px] w-[18px] font-semibold text-[9px] text-white rounded-full"
+              :style="'background: ' + avatarColor(card.assignee_name)"
+            >
+              <img :if="card.assignee_avatar" :src="card.assignee_avatar || ''" :alt="card.assignee_name || ''" class="object-cover h-full w-full" />
+              <span :if="!card.assignee_avatar" :text="userInitials(card.assignee_name)"></span>
+            </span>
+            <span :if="!card.assignee_name" class="flex items-center justify-center h-[18px] w-[18px] text-subtle border border-dashed border-line rounded-full">
+              <i class="h-2.5 w-2.5 i-hugeicons-user"></i>
+            </span>
+          </button>
+          <div :if="inlineMenu()?.cardId === card.id && inlineMenu()?.kind === 'assignee'" class="flex absolute right-0 top-7 z-30 flex-col p-1 w-44 text-xs phq-popover" @click.stop>
+            <button type="button" class="flex gap-2 items-center px-2 py-1 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="inlineUpdateCard(card.id, { assignee_user_id: null, assignee_name: null })">
+              <span>Unassigned</span>
+            </button>
+            <button
+              :for="m in members()"
+              :key="m.user_id"
+              type="button"
+              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
+              @click="inlineUpdateCard(card.id, { assignee_user_id: m.user_id, assignee_name: m.name })"
+            >
+              <span class="flex items-center justify-center h-4 w-4 font-semibold text-[8px] text-white rounded-full" :style="'background: ' + avatarColor(m.name)" :text="userInitials(m.name)"></span>
+              <span class="truncate" :text="m.name"></span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Empty List State -->
+    <div :if="filteredCards().length === 0" class="flex flex-col gap-2.5 items-center justify-center py-20 text-center">
+      <div class="flex items-center justify-center h-9 w-9 text-subtle bg-recessed border border-line rounded-lg">
+        <i class="h-4 w-4 i-hugeicons-list-view"></i>
+      </div>
+      <p class="font-medium text-ink text-xs">No issues match your current filters</p>
+      <p class="flex gap-1.5 items-center text-[11px] text-subtle">Press <span class="phq-kbd">C</span> to create an issue or <span class="phq-kbd">⌘K</span> to search</p>
+      <button :if="activeFilterChips().length > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="clearFilters()">Clear filters</button>
+    </div>
+  </div>
+</section>

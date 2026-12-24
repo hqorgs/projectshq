@@ -1,0 +1,18 @@
+<section :if="connectCode" aria-label="CLI connection request" class="mx-4 my-3 p-4 text-sm panel">
+  <h2 class="font-semibold">CLI connection request</h2>
+  <p :if="cliBusy()" role="status">Checking request...</p>
+  <p :if="cliError()" class="text-[#dc2626]" role="alert" :text="cliError()"></p>
+  <p :if="cliOutcome()" role="status" :text="cliOutcome()"></p>
+  <div :if="cliRequest()" class="flex flex-col gap-2 mt-2">
+    <p>Allow <strong :text="cliRequest()?.app"></strong> to read project data and report deployments for <strong :text="cliRequest()?.projectSlug"></strong> in <strong :text="cliRequest()?.workspaceName"></strong>?</p>
+    <p>Approval issues access keys. Only approve requests you started.</p>
+    <p class="text-muted text-xs" :text="'Expires ' + new Date(cliRequest()?.expires_at || '').toLocaleString()"></p>
+    <label for="cli-confirm">Confirmation code from your terminal</label>
+    <div class="flex flex-wrap gap-2">
+      <input id="cli-confirm" autocomplete="off" class="px-3 py-1.5 phq-input" :value="cliConfirmation()" @input="cliConfirmation.set(readInputVal($event))">
+      <button type="button" class="px-3 py-1.5 btn-primary" :disabled="cliBusy() || !cliConfirmation().trim()" @click="decideCli('approve')">Approve</button>
+      <button type="button" class="px-3 py-1.5 btn-ghost" :disabled="cliBusy()" @click="decideCli('deny')">Decline</button>
+    </div>
+  </div>
+  <a class="text-xs underline" href="/dashboard">Return to dashboard</a>
+</section>

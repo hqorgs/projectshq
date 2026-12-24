@@ -1,0 +1,581 @@
+<div :if="selectedCard() || drawerLoading()" role="dialog" aria-modal="true" aria-label="Card details" id="card-editor" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 justify-end bg-black/50 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
+  <div class="flex overflow-hidden flex-col h-[100dvh] w-full bg-surface border-l border-line shadow-2xl transition-[max-width] phq-drawer-in" :class="drawerExpanded() ? 'max-w-6xl' : 'max-w-4xl'">
+    <!-- Drawer Top Breadcrumb & Actions Header -->
+    <div class="flex gap-2 items-center justify-between shrink-0 px-5 h-12 border-b border-line">
+      <div class="flex gap-1.5 items-center min-w-0">
+        <span class="flex items-center justify-center shrink-0" :html="statusIconSvg(columnById().get(draftColumnId()))"></span>
+        <span class="font-medium text-muted text-xs mono" :text="selectedCard()?.card_key || ''"></span>
+        <button
+          :if="selectedCard()?.parent_card_id"
+          type="button"
+          class="inline-flex gap-1 items-center px-1.5 h-5 text-[11px] text-muted hover:text-ink bg-recessed border border-subtle rounded mono"
+          title="Open parent issue"
+          @click="selectedCard()?.parent_card_id && void openParentCard(Number(selectedCard()?.parent_card_id))"
+        >
+          <span>↑</span>
+          <span :text="cards().find(c => c.id === selectedCard()?.parent_card_id)?.card_key || ('#' + selectedCard()?.parent_card_id)"></span>
+        </button>
+        <button
+          :if="selectedCard()"
+          type="button"
+          class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+          title="Copy issue ID (⌘.)"
+          aria-label="Copy issue ID"
+          @click="copyText(selectedCard()?.card_key || '', 'issue ID')"
+        >
+          <i class="h-3.5 w-3.5 i-hugeicons-copy-01"></i>
+        </button>
+        <button
+          :if="selectedCard()"
+          type="button"
+          class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+          title="Copy issue link (⌘⇧L)"
+          aria-label="Copy issue link"
+          @click="selectedCard() && copyText(cardPermalink(selectedCard() || cards()[0]), 'issue link')"
+        >
+          <i class="h-3.5 w-3.5 i-hugeicons-link-01"></i>
+        </button>
+        <button
+          :if="selectedCard()"
+          type="button"
+          class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+          title="Copy git branch name (⌘⇧.)"
+          aria-label="Copy git branch name"
+          @click="selectedCard() && copyText(cardBranchName(selectedCard() || { card_key: '', title: '' }), 'branch name')"
+        >
+          <i class="h-3.5 w-3.5 i-hugeicons-git-branch"></i>
+        </button>
+        <a :if="selectedCard()?.github_url" :href="selectedCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="hidden sm:inline-flex hover:text-ink mono phq-chip">
+          <i class="h-3 w-3 i-hugeicons-github"></i>
+          <span :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
+        </a>
+      </div>
+      <div class="flex gap-1.5 items-center shrink-0">
+        <span :if="selectedCard() && hasUnsavedDraft()" class="text-[#f59e0b] text-[11px]">Unsaved · ⌘S</span>
+        <span :if="selectedCard() && !hasUnsavedDraft() && !drawerSaving()" class="hidden sm:inline text-[11px] text-subtle">Saved</span>
+        <button :if="selectedCard()" type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" title="Previous issue" aria-label="Previous issue" @click="stepDrawerIssue(-1)">
+          <i class="h-3.5 w-3.5 i-hugeicons-arrow-up-01"></i>
+        </button>
+        <button :if="selectedCard()" type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" title="Next issue" aria-label="Next issue" @click="stepDrawerIssue(1)">
+          <i class="h-3.5 w-3.5 i-hugeicons-arrow-down-01"></i>
+        </button>
+        <button type="button" class="hidden md:flex items-center justify-center h-7 w-7 btn-subtle" :title="drawerExpanded() ? 'Collapse width' : 'Expand width'" aria-label="Toggle drawer width" @click="drawerExpanded.set(!drawerExpanded())">
+          <i class="h-3.5 w-3.5 i-hugeicons-arrow-expand"></i>
+        </button>
+        <button type="button" :disabled="drawerSaving() || drawerLoading() || pushGithubBusy() || Boolean(conflict())" class="px-3 h-7 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
+        <button type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" data-initial-focus="true" @click="closeCardDrawer()" aria-label="Close">
+          <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
+        </button>
+      </div>
+    </div>
+
+    <!-- Drawer Skeleton Loading -->
+    <div :if="drawerLoading()" role="status" class="flex flex-1 gap-6 p-6">
+      <div class="flex flex-1 flex-col gap-3">
+        <div class="h-7 w-3/4 phq-skeleton"></div>
+        <div class="h-24 w-full phq-skeleton"></div>
+        <div class="h-16 w-2/3 phq-skeleton"></div>
+      </div>
+      <div class="hidden md:flex flex-col gap-3 shrink-0 w-56">
+        <div class="h-7 w-full phq-skeleton"></div>
+        <div class="h-7 w-full phq-skeleton"></div>
+        <div class="h-7 w-full phq-skeleton"></div>
+      </div>
+      <span class="sr-only">Loading card...</span>
+    </div>
+
+    <div :if="errorBanner()" role="alert" class="flex gap-2 items-center justify-between px-5 py-2.5 text-[var(--danger)] text-xs bg-[#dc2626]/10 border-[#dc2626]/30 border-b">
+      <span :text="errorBanner()"></span>
+      <button type="button" aria-label="Dismiss error" @click="errorBanner.set('')">&times;</button>
+    </div>
+
+    <div :if="conflict()" role="alert" class="flex flex-wrap gap-2 items-center justify-between px-5 py-3 text-xs bg-[#f59e0b]/10 border-[#f59e0b]/30 border-b">
+      <div class="flex flex-col gap-0.5">
+        <span class="font-medium text-ink">Someone else edited this card. Your draft is still here.</span>
+        <p class="text-muted" :text="'Latest title · ' + conflict()?.title"></p>
+      </div>
+      <div class="flex gap-2 items-center">
+        <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="resolveConflict(true)">Review my changes on latest version</button>
+        <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="resolveConflict(false)">Discard draft and reload</button>
+      </div>
+    </div>
+
+    <!-- 2-Column Issue Document & Sticky Properties Sidebar -->
+    <fieldset :if="selectedCard()" :disabled="drawerSaving()" class="flex overflow-y-auto md:overflow-hidden flex-1 flex-col md:flex-row min-h-0 min-w-0 phq-scroll">
+      <!-- Left Main Content Column -->
+      <div class="flex md:overflow-y-auto flex-1 flex-col gap-6 p-6 min-w-0 phq-scroll">
+        <!-- Frameless Editable Title & Markdown Description -->
+        <div class="flex flex-col gap-2.5">
+          <input
+            type="text"
+            class="-mx-2 px-2 py-1 w-full font-semibold text-ink text-xl tracking-tight bg-transparent focus:bg-[var(--panel-2)] hover:bg-[var(--hover)] border border-transparent outline-none rounded-md focus:border-[var(--border)] transition-colors"
+            aria-label="Card title"
+            :value="draftTitle()"
+            @input="draftTitle.set(readInputVal($event))"
+          >
+
+          <div class="flex flex-col gap-1.5">
+            <div class="flex flex-wrap gap-2 items-center justify-between">
+              <div class="flex gap-1 items-center">
+                <span class="mr-1 font-medium text-[11px] text-subtle">Description</span>
+                <button :if="!descPreview()" type="button" class="px-1.5 h-5 font-semibold text-[10px] btn-subtle" title="Bold (⌘B)" @click="applyDescMarkdownFormat('**', '**', 'bold')">B</button>
+                <button :if="!descPreview()" type="button" class="px-1.5 h-5 italic text-[10px] btn-subtle" title="Italic (⌘I)" @click="applyDescMarkdownFormat('*', '*', 'italic')">I</button>
+                <button :if="!descPreview()" type="button" class="px-1.5 h-5 text-[10px] btn-subtle mono" title="Inline code (⌘E)" @click="applyDescMarkdownFormat('`', '`', 'code')">&lt;/&gt;</button>
+                <button :if="!descPreview()" type="button" class="px-1.5 h-5 text-[10px] btn-subtle" title="Insert checklist item" @click="applyDescMarkdownFormat('\n- [ ] ', '', 'task')">☑</button>
+                <button :if="!descPreview()" type="button" class="px-1.5 h-5 text-[10px] btn-subtle" title="Insert link" @click="applyDescMarkdownFormat('[', '](https://)', 'link')">Link</button>
+                <div :if="!descPreview() && members().length > 0" class="relative" data-phq-popover>
+                  <button type="button" class="px-1.5 h-5 text-[10px] btn-subtle" title="Mention teammate" @click="mentionMenuOpen.set(mentionMenuOpen() === 'desc' ? null : 'desc')">@</button>
+                  <div :if="mentionMenuOpen() === 'desc'" class="flex absolute left-0 top-6 z-30 flex-col p-1 w-40 text-xs phq-popover">
+                    <button :for="m in members()" :key="m.user_id" type="button" class="px-2 py-1 text-ink text-left truncate hover:bg-[var(--hover)] rounded" @click="insertMentionInto('desc', m.name)" :text="'@' + m.name"></button>
+                  </div>
+                </div>
+              </div>
+              <div class="flex gap-1 items-center p-0.5 bg-recessed border border-subtle rounded">
+                <button type="button" class="px-2 py-0.5 text-[11px] rounded" :class="!descPreview() ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="descPreview.set(false)">Write</button>
+                <button type="button" class="px-2 py-0.5 text-[11px] rounded" :class="descPreview() ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="descPreview.set(true)">Preview</button>
+              </div>
+            </div>
+            <textarea
+              :if="!descPreview()"
+              data-desc-textarea
+              rows="5"
+              class="px-3 py-2 w-full leading-relaxed text-[13px] phq-input"
+              placeholder="Add description, acceptance criteria, or notes (Markdown supported)..."
+              aria-label="Description"
+              :value="draftDesc()"
+              @input="draftDesc.set(readInputVal($event))"
+              @keydown="onDescKeydown($event)"
+            ></textarea>
+            <div
+              :if="descPreview()"
+              class="px-3 py-2.5 min-h-[116px] text-[13px] text-ink bg-recessed/50 border border-subtle rounded-md phq-md"
+              @click="onMarkdownClick($event, true)"
+              :html="renderMarkdownSafe(draftDesc()) || '<p class=&quot;text-subtle&quot;>No description yet.</p>'"
+            ></div>
+          </div>
+        </div>
+
+        <!-- Deployments Strip -->
+        <section :if="drawerDeployments().length" class="flex flex-col gap-2 pt-4 border-subtle border-t">
+          <h3 class="font-medium text-muted text-xs">Deployments</h3>
+          <div :for="deployment in drawerDeployments()" :key="deployment.synced_at + ':' + deployment.environment + ':' + deployment.commit_sha" class="flex flex-wrap gap-2 items-center px-3 py-2 text-xs bg-recessed border border-subtle rounded-md">
+            <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
+            <strong class="font-medium text-ink" :text="deployment.environment"></strong>
+            <span class="text-muted" :text="deployment.status"></span>
+            <code class="text-[11px] text-subtle mono" :text="deployment.commit_sha.slice(0, 8)"></code>
+            <time class="text-subtle" :text="formatRelativeDate(deployment.synced_at)"></time>
+            <a :if="deployment.preview_url?.startsWith('https://')" :href="deployment.preview_url || '#'" target="_blank" rel="noopener noreferrer" class="ml-auto text-[var(--accent-text)] hover:underline">Open preview</a>
+          </div>
+        </section>
+
+        <!-- Sub-issues / Checklists with Progress Bar -->
+        <div class="flex flex-col gap-2.5 pt-4 border-subtle border-t">
+          <div class="flex items-center justify-between">
+            <h3 class="font-medium text-muted text-xs">Sub-tasks</h3>
+            <span class="text-[11px] text-subtle mono" :text="drawerChecklists().filter(i => i.is_completed).length + '/' + drawerChecklists().length"></span>
+          </div>
+          <div :if="drawerChecklists().length > 0" class="overflow-hidden h-1 bg-recessed rounded-full">
+            <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + Math.round((drawerChecklists().filter(i => i.is_completed).length / Math.max(1, drawerChecklists().length)) * 100) + '%'"></div>
+          </div>
+          <div class="flex flex-col">
+            <div :for="item in drawerChecklists()" :key="item.id" class="flex gap-2 items-center justify-between px-1 py-1.5 group phq-row">
+              <div :if="editingChecklistId() !== item.id" class="flex flex-1 gap-2.5 items-center min-w-0 text-[13px]">
+                <input type="checkbox" :checked="item.is_completed" @change="toggleChecklistItem(item)">
+                <button type="button" class="flex-1 text-left truncate" :class="item.is_completed ? 'line-through text-subtle' : 'text-ink'" @click="startEditChecklist(item)" title="Click to rename" :text="item.title"></button>
+              </div>
+              <form :if="editingChecklistId() === item.id" class="flex flex-1 gap-1.5 items-center" @submit="saveEditChecklist(item, $event)">
+                <input type="text" data-inline-chk-input class="flex-1 px-2 h-6 text-xs phq-input" aria-label="Rename subtask" :value="editingChecklistTitle()" @input="editingChecklistTitle.set(readInputVal($event))" @keydown.escape="editingChecklistId.set(null)">
+                <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
+              </form>
+              <div class="flex gap-1 items-center shrink-0">
+                <button type="button" class="px-1.5 h-5 text-[10px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity" title="Convert to issue" @click="convertChecklistToIssue(item)">↗ Issue</button>
+                <button type="button" class="text-subtle hover:text-[var(--danger)]" :aria-label="'Delete subtask ' + item.title" @click="deleteChecklistItem(item.id)">&times;</button>
+              </div>
+            </div>
+          </div>
+          <form class="flex gap-2" @submit="addChecklistItem">
+            <input type="text" class="flex-1 px-2.5 h-7 text-xs phq-input" placeholder="Add sub-task..." aria-label="Subtask title" :value="draftChecklistTitle()" @input="draftChecklistTitle.set(readInputVal($event))">
+            <button type="submit" class="px-2.5 h-7 text-xs btn-ghost">Add</button>
+          </form>
+        </div>
+
+        <!-- Linked Pull Request & Issue Relations -->
+        <div class="flex flex-col gap-2.5 pt-4 border-subtle border-t">
+          <div class="flex flex-wrap gap-1.5 items-center justify-between">
+            <h3 class="font-medium text-muted text-xs">Links &amp; Relations</h3>
+            <div class="flex flex-wrap gap-1.5 items-center">
+              <a
+                :if="selectedCard()?.github_pr_number"
+                :href="selectedCard()?.github_pr_url || '#'"
+                target="_blank"
+                rel="noreferrer"
+                class="mono phq-chip"
+              >
+                <i class="h-3 w-3 i-hugeicons-git-pull-request" :style="'color: ' + prBadgeColor(selectedCard()?.github_pr_state)"></i>
+                <span :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open')"></span>
+              </a>
+              <span
+                :if="selectedCard()?.github_pr_review_state"
+                class="mono phq-chip"
+                :style="selectedCard()?.github_pr_review_state === 'approved' ? 'color: #10b981; border-color: rgba(16,185,129,0.35)' : (selectedCard()?.github_pr_review_state === 'changes_requested' ? 'color: var(--danger); border-color: rgba(239,68,68,0.35)' : '')"
+                :text="prReviewLabel(selectedCard()?.github_pr_review_state)"
+              ></span>
+              <a
+                :if="selectedCard()?.github_ci_status"
+                :href="selectedCard()?.github_ci_url || selectedCard()?.github_pr_url || '#'"
+                target="_blank"
+                rel="noreferrer"
+                class="mono phq-chip"
+              >
+                <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + ciStatusColor(selectedCard()?.github_ci_status)"></span>
+                <span :text="'CI: ' + selectedCard()?.github_ci_status"></span>
+              </a>
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <div class="flex items-center justify-between text-[11px] text-subtle">
+              <span>Sub-issues</span>
+              <span :if="drawerSubIssues().length > 0" class="mono" :text="String(drawerSubIssues().length)"></span>
+            </div>
+            <button
+              :for="sub in drawerSubIssues()"
+              :key="sub.id"
+              type="button"
+              class="flex gap-2 items-center px-2 py-1 text-left text-xs bg-recessed/50 hover:bg-[var(--hover)] border border-subtle rounded-md"
+              @click="openCardDrawer(sub)"
+            >
+              <span class="text-[11px] text-subtle mono" :text="sub.card_key"></span>
+              <span class="flex-1 font-medium text-ink truncate" :text="sub.title"></span>
+            </button>
+            <form class="flex gap-1.5" @submit="addDrawerSubIssue">
+              <input type="text" class="flex-1 px-2.5 h-7 text-xs phq-input" placeholder="+ Add sub-issue..." aria-label="New sub-issue title" :value="newSubIssueTitle()" @input="newSubIssueTitle.set(readInputVal($event))">
+              <button type="submit" :disabled="addingSubIssue() || !newSubIssueTitle().trim()" class="px-2.5 h-7 text-xs btn-ghost">Add</button>
+            </form>
+          </div>
+          <div :if="drawerRelations().length > 0" class="flex flex-col gap-1">
+            <div :for="rel in drawerRelations()" :key="rel.id" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/50 border border-subtle rounded-md">
+              <div class="flex flex-1 gap-2 items-center min-w-0">
+                <span class="capitalize text-[10px] phq-chip" :text="rel.relation_type.replace('_', ' ')"></span>
+                <span class="text-[11px] text-subtle mono" :text="rel.card_key"></span>
+                <button type="button" class="flex-1 text-ink text-left truncate hover:underline" @click="void openRelationTarget(rel)" :text="rel.title"></button>
+              </div>
+              <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Remove relation" @click="removeCardRelationItem(rel.id)">&times;</button>
+            </div>
+          </div>
+          <div class="flex flex-col gap-1.5">
+            <div class="flex flex-wrap gap-1.5 items-center">
+              <select class="px-2 h-7 text-xs phq-input" aria-label="Relation type" :value="relationTypeDraft()" @change="relationTypeDraft.set(readInputVal($event) as any)">
+                <option value="relates_to">Relates to</option>
+                <option value="blocks">Blocks</option>
+                <option value="blocked_by">Blocked by</option>
+                <option value="duplicate_of">Duplicate of</option>
+              </select>
+              <input
+                type="search"
+                class="flex-1 px-2.5 h-7 min-w-[160px] text-xs phq-input"
+                placeholder="Search any issue to link…"
+                aria-label="Search issue to link"
+                :value="relationSearchQuery()"
+                @input="setRelationSearchInput(readInputVal($event))"
+              >
+            </div>
+            <div :if="relationSearchQuery().trim().length > 0" class="flex flex-col gap-0.5 p-1 bg-recessed/70 border border-subtle rounded-md">
+              <div :if="relationSearching()" class="px-2 py-1 text-[11px] text-subtle">Searching workspace…</div>
+              <div :if="!relationSearching() && relationSearchResults().length === 0" class="px-2 py-1 text-[11px] text-subtle">No matching issues.</div>
+              <button
+                :for="hit in relationSearchResults()"
+                :key="hit.id"
+                type="button"
+                class="flex gap-2 items-center px-2 py-1 text-left text-xs hover:bg-[var(--hover)] rounded"
+                @click="void linkRelationTarget(hit)"
+              >
+                <span class="text-[11px] text-subtle mono" :text="hit.card_key"></span>
+                <span class="flex-1 text-ink truncate" :text="hit.title"></span>
+                <span :if="hit.board_name" class="text-[10px] text-subtle truncate" :text="hit.board_name || ''"></span>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Activity & Comments Timeline -->
+        <div class="flex flex-col gap-3 pt-4 border-subtle border-t">
+          <div class="flex gap-2 items-center justify-between">
+            <h3 class="font-medium text-muted text-xs">Activity &amp; Comments</h3>
+            <div class="flex items-center p-0.5 text-[11px] bg-recessed border border-subtle rounded-md">
+              <button type="button" class="px-2 py-0.5 rounded" :class="drawerTimelineFilter() === 'all' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('all')">All</button>
+              <button type="button" class="px-2 py-0.5 rounded" :class="drawerTimelineFilter() === 'comments' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('comments')">Comments</button>
+              <button type="button" class="px-2 py-0.5 rounded" :class="drawerTimelineFilter() === 'history' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('history')">History</button>
+            </div>
+          </div>
+          <button
+            :if="drawerHasMoreActivity() && drawerTimelineFilter() !== 'comments'"
+            type="button"
+            class="self-start px-2.5 h-6 text-[11px] btn-ghost"
+            :disabled="drawerLoadingMoreActivity()"
+            @click="void loadMoreDrawerActivity()"
+            :text="drawerLoadingMoreActivity() ? 'Loading…' : 'Load older activity'"
+          ></button>
+          <div class="flex flex-col gap-3">
+            <div :for="entry in drawerTimeline()" :key="entry.id">
+              <!-- Structured Activity Diff Row -->
+              <div :if="entry.kind === 'activity'" class="flex gap-2 items-center px-1 py-0.5 text-[11px] text-subtle">
+                <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(entry.activity.actor_name)" :text="userInitials(entry.activity.actor_name)"></span>
+                <span class="font-medium text-muted" :text="entry.activity.actor_name"></span>
+                <span class="flex-1 truncate" :text="entry.activity.summary"></span>
+                <span class="shrink-0 mono" :text="formatRelativeDate(entry.activity.created_at)"></span>
+              </div>
+
+              <!-- Comment Row -->
+              <div :for="comment in (entry.kind === 'comment' ? [entry.comment] : [])" :key="comment.id" class="flex gap-2.5 items-start">
+                <span class="flex overflow-hidden items-center justify-center shrink-0 mt-0.5 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(comment.author_name)">
+                  <img :if="comment.author_avatar" :src="comment.author_avatar || ''" :alt="comment.author_name" class="object-cover h-full w-full" />
+                  <span :if="!comment.author_avatar" :text="userInitials(comment.author_name)"></span>
+                </span>
+                <div class="flex-1 p-3 min-w-0 bg-recessed/60 border border-subtle rounded-lg">
+                  <div class="flex gap-2 items-center justify-between text-[11px] text-subtle">
+                    <span class="font-medium text-ink" :text="comment.author_name"></span>
+                    <div class="flex gap-1.5 items-center">
+                      <button type="button" :if="!comment.posted_to_github && selectedCard()?.github_issue_number && comment.user_id === user()?.id" :disabled="Boolean(retryingComment())" class="px-2 py-0.5 text-[11px] btn-ghost" @click="publishComment(comment)">Post to GitHub</button>
+                      <button type="button" :if="comment.user_id === user()?.id && editingCommentId() !== comment.id" class="px-1.5 py-0.5 text-[11px] text-subtle hover:text-ink rounded" @click="startEditComment(comment)">Edit</button>
+                      <button type="button" :if="comment.user_id === user()?.id" :disabled="commentBusy()" class="px-1.5 py-0.5 text-[11px] text-subtle hover:text-[var(--danger)] rounded" @click="deleteComment(comment)" :text="deletingCommentId() === comment.id ? 'Confirm' : 'Delete'"></button>
+                      <span :if="comment.posted_to_github" class="mono phq-chip">GitHub</span>
+                      <span class="mono" :text="formatRelativeDate(comment.created_at)"></span>
+                    </div>
+                  </div>
+                  <div :if="editingCommentId() !== comment.id" class="mt-1.5 leading-relaxed text-[13px] text-ink phq-md" @click="onMarkdownClick($event, false)" :html="renderMarkdownSafe(comment.body)"></div>
+                  <div :if="editingCommentId() !== comment.id" class="flex flex-wrap gap-1 items-center mt-2">
+                    <button
+                      :for="rx in (comment.reactions || [])"
+                      :key="rx.emoji"
+                      type="button"
+                      class="inline-flex gap-1 items-center px-1.5 h-5 text-[11px] border rounded-full transition-colors"
+                      :class="rx.reacted ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-muted hover:text-ink'"
+                      @click="toggleCommentReaction(comment, rx.emoji)"
+                    >
+                      <span :text="rx.emoji"></span>
+                      <span class="mono" :text="String(rx.count)"></span>
+                    </button>
+                    <button
+                      :for="em in REACTION_EMOJIS"
+                      :key="em"
+                      :if="!hasCommentReaction(comment, em)"
+                      type="button"
+                      class="px-1.5 h-5 text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded-full opacity-40 hover:opacity-100 transition-opacity"
+                      :aria-label="'React with ' + em"
+                      @click="toggleCommentReaction(comment, em)"
+                      :text="em"
+                    ></button>
+                  </div>
+                  <form :if="editingCommentId() === comment.id" class="flex flex-col gap-2 mt-2" @submit="saveEditComment(comment, $event)">
+                    <textarea
+                      rows="2"
+                      class="px-2.5 py-1.5 w-full text-xs phq-input"
+                      aria-label="Edit comment"
+                      :value="editingCommentBody()"
+                      @input="editingCommentBody.set(readInputVal($event))"
+                      @keydown="if (($event.metaKey || $event.ctrlKey) && $event.key === 'Enter') { $event.preventDefault(); void saveEditComment(comment, $event) } else if ($event.key === 'Escape') { $event.preventDefault(); editingCommentId.set(null) }"
+                    ></textarea>
+                    <div class="flex gap-1.5 justify-end">
+                      <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="editingCommentId.set(null)">Cancel</button>
+                      <button type="submit" :disabled="commentBusy()" class="px-2.5 h-6 text-[11px] btn-primary">Save</button>
+                    </div>
+                  </form>
+                </div>
+              </div>
+            </div>
+            <div :if="!drawerLoading() && drawerTimeline().length === 0" class="text-subtle text-xs">No activity or comments yet.</div>
+          </div>
+
+          <form class="flex flex-col gap-2" @submit="submitComment">
+            <div class="flex gap-2 items-center justify-between text-[11px]">
+              <div class="flex gap-1 items-center">
+                <button type="button" class="px-2 h-5 rounded" :class="!commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" @click="commentPreview.set(false)">Write</button>
+                <button type="button" class="px-2 h-5 rounded" :class="commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" @click="commentPreview.set(true)">Preview</button>
+              </div>
+              <div :if="members().length > 0" class="relative" data-phq-popover>
+                <button type="button" class="px-1.5 h-5 text-subtle hover:text-ink rounded" title="Mention teammate" @click="mentionMenuOpen.set(mentionMenuOpen() === 'comment' ? null : 'comment')">@ Mention</button>
+                <div :if="mentionMenuOpen() === 'comment'" class="flex absolute right-0 top-6 z-30 flex-col gap-0.5 p-1 w-44 phq-popover">
+                  <button :for="tm in members()" :key="tm.user_id" type="button" class="flex gap-1.5 items-center px-2 h-7 text-left text-xs hover:bg-[var(--hover)] rounded" @click="insertMentionInto('comment', tm.name)">
+                    <span class="truncate" :text="tm.name"></span>
+                  </button>
+                </div>
+              </div>
+            </div>
+            <textarea
+              :if="!commentPreview()"
+              rows="2"
+              class="px-3 py-2 w-full text-xs phq-input"
+              placeholder="Leave a comment... (⌘↵ to post)"
+              aria-label="Comment"
+              :value="draftCommentBody()"
+              @input="draftCommentBody.set(readInputVal($event))"
+              @keydown="if (($event.metaKey || $event.ctrlKey) && $event.key === 'Enter') { $event.preventDefault(); void submitComment($event) }"
+            ></textarea>
+            <div :if="commentPreview()" class="p-3 min-h-[60px] text-xs bg-recessed/40 border border-line rounded-md phq-md" :html="draftCommentBody().trim() ? renderMarkdownSafe(draftCommentBody()) : '<span class=&quot;text-subtle&quot;>Nothing to preview yet.</span>'"></div>
+            <div class="flex gap-2 items-center justify-between">
+              <label :if="selectedCard()?.github_issue_number" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
+                <input type="checkbox" :checked="draftCommentPostGh()" @change="draftCommentPostGh.set(readCheckboxVal($event))">
+                <span>Also post to GitHub Issue</span>
+              </label>
+              <span :if="!selectedCard()?.github_issue_number" class="text-[11px] text-subtle">Markdown &amp; @mentions supported</span>
+              <button type="submit" :disabled="commentBusy() || !draftCommentBody().trim()" class="px-3 h-7 text-xs btn-primary" :text="commentBusy() ? 'Posting...' : 'Post Comment'"></button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- Right Sticky Properties Sidebar -->
+      <div class="flex md:overflow-y-auto flex-col gap-4 shrink-0 p-4 w-full md:w-[264px] bg-recessed/35 border-line border-t md:border-l md:border-t-0 phq-scroll">
+        <div class="flex flex-col gap-2.5 text-xs">
+          <div class="font-medium text-[11px] text-subtle">Properties</div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="draftColumnId" class="text-subtle">Status</label>
+            <select id="draftColumnId" class="px-2 h-7 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event))); void saveCardChanges()">
+              <option :for="col in columns()" :key="col.id" :value="String(col.id)" :text="col.name"></option>
+            </select>
+          </div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="draftPriority" class="text-subtle">Priority</label>
+            <select id="draftPriority" class="px-2 h-7 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any); void saveCardChanges()">
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+          </div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="card-assignee" class="text-subtle">Assignee</label>
+            <select id="card-assignee" class="px-2 h-7 text-xs phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event)); void saveCardChanges()">
+              <option value="">Unassigned</option>
+              <option :for="member in members()" :key="member.user_id" :value="String(member.user_id)" :text="member.name"></option>
+            </select>
+          </div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="draftType" class="text-subtle">Type</label>
+            <select id="draftType" class="px-2 h-7 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any); void saveCardChanges()">
+              <option value="task">Task</option>
+              <option value="bug">Bug</option>
+              <option value="feature">Feature</option>
+              <option value="epic">Epic</option>
+              <option value="issue">GitHub Issue</option>
+            </select>
+          </div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="draftSprintId" class="text-subtle">Cycle</label>
+            <select id="draftSprintId" class="px-2 h-7 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event)); void saveCardChanges()">
+              <option value="">Backlog</option>
+              <option :for="sp in assignableSprints()" :key="sp.id" :disabled="sp.status === 'completed'" :value="String(sp.id)" :text="sp.name"></option>
+            </select>
+          </div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="draftPoints" class="text-subtle">Estimate</label>
+            <input id="draftPoints" type="number" min="0" class="px-2 h-7 text-xs phq-input" placeholder="Points" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))" @change="draftPoints.set(readInputVal($event)); void saveCardChanges()">
+          </div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="draftParentId" class="text-subtle">Parent</label>
+            <select id="draftParentId" class="px-2 h-7 text-xs phq-input" :value="selectedCard()?.parent_card_id ? String(selectedCard()?.parent_card_id) : ''" @change="void updateCardParent(readInputVal($event))">
+              <option value="">None</option>
+              <option :for="cand in cards().filter(x => x.id !== selectedCard()?.id)" :key="cand.id" :value="String(cand.id)" :text="cand.card_key + ' · ' + cand.title"></option>
+            </select>
+          </div>
+
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
+            <label for="draftDueDate" class="text-subtle">Due date</label>
+            <input id="draftDueDate" type="date" class="px-2 h-7 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))" @change="draftDueDate.set(readInputVal($event)); void saveCardChanges()">
+          </div>
+
+          <span :if="selectedCard()?.github_assignee" class="text-[11px] text-subtle" :text="'GitHub assignee · @' + selectedCard()?.github_assignee"></span>
+        </div>
+
+        <!-- Labels (Hairline Dot-Pills — High Contrast in Dark & Light) -->
+        <div class="flex flex-col gap-2 pt-3 border-subtle border-t">
+          <div class="flex items-center justify-between">
+            <span class="font-medium text-[11px] text-subtle">Labels</span>
+            <button type="button" class="text-[11px] text-[var(--accent-text)] hover:underline" @click="labelsModalOpen.set(true)">Manage</button>
+          </div>
+          <div class="flex flex-wrap gap-1.5 items-center">
+            <span :for="lbl in draftLabels()" :key="lbl.name" class="phq-chip">
+              <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
+              <span :text="lbl.name"></span>
+              <button type="button" class="ml-0.5 text-subtle hover:text-ink" :aria-label="'Remove label ' + lbl.name" @click="removeLabelFromSelected(lbl.name)">&times;</button>
+            </span>
+          </div>
+          <div :if="workspaceLabels().length > 0" class="flex flex-wrap gap-1">
+            <button
+              :for="wl in workspaceLabels().filter(w => !draftLabels().some(d => d.name.toLowerCase() === w.name.toLowerCase())).slice(0, 8)"
+              :key="wl.id"
+              type="button"
+              class="opacity-75 hover:opacity-100 phq-chip"
+              @click="draftLabels.set([...draftLabels(), { name: wl.name, color: wl.color }]); void saveCardChanges()"
+            >
+              <span class="shrink-0 h-1.5 w-1.5 rounded-full" :style="'background: ' + wl.color"></span>
+              <span :text="'+ ' + wl.name"></span>
+            </button>
+          </div>
+          <form class="flex gap-1.5 items-center" @submit="addLabelToSelected">
+            <input type="text" class="px-2.5 h-7 w-full text-xs phq-input" placeholder="+ Add label" aria-label="Add label" :value="draftLabelInput()" @input="draftLabelInput.set(readInputVal($event))">
+          </form>
+        </div>
+
+        <!-- Two-Way GitHub Sync -->
+        <div class="flex flex-col gap-2 pt-3 text-xs border-subtle border-t">
+          <div class="flex gap-2 items-center justify-between">
+            <span class="flex gap-1.5 items-center font-medium text-[11px] text-subtle">
+              <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
+              <span>GitHub Sync</span>
+            </span>
+            <span
+              class="text-[10px] mono"
+              :style="'color: ' + (selectedCard()?.github_sync_status === 'error' ? 'var(--danger)' : selectedCard()?.github_sync_status === 'synced' ? 'var(--ok)' : 'var(--text-3)')"
+              :text="selectedCard()?.github_sync_status || 'local'"
+            ></span>
+          </div>
+
+          <div :if="selectedCard()?.github_sync_error" class="p-2 text-[11px] text-[var(--danger)] bg-[#dc2626]/10 border border-[#dc2626]/30 rounded" :text="selectedCard()?.github_sync_error || ''"></div>
+
+          <div :if="selectedCard()?.github_issue_number" class="flex flex-col gap-2">
+            <div class="text-[11px] text-muted">
+              Linked <span class="font-medium text-ink mono" :text="(selectedCard()?.github_repo || '') + '#' + selectedCard()?.github_issue_number"></span>
+              (<span :text="selectedCard()?.github_state || 'open'"></span>)
+            </div>
+            <button type="button" :disabled="pushGithubBusy() || Boolean(conflict())" class="px-2.5 h-7 w-full text-xs btn-ghost" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Pushing...' : 'Push Updates to GitHub'"></button>
+          </div>
+
+          <div :if="!selectedCard()?.github_issue_number" class="flex flex-col gap-2">
+            <select class="px-2 h-7 w-full text-xs phq-input" aria-label="Target repository" :value="draftPushRepo()" @change="draftPushRepo.set(readInputVal($event))">
+              <option value="">Select repository...</option>
+              <option :for="r in publishTargets()" :key="r.id" :value="r.full_name" :text="r.full_name"></option>
+            </select>
+            <span :if="!publishTargets().length" class="text-[11px] text-subtle">Enable a repository in GitHub settings to publish.</span>
+            <button type="button" :disabled="pushGithubBusy() || Boolean(conflict()) || !github().connected || !draftPushRepo()" class="px-2.5 h-7 w-full text-xs btn-primary" @click="pushSelectedToGitHub()" :text="pushGithubBusy() ? 'Posting...' : 'Post as GitHub Issue'"></button>
+          </div>
+        </div>
+
+        <!-- Metadata Footer & Actions -->
+        <div class="flex flex-col gap-2 mt-auto pt-3 border-subtle border-t">
+          <span class="text-[11px] text-subtle mono" :text="'Created ' + formatRelativeDate(selectedCard()?.created_at)"></span>
+          <div class="grid gap-1.5 grid-cols-2">
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedCard() && void duplicateCard(selectedCard()!)">Clone Issue</button>
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedCard() && void archiveSingleCard(selectedCard()!)">Archive</button>
+          </div>
+          <button type="button" class="px-2.5 h-7 w-full text-xs btn-ghost" :disabled="tplBusy()" @click="void saveCardAsTemplate()">Save as Template</button>
+          <button
+            :if="canManageGithub()"
+            type="button"
+            class="px-2.5 h-7 w-full text-xs border rounded-md transition-colors"
+            :style="deleteCardConfirm() ? 'background: #dc2626; color: #fff; border-color: #dc2626' : 'color: var(--danger); border-color: var(--border)'"
+            @click="deleteSelectedCard()"
+            :text="deleteCardConfirm() ? 'Click again to delete' : 'Delete Issue'"
+          ></button>
+        </div>
+      </div>
+    </fieldset>
+  </div>
+</div>

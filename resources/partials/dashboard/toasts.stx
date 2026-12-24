@@ -1,0 +1,28 @@
+<div :if="notice() || errorBanner()" class="flex bottom-4 fixed right-4 z-[60] flex-col gap-2 max-w-sm">
+  <div :if="notice()" role="status" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs phq-popover phq-toast-in">
+    <span class="flex gap-2 items-center min-w-0">
+      <span class="shrink-0 h-2 w-2 bg-[#10b981] rounded-full"></span>
+      <span class="font-medium text-ink" :text="notice()"></span>
+    </span>
+    <div class="flex gap-1.5 items-center shrink-0">
+      <button
+        :if="undoAction()"
+        type="button"
+        class="flex gap-1 items-center px-2 h-6 font-medium text-[11px] text-ink bg-recessed hover:bg-[var(--hover)] border border-line rounded"
+        :disabled="undoBusy()"
+        @click="void runUndo()"
+      >
+        <span>Undo</span>
+        <span class="phq-kbd">Z</span>
+      </button>
+      <button type="button" class="text-subtle hover:text-ink" aria-label="Dismiss notice" @click="notice.set(''); undoAction.set(null)">&times;</button>
+    </div>
+  </div>
+  <div :if="errorBanner() && (!selectedCard() || (dialogId() !== '' && dialogId() !== 'card-editor'))" role="alert" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs border-[#dc2626]/40 phq-popover phq-toast-in">
+    <span class="flex gap-2 items-center min-w-0">
+      <span class="shrink-0 h-2 w-2 bg-[#ef4444] rounded-full"></span>
+      <span class="font-medium text-[var(--danger)]" :text="errorBanner()"></span>
+    </span>
+    <button type="button" class="text-subtle hover:text-ink" aria-label="Dismiss error" @click="errorBanner.set('')">&times;</button>
+  </div>
+</div>

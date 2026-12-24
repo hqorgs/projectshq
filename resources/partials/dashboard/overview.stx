@@ -1,0 +1,311 @@
+<section :if="!loading() && activeSection() === 'overview'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
+  <!-- Calm Matte Hero Summary with Genuine SVG Progress Ring -->
+  <div class="p-5 panel">
+    <div class="flex flex-col gap-5 items-start justify-between md:flex-row md:items-center">
+      <div class="flex flex-1 flex-col gap-5 items-start sm:flex-row sm:items-center min-w-0">
+        <!-- Genuine SVG Completion Arc -->
+        <div class="flex relative items-center justify-center shrink-0 h-24 w-24">
+          <svg class="h-24 w-24 -rotate-90" viewBox="0 0 96 96" aria-hidden="true">
+            <circle cx="48" cy="48" r="40" fill="none" stroke="var(--border)" stroke-width="5" />
+            <circle
+              cx="48"
+              cy="48"
+              r="40"
+              fill="none"
+              stroke="var(--accent)"
+              stroke-width="5"
+              stroke-linecap="round"
+              stroke-dasharray="251.33"
+              :stroke-dashoffset="String(251.33 - (251.33 * completionScore()) / 100)"
+            />
+          </svg>
+          <div class="flex absolute inset-0 flex-col items-center justify-center">
+            <span class="font-semibold text-ink text-xl mono" :text="completionScore() + '%'"></span>
+            <span class="text-[10px] text-subtle">Done</span>
+          </div>
+        </div>
+
+        <div class="flex-1 min-w-0">
+          <div class="flex flex-wrap gap-2 items-center mb-1.5">
+            <span class="phq-chip">
+              <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + (activeBoard()?.color || 'var(--accent)')"></span>
+              <span class="text-ink" :text="activeBoard()?.name || workspace()?.name || 'Workspace'"></span>
+            </span>
+            <button
+              :if="activeSprint()"
+              type="button"
+              class="hover:text-ink phq-chip"
+              @click="activeSection.set('sprints')"
+            >
+              <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
+              <span :text="(activeSprint()?.name || 'Cycle') + ' · ' + sprintProgress(activeSprint()?.id ?? 0).pct + '%'"></span>
+            </button>
+          </div>
+
+          <h2 class="font-semibold text-ink text-xl tracking-tight" :text="stats().openCards === 0 ? 'All clear across your workspace' : (stats().openCards + (stats().openCards === 1 ? ' open issue' : ' open issues'))"></h2>
+          <p class="mt-0.5 text-muted text-xs"><span :text="team()?.name || workspace()?.name || 'Personal'"></span> · <span :text="boards().length + (boards().length === 1 ? ' project' : ' projects')"></span></p>
+
+          <!-- Segmented Workspace Progress Strip -->
+          <div class="mt-3 max-w-xl">
+            <div class="flex overflow-hidden gap-0.5 h-1.5 bg-recessed rounded-full">
+              <div :if="overviewProgress().donePct > 0" class="h-full bg-[var(--accent)] transition-all" :style="'width: ' + overviewProgress().donePct + '%'"></div>
+              <div :if="overviewProgress().inProgPct > 0" class="h-full bg-[#f59e0b] transition-all" :style="'width: ' + overviewProgress().inProgPct + '%'"></div>
+              <div :if="overviewProgress().queuedPct > 0" class="h-full bg-[var(--border)] transition-all" :style="'width: ' + overviewProgress().queuedPct + '%'"></div>
+            </div>
+            <div class="flex flex-wrap gap-4 items-center mt-1.5 text-[11px] text-subtle mono">
+              <span class="inline-flex gap-1.5 items-center"><span class="h-1.5 w-1.5 bg-[var(--accent)] rounded-full"></span><span :text="overviewProgress().done + ' done'"></span></span>
+              <span class="inline-flex gap-1.5 items-center"><span class="h-1.5 w-1.5 bg-[#f59e0b] rounded-full"></span><span :text="overviewProgress().inProg + ' in progress'"></span></span>
+              <span class="inline-flex gap-1.5 items-center"><span class="h-1.5 w-1.5 bg-[var(--text-3)] rounded-full"></span><span :text="overviewProgress().queued + ' queued'"></span></span>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap gap-2 mt-3.5">
+            <button type="button" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-primary" @click="activeSection.set('board')">
+              <i class="h-3.5 w-3.5 i-hugeicons-kanban"></i>
+              <span>Open Board</span>
+            </button>
+            <button type="button" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-ghost" @click="activeSection.set('list')">
+              <i class="h-3.5 w-3.5 i-hugeicons-list-view"></i>
+              <span>Triage List</span>
+            </button>
+            <button type="button" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-ghost" @click="activeSection.set('github')">
+              <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
+              <span :text="github().connected ? ('@' + github().account_login) : 'Connect GitHub'"></span>
+            </button>
+            <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="newBoardOpen.set(true)">+ New Project</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Inline Quick Capture Bar -->
+  <form :if="activeBoard() && columns().length > 0" class="flex flex-wrap gap-2 items-center p-2.5 panel" @submit="submitOverviewQuickCapture">
+    <span class="mono phq-chip">
+      <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + (activeBoard()?.color || 'var(--accent)')"></span>
+      <span :text="activeBoard()?.key_prefix || 'BOARD'"></span>
+    </span>
+    <input
+      type="text"
+      class="flex-1 px-2.5 h-7 min-w-[200px] text-xs phq-input"
+      :placeholder="'Quick capture onto ' + (activeBoard()?.name || 'board') + '... (Press Enter)'"
+      aria-label="Quick capture title"
+      :value="overviewCaptureTitle()"
+      @input="overviewCaptureTitle.set(readInputVal($event))"
+    >
+    <select class="px-2 h-7 text-xs phq-input" aria-label="Quick capture priority" :value="overviewCapturePriority()" @change="overviewCapturePriority.set(readInputVal($event) as any)">
+      <option value="urgent">Urgent</option>
+      <option value="high">High</option>
+      <option value="medium">Medium</option>
+      <option value="low">Low</option>
+    </select>
+    <label :if="publishRepo()" class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
+      <input type="checkbox" :checked="capturePostGithub() === activeBoard()?.github_repo_full_name" @change="capturePostGithub.set(readCheckboxVal($event) ? activeBoard()?.github_repo_full_name || '' : '')">
+      <span :text="'Post to GitHub · ' + activeBoard()?.github_repo_full_name"></span>
+    </label>
+    <button type="submit" :disabled="overviewCaptureBusy() || !overviewCaptureTitle().trim()" class="inline-flex gap-1.5 items-center px-3 h-7 text-xs btn-primary">
+      <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+      <span :text="overviewCaptureBusy() ? 'Adding...' : 'Add Issue'"></span>
+    </button>
+  </form>
+
+  <!-- 4 Quiet Metric Tiles -->
+  <div class="grid gap-3 grid-cols-2 lg:grid-cols-4">
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="priorityFilter.set('all'); activeSection.set('board')">
+      <div class="flex items-center justify-between text-subtle text-xs">
+        <span>Open issues</span>
+        <i class="h-3.5 w-3.5 i-hugeicons-kanban"></i>
+      </div>
+      <div class="font-semibold text-2xl text-ink mono" :text="String(stats().openCards)"></div>
+      <div class="text-[11px] text-subtle" :text="stats().doneCards + ' completed total'"></div>
+    </button>
+
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('board')">
+      <div class="flex items-center justify-between text-subtle text-xs">
+        <span>In progress</span>
+        <span class="h-2 w-2 bg-[#f59e0b] rounded-full"></span>
+      </div>
+      <div class="font-semibold text-2xl text-ink mono" :text="String(stats().inProgressCards)"></div>
+      <div class="text-[11px] text-subtle">Active WIP across workspace</div>
+    </button>
+
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('sprints')">
+      <div class="flex items-center justify-between text-subtle text-xs">
+        <span>Completed</span>
+        <span class="h-2 w-2 bg-[var(--accent)] rounded-full"></span>
+      </div>
+      <div class="font-semibold text-2xl text-ink mono" :text="String(stats().doneCards)"></div>
+      <div class="text-[11px] text-subtle" :text="completionScore() + '% completion rate'"></div>
+    </button>
+
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('github')">
+      <div class="flex items-center justify-between text-subtle text-xs">
+        <span>GitHub synced</span>
+        <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
+      </div>
+      <div class="font-semibold text-2xl text-ink mono" :text="String(stats().githubSyncedCards)"></div>
+      <div class="text-[11px] text-subtle" :text="stats().syncedReposCount + ' of ' + stats().totalReposCount + ' repos active'"></div>
+    </button>
+  </div>
+
+  <!-- Insights Band: Stage Pipeline + Cycle Focus & Needs Attention -->
+  <div class="grid gap-4 grid-cols-1 lg:grid-cols-12">
+    <div class="flex flex-col gap-3.5 lg:col-span-7 p-4 panel">
+      <div class="flex items-center justify-between">
+        <div>
+          <h3 class="font-semibold text-[13px] text-ink" :text="(activeBoard()?.name || 'Active Board') + ' Pipeline'"></h3>
+          <p class="text-[11px] text-subtle">Stage distribution across your active board</p>
+        </div>
+        <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('board')">Open board &rarr;</button>
+      </div>
+
+      <div class="flex flex-col divide-[var(--border-2)] divide-y">
+        <button
+          :for="stage in overviewPipeline()"
+          :key="stage.id"
+          type="button"
+          class="flex flex-col gap-1.5 px-1.5 py-2.5 text-left hover:bg-[var(--hover)] rounded transition-colors"
+          @click="activeSection.set('board')"
+        >
+          <div class="flex gap-2 items-center justify-between text-xs">
+            <span class="flex gap-2 items-center font-medium text-ink">
+              <span class="flex items-center" :html="statusIconSvg(columnById().get(stage.id))"></span>
+              <span :text="stage.name"></span>
+            </span>
+            <span
+              class="text-[11px] mono"
+              :style="stage.overWip ? 'color: var(--danger)' : 'color: var(--text-3)'"
+              :text="stage.wip > 0 ? (stage.count + ' / ' + stage.wip + ' WIP') : String(stage.count)"
+            ></span>
+          </div>
+          <div class="overflow-hidden h-1 bg-recessed rounded-full">
+            <div class="h-full rounded-full transition-all" :style="'width: ' + stage.pct + '%; background: ' + (stage.overWip ? '#ef4444' : 'var(--accent)')"></div>
+          </div>
+        </button>
+        <div :if="overviewPipeline().length === 0" class="py-3 text-subtle text-xs">No columns found for this board yet.</div>
+      </div>
+
+      <div class="pt-3 border-subtle border-t">
+        <div class="mb-2 font-medium text-[11px] text-subtle">Open Priority Mix</div>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            :for="row in priorityBreakdown()"
+            :key="row.priority"
+            type="button"
+            class="hover:text-ink hover:bg-[var(--hover)] transition-colors phq-chip"
+            @click="priorityFilter.set(row.priority as any); activeSection.set('list')"
+          >
+            <span class="flex items-center" :html="priorityIconSvg(row.priority)"></span>
+            <span class="text-ink" :text="priorityLabel(row.priority)"></span>
+            <span class="text-subtle mono" :text="String(row.count)"></span>
+          </button>
+          <div :if="priorityBreakdown().length === 0" class="text-subtle text-xs">No open issues yet.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-4 lg:col-span-5">
+      <div class="p-4 panel">
+        <div class="flex items-center justify-between mb-2.5">
+          <h3 class="font-semibold text-[13px] text-ink" :text="activeSprint()?.name || 'Cycle Focus'"></h3>
+          <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('sprints')" :text="activeSprint() ? 'Manage' : 'Plan cycle'"></button>
+        </div>
+        <div :if="activeSprint()" class="flex flex-col gap-2">
+          <p :if="activeSprint()?.goal" class="text-muted text-xs" :text="activeSprint()?.goal || ''"></p>
+          <div class="overflow-hidden h-1.5 bg-recessed rounded-full">
+            <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + sprintProgress(activeSprint()?.id ?? 0).pct + '%'"></div>
+          </div>
+          <div class="flex items-center justify-between text-[11px] text-subtle mono">
+            <span :text="sprintProgress(activeSprint()?.id ?? 0).done + '/' + sprintProgress(activeSprint()?.id ?? 0).total + ' issues'"></span>
+            <span class="text-ink" :text="sprintProgress(activeSprint()?.id ?? 0).pct + '% · ' + sprintProgress(activeSprint()?.id ?? 0).pointsDone + '/' + sprintProgress(activeSprint()?.id ?? 0).pointsTotal + ' pts'"></span>
+          </div>
+        </div>
+        <p :if="!activeSprint()" class="text-subtle text-xs">No active cycle on this board yet. Group upcoming issues into a focused sprint.</p>
+      </div>
+
+      <div class="flex-1 p-4 panel">
+        <div class="flex items-center justify-between mb-2.5">
+          <h3 class="font-semibold text-[13px] text-ink">Needs Attention</h3>
+          <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('list')">View all</button>
+        </div>
+        <div class="flex flex-col">
+          <button
+            :for="card in attentionCards()"
+            :key="card.id"
+            type="button"
+            class="flex gap-2.5 items-center px-1.5 py-2 text-left phq-row"
+            @click="openCardDrawer(card)"
+          >
+            <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
+            <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
+            <span class="flex-1 min-w-0 font-medium text-[13px] text-ink truncate" :text="card.title"></span>
+            <span class="flex items-center shrink-0" :html="statusIconSvg(columnById().get(card.column_id))"></span>
+          </button>
+          <div :if="attentionCards().length === 0" class="py-4 text-center text-subtle text-xs">Nothing urgent on this board right now.</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bottom 2-Column Overview Grid: Team Projects + Activity Feed -->
+  <div class="grid gap-4 grid-cols-1 lg:grid-cols-12">
+    <div class="flex flex-col gap-3 lg:col-span-7">
+      <div class="p-4 panel">
+        <div class="flex items-center justify-between mb-3">
+          <h3 class="font-semibold text-[13px] text-ink">Team projects</h3>
+          <button type="button" class="text-[12px] text-muted hover:text-ink" @click="newBoardOpen.set(true)">+ New project</button>
+        </div>
+        <div class="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
+          <button
+            :for="b in boards()"
+            :key="b.id"
+            type="button"
+            class="flex flex-col gap-2 p-3 text-left phq-card"
+            :class="activeBoard()?.id === b.id ? 'phq-card-selected' : ''"
+            @click="selectBoard(b.id, true); activeSection.set('board')"
+          >
+            <div class="flex gap-2 items-center justify-between">
+              <span class="flex gap-2 items-center min-w-0 font-medium text-[13px] text-ink">
+                <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+                <span class="truncate" :text="b.name"></span>
+              </span>
+              <span class="shrink-0 text-[10px] text-subtle mono" :text="b.key_prefix"></span>
+            </div>
+            <p class="line-clamp-2 text-muted text-xs" :text="b.description || 'Kanban board and issue tracker.'"></p>
+            <div class="overflow-hidden h-1 bg-recessed rounded-full">
+              <div class="h-full bg-[var(--accent)] rounded-full" :style="'width: ' + boardProgressPct(b) + '%'"></div>
+            </div>
+            <div class="flex items-center justify-between pt-0.5 text-[11px] text-subtle mono">
+              <span :text="(b.open_count ?? 0) + ' open · ' + boardProgressPct(b) + '% done'"></span>
+              <span :if="b.github_repo_full_name" class="max-w-[130px] truncate" :text="b.github_repo_full_name || ''"></span>
+            </div>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Recent Activity Feed -->
+    <div class="lg:col-span-5 p-4 panel">
+      <div class="flex items-center justify-between mb-4">
+        <h3 class="font-semibold text-sm">Recent Activity</h3>
+        <span class="text-[11px] text-subtle mono" :text="activities().length + ' events'"></span>
+      </div>
+      <div class="flex flex-col divide-[var(--border-2)] divide-y">
+        <div :for="act in activities()" :key="act.id" class="flex gap-2.5 items-start py-2.5 first:pt-0 last:pb-0">
+          <span class="flex items-center justify-center shrink-0 mt-0.5 h-6 w-6 bg-recessed rounded-lg">
+            <i class="h-3.5 w-3.5" :class="activityIconClass(act.summary)"></i>
+          </span>
+          <div class="flex-1 min-w-0">
+            <div class="leading-snug text-ink text-xs" :text="act.summary"></div>
+            <div class="flex gap-2 items-center mt-1 text-[11px] text-subtle">
+              <span class="font-medium" :text="act.actor_name"></span>
+              <span>&middot;</span>
+              <span class="mono" :text="formatRelativeDate(act.created_at)"></span>
+            </div>
+          </div>
+        </div>
+        <div :if="activities().length === 0" class="py-8 text-center text-subtle text-xs">No activity recorded yet.</div>
+      </div>
+    </div>
+  </div>
+</section>

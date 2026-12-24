@@ -1,0 +1,49 @@
+<div
+  :if="contextMenu() && contextMenuCard()"
+  role="menu"
+  aria-label="Issue actions"
+  data-phq-popover
+  class="flex fixed z-[58] flex-col p-1.5 w-52 text-xs phq-popover"
+  :style="'left: ' + (contextMenu()?.x || 0) + 'px; top: ' + (contextMenu()?.y || 0) + 'px'"
+  @click.stop
+>
+  <div class="flex gap-2 items-center justify-between mb-1 px-2 py-1 text-[11px] text-subtle border-b border-subtle">
+    <span class="mono" :text="contextMenuCard()?.card_key || ''"></span>
+    <span class="truncate" :text="columnNameById(contextMenuCard()?.column_id || 0)"></span>
+  </div>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('status', contextMenu()?.cardId)">
+    <span>Status...</span><span class="phq-kbd">S</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('priority', contextMenu()?.cardId)">
+    <span>Priority...</span><span class="phq-kbd">P</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('assignee', contextMenu()?.cardId)">
+    <span>Assignee...</span><span class="phq-kbd">A</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('labels', contextMenu()?.cardId)">
+    <span>Add label...</span><span class="phq-kbd">L</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('due', contextMenu()?.cardId)">
+    <span>Due date...</span><span class="phq-kbd">D</span>
+  </button>
+  <div class="my-1 h-px bg-[var(--border-2)]"></div>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('copy-id')">
+    <span>Copy ID</span><span class="phq-kbd">⌘.</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('copy-branch')">
+    <span>Copy branch</span><span class="phq-kbd">⌘⇧.</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('copy-link')">
+    <span>Copy link</span><span class="phq-kbd">⌘⇧L</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('duplicate')">
+    <span>Duplicate issue</span>
+  </button>
+  <a :if="contextMenuCard()?.github_url" :href="contextMenuCard()?.github_url || '#'" target="_blank" rel="noreferrer" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="contextMenu.set(null)">
+    <span>Open on GitHub</span><i class="h-3 w-3 i-hugeicons-arrow-up-right-01"></i>
+  </a>
+  <div class="my-1 h-px bg-[var(--border-2)]"></div>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-[var(--danger)] hover:bg-[var(--hover)] rounded" @click="runContextAction('archive')">
+    <span>Archive issue</span><span class="phq-kbd">⌫</span>
+  </button>
+</div>

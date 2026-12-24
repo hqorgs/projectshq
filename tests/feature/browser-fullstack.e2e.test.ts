@@ -1,10 +1,9 @@
-import { resolve } from 'node:path'
 import { db } from '@stacksjs/database'
 import { route } from '@stacksjs/router'
-import { renderTemplateString } from '@stacksjs/stx'
 import { findChrome, launch, navigate, waitFor } from '@stacksjs/testing/browser'
 import { refreshDatabase } from '@stacksjs/testing/database'
 import { expect, test } from 'bun:test'
+import { renderDashboard } from '../support/dashboard'
 import { mintPersonalAccessTokenByEmail } from '../../app/Commands/AuthToken'
 import '../../routes/api'
 import '../../routes/hq'
@@ -35,11 +34,7 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
   const bearer1 = (await mintPersonalAccessTokenByEmail({ email: 'chrome@rc.test', name: 'browser-e2e', scopes: ['*'] })).access_token
   const bearer2 = (await mintPersonalAccessTokenByEmail({ email: 'teammate@rc.test', name: 'teammate-e2e', scopes: ['*'] })).access_token
 
-  const dashPath = resolve(import.meta.dir, '../../resources/views/dashboard.stx')
-  const template = (await Bun.file(dashPath).text())
-    .replace(/^[\s\S]*?<script client>/, '<script server>const authenticated = true; defineClientPayload({ authenticated })</script>\n<script client>')
-    .replace('@endsection', '')
-  const html = await renderTemplateString(template, dashPath)
+  const html = await renderDashboard()
 
   const server = Bun.serve({
     hostname: '127.0.0.1',

@@ -1,0 +1,23 @@
+<div :if="peekCard()" role="dialog" aria-modal="true" aria-label="Quick peek issue" id="peek-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[54] items-center justify-center p-4 bg-black/40 backdrop-blur-[1px]" @click.self="peekCardId.set(null)">
+  <div class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover">
+    <div class="flex gap-2 items-center justify-between">
+      <div class="flex gap-2 items-center text-xs">
+        <span class="flex items-center" :html="statusIconSvg(columnById().get(peekCard()?.column_id || 0))"></span>
+        <span class="text-subtle mono" :text="peekCard()?.card_key || ''"></span>
+        <span class="flex items-center" :html="priorityIconSvg(peekCard()?.priority || 'medium')"></span>
+      </div>
+      <div class="flex gap-1.5 items-center">
+        <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="openPeekInDrawer()">Open Full Issue</button>
+        <button type="button" class="px-1 text-subtle hover:text-ink" aria-label="Close peek" @click="peekCardId.set(null)">&times;</button>
+      </div>
+    </div>
+    <h3 class="font-semibold text-base text-ink" :text="peekCard()?.title || ''"></h3>
+    <div :if="peekCard()?.description" class="overflow-y-auto max-h-60 text-muted text-xs phq-md phq-scroll" :html="renderMarkdownSafe(peekCard()?.description || '')"></div>
+    <p :if="!peekCard()?.description" class="text-subtle text-xs">No description yet.</p>
+    <div class="flex flex-wrap gap-2 items-center pt-2 text-[11px] text-subtle border-subtle border-t">
+      <span :text="columnNameById(peekCard()?.column_id || 0)"></span>
+      <span :if="peekCard()?.assignee_name" :text="'· ' + (peekCard()?.assignee_name || '')"></span>
+      <span :if="peekCard()?.due_date" class="mono" :text="'· Due ' + formatShortDate(peekCard()?.due_date)"></span>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,208 @@
+<header class="flex sticky top-0 z-20 gap-2 items-center justify-between px-4 h-11 bg-canvas/95 border-b border-line backdrop-blur">
+  <div class="flex gap-2 items-center min-w-0">
+    <button type="button" class="flex lg:hidden items-center justify-center h-7 w-7 btn-subtle" @click="sidebarOpen.set(true)" aria-label="Open menu">
+      <i class="h-4 w-4 i-hugeicons-menu-01"></i>
+    </button>
+    <button type="button" class="hidden lg:flex items-center justify-center h-7 w-7 btn-subtle" @click="sidebarCollapsed.set(!sidebarCollapsed())" title="Toggle sidebar ([)" aria-label="Toggle sidebar">
+      <i class="h-3.5 w-3.5 i-hugeicons-sidebar-left"></i>
+    </button>
+
+    <!-- Breadcrumb -->
+    <div class="flex gap-1.5 items-center min-w-0 text-[13px]">
+      <span class="hidden sm:inline max-w-[140px] text-subtle truncate" :text="team()?.name || workspace()?.name || 'Workspace'"></span>
+      <span class="hidden sm:inline text-subtle">/</span>
+      <h1 class="font-semibold text-[13px] text-ink tracking-tight truncate" :text="activeSection() === 'inbox' ? 'Inbox' : (activeSection() === 'triage' ? 'Triage' : (activeSection() === 'my-issues' ? 'My Issues' : (activeSection() === 'team' ? 'Team Workload' : (activeSection() === 'overview' ? 'Overview' : (activeSection() === 'github' ? 'GitHub Sync' : (activeBoard()?.name || 'Board'))))))"></h1>
+      <span :if="activeBoard() && activeSection() !== 'inbox' && activeSection() !== 'triage' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" class="px-1.5 py-0.5 text-[10px] text-subtle bg-recessed border border-subtle rounded mono" :text="activeBoard()?.key_prefix || ''"></span>
+      <a :if="activeBoard()?.github_repo_full_name && activeSection() !== 'inbox' && activeSection() !== 'triage' && activeSection() !== 'my-issues' && activeSection() !== 'team' && activeSection() !== 'overview' && activeSection() !== 'github'" :href="'https://github.com/' + activeBoard()?.github_repo_full_name" target="_blank" rel="noreferrer" class="hidden md:inline-flex gap-1 items-center hover:text-ink mono phq-chip">
+        <i class="h-3 w-3 i-hugeicons-github"></i>
+        <span :text="activeBoard()?.github_repo_full_name || ''"></span>
+      </a>
+    </div>
+  </div>
+
+  <div class="flex gap-1.5 items-center shrink-0">
+    <span
+      :if="sseReconnecting()"
+      class="hidden sm:inline-flex gap-1.5 items-center px-2 h-6 text-[11px] text-[var(--warn)] bg-[var(--warn)]/10 border border-[var(--warn)]/30 rounded-full"
+      role="status"
+      title="Live sync interrupted; reconnecting automatically"
+    >
+      <span class="h-1.5 w-1.5 bg-[var(--warn)] rounded-full"></span>
+      <span>Reconnecting…</span>
+    </span>
+    <div :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')" class="relative" data-phq-popover>
+      <button
+        type="button"
+        class="inline-flex gap-1 items-center px-2 h-7 text-[11px] btn-subtle"
+        title="Import or export board issues"
+        @click="exportMenuOpen.set(!exportMenuOpen()); displayMenuOpen.set(false); filterMenuOpen.set(false)"
+      >
+        <span>Export</span>
+      </button>
+      <div :if="exportMenuOpen()" class="flex absolute right-0 top-8 z-30 flex-col gap-1 p-1.5 w-44 text-xs phq-popover">
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export CSV</a>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=json'" target="_blank" rel="noreferrer" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export JSON</a>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=md'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export Markdown</a>
+        <div class="my-0.5 h-px bg-line"></div>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
+      </div>
+    </div>
+    <button
+      :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
+      type="button"
+      class="hidden md:flex items-center justify-center h-7 w-7 btn-subtle"
+      title="Archived issues"
+      aria-label="Archived issues"
+      @click="void openArchivedDrawer()"
+    >
+      <i class="h-3.5 w-3.5 i-hugeicons-archive"></i>
+    </button>
+    <button
+      :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')"
+      type="button"
+      class="hidden md:flex items-center justify-center h-7 w-7 btn-subtle"
+      title="Project settings"
+      aria-label="Project settings"
+      @click="openProjectSettings()"
+    >
+      <i class="h-3.5 w-3.5 i-hugeicons-settings-02"></i>
+    </button>
+    <!-- Compact Board / List Switcher -->
+    <div :if="activeSection() === 'board' || activeSection() === 'list'" class="hidden sm:flex items-center p-0.5 bg-recessed border border-line rounded-md">
+      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('board')">
+        <i class="h-3 w-3 i-hugeicons-kanban"></i>
+        <span>Board</span>
+      </button>
+      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'list' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('list')">
+        <i class="h-3 w-3 i-hugeicons-list-view"></i>
+        <span>List</span>
+      </button>
+    </div>
+
+    <!-- Mobile / Tablet Overflow Menu (< md) -->
+    <div :if="activeBoard() && (activeSection() === 'board' || activeSection() === 'list')" class="md:hidden relative" data-phq-popover>
+      <button type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" aria-label="More board actions" @click="mobileHeaderMenuOpen.set(!mobileHeaderMenuOpen())">
+        <i class="h-3.5 w-3.5 i-hugeicons-more-horizontal"></i>
+      </button>
+      <div :if="mobileHeaderMenuOpen()" class="flex absolute right-0 top-8 z-30 flex-col gap-1 p-1.5 w-44 text-xs phq-popover">
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); activeSection.set(activeSection() === 'board' ? 'list' : 'board')" :text="activeSection() === 'board' ? 'Switch to List' : 'Switch to Board'"></button>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); void openArchivedDrawer()">Archived Issues</button>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); openProjectSettings()">Project Settings</button>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
+      </div>
+    </div>
+    <!-- Display Options Popover -->
+    <div :if="activeSection() === 'board' || activeSection() === 'list'" class="relative" data-phq-popover>
+      <button type="button" class="flex gap-1.5 items-center px-2.5 h-7 text-xs btn-ghost" :aria-expanded="displayMenuOpen()" @click="displayMenuOpen.set(!displayMenuOpen()); filterMenuOpen.set(false)">
+        <i class="h-3.5 w-3.5 i-hugeicons-sliders-horizontal"></i>
+        <span class="hidden sm:inline">Display</span>
+      </button>
+      <div :if="displayMenuOpen()" class="absolute right-0 top-8 z-30 p-3 w-72 text-xs phq-popover">
+        <div class="flex flex-col gap-2">
+          <div :if="activeSection() === 'list'" class="flex gap-2 items-center justify-between">
+            <span class="font-medium text-muted">Grouping</span>
+            <select class="px-2 py-1 text-[11px] phq-input" aria-label="Group list by" :value="listGroupBy()" @change="listGroupBy.set(readInputVal($event) as any)">
+              <option value="status">Status</option>
+              <option value="priority">Priority</option>
+              <option value="assignee">Assignee</option>
+              <option value="sprint">Cycle</option>
+              <option value="none">No grouping</option>
+            </select>
+          </div>
+          <div :if="activeSection() === 'board'" class="flex gap-2 items-center justify-between">
+            <span class="font-medium text-muted">Swimlanes</span>
+            <select class="px-2 py-1 text-[11px] phq-input" aria-label="Board swimlanes" :value="boardSwimlaneBy()" @change="boardSwimlaneBy.set(readInputVal($event) as any)">
+              <option value="none">None</option>
+              <option value="assignee">Assignee</option>
+              <option value="priority">Priority</option>
+            </select>
+          </div>
+          <div class="flex gap-2 items-center justify-between">
+            <span class="font-medium text-muted">Ordering</span>
+            <div class="flex gap-1 items-center">
+              <select class="px-2 py-1 text-[11px] phq-input" aria-label="Card ordering" :value="boardOrder()" @change="boardOrder.set(readInputVal($event) as any)">
+                <option value="manual">Manual</option>
+                <option value="priority">Priority</option>
+                <option value="due">Due date</option>
+                <option value="created">Created</option>
+                <option value="updated">Updated</option>
+                <option value="estimate">Estimate</option>
+                <option value="title">Title</option>
+              </select>
+              <button
+                type="button"
+                class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink bg-recessed border border-line rounded"
+                :title="boardOrderDir() === 'asc' ? 'Ascending' : 'Descending'"
+                aria-label="Toggle sort direction"
+                @click="boardOrderDir.set(boardOrderDir() === 'asc' ? 'desc' : 'asc')"
+              >
+                <i class="h-3 w-3" :class="boardOrderDir() === 'asc' ? 'i-hugeicons-arrow-up-01' : 'i-hugeicons-arrow-down-01'"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="my-2.5 h-px bg-[var(--border-2)]"></div>
+        <div class="flex items-center justify-between mb-2">
+          <span class="text-muted">Show empty groups</span>
+          <button type="button" class="phq-switch" role="switch" :aria-checked="showEmptyColumns()" :data-checked="String(showEmptyColumns())" @click="showEmptyColumns.set(!showEmptyColumns())">
+            <span class="phq-switch-thumb"></span>
+          </button>
+        </div>
+        <div class="my-2 h-px bg-[var(--border-2)]"></div>
+        <div class="mb-1.5 font-medium text-[11px] text-subtle">Display properties</div>
+        <div class="flex flex-wrap gap-1.5">
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardPriority() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardPriority.set(!showCardPriority())">Priority</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardId() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardId.set(!showCardId())">ID</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardLabels() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardLabels.set(!showCardLabels())">Labels</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardAssignee() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardAssignee.set(!showCardAssignee())">Assignee</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardEstimate() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardEstimate.set(!showCardEstimate())">Estimate</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardDue() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardDue.set(!showCardDue())">Due date</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardCounts() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardCounts.set(!showCardCounts())">Counts</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardGithub() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardGithub.set(!showCardGithub())">GitHub</button>
+        </div>
+        <div class="my-2.5 h-px bg-[var(--border-2)]"></div>
+        <div class="flex flex-col gap-1.5">
+          <div class="font-medium text-[11px] text-subtle">Saved views</div>
+          <div :if="serverSavedViews().length > 0" class="flex flex-wrap gap-1">
+            <span :for="sv in serverSavedViews()" :key="sv.id" class="inline-flex gap-1 items-center phq-chip">
+              <button type="button" class="hover:text-ink" @click="applyServerSavedView(sv)" :text="sv.name"></button>
+              <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete saved view" @click="void deleteServerSavedView(sv.id)">&times;</button>
+            </span>
+          </div>
+          <form class="flex flex-col gap-1.5" @submit="saveServerViewSubmit">
+            <div class="flex gap-1 items-center">
+              <input type="text" class="flex-1 px-2 h-6 text-[11px] phq-input" placeholder="Save current view…" :value="newServerViewName()" @input="newServerViewName.set(readInputVal($event))">
+              <button type="submit" :disabled="!newServerViewName().trim()" class="px-2 h-6 text-[11px] btn-ghost">Save</button>
+            </div>
+            <label class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+              <input type="checkbox" :checked="newServerViewShared()" @change="newServerViewShared.set(readCheckboxVal($event))">
+              <span>Share with workspace</span>
+            </label>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <button
+      :if="github().connected && canManageGithub()"
+      type="button"
+      class="flex gap-1.5 items-center px-2.5 h-7 text-xs btn-ghost"
+      :disabled="ghSyncBusy()"
+      @click="syncAllRepos(false)"
+      title="Sync GitHub repositories"
+    >
+      <i class="h-3.5 w-3.5 i-hugeicons-refresh" :class="ghSyncBusy() ? 'animate-spin' : ''"></i>
+      <span class="hidden md:inline" :text="ghSyncBusy() ? 'Syncing...' : 'Sync'"></span>
+    </button>
+
+    <button
+      :if="activeBoard() && columns().length > 0"
+      type="button"
+      class="flex gap-1.5 items-center px-2.5 h-7 text-xs btn-primary"
+      @click="openCreateModal()"
+    >
+      <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+      <span>New Issue</span>
+    </button>
+  </div>
+</header>

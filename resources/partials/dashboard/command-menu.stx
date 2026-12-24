@@ -1,0 +1,84 @@
+<div :if="commandOpen()" role="dialog" aria-modal="true" aria-label="Search commands" id="commands" tabindex="-1" @keydown="dialogs.trap($event); onCommandKeydown($event)" class="flex fixed inset-0 z-[55] items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="commandOpen.set(false)">
+  <div class="overflow-hidden max-w-xl w-full phq-popover">
+    <div class="flex gap-2.5 items-center px-4 h-11 border-b border-line">
+      <i class="h-4 w-4 text-subtle i-hugeicons-search-01"></i>
+      <input
+        type="search"
+        class="flex-1 text-[13px] text-ink bg-transparent outline-none"
+        placeholder="Type a command or search projects and issues..."
+        aria-label="Search projects, cards and commands"
+        data-initial-focus="true"
+        :value="commandQuery()"
+        @input="onCommandQueryInput(readInputVal($event))"
+      >
+      <span class="phq-kbd">ESC</span>
+    </div>
+
+    <!-- Multi-Facet FTS5 Search Filter Chips -->
+    <div class="flex flex-wrap gap-1.5 items-center px-3.5 py-2 text-[11px] bg-recessed/40 border-b border-subtle">
+      <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search priority facet" :value="cmdFacetPriority()" @change="cmdFacetPriority.set(readInputVal($event) as any); runCommandFacetSearch()">
+        <option value="">Priority</option>
+        <option value="urgent">Urgent</option>
+        <option value="high">High</option>
+        <option value="medium">Medium</option>
+        <option value="low">Low</option>
+      </select>
+      <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search state facet" :value="cmdFacetState()" @change="cmdFacetState.set(readInputVal($event) as any); runCommandFacetSearch()">
+        <option value="">State</option>
+        <option value="triage">Triage</option>
+        <option value="backlog">Backlog</option>
+        <option value="unstarted">Unstarted</option>
+        <option value="started">In Progress</option>
+        <option value="completed">Completed</option>
+      </select>
+      <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetHasPr() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetHasPr.set(!cmdFacetHasPr()); runCommandFacetSearch()">Has PR</button>
+      <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetArchived() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetArchived.set(!cmdFacetArchived()); runCommandFacetSearch()">Archived</button>
+      <button :if="cmdFacetPriority() || cmdFacetState() || cmdFacetHasPr() || cmdFacetArchived()" type="button" class="ml-auto px-2 h-6 text-[11px] text-subtle hover:text-ink" @click="resetCommandFacets()">Clear facets</button>
+    </div>
+
+    <div class="flex overflow-y-auto flex-col gap-0.5 p-1.5 max-h-80 phq-scroll">
+      <div :for="(item, idx) in commandItems()" :key="item.id" class="flex flex-col">
+        <div
+          :if="idx === 0 || commandItems()[idx - 1]?.group !== item.group"
+          class="pb-1 pt-2 px-2.5 font-medium text-[10px] text-subtle tracking-wider uppercase"
+          :text="item.group"
+        ></div>
+        <button
+          type="button"
+          class="flex gap-2.5 items-center px-2.5 h-8 w-full text-[13px] text-left rounded-md transition-colors"
+          :class="commandIndex() === idx ? 'bg-[var(--selected)] text-ink' : 'text-muted hover:bg-[var(--hover)] hover:text-ink'"
+          @mouseenter="commandIndex.set(idx)"
+          @click="runCommandItem(item)"
+        >
+          <span :if="item.color" class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + item.color"></span>
+          <span :if="item.column" class="flex items-center shrink-0" :html="statusIconSvg(item.column)"></span>
+          <span :if="!item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+          <i :if="item.icon" class="shrink-0 h-3.5 w-3.5 text-subtle" :class="item.icon"></i>
+          <span :if="item.meta" class="shrink-0 text-[11px] text-subtle mono" :text="item.meta"></span>
+          <span class="flex-1 truncate" :text="item.label"></span>
+          <span :if="item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+          <span :if="item.shortcut" class="phq-kbd" :text="item.shortcut"></span>
+        </button>
+      </div>
+
+      <div :if="commandItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-10 text-center text-subtle text-xs">
+        <span>No matching commands, projects, or issues.</span>
+        <button
+          :if="commandQuery().trim() && activeBoard() && columns().length > 0"
+          type="button"
+          class="px-3 h-7 text-xs btn-primary"
+          @click="const t = commandQuery().trim(); commandOpen.set(false); openCreateModal(); createTitle.set(t)"
+          :text="'Create issue “' + commandQuery().trim() + '”'"
+        ></button>
+      </div>
+    </div>
+
+    <div class="flex gap-4 items-center justify-between px-3.5 h-8 text-[11px] text-subtle bg-recessed/50 border-subtle border-t">
+      <div class="flex gap-3 items-center">
+        <span class="flex gap-1 items-center"><span class="phq-kbd">↑↓</span> Navigate</span>
+        <span class="flex gap-1 items-center"><span class="phq-kbd">↵</span> Select</span>
+      </div>
+      <span class="flex gap-1 items-center"><span class="phq-kbd">ESC</span> Close</span>
+    </div>
+  </div>
+</div>

@@ -1,0 +1,53 @@
+<div :if="newBoardOpen()" role="dialog" aria-modal="true" aria-label="Create project" id="create-board" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newBoardOpen.set(false)">
+  <form class="flex flex-col gap-4 p-5 max-w-md w-full phq-popover" @submit="submitNewBoard">
+    <div class="flex items-center justify-between">
+      <h2 class="font-semibold text-base">Create Project</h2>
+      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newBoardOpen.set(false)">&times;</button>
+    </div>
+
+    <div class="flex flex-col gap-1">
+      <label for="newBoardName" class="font-medium text-muted text-xs">Project Name</label>
+      <input id="newBoardName" type="text" required class="px-3 py-1.5 text-sm phq-input" placeholder="e.g. Stacks Core, Mobile App" data-initial-focus="true" :value="newBoardName()" @input="newBoardName.set(readInputVal($event))">
+    </div>
+
+    <div class="grid gap-3 grid-cols-2">
+      <div class="flex flex-col gap-1">
+        <label for="newBoardPrefix" class="font-medium text-muted text-xs">Key Prefix</label>
+        <input id="newBoardPrefix" type="text" maxlength="8" class="px-3 py-1.5 text-sm uppercase mono phq-input" placeholder="PHQ" :value="newBoardPrefix()" @input="newBoardPrefix.set(readInputVal($event))">
+      </div>
+      <div class="flex flex-col gap-1">
+        <span class="font-medium text-muted text-xs">Accent Color</span>
+        <div class="flex flex-wrap gap-1.5 items-center pt-1">
+          <button
+            :for="swatch in PRESET_COLORS"
+            :key="swatch"
+            type="button"
+            class="h-5 w-5 rounded-full transition-transform"
+            :style="'background: ' + swatch + (newBoardColor() === swatch ? '; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px ' + swatch : '')"
+            :aria-label="'Project color ' + swatch"
+            @click="newBoardColor.set(swatch)"
+          ></button>
+        </div>
+      </div>
+    </div>
+
+    <div class="flex flex-col gap-1">
+      <label for="newBoardDesc" class="font-medium text-muted text-xs">Description</label>
+      <input id="newBoardDesc" type="text" class="px-3 py-1.5 text-xs phq-input" placeholder="Short goal or scope" :value="newBoardDesc()" @input="newBoardDesc.set(readInputVal($event))">
+    </div>
+
+    <div class="flex flex-col gap-1">
+      <label for="newBoardRepo" class="font-medium text-muted text-xs">Link GitHub Repository (optional)</label>
+      <select id="newBoardRepo" :if="github().repos.length > 0" class="px-3 py-1.5 text-xs phq-input" :value="newBoardRepo()" @change="newBoardRepo.set(readInputVal($event))">
+        <option value="">None (local board)</option>
+        <option :for="r in github().repos" :key="r.id" :value="r.full_name" :text="r.full_name"></option>
+      </select>
+      <input id="newBoardRepo" :if="github().repos.length === 0" type="text" class="px-3 py-1.5 text-xs phq-input" placeholder="owner/repo" :value="newBoardRepo()" @input="newBoardRepo.set(readInputVal($event))">
+    </div>
+
+    <div class="flex gap-2 justify-end pt-1">
+      <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="newBoardOpen.set(false)">Cancel</button>
+      <button type="submit" :disabled="newBoardBusy()" class="px-3.5 h-7 text-xs btn-primary" :text="newBoardBusy() ? 'Creating...' : 'Create Project'"></button>
+    </div>
+  </form>
+</div>

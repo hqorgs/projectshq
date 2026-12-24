@@ -1,0 +1,89 @@
+<div :if="projectSettingsOpen() && activeBoard()" role="dialog" aria-modal="true" aria-label="Project settings" id="project-settings-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[56] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">
+  <form class="flex flex-col gap-3.5 p-5 max-w-md w-full phq-popover" @submit="submitProjectSettings">
+    <div class="flex items-center justify-between">
+      <h2 class="font-semibold text-ink text-sm">Project Settings</h2>
+      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">&times;</button>
+    </div>
+    <div class="flex flex-col gap-1">
+      <label class="text-[11px] text-subtle" for="editBoardName">Project name</label>
+      <input id="editBoardName" type="text" required data-initial-focus="true" class="px-2.5 h-8 text-xs phq-input" :value="editBoardName()" @input="editBoardName.set(readInputVal($event))">
+    </div>
+    <div class="flex flex-col gap-1">
+      <label class="text-[11px] text-subtle" for="editBoardDesc">Description</label>
+      <textarea id="editBoardDesc" rows="2" class="px-2.5 py-1.5 text-xs phq-input" placeholder="What does this project ship?" :value="editBoardDesc()" @input="editBoardDesc.set(readInputVal($event))"></textarea>
+    </div>
+    <div class="flex flex-col gap-1.5">
+      <span class="text-[11px] text-subtle">Project color</span>
+      <div class="flex flex-wrap gap-2 items-center">
+        <button
+          :for="swatch in PRESET_COLORS"
+          :key="swatch"
+          type="button"
+          class="h-5 w-5 rounded-full transition-transform"
+          :style="'background: ' + swatch + (editBoardColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px ' + swatch : '')"
+          :aria-label="'Project color ' + swatch"
+          @click="editBoardColor.set(swatch)"
+        ></button>
+      </div>
+    </div>
+    <div :if="canManageGithub()" class="flex flex-col gap-1">
+      <label class="text-[11px] text-subtle" for="editBoardRepo">Linked GitHub repository</label>
+      <select id="editBoardRepo" class="px-2.5 h-8 text-xs phq-input" :value="editBoardRepo()" @change="editBoardRepo.set(readInputVal($event))">
+        <option value="">None (local project)</option>
+        <option :for="r in github().repos" :key="r.id" :value="r.full_name" :text="r.full_name"></option>
+      </select>
+    </div>
+    <div class="flex flex-col gap-2 pt-2 border-subtle border-t">
+      <div class="flex items-center justify-between">
+        <span class="font-medium text-[11px] text-subtle">Issue Templates</span>
+        <button type="button" class="text-[11px] text-[var(--accent-text)] hover:underline" @click="projectSettingsOpen.set(false); labelsModalOpen.set(true)">Manage Workspace Labels</button>
+      </div>
+      <div :if="boardTemplates().length > 0" class="flex overflow-y-auto flex-col gap-1 max-h-28 phq-scroll">
+        <div :for="tpl in boardTemplates()" :key="tpl.id" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/60 border border-subtle rounded">
+          <span class="flex-1 font-medium text-ink truncate" :text="tpl.name"></span>
+          <span class="text-[10px] text-subtle mono" :text="tpl.default_priority + ' · ' + tpl.default_card_type"></span>
+          <button type="button" class="text-[11px] text-subtle hover:text-ink" @click="startEditBoardTemplate(tpl)">Edit</button>
+          <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete template" @click="void deleteBoardTemplateItem(tpl)">&times;</button>
+        </div>
+      </div>
+      <div class="grid gap-1.5 grid-cols-2">
+        <input type="text" class="px-2 h-7 text-xs phq-input" placeholder="Template name" :value="newTplName()" @input="newTplName.set(readInputVal($event))">
+        <input type="text" class="px-2 h-7 text-xs phq-input" placeholder="Title prefix (e.g. [Bug])" :value="newTplPrefix()" @input="newTplPrefix.set(readInputVal($event))">
+      </div>
+      <textarea rows="2" class="px-2 py-1 text-xs phq-input" placeholder="Default description…" :value="newTplDesc()" @input="newTplDesc.set(readInputVal($event))"></textarea>
+      <textarea rows="2" class="px-2 py-1 text-xs phq-input" placeholder="Default checklist items (one per line)…" :value="newTplChecklist()" @input="newTplChecklist.set(readInputVal($event))"></textarea>
+      <div class="flex gap-1.5 items-center">
+        <select class="px-2 h-7 text-xs phq-input" :value="newTplPriority()" @change="newTplPriority.set(readInputVal($event) as any)">
+          <option value="urgent">Urgent</option>
+          <option value="high">High</option>
+          <option value="medium">Medium</option>
+          <option value="low">Low</option>
+        </select>
+        <select class="px-2 h-7 text-xs phq-input" :value="newTplType()" @change="newTplType.set(readInputVal($event) as any)">
+          <option value="task">Task</option>
+          <option value="bug">Bug</option>
+          <option value="feature">Feature</option>
+          <option value="epic">Epic</option>
+          <option value="issue">Issue</option>
+        </select>
+        <button :if="editingTplId()" type="button" class="px-2 h-7 text-xs btn-subtle" @click="editingTplId.set(null); newTplName.set(''); newTplPrefix.set(''); newTplDesc.set(''); newTplChecklist.set('')">Cancel</button>
+        <button type="button" :disabled="tplBusy() || !newTplName().trim()" class="ml-auto px-2.5 h-7 text-xs btn-ghost" @click="void createBoardTemplateSubmit($event)" :text="editingTplId() ? 'Update Template' : '+ Add Template'"></button>
+      </div>
+    </div>
+    <div class="flex gap-2 items-center justify-between pt-2 border-subtle border-t">
+      <button
+        :if="canManageGithub()"
+        type="button"
+        class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost"
+        :disabled="editBoardBusy()"
+        @click="archiveCurrentBoard()"
+        :text="archiveBoardConfirm() ? 'Confirm archive project' : 'Archive project'"
+      ></button>
+      <span :if="!canManageGithub()"></span>
+      <div class="flex gap-1.5 items-center">
+        <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">Cancel</button>
+        <button type="submit" :disabled="editBoardBusy()" class="px-3 h-7 text-xs btn-primary" :text="editBoardBusy() ? 'Saving...' : 'Save changes'"></button>
+      </div>
+    </div>
+  </form>
+</div>

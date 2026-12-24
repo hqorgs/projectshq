@@ -1,0 +1,286 @@
+<section :if="!loading() && activeSection() === 'github'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
+  <p :if="!canManageGithub()" class="text-muted text-sm">A team administrator can manage GitHub connections and repository settings.</p>
+  <!-- Connection Panel -->
+  <div class="p-5 panel">
+    <div :if="!github().connected && canManageGithub()" class="flex flex-col gap-4 max-w-2xl">
+      <div class="flex gap-3 items-center">
+        <div class="flex items-center justify-center h-10 w-10 text-ink bg-recessed border border-line rounded-lg">
+          <i class="h-5 w-5 i-hugeicons-github"></i>
+        </div>
+        <div>
+          <h2 class="font-semibold text-base text-ink">Connect GitHub for Automatic Two-Way Sync</h2>
+          <p class="text-muted text-xs">Discover personal and organization repositories, sync issues into boards, and post updates directly to GitHub.</p>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-3">
+        <div class="flex flex-col gap-1">
+          <label for="ghTokenInput" class="font-medium text-muted text-xs">GitHub Personal Access Token (classic `repo` or fine-grained Issues R/W)</label>
+          <input id="ghTokenInput" type="password" class="px-3 py-2 text-sm mono phq-input" placeholder="ghp_... or github_pat_..." :value="ghTokenInput()" @input="ghTokenInput.set(readInputVal($event))">
+        </div>
+
+        <div class="grid gap-3 grid-cols-1 md:grid-cols-2">
+          <div class="flex flex-col gap-1">
+            <label for="ghOrgsInput" class="font-medium text-muted text-xs">Filter organizations / owners (optional, comma-separated)</label>
+            <input id="ghOrgsInput" type="text" class="px-3 py-1.5 text-xs phq-input" placeholder="Leave blank for ALL accessible repos (e.g. hqorgs, stacksjs)" :value="ghOrgsInput()" @input="ghOrgsInput.set(readInputVal($event))">
+          </div>
+          <div class="flex flex-col gap-1">
+            <label for="ghWebhookSecretInput" class="font-medium text-muted text-xs">Webhook secret (optional)</label>
+            <input id="ghWebhookSecretInput" type="password" class="px-3 py-1.5 text-xs phq-input" placeholder="Used to verify X-Hub-Signature-256" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2 pt-1">
+          <button type="button" :disabled="ghConnectBusy()" class="px-3.5 h-8 text-xs btn-primary" @click="connectGitHub(false)" :text="ghConnectBusy() ? 'Connecting & Discovering...' : 'Connect & Discover All Repos'"></button>
+          <button :if="github().has_env_token" type="button" :disabled="ghConnectBusy()" class="px-3.5 h-8 text-xs btn-ghost" @click="connectGitHub(true)">Use Server GITHUB_TOKEN</button>
+        </div>
+      </div>
+    </div>
+
+    <div :if="github().connected" class="flex flex-col gap-4">
+      <div class="flex flex-wrap gap-4 items-center justify-between">
+        <div class="flex gap-3 items-center">
+          <div class="flex items-center justify-center h-10 w-10 text-ink bg-recessed border border-line rounded-lg">
+            <i class="h-5 w-5 i-hugeicons-github"></i>
+          </div>
+          <div>
+            <div class="flex gap-2 items-center">
+              <h2 class="font-semibold text-ink text-sm" :text="'Connected as @' + (github().account_login || '')"></h2>
+              <span class="phq-chip">
+                <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
+                <span class="text-ink">Active</span>
+              </span>
+            </div>
+            <div class="flex flex-wrap gap-2 items-center mt-0.5 text-subtle text-xs mono">
+              <span :text="github().token_preview || ''"></span>
+              <span>/</span>
+              <span :text="github().last_synced_at ? ('Last synced ' + formatRelativeDate(github().last_synced_at)) : 'Never synced yet'"></span>
+            </div>
+          </div>
+        </div>
+
+        <div :if="canManageGithub()" class="flex flex-wrap gap-1.5 items-center">
+          <button type="button" :disabled="ghSyncBusy()" class="px-3 h-7 text-xs btn-primary" @click="syncAllRepos(true)" :text="ghSyncBusy() ? 'Syncing...' : 'Enable & Sync All Repos'"></button>
+          <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="syncAllRepos(false)">Sync Enabled</button>
+          <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="rediscoverRepos()">Re-discover</button>
+          <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="pendingSettings().length > 0" @click="disconnectGitHub()" :text="disconnectConfirm() ? 'Confirm disconnect' : 'Disconnect'"></button>
+          <button :if="disconnectConfirm()" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="disconnectConfirm.set(false)">Cancel</button>
+          <span role="alert" class="text-[var(--danger)] text-xs" :text="settingsErrors().disconnect || ''"></span>
+        </div>
+      </div>
+
+      <div :if="github().last_sync_summary" class="px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="github().last_sync_summary || ''"></div>
+
+      <div class="flex flex-wrap gap-5 pt-3 text-xs border-subtle border-t">
+        <div class="flex gap-2.5 items-center">
+          <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('auto_sync_enabled') !== Boolean(github().auto_sync_enabled)" :data-checked="String(pendingSettings().includes('auto_sync_enabled') !== Boolean(github().auto_sync_enabled))" :disabled="!canManageGithub() || pendingSettings().includes('auto_sync_enabled')" @click="toggleGithubSetting('auto_sync_enabled')" aria-label="Toggle auto-sync">
+            <span class="phq-switch-thumb"></span>
+          </button>
+          <span class="text-muted" :text="'Auto-sync every ' + (github().sync_interval_minutes || 5) + 'm'"></span>
+          <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().auto_sync_enabled || ''"></span>
+        </div>
+        <div class="flex gap-2.5 items-center">
+          <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled)" :data-checked="String(pendingSettings().includes('auto_push_enabled') !== Boolean(github().auto_push_enabled))" :disabled="!canManageGithub() || pendingSettings().includes('auto_push_enabled')" @click="toggleGithubSetting('auto_push_enabled')" aria-label="Toggle auto-push">
+            <span class="phq-switch-thumb"></span>
+          </button>
+          <span class="text-muted">Push edits and status changes</span>
+          <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().auto_push_enabled || ''"></span>
+        </div>
+        <div class="flex gap-2.5 items-center">
+          <button type="button" role="switch" class="phq-switch" :aria-checked="pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs)" :data-checked="String(pendingSettings().includes('sync_prs') !== Boolean(github().sync_prs))" :disabled="!canManageGithub() || pendingSettings().includes('sync_prs')" @click="toggleGithubSetting('sync_prs')" aria-label="Toggle Pull Requests sync">
+            <span class="phq-switch-thumb"></span>
+          </button>
+          <span class="text-muted">Include Pull Requests</span>
+          <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().sync_prs || ''"></span>
+        </div>
+      </div>
+      <form :if="canManageGithub()" class="flex flex-wrap gap-3 items-end text-xs" @submit="saveSyncSettings">
+        <label class="flex flex-col gap-1 text-muted">
+          Sync interval (min)
+          <input type="number" min="1" max="1440" required class="px-2.5 h-8 w-28 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghIntervalInput() || String(github().sync_interval_minutes || 5)" @input="ghIntervalInput.set(readInputVal($event))">
+        </label>
+        <label class="flex flex-1 flex-col gap-1 text-muted">
+          <span :text="github().webhook_configured ? 'Replace webhook secret' : 'Set webhook secret'"></span>
+          <input type="password" autocomplete="new-password" placeholder="Leave blank to keep the current secret" class="px-2.5 h-8 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
+        </label>
+        <button type="submit" class="px-3 h-8 btn-ghost" :disabled="pendingSettings().includes('schedule')">Save settings</button>
+        <span role="alert" class="text-[var(--danger)]" :text="settingsErrors().schedule || ''"></span>
+      </form>
+    </div>
+  </div>
+
+  <!-- Discovered Repositories Directory -->
+  <div :if="github().connected" class="flex flex-col gap-3 p-4 panel">
+    <div class="flex flex-wrap gap-2.5 items-center justify-between">
+      <div class="flex flex-wrap gap-2 items-center">
+        <input type="search" class="px-2.5 h-7 w-56 text-xs phq-input" placeholder="Search repositories..." aria-label="Search repositories" :value="ghRepoSearch()" @input="ghRepoSearch.set(readInputVal($event))">
+        <select class="px-2 h-7 text-xs phq-input" aria-label="Filter by owner" :value="ghRepoOwnerFilter()" @change="ghRepoOwnerFilter.set(readInputVal($event))">
+          <option :for="own in repoOwners()" :key="own" :value="own" :text="own === 'all' ? 'All owners / orgs' : own"></option>
+        </select>
+        <label class="flex gap-1.5 items-center text-muted text-xs cursor-pointer">
+          <input type="checkbox" :checked="ghOnlyOpenIssues()" @change="ghOnlyOpenIssues.set(readCheckboxVal($event))">
+          <span>Has open issues</span>
+        </label>
+      </div>
+      <span class="text-[11px] text-subtle mono" :text="filteredRepos().length + ' repo(s)'"></span>
+    </div>
+
+    <div class="overflow-x-auto">
+      <table class="w-full text-left border-collapse">
+        <thead>
+          <tr class="font-medium text-[11px] text-subtle border-b border-line">
+            <th class="pr-3 py-2">Repository</th>
+            <th class="px-3 py-2 w-24 text-right">Open Issues</th>
+            <th class="px-3 py-2 w-36">Board Target</th>
+            <th class="px-3 py-2 w-24 text-center">Auto-Sync</th>
+            <th class="pl-3 py-2 w-28 text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody class="text-xs">
+          <tr :for="repo in filteredRepos()" :key="repo.id" class="phq-row">
+            <td class="pr-3 py-2.5">
+              <div class="flex gap-2 items-center">
+                <span class="font-medium text-ink mono" :text="repo.full_name"></span>
+                <span :if="repo.is_private" class="phq-chip">private</span>
+              </div>
+              <div :if="repo.description" class="mt-0.5 max-w-md text-subtle truncate" :text="repo.description || ''"></div>
+            </td>
+            <td class="px-3 py-2.5 text-muted text-right mono" :text="String(repo.open_issues_count || 0)"></td>
+            <td class="px-3 py-2.5">
+              <button type="button" class="px-2 h-6 text-[11px] btn-ghost" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" @click="toggleRepoSetting(repo, 'auto_create_board')" :text="repo.auto_create_board ? 'Dedicated board' : 'Unified GH board'"></button>
+            </td>
+            <td class="px-3 py-2.5 text-center">
+              <button type="button" role="switch" class="mx-auto phq-switch" :aria-label="'Sync ' + repo.full_name" :aria-checked="Boolean(repo.sync_enabled)" :data-checked="String(Boolean(repo.sync_enabled))" :disabled="!canManageGithub() || pendingSettings().includes(String(repo.id))" @click="toggleRepoSetting(repo, 'sync_enabled')">
+                <span class="phq-switch-thumb"></span>
+              </button>
+              <span role="alert" class="text-[var(--danger)]" :text="settingsErrors()[String(repo.id)] || ''"></span>
+            </td>
+            <td class="pl-3 py-2.5 text-right">
+              <button
+                type="button"
+                class="inline-flex gap-1 items-center px-2.5 h-6 text-[11px] btn-ghost"
+                :disabled="!canManageGithub() || ghSyncingRepoId() !== null || pendingSettings().includes(String(repo.id))"
+                @click="syncOneRepo(repo)"
+              >
+                <i class="h-3 w-3 i-hugeicons-refresh" :class="ghSyncingRepoId() === repo.id ? 'animate-spin' : ''"></i>
+                <span :text="ghSyncingRepoId() === repo.id ? 'Syncing' : 'Sync'"></span>
+              </button>
+            </td>
+          </tr>
+          <tr :if="filteredRepos().length === 0">
+            <td colspan="5" class="py-8 text-center text-subtle">No repositories match this filter.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <!-- Inbound Webhook Info with 1-Click Copy -->
+  <div class="p-4 panel">
+    <div class="flex gap-2 items-center justify-between">
+      <div>
+        <h3 class="font-semibold text-[13px] text-ink">Real-time GitHub Webhook (Optional)</h3>
+        <p class="mt-0.5 text-muted text-xs">Enable the repository and set the same webhook secret here and in GitHub. Subscribe to issues and issue comments.</p>
+      </div>
+      <button type="button" class="flex gap-1.5 items-center shrink-0 px-2.5 h-7 text-xs btn-ghost" @click="copyText(webhookUrl(), 'webhook URL')">
+        <i class="h-3.5 w-3.5 i-hugeicons-copy-01"></i>
+        <span>Copy URL</span>
+      </button>
+    </div>
+    <div class="mt-2.5 px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="'POST ' + webhookUrl() + ' · Events: issues, issue_comment, pull_request, pull_request_review, check_suite'"></div>
+    <div class="flex gap-2 items-center justify-between mt-3 pt-2.5 border-subtle border-t">
+      <button type="button" class="text-muted text-xs hover:text-ink" @click="ghDeliveriesOpen.set(!ghDeliveriesOpen()); if (ghDeliveriesOpen()) void loadGhDeliveries()" :text="ghDeliveriesOpen() ? 'Hide recent deliveries' : 'View recent webhook deliveries'"></button>
+      <button :if="ghDeliveriesOpen()" type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="void loadGhDeliveries()">Refresh</button>
+    </div>
+    <div :if="ghDeliveriesOpen()" class="flex flex-col gap-1.5 mt-2">
+      <p :if="ghDeliveriesLoading()" class="text-[11px] text-subtle">Loading deliveries…</p>
+      <p :if="!ghDeliveriesLoading() && ghDeliveries().length === 0" class="text-[11px] text-subtle">No inbound GitHub webhook deliveries recorded yet.</p>
+      <div :for="d in ghDeliveries().slice(0, 15)" :key="d.id" class="flex flex-wrap gap-2 items-center justify-between px-2.5 py-1.5 text-[11px] bg-recessed/50 border border-subtle rounded">
+        <div class="flex gap-2 items-center min-w-0">
+          <span class="px-1.5 py-0.5 font-medium rounded mono" :class="d.status === 'processed' ? 'text-[#10b981] bg-[#10b981]/10' : d.status === 'failed' ? 'text-[var(--danger)] bg-[var(--danger)]/10' : 'text-subtle bg-recessed'" :text="d.status"></span>
+          <span class="font-medium text-ink mono" :text="d.event_type"></span>
+          <span :if="d.repo_full_name" class="text-muted truncate mono" :text="d.repo_full_name || ''"></span>
+        </div>
+        <span class="text-[10px] text-subtle mono" :text="formatRelativeDate(d.received_at || undefined)"></span>
+        <p :if="d.error" class="w-full text-[10px] text-[var(--danger)] mono" :text="d.error || ''"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- Outbound Workspace Webhooks (Admin/Owner) -->
+  <section :if="canManageGithub()" class="flex flex-col gap-3 p-4 text-xs panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between">
+      <div>
+        <h3 class="font-semibold text-[13px] text-ink">Outbound Workspace Webhooks</h3>
+        <p class="text-muted">Push signed HMAC-SHA256 JSON events to Slack bots, CI, or custom automation endpoints.</p>
+      </div>
+      <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadWorkspaceWebhooks()">Refresh</button>
+    </div>
+    <div :if="lastCreatedHookSecret()" class="flex flex-wrap gap-2 items-center justify-between p-2.5 bg-[#10b981]/10 border border-[#10b981]/30 rounded-md">
+      <span class="text-ink">Signing secret (shown once): <code class="mono" :text="lastCreatedHookSecret()"></code></span>
+      <div class="flex gap-1.5">
+        <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="copyText(lastCreatedHookSecret(), 'webhook secret')">Copy</button>
+        <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="lastCreatedHookSecret.set('')">Dismiss</button>
+      </div>
+    </div>
+    <form class="grid gap-2 grid-cols-1 md:grid-cols-4" @submit="createWorkspaceWebhook">
+      <input type="text" required class="px-2.5 h-8 text-xs phq-input" placeholder="Webhook name" :value="newHookName()" @input="newHookName.set(readInputVal($event))">
+      <input type="url" required class="px-2.5 h-8 text-xs phq-input" placeholder="https://example.com/hook" :value="newHookUrl()" @input="newHookUrl.set(readInputVal($event))">
+      <input type="text" class="px-2.5 h-8 text-xs mono phq-input" placeholder="Events (e.g. * or card.moved)" :value="newHookEvents()" @input="newHookEvents.set(readInputVal($event))">
+      <button type="submit" class="px-3 h-8 text-xs btn-primary">Add Webhook</button>
+    </form>
+    <div class="flex flex-col gap-1.5">
+      <p :if="webhooksLoading()" class="text-[11px] text-subtle">Loading webhooks…</p>
+      <p :if="!webhooksLoading() && workspaceWebhooks().length === 0" class="text-[11px] text-subtle">No outbound webhooks configured yet.</p>
+      <div :for="hook in workspaceWebhooks()" :key="hook.id" class="flex flex-col gap-2 px-3 py-2 bg-recessed/50 border border-subtle rounded-md">
+        <div class="flex flex-wrap gap-2 items-center justify-between">
+          <div class="flex flex-col gap-0.5 min-w-0">
+            <div class="flex flex-wrap gap-2 items-center">
+              <span class="font-medium text-ink" :text="hook.name"></span>
+              <span class="text-[10px] mono phq-chip" :text="hook.is_enabled ? 'Enabled' : 'Paused'"></span>
+              <span :if="hook.last_delivery_status" class="text-[10px] text-subtle mono" :text="'Last: ' + hook.last_delivery_status + (hook.last_delivered_at ? ' · ' + formatRelativeDate(hook.last_delivered_at) : '')"></span>
+            </div>
+            <span class="text-[11px] text-muted truncate mono" :text="hook.url + ' · ' + (hook.events || ['*']).join(', ')"></span>
+          </div>
+          <div class="flex flex-wrap gap-1.5 items-center shrink-0">
+            <button type="button" class="px-2 h-6 text-[11px] btn-ghost" :disabled="hookTestingId() === hook.id" @click="void testWorkspaceWebhook(hook)" :text="hookTestingId() === hook.id ? 'Sending…' : 'Send Test'"></button>
+            <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void toggleWebhookDeliveries(hook.id)" :text="expandedWebhookId() === hook.id ? 'Hide Log' : 'Deliveries'"></button>
+            <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void rotateWorkspaceWebhookSecret(hook)">Rotate Secret</button>
+            <button type="button" class="px-2 h-6 text-[11px] btn-subtle" @click="void toggleWorkspaceWebhook(hook)" :text="hook.is_enabled ? 'Pause' : 'Enable'"></button>
+            <button type="button" class="px-2 h-6 text-[11px] text-[var(--danger)] btn-subtle" @click="void deleteWorkspaceWebhook(hook)">Delete</button>
+          </div>
+        </div>
+        <div :if="expandedWebhookId() === hook.id" class="flex flex-col gap-1 pt-2 border-subtle border-t">
+          <span :if="webhookDeliveriesLoading()" class="text-[11px] text-subtle">Loading delivery history…</span>
+          <span :if="!webhookDeliveriesLoading() && webhookDeliveries().length === 0" class="text-[11px] text-subtle">No deliveries recorded yet. Click Send Test to verify this endpoint.</span>
+          <div :for="del in webhookDeliveries().slice(0, 12)" :key="del.id" class="flex flex-wrap gap-2 items-center justify-between text-[11px] mono">
+            <span class="text-ink" :text="del.event_type"></span>
+            <span :class="del.status.startsWith('http_2') ? 'text-[#10b981]' : 'text-[var(--danger)]'" :text="del.status + (del.error ? ' · ' + del.error : '')"></span>
+            <span class="text-subtle" :text="formatRelativeDate(del.delivered_at)"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Team Admin: Personal Board Transfer (Moved out of Overview Hero) -->
+  <section :if="teamAdmin()" class="flex flex-col gap-2 p-4 text-xs panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between">
+      <div>
+        <h3 class="font-semibold text-[13px] text-ink">Workspace Administration</h3>
+        <p class="text-muted">Move an existing personal board into this team workspace.</p>
+      </div>
+      <button type="button" class="px-2.5 h-7 text-xs btn-ghost" :disabled="transferring()" @click="previewTransfer()">Preview personal boards</button>
+    </div>
+    <div :if="transfer() && transfer()?.teamId === team()?.id" class="flex flex-col gap-2.5 pt-2 border-subtle border-t">
+      <p class="text-muted">All members of <strong class="text-ink" :text="transfer()?.teamName"></strong> will see the board, cards, comments, checklists and sprints. Credentials stay private.</p>
+      <p :if="!transfer()?.boards.length" class="text-subtle">No personal boards available.</p>
+      <div :for="entry in (transfer()?.boards || [])" :key="entry.id" class="flex flex-wrap gap-2 items-center">
+        <span class="text-ink" :text="entry.name + ' · ' + entry.card_count + ' cards'"></span>
+        <button :if="transferId() !== entry.id" type="button" class="px-2 h-6 text-xs btn-ghost" :disabled="!entry.eligible || transferring()" @click="transferId.set(entry.id)" :text="entry.eligible ? 'Select board' : 'Unavailable'"></button>
+        <button :if="transferId() === entry.id" type="button" class="px-2 h-6 text-xs btn-primary" :disabled="transferring()" @click="confirmTransfer()" :text="'Confirm move to ' + transfer()?.teamName"></button>
+      </div>
+      <button type="button" class="self-start px-2 h-6 text-xs btn-ghost" :disabled="transferring()" @click="transfer.set(null)">Cancel</button>
+    </div>
+  </section>
+</section>

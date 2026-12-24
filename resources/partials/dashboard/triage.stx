@@ -1,0 +1,49 @@
+<section :if="!loading() && activeSection() === 'triage'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-4xl w-full">
+  <div class="flex flex-wrap gap-3 items-center justify-between">
+    <div>
+      <h2 class="font-semibold text-ink text-lg tracking-tight">Triage Queue</h2>
+      <p class="text-muted text-xs">Incoming issues awaiting review across projects. Accept to backlog/todo, snooze for 24h, or decline.</p>
+    </div>
+    <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadTriage()">Refresh</button>
+  </div>
+  <div class="overflow-hidden panel">
+    <div :if="triageLoading()" class="flex flex-col gap-2 p-4">
+      <div class="h-10 w-full phq-skeleton"></div>
+      <div class="h-10 w-full phq-skeleton"></div>
+    </div>
+    <div :if="!triageLoading() && triageItems().length === 0" class="flex flex-col gap-2 items-center justify-center py-14 text-center">
+      <i class="h-6 w-6 text-subtle i-hugeicons-flag-02"></i>
+      <p class="font-medium text-ink text-xs">Triage zero</p>
+      <p class="text-[11px] text-subtle">Issues placed in a Triage column appear here for quick accept, duplicate link, snooze, or decline.</p>
+    </div>
+    <div :if="!triageLoading() && triageItems().length > 0" class="flex flex-col">
+      <div :for="item in triageItems()" :key="item.id" class="flex flex-col gap-2 px-4 py-3 phq-row">
+        <div class="flex flex-wrap gap-3 items-center justify-between">
+          <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="void openRemoteCard(item.board_id, item)">
+            <span class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
+            <span class="shrink-0 text-[11px] text-subtle mono" :text="item.card_key"></span>
+            <span class="flex-1 font-medium text-[13px] text-ink truncate" :text="item.title"></span>
+            <span :if="item.board_name" class="phq-chip" :text="item.board_name || ''"></span>
+          </button>
+          <div class="flex flex-wrap gap-1.5 items-center shrink-0">
+            <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="void triageAction(item, 'accept')">Accept</button>
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="triageDupCardId.set(triageDupCardId() === item.id ? null : item.id); triageDupQuery.set(''); triageDupResults.set([])">Duplicate…</button>
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="void triageAction(item, 'snooze', { until: new Date(Date.now() + 24 * 3600_000).toISOString() })">Tomorrow</button>
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="void triageAction(item, 'snooze', { until: new Date(Date.now() + 7 * 86400_000).toISOString() })">Next Week</button>
+            <button type="button" class="px-2 h-7 text-[var(--danger)] text-xs btn-subtle" @click="void triageAction(item, 'decline')">Decline</button>
+          </div>
+        </div>
+        <div :if="triageDupCardId() === item.id" class="flex flex-col gap-1.5 p-2.5 bg-recessed/60 border border-subtle rounded-md">
+          <input type="search" class="px-2.5 h-7 text-xs phq-input" placeholder="Search original issue by key or title…" :value="triageDupQuery()" @input="void searchTriageDuplicates(readInputVal($event))">
+          <div :if="triageDupResults().length > 0" class="flex flex-col gap-1">
+            <button :for="cand in triageDupResults()" :key="cand.id" type="button" class="flex gap-2 items-center px-2 py-1 text-left text-xs hover:bg-[var(--hover)] rounded" @click="void triageAction(item, 'duplicate', { duplicate_of_card_id: cand.id })">
+              <span class="text-subtle mono" :text="cand.card_key"></span>
+              <span class="flex-1 text-ink truncate" :text="cand.title"></span>
+              <span class="text-[10px] text-[var(--accent-text)]">Mark duplicate</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>

@@ -1,0 +1,103 @@
+<div :if="quickPicker() && quickPickerCard()" role="dialog" aria-modal="true" aria-label="Quick edit issue" id="quick-picker-dialog" tabindex="-1" @keydown="dialogs.trap($event); onQuickPickerKeydown($event)" class="flex fixed inset-0 z-[56] items-start justify-center p-4 pt-24 bg-black/35 backdrop-blur-[1px]" @click.self="quickPicker.set(null)">
+  <div class="overflow-hidden max-w-sm w-full phq-popover" data-phq-popover>
+    <div class="flex gap-2 items-center justify-between px-3.5 h-10 border-b border-line">
+      <div class="flex gap-2 items-center min-w-0 text-xs">
+        <span class="text-subtle mono" :text="quickPickerCard()?.card_key || ''"></span>
+        <span class="capitalize font-medium text-ink" :text="'Set ' + (quickPicker()?.kind || '')"></span>
+      </div>
+      <span class="phq-kbd">ESC</span>
+    </div>
+
+    <div :if="quickPicker()?.kind === 'priority'" class="flex flex-col p-1.5 text-xs">
+      <button
+        :for="(p, idx) in (['urgent', 'high', 'medium', 'low'] as const)"
+        :key="p"
+        type="button"
+        class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+        :class="quickPickerIndex() === idx ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
+        @mouseenter="quickPickerIndex.set(idx)"
+        @click="applyQuickPriority(p)"
+      >
+        <span class="flex gap-2 items-center">
+          <span class="flex items-center" :html="priorityIconSvg(p)"></span>
+          <span :text="priorityLabel(p)"></span>
+        </span>
+        <span class="flex gap-1.5 items-center">
+          <i :if="quickPickerCard()?.priority === p" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+          <span class="phq-kbd" :text="String(idx + 1)"></span>
+        </span>
+      </button>
+    </div>
+
+    <div :if="quickPicker()?.kind === 'status'" class="flex flex-col p-1.5 text-xs">
+      <button
+        :for="(col, idx) in columns()"
+        :key="col.id"
+        type="button"
+        class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+        :class="quickPickerIndex() === idx ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
+        @mouseenter="quickPickerIndex.set(idx)"
+        @click="applyQuickStatus(col.id)"
+      >
+        <span class="flex gap-2 items-center min-w-0">
+          <span class="flex items-center" :html="statusIconSvg(col)"></span>
+          <span class="truncate" :text="col.name"></span>
+        </span>
+        <span class="flex gap-1.5 items-center">
+          <i :if="quickPickerCard()?.column_id === col.id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+          <span :if="idx < 9" class="phq-kbd" :text="String(idx + 1)"></span>
+        </span>
+      </button>
+    </div>
+
+    <div :if="quickPicker()?.kind === 'assignee'" class="flex overflow-y-auto flex-col p-1.5 max-h-64 text-xs phq-scroll">
+      <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink rounded-md" :class="quickPickerIndex() === 0 ? 'bg-[var(--selected)] text-ink' : 'hover:bg-[var(--hover)]'" @mouseenter="quickPickerIndex.set(0)" @click="applyQuickAssignee(null, null)">
+        <span>Unassigned</span>
+        <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+      </button>
+      <button
+        :for="(m, idx) in members()"
+        :key="m.user_id"
+        type="button"
+        class="flex gap-2 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+        :class="quickPickerIndex() === idx + 1 ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
+        @mouseenter="quickPickerIndex.set(idx + 1)"
+        @click="applyQuickAssignee(m.user_id, m.name)"
+      >
+        <span class="flex gap-2 items-center min-w-0">
+          <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(m.name)" :text="userInitials(m.name)"></span>
+          <span class="truncate" :text="m.name"></span>
+        </span>
+        <i :if="quickPickerCard()?.assignee_user_id === m.user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+      </button>
+    </div>
+
+    <form :if="quickPicker()?.kind === 'due' || quickPicker()?.kind === 'estimate' || quickPicker()?.kind === 'labels'" class="flex flex-col gap-2.5 p-3 text-xs" @submit="submitQuickPickerValue($event)">
+      <div :if="quickPicker()?.kind === 'labels' && quickPickerLabelChoices().length > 0" class="flex flex-wrap gap-1.5">
+        <button
+          :for="lbl in quickPickerLabelChoices()"
+          :key="lbl.name"
+          type="button"
+          class="inline-flex gap-1.5 items-center px-2 py-0.5 text-[11px] border rounded-full transition-colors"
+          :class="(quickPickerCard()?.labels || []).some(l => l.name.toLowerCase() === lbl.name.toLowerCase()) ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-muted hover:text-ink hover:bg-[var(--hover)]'"
+          @click="toggleQuickLabel(lbl.name)"
+        >
+          <span class="h-1.5 w-1.5 rounded-full" :style="'background:' + lbl.color"></span>
+          <span :text="lbl.name"></span>
+        </button>
+      </div>
+      <input
+        :type="quickPicker()?.kind === 'due' ? 'date' : quickPicker()?.kind === 'estimate' ? 'number' : 'text'"
+        class="px-2.5 h-8 w-full text-xs phq-input"
+        data-initial-focus="true"
+        :placeholder="quickPicker()?.kind === 'labels' ? 'New label name (press Enter)...' : quickPicker()?.kind === 'estimate' ? 'Story points (empty to clear)' : ''"
+        :value="quickPickerInput()"
+        @input="quickPickerInput.set(readInputVal($event))"
+      >
+      <div class="flex gap-1.5 items-center justify-end">
+        <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="quickPicker.set(null)">Cancel</button>
+        <button type="submit" class="px-3 h-7 text-xs btn-primary">Apply</button>
+      </div>
+    </form>
+  </div>
+</div>

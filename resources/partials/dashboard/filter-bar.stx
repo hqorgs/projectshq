@@ -1,0 +1,99 @@
+<div :if="!loading() && (activeSection() === 'board' || activeSection() === 'list')" class="flex flex-wrap gap-2 items-center justify-between px-4 py-1.5 min-h-[36px] bg-canvas border-b border-subtle">
+  <div class="flex flex-wrap gap-1.5 items-center">
+    <div class="relative" data-phq-popover>
+      <button type="button" class="flex gap-1.5 items-center px-2 h-6 text-xs btn-ghost" :aria-expanded="filterMenuOpen()" @click="filterMenuOpen.set(!filterMenuOpen()); displayMenuOpen.set(false)">
+        <i class="h-3 w-3 i-hugeicons-filter-horizontal"></i>
+        <span>Filter</span>
+      </button>
+      <div :if="filterMenuOpen()" class="flex absolute left-0 top-7 z-30 flex-col gap-2.5 p-3 w-[272px] text-xs phq-popover">
+        <div class="flex flex-col gap-1">
+          <span class="text-[11px] text-subtle">Status</span>
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by status" :value="statusFilter()" @change="statusFilter.set(readInputVal($event))">
+            <option value="all">All statuses</option>
+            <option :for="col in columns()" :key="col.id" :value="String(col.id)" :text="col.name"></option>
+          </select>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span class="text-[11px] text-subtle">Priority</span>
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by priority" :value="priorityFilter()" @change="priorityFilter.set(readInputVal($event) as any)">
+            <option value="all">All priorities</option>
+            <option value="urgent">Urgent</option>
+            <option value="high">High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span class="text-[11px] text-subtle">Assignee</span>
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by assignee" :value="assigneeFilter()" @change="assigneeFilter.set(readInputVal($event))">
+            <option value="all">Anyone</option>
+            <option value="unassigned">Unassigned</option>
+            <option :for="m in members()" :key="m.user_id" :value="String(m.user_id)" :text="m.name"></option>
+          </select>
+        </div>
+        <div :if="availableLabels().length > 0" class="flex flex-col gap-1">
+          <span class="text-[11px] text-subtle">Label</span>
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by label" :value="labelFilter()" @change="labelFilter.set(readInputVal($event))">
+            <option value="all">All labels</option>
+            <option :for="lbl in availableLabels()" :key="lbl" :value="lbl" :text="lbl"></option>
+          </select>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span class="text-[11px] text-subtle">Type</span>
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by type" :value="typeFilter()" @change="typeFilter.set(readInputVal($event) as any)">
+            <option value="all">All types</option>
+            <option value="task">Task</option>
+            <option value="bug">Bug</option>
+            <option value="feature">Feature</option>
+            <option value="epic">Epic</option>
+            <option value="issue">GitHub Issue</option>
+          </select>
+        </div>
+        <div class="flex flex-col gap-1">
+          <span class="text-[11px] text-subtle">Cycle</span>
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by sprint" :value="sprintFilter()" @change="sprintFilter.set(readInputVal($event))">
+            <option value="all">All cycles</option>
+            <option value="backlog">Backlog only</option>
+            <option :for="sp in sprints()" :key="sp.id" :value="String(sp.id)" :text="sp.name + ' (' + sp.status + ')'"></option>
+          </select>
+        </div>
+        <label class="flex gap-2 items-center cursor-pointer">
+          <input type="checkbox" :checked="myIssuesOnly()" @change="myIssuesOnly.set(readCheckboxVal($event))">
+          <span class="text-muted">Assigned to me</span>
+        </label>
+        <label class="flex gap-2 items-center cursor-pointer">
+          <input type="checkbox" :checked="overdueOnlyFilter()" @change="overdueOnlyFilter.set(readCheckboxVal($event))">
+          <span class="text-muted">Overdue only</span>
+        </label>
+        <label class="flex gap-2 items-center cursor-pointer">
+          <input type="checkbox" :checked="githubOnlyFilter()" @change="githubOnlyFilter.set(readCheckboxVal($event))">
+          <span class="text-muted">Linked to GitHub only</span>
+        </label>
+      </div>
+    </div>
+
+    <input
+      type="search"
+      data-view-search="true"
+      class="px-2.5 h-6 w-52 text-xs phq-input"
+      placeholder="Filter or is:urgent, label:..."
+      aria-label="Search cards"
+      :value="searchQuery()"
+      @input="searchQuery.set(readInputVal($event))"
+    >
+
+    <!-- Removable Active Filter Chips -->
+    <span :for="chip in activeFilterChips()" :key="chip.key" class="phq-chip">
+      <span class="text-subtle" :text="chip.label + ' is'"></span>
+      <span class="text-ink" :text="chip.value"></span>
+      <button type="button" class="ml-0.5 text-subtle hover:text-ink" :aria-label="'Remove ' + chip.label + ' filter'" @click="chip.remove()">&times;</button>
+    </span>
+    <button :if="activeFilterChips().length > 0" type="button" class="px-2 h-6 text-[11px] text-muted hover:text-ink border border-line rounded-full" @click="saveCurrentView()">Save view</button>
+    <button :if="activeFilterChips().length > 1" type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink" @click="clearFilters()">Clear all</button>
+  </div>
+
+  <div class="flex gap-2 items-center">
+    <span class="text-[11px] text-subtle mono" :text="filteredCards().length + ' issues'"></span>
+    <button :if="activeSection() === 'board'" type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="newColOpen.set(!newColOpen())">+ Column</button>
+  </div>
+</div>

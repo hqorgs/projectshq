@@ -1,0 +1,96 @@
+<div :if="createModalOpen()" role="dialog" aria-modal="true" aria-label="Create issue" id="create-issue" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-start justify-center p-4 pt-20 bg-black/50 backdrop-blur-[1px]" @click.self="createModalOpen.set(false)">
+  <form
+    class="flex overflow-hidden flex-col max-w-xl w-full phq-popover"
+    @submit="submitCreateModal"
+    @keydown="if (($event.metaKey || $event.ctrlKey) && $event.key === 'Enter') { $event.preventDefault(); void submitCreateModal() }"
+  >
+    <div class="flex items-center justify-between px-4 py-2.5 text-xs border-b border-subtle">
+      <div class="flex gap-1.5 items-center text-muted">
+        <span :text="activeBoard()?.key_prefix || 'ISSUE'" class="px-1.5 py-0.5 text-[10px] bg-recessed border border-subtle rounded mono"></span>
+        <span class="text-subtle">›</span>
+        <span class="font-medium text-ink">New issue</span>
+        <select
+          :if="boardTemplates().length > 0"
+          class="ml-2 px-2 h-6 text-[11px] phq-input"
+          aria-label="Apply issue template"
+          :value="createTemplateId()"
+          @change="applyCreateTemplate(readInputVal($event))"
+        >
+          <option value="">Template…</option>
+          <option :for="tpl in boardTemplates()" :key="tpl.id" :value="String(tpl.id)" :text="tpl.name"></option>
+        </select>
+      </div>
+      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="createModalOpen.set(false)">&times;</button>
+    </div>
+
+    <div class="flex flex-col gap-2 px-4 py-3">
+      <input
+        type="text"
+        required
+        data-initial-focus="true"
+        class="w-full font-semibold text-base text-ink placeholder:text-subtle bg-transparent outline-none"
+        placeholder="Issue title"
+        aria-label="New issue title"
+        :value="createTitle()"
+        @input="createTitle.set(readInputVal($event))"
+      >
+      <textarea
+        rows="4"
+        class="w-full leading-relaxed text-[13px] text-ink placeholder:text-subtle bg-transparent outline-none resize-none"
+        placeholder="Add description (Markdown supported)..."
+        aria-label="New issue description"
+        :value="createDesc()"
+        @input="createDesc.set(readInputVal($event))"
+      ></textarea>
+    </div>
+
+    <div class="flex flex-wrap gap-1.5 items-center px-4 py-2.5 border-subtle border-t">
+      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial status" :value="String(createColumnId())" @change="createColumnId.set(Number(readInputVal($event)))">
+        <option :for="col in columns()" :key="col.id" :value="String(col.id)" :text="col.name"></option>
+      </select>
+      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial priority" :value="createPriority()" @change="createPriority.set(readInputVal($event) as any)">
+        <option value="urgent">Urgent</option>
+        <option value="high">High</option>
+        <option value="medium">Medium</option>
+        <option value="low">Low</option>
+      </select>
+      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial type" :value="createType()" @change="createType.set(readInputVal($event) as any)">
+        <option value="task">Task</option>
+        <option value="bug">Bug</option>
+        <option value="feature">Feature</option>
+        <option value="epic">Epic</option>
+        <option value="issue">Issue</option>
+      </select>
+      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial assignee" :value="createAssignee()" @change="createAssignee.set(readInputVal($event))">
+        <option value="">Assignee</option>
+        <option :for="m in members()" :key="m.user_id" :value="String(m.user_id)" :text="m.name"></option>
+      </select>
+      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial cycle" :value="createSprintId()" @change="createSprintId.set(readInputVal($event))">
+        <option value="">Backlog</option>
+        <option :for="sp in assignableSprints()" :key="sp.id" :value="String(sp.id)" :text="sp.name"></option>
+      </select>
+      <input type="number" min="0" class="px-2 h-6 w-16 text-[11px] phq-input" placeholder="Pts" aria-label="Story points" :value="createPoints()" @input="createPoints.set(readInputVal($event))">
+      <input type="date" class="px-2 h-6 text-[11px] phq-input" aria-label="Due date" :value="createDueDate()" @input="createDueDate.set(readInputVal($event))">
+    </div>
+
+    <div class="flex flex-wrap gap-3 items-center justify-between px-4 py-2.5 bg-recessed/50 border-subtle border-t">
+      <div class="flex gap-3 items-center">
+        <label class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+          <input type="checkbox" :checked="createMore()" @change="createMore.set(readCheckboxVal($event))">
+          <span>Create more</span>
+        </label>
+        <label :if="publishRepo()" class="flex gap-1.5 items-center text-[11px] text-muted cursor-pointer">
+          <input type="checkbox" :checked="createPostGithub() === activeBoard()?.github_repo_full_name" @change="createPostGithub.set(readCheckboxVal($event) ? activeBoard()?.github_repo_full_name || '' : '')">
+          <span :text="'Post to ' + activeBoard()?.github_repo_full_name"></span>
+        </label>
+      </div>
+      <div class="flex gap-2 items-center">
+        <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="createModalOpen.set(false)">Cancel</button>
+        <button type="submit" :disabled="createBusy() || !createTitle().trim()" class="flex gap-1.5 items-center px-3 h-7 text-xs btn-primary">
+          <span :text="createBusy() ? 'Creating...' : 'Create issue'"></span>
+          <span class="text-[10px] opacity-75 mono">⌘↵</span>
+        </button>
+      </div>
+    </div>
+  </form>
+</div>
