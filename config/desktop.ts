@@ -18,7 +18,7 @@ const config: DesktopConfig = {
     bundleId: 'org.projectshq.app',
     teamId: envVars.APPLE_TEAM_ID || '3JJRNQW6B7',
     version: envVars.MACOS_APP_VERSION || '1.0.0',
-    buildNumber: envVars.APPLE_BUILD_NUMBER || envVars.GITHUB_RUN_NUMBER || '91',
+    buildNumber: envVars.APPLE_BUILD_NUMBER || envVars.GITHUB_RUN_NUMBER || '93',
     minimumSystemVersion: '13.0',
     category: 'public.app-category.productivity',
     url: envVars.PROJECTSHQ_URL || 'https://projectshq.org',
