@@ -226,7 +226,7 @@ async function refresh(): Promise<void> {
     if (!signal.aborted) {
       if (err instanceof RequestError && [401, 403, 404].includes(err.status))
         boardData.set(null)
-      notice.set(err instanceof Error ? err.message : (boardData() ? 'Offline — showing cached cycle.' : 'Unable to load cycles.'))
+      notice.set(err instanceof Error ? err.message : (boardData() ? 'Offline, showing cached cycle.' : 'Unable to load cycles.'))
     }
   }
   finally {

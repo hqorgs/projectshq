@@ -471,7 +471,7 @@ async function selectBoard(boardId: number): Promise<void> {
       const authOrMissing = err instanceof RequestError && [401, 403, 404].includes(err.status)
       if (!cached || authOrMissing)
         clearBoard()
-      errorText.set(err instanceof Error ? err.message : (cached ? 'Offline — showing cached board.' : 'Unable to load board.'))
+      errorText.set(err instanceof Error ? err.message : (cached ? 'Offline, showing cached board.' : 'Unable to load board.'))
     }
   }
   finally {
@@ -528,7 +528,7 @@ async function refresh(): Promise<void> {
         clearBoard()
         workspace.set(null)
       }
-      errorText.set(err instanceof Error ? err.message : (boardData() ? 'Offline — showing cached board.' : 'Unable to load workspace.'))
+      errorText.set(err instanceof Error ? err.message : (boardData() ? 'Offline, showing cached board.' : 'Unable to load workspace.'))
       triggerHaptic('error')
     }
   }
