@@ -5,8 +5,6 @@ export type Destination = 'overview' | 'board' | 'list' | 'sprints' | 'team' | '
 export interface DestinationItem {
   id: Destination
   label: string
-  /** The page's own title, where the label alone would be too short. */
-  title?: string
   /** The digit that opens it with the Command key. */
   key: string
   icon: string
@@ -21,12 +19,12 @@ export const destinationGroups: ReadonlyArray<{ header: string, items: readonly 
     header: 'Workspace',
     items: [
       { id: 'overview', label: 'Overview', key: '1', icon: 'square.grid.2x2' },
-      { id: 'board', label: 'Board', title: 'Kanban Board', key: '2', icon: 'rectangle.3.group' },
+      { id: 'board', label: 'Board', key: '2', icon: 'rectangle.3.group' },
       { id: 'list', label: 'List', key: '3', icon: 'list.bullet' },
-      { id: 'sprints', label: 'Cycles', title: 'Cycles & Backlog', key: '4', icon: 'flag' },
-      { id: 'team', label: 'Team', title: 'Team Boards', key: '5', icon: 'person.2' },
-      { id: 'github', label: 'GitHub Sync', title: 'GitHub Two-Way Sync', key: '6', icon: 'arrow.triangle.2.circlepath' },
-      { id: 'roadmap', label: 'Roadmap', title: 'Roadmap & Timeline', key: '7', icon: 'calendar' },
+      { id: 'sprints', label: 'Cycles', key: '4', icon: 'flag' },
+      { id: 'team', label: 'Team', key: '5', icon: 'person.2' },
+      { id: 'github', label: 'GitHub Sync', key: '6', icon: 'arrow.triangle.2.circlepath' },
+      { id: 'roadmap', label: 'Roadmap', key: '7', icon: 'calendar' },
     ],
   },
   {

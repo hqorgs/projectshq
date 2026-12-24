@@ -189,8 +189,7 @@ type GitHubRepoSort = 'issues' | 'synced' | 'name'
 function sectionLabel(section: Section): string {
   if (section === 'member')
     return 'Member Board'
-  const page = destinationFor(section)
-  return page?.title ?? page?.label ?? ''
+  return destinationFor(section)?.label ?? ''
 }
 
 const EMPTY_CARDS: ProjectsCard[] = []
@@ -887,7 +886,7 @@ const activeBoard = derived<ProjectsBoard | null>(() => {
 const toolbarTitle = derived(() => {
   const sec = activeSection()
   if (sec === 'board' || sec === 'list')
-    return activeBoard()?.name || 'Kanban Board'
+    return activeBoard()?.name || 'Board'
   if (sec === 'member')
     return activeMemberLane()?.member.name || 'Member Board'
   return sectionLabel(sec)
