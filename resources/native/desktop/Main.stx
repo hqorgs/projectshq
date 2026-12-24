@@ -958,6 +958,8 @@ const inspectorCollapsed = state(false)
 const inspecting = derived(() => Boolean(selectedCard()) && inspectorSection() === activeSection())
 const compactDetail = derived(() => inspecting() && !inspectorCollapsed() && (!contentWidth() || contentWidth() < 800))
 const stackedBoard = derived(() => compactDetail() && (contentWidth() ? contentWidth() < 560 : narrowWindow()))
+// The split view reports its width only once it changes, so a window that opens small starts from an estimate.
+const boardWidth = derived(() => contentWidth() || (narrowWindow() ? 706 : 1024))
 // Use the live split width so a resized inspector never squeezes a card into a sliver.
 const laneWidth = derived(() => boardWidth() / Math.max(1, visibleColumns().length))
 // Use whole columns at rest. The outer document scrolls horizontally, and
@@ -975,7 +977,7 @@ const noMatches = derived(() => {
   return activeSection() === 'board' ? !visibleColumns().some(col => cardsInColumn(col.id).length) : !filteredCards().length
 })
 const boardMinWidth = derived(() => {
-  if (activeSection() !== 'board' || !contentWidth() || laneWidth() >= 206 || noMatches())
+  if (activeSection() !== 'board' || laneWidth() >= 206 || noMatches())
     return 0
   return visibleColumns().length * laneStride() + 12
 })
@@ -993,8 +995,6 @@ function trackBoardScroll(event: { nativeEvent?: { contentOffset?: { x?: number 
   const offset = event.nativeEvent?.contentOffset?.x ?? event.contentOffset?.x ?? 0
   const first = Math.max(0, Math.round(offset / laneStride()))
   if (first !== leftmostColumn())
-// The split view reports its width only once it changes, so a window that opens small starts from an estimate.
-const boardWidth = derived(() => contentWidth() || (narrowWindow() ? 706 : 1024))
     leftmostColumn.set(first)
 }
 
@@ -1226,7 +1226,6 @@ function cycleDates(cycle: ProjectsSprint): string {
   return start ? 'From ' + dayLabel(start) : end ? 'Until ' + dayLabel(end) : 'No dates'
 }
 
-function counted(count: number, noun: string): string {
 /** A status or role as a label: "active" reads "Active". */
 function titled(word: string | null | undefined): string {
   return word ? word.charAt(0).toUpperCase() + word.slice(1) : ''
@@ -1236,6 +1235,7 @@ function pointsLabel(points: number): string {
   return points + (points === 1 ? ' pt' : ' pts')
 }
 
+function counted(count: number, noun: string): string {
   return count + ' ' + noun + (count === 1 ? '' : 's')
 }
 
@@ -3710,6 +3710,8 @@ function changeAccount(next: ProjectsProfile | null): void {
     cancelProfileRequests(old)
   account.abort()
   account = new AbortController()
+  offline.set(false)
+  lastSyncedAt.set(null)
   boardAbortController?.abort()
   memberBoardAbortController?.abort()
   teamLoad?.abort()
@@ -3720,8 +3722,6 @@ function changeAccount(next: ProjectsProfile | null): void {
   clearAllFilters()
   profile.set(next)
   workspace.set(null)
-  offline.set(false)
-  lastSyncedAt.set(null)
   memberBoardData.set(null)
   activeMemberUserId.set(null)
   memberFocusedColumnId.set(null)
@@ -3798,6 +3798,7 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
     if (signal.aborted)
       return
     applyBoard(p, snap)
+    loadSucceeded()
     void loadDesktopBoardTemplates(p, snap.board.id)
     void loadDesktopWorkspaceLabels(p)
     if (activeSection() === 'sprints')
@@ -3808,7 +3809,6 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
     if (!signal.aborted) {
       const authOrMissing = err instanceof RequestError && [401, 403, 404].includes(err.status)
       if (!cached || authOrMissing)
-    loadSucceeded()
         resetBoard()
       loadFailed(err, 'Unable to load board.')
     }
@@ -3864,6 +3864,7 @@ async function refresh(silent = false): Promise<void> {
     if (ws.team && ['overview', 'team', 'member'].includes(activeSection()))
       void refreshTeamBoards(false, 0, activeSection() === 'overview')
     lastRefreshAt = Date.now()
+    loadSucceeded()
   }
   catch (err) {
     if (!signal.aborted) {
@@ -3874,7 +3875,6 @@ async function refresh(silent = false): Promise<void> {
       }
       loadFailed(err, 'Could not refresh ProjectsHQ workspace.')
     }
-    loadSucceeded()
   }
   finally {
     if (!signal.aborted) {
@@ -6128,16 +6128,6 @@ const splash = derived(() => computeLaunchSplashVisuals({
 }))
 const dashboardShellStyle = derived(() => splash().dashboardStyle(theme().canvas))
 onMount(() => {
-  if (_splashPhase() === 'done')
-    return
-  return playLaunchSplash((frame: LaunchSplashFrame) => {
-    batch(() => {
-      _splashPhase.set(frame.phase)
-      _splashCollapse.set(frame.collapse)
-      _splashOpacity.set(frame.opacity)
-      _splashExit.set(frame.exit)
-    })
-onMount(() => {
   // Keeps "Synced 4m ago" true, and tries again by itself while the server is out of reach.
   clockTimer = setInterval(() => {
     if (!appIsActive)
@@ -6148,6 +6138,16 @@ onMount(() => {
   }, 30_000)
 })
 
+onMount(() => {
+  if (_splashPhase() === 'done')
+    return
+  return playLaunchSplash((frame: LaunchSplashFrame) => {
+    batch(() => {
+      _splashPhase.set(frame.phase)
+      _splashCollapse.set(frame.collapse)
+      _splashOpacity.set(frame.opacity)
+      _splashExit.set(frame.exit)
+    })
   })
 })
 onMount(() => {
@@ -6343,6 +6343,8 @@ onMount(() => {
   })
 
   return () => {
+    if (clockTimer)
+      clearInterval(clockTimer)
     if (autoRefreshTimer)
       clearInterval(autoRefreshTimer)
     stopBeforeQuit()
@@ -6353,8 +6355,6 @@ onMount(() => {
     if (cmdSearchTimer)
       clearTimeout(cmdSearchTimer)
     liveRefresh?.cancel()
-    if (clockTimer)
-      clearInterval(clockTimer)
     stopSseStream?.()
     stopSseStream = null
     boardAbortController?.abort()
@@ -6523,7 +6523,7 @@ onMount(() => {
               <Icon :symbol="item.symbol" class="h-[13px] w-[13px]" :style="{ color: item.color || theme().metadata.color }" aria-hidden="true" />
               <Text :if="item.meta && item.group === 'Issues'" class="font-mono text-[11px]" :style="theme().metadata" :text="item.meta" />
               <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="item.label" />
-              <Text :if="item.meta && item.group !== 'Issues'" class="font-mono text-[11px]" :style="theme().metadata" :text="item.meta" />
+              <Text :if="item.meta && item.group !== 'Issues'" class="text-[11px]" :style="theme().metadata" :text="item.meta" />
             </Pressable>
           </View>
         </View>
@@ -6536,6 +6536,11 @@ onMount(() => {
       <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="retryBusy()" title="Dismiss" @click="pendingGitHub.set(pendingGitHub().slice(1))" />
       <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="retryBusy()" title="Retry GitHub" @click="retryGitHubSave()" />
     </View>
+    <View :if="profile() && offline()" testID="offline-banner" animationType="fade-scale" accessibilityRole="alert" class="flex-row gap-[8px] items-center shrink-0 mt-[6px] mx-[14px] px-[12px] py-[7px] rounded-[8px]" :style="theme().notice">
+      <Icon symbol="wifi.slash" class="h-[13px] w-[13px]" :style="theme().warning" aria-hidden="true" />
+      <Text class="flex-1 text-[12px]" :style="theme().text" :numberOfLines="1" :text="workspace() ? 'You are offline. Showing the last saved version.' : 'ProjectsHQ cannot be reached. Check your connection.'" />
+      <Button testID="offline-retry" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="loading()" :title="loading() ? 'Trying…' : 'Try Again'" @click="void refresh()" />
+    </View>
     <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[6px] mx-[14px] px-[12px] py-[8px] border rounded-[8px]" :style="theme().error">
       <Text class="flex-1 font-medium text-[12px]" :style="theme().danger" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
@@ -6545,11 +6550,6 @@ onMount(() => {
     </View>
 
     <View :if="activeSection() === 'board' || activeSection() === 'list'" class="flex-col gap-[8px] shrink-0 px-[14px] py-[8px] border-b" :style="theme().bar">
-    <View :if="profile() && offline()" testID="offline-banner" animationType="fade-scale" accessibilityRole="alert" class="flex-row gap-[8px] items-center shrink-0 mt-[6px] mx-[14px] px-[12px] py-[7px] rounded-[8px]" :style="theme().notice">
-      <Icon symbol="wifi.slash" class="h-[13px] w-[13px]" :style="theme().warning" aria-hidden="true" />
-      <Text class="flex-1 text-[12px]" :style="theme().text" :numberOfLines="1" :text="workspace() ? 'You are offline. Showing the last saved version.' : 'ProjectsHQ cannot be reached. Check your connection.'" />
-      <Button testID="offline-retry" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="loading()" :title="loading() ? 'Trying…' : 'Try Again'" @click="void refresh()" />
-    </View>
       <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-row gap-[8px] items-center'">
         <NativeSegmentedControl testID="project-view" accessibilityLabel="Project view" class="h-[26px] w-[128px] text-[12px]" :items="cardViewOptions" :value="activeSection()" @change="chooseNavigation($event.value)" />
         <Text :if="!narrowWindow()" class="text-[11px]" :style="theme().metadata" :text="resultCount()" />
@@ -6655,7 +6655,7 @@ onMount(() => {
         <View class="flex-row gap-[8px] items-center">
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Project name" :value="editProjectName()" @input="editProjectName.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Description" :value="editProjectDesc()" @input="editProjectDesc.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
-          <TextInput class="h-[26px] w-[86px] font-mono text-[11px]" placeholder="#4a52d6" :value="editProjectColor()" @input="editProjectColor.set(readEventText($event))" />
+          <TextInput class="h-[26px] w-[86px] text-[11px]" placeholder="#4a52d6" :value="editProjectColor()" @input="editProjectColor.set(readEventText($event))" />
         </View>
         <View class="flex-col gap-[6px] pt-[6px] border-t" :style="theme().lineSubtle">
           <Text class="font-semibold text-[11px]" :style="theme().metadata" text="Workspace Labels" />
@@ -6670,7 +6670,7 @@ onMount(() => {
           </View>
           <View class="flex-row gap-[6px] items-center">
             <TextInput class="flex-1 h-[24px] text-[11px]" placeholder="New workspace label…" :value="newDesktopLabelName()" @input="newDesktopLabelName.set(readEventText($event))" @submit="void handleCreateDesktopWorkspaceLabel()" />
-            <TextInput class="h-[24px] w-[78px] font-mono text-[11px]" placeholder="#4a52d6" :value="newDesktopLabelColor()" @input="newDesktopLabelColor.set(readEventText($event))" />
+            <TextInput class="h-[24px] w-[78px] text-[11px]" placeholder="#4a52d6" :value="newDesktopLabelColor()" @input="newDesktopLabelColor.set(readEventText($event))" />
             <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="!newDesktopLabelName().trim()" title="Add Label" @click="void handleCreateDesktopWorkspaceLabel()" />
           </View>
           <View :if="boardTemplates().length > 0" class="flex-col gap-[4px] pt-[4px]">
@@ -6723,7 +6723,7 @@ onMount(() => {
           <Picker :if="boardTemplates().length > 0" testID="composer-template" accessibilityLabel="Issue template" class="h-[24px] w-[142px] text-[11px]" :options="composerTemplateOptions()" :value="composerTemplateId()" @change="applyDesktopComposerTemplate($event.value)" />
           <Picker :if="composerAssigneeOptions().length > 1" testID="composer-assignee" accessibilityLabel="Assignee" class="h-[24px] w-[142px] text-[11px]" :options="composerAssigneeOptions()" :value="composerAssigneeId()" @change="composerAssigneeId.set($event.value)" />
           <Picker :if="composerSprintOptions().length > 1" testID="composer-sprint" accessibilityLabel="Cycle" class="h-[24px] w-[142px] text-[11px]" :options="composerSprintOptions()" :value="composerSprintId()" @change="composerSprintId.set($event.value)" />
-          <TextInput testID="composer-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="Due YYYY-MM-DD" class="h-[24px] w-[124px] font-mono text-[11px]" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))" @submit="void handleComposerSubmit()" />
+          <TextInput testID="composer-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="Due YYYY-MM-DD" class="h-[24px] w-[124px] text-[11px]" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))" @submit="void handleComposerSubmit()" />
         </View>
         <View :class="narrowWindow() || quickDestination() ? 'flex-col gap-[8px]' : 'flex-row gap-[8px] items-center justify-between'">
           <View class="flex-row flex-wrap gap-[6px] items-center">
@@ -6751,7 +6751,7 @@ onMount(() => {
         <Picker :if="bulkAssigneeOptions().length > 2" testID="bulk-assignee-picker" accessibilityLabel="Assign selected issues" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkAssigneeOptions()" value="" @change="if ($event.value) void handleBulkAssignee($event.value)" />
         <Picker :if="bulkSprintOptions().length > 2" testID="bulk-sprint-picker" accessibilityLabel="Assign selected issues to cycle" class="h-[25px] w-[126px] text-[12px]" :disabled="bulkBusy()" :options="bulkSprintOptions()" value="" @change="if ($event.value) void handleBulkSprint($event.value === 'none' ? null : Number($event.value))" />
         <Picker :if="bulkLabelOptions().length > 1" testID="bulk-label-picker" accessibilityLabel="Add label to selected issues" class="h-[25px] w-[116px] text-[12px]" :disabled="bulkBusy()" :options="bulkLabelOptions()" value="" @change="if ($event.value) void handleBulkAddLabel($event.value)" />
-        <TextInput testID="bulk-due-input" accessibilityLabel="Bulk due date YYYY-MM-DD" placeholder="Due YYYY-MM-DD" class="h-[25px] w-[108px] font-mono text-[11px]" :value="bulkDueDateDraft()" @input="bulkDueDateDraft.set(readEventText($event))" @submit="void handleBulkDueDate()" />
+        <TextInput testID="bulk-due-input" accessibilityLabel="Bulk due date YYYY-MM-DD" placeholder="Due YYYY-MM-DD" class="h-[25px] w-[108px] text-[11px]" :value="bulkDueDateDraft()" @input="bulkDueDateDraft.set(readEventText($event))" @submit="void handleBulkDueDate()" />
         <Button variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Archive" @click="handleBulkArchive()" />
         <Button :if="workspace()?.team?.role === 'owner' || workspace()?.team?.role === 'admin' || !workspace()?.team" variant="danger" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().danger" title="Delete" @click="void handleBulkDelete()" />
         <Button variant="secondary" class="h-[25px] text-[12px]" :disabled="bulkBusy()" :style="theme().text" title="Clear" @click="selectedBulkIds.set([])" />
@@ -6866,7 +6866,7 @@ onMount(() => {
               </View>
               <View class="flex-row gap-[6px] items-center shrink-0">
                 <DesktopBadge :theme="theme()" :if="stage.overWip" :label="'WIP ' + stage.count + '/' + stage.wipLimit" tone="danger" />
-                <Text :if="!stage.overWip" class="font-medium font-mono text-[11px]" :style="theme().secondary" :text="stage.wipLimit > 0 ? (stage.count + '/' + stage.wipLimit) : String(stage.count)" />
+                <Text :if="!stage.overWip" class="font-medium text-[11px]" :style="theme().secondary" :text="stage.wipLimit > 0 ? (stage.count + '/' + stage.wipLimit) : String(stage.count)" />
               </View>
             </View>
             <View class="overflow-hidden h-[4px] w-full rounded-full" :style="theme().track">
@@ -6924,7 +6924,7 @@ onMount(() => {
             </View>
             <View class="flex-row items-center justify-between">
               <Text class="font-medium text-[11px]" :text="sprintCompletion() + ' completed'" />
-              <Text class="font-medium font-mono text-[11px]" :style="theme().success" :text="activeSprintStats().pct + '%' + (activeSprintStats().totalPoints ? ' · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts' : '')" />
+              <Text class="font-medium text-[11px]" :style="theme().success" :text="activeSprintStats().pct + '%' + (activeSprintStats().totalPoints ? ' · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts' : '')" />
             </View>
           </View>
 
@@ -7034,7 +7034,7 @@ onMount(() => {
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="row.board.github_repo_full_name ? ('GitHub · ' + row.board.github_repo_full_name) : 'No GitHub repository'" />
-            <Text class="font-medium font-mono text-[11px]" :style="theme().secondary" :text="row.progressPct + '% done'" />
+            <Text class="font-medium text-[11px]" :style="theme().secondary" :text="row.progressPct + '% done'" />
           </View>
           <View class="overflow-hidden h-[3px] w-full rounded-full" :style="theme().track">
             <View
@@ -7110,7 +7110,7 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
         <Text class="font-mono font-semibold text-[9px]" :style="theme().metadata" :numberOfLines="1" :text="col.name.slice(0, 4).toUpperCase()" />
-        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).length)" />
+        <Text class="text-[11px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).length)" />
         <Icon symbol="chevron.right" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
       </Pressable>
       <View :if="!collapsedBoardColIds().includes(col.id)" class="flex-row gap-[4px] items-center pb-[4px] px-[8px]">
@@ -7211,7 +7211,7 @@ onMount(() => {
               <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: lbl.color }" aria-hidden="true" />
               <Text class="text-[10px]" :numberOfLines="1" :tooltip="lbl.name" :style="theme().metadata" :text="lbl.name" />
             </View>
-            <Text :if="showBoardLabels() && !compactCards() && !wideCards() && normalizedCardLabels(card).length > 3" class="font-mono text-[10px]" :style="theme().metadata" :text="'+' + (normalizedCardLabels(card).length - 3)" />
+            <Text :if="showBoardLabels() && !compactCards() && !wideCards() && normalizedCardLabels(card).length > 3" class="text-[10px]" :style="theme().metadata" :text="'+' + (normalizedCardLabels(card).length - 3)" />
             <View :if="!compactCards() && card.github_pr_number" class="flex-row gap-[3px] items-center px-[5px] h-[18px] rounded-full" :style="theme().chip" :tooltip="'PR #' + card.github_pr_number + ' (' + (card.github_pr_state || 'open') + ')'">
               <Icon symbol="arrow.triangle.pull" class="h-[10px] w-[10px]" :style="pullRequestStyle(card.github_pr_state)" />
               <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'PR #' + card.github_pr_number" />
@@ -7229,12 +7229,12 @@ onMount(() => {
               <Pressable :if="(card.checklist_total ?? 0) > 0" :testID="'card-checklist-' + card.id" class="flex-row gap-[2px] items-center h-[18px] rounded-[4px]" :style="theme().plain"
                 :accessibilityLabel="'Open checklist for ' + card.card_key" tooltip="Open checklist" @click.stop="openCardInspector(card, false, 'checklist')">
                 <Icon :symbol="card.checklist_done === card.checklist_total ? 'checkmark.circle.fill' : 'checklist'" class="h-[11px] w-[11px]" :style="card.checklist_done === card.checklist_total ? theme().success : theme().metadata" />
-                <Text class="font-mono text-[10px]" :style="card.checklist_done === card.checklist_total ? theme().success : theme().metadata" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
+                <Text class="text-[10px]" :style="card.checklist_done === card.checklist_total ? theme().success : theme().metadata" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total" />
               </Pressable>
               <Pressable :if="(card.comment_count ?? 0) > 0" :testID="'card-comments-' + card.id" class="flex-row gap-[2px] items-center h-[18px] rounded-[4px]" :style="theme().plain"
                 :accessibilityLabel="'Open comments for ' + card.card_key" tooltip="Open comments" @click.stop="openCardInspector(card, false, 'comments')">
                 <Icon symbol="bubble.left" class="h-[11px] w-[11px]" :style="theme().metadata" />
-                <Text class="font-mono text-[10px]" :style="theme().metadata" :text="String(card.comment_count)" />
+                <Text class="text-[10px]" :style="theme().metadata" :text="String(card.comment_count)" />
               </Pressable>
             </View>
           </View>
@@ -7266,7 +7266,7 @@ onMount(() => {
     <View :for="lane in boardSwimlanes()" :key="lane.id" class="flex-col gap-[8px] p-[10px] border rounded-[8px]" :style="theme().panel">
       <View class="flex-row gap-[8px] items-center">
         <Text class="font-semibold text-[12px]" :text="lane.label" />
-        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="String(filteredCards().filter(lane.filter).length)" />
+        <Text class="text-[11px]" :style="theme().metadata" :text="String(filteredCards().filter(lane.filter).length)" />
       </View>
       <View class="flex-row gap-[8px] items-stretch">
         <View
@@ -7282,7 +7282,7 @@ onMount(() => {
           <View class="flex-row gap-[5px] items-center px-[4px]">
             <Icon :symbol="columnSymbol(col)" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
             <Text class="flex-1 font-medium text-[11px]" :numberOfLines="1" :text="col.name" />
-            <Text class="font-mono text-[10px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).filter(lane.filter).length)" />
+            <Text class="text-[10px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).filter(lane.filter).length)" />
           </View>
           <Pressable
             :for="card in cardsInColumn(col.id).filter(lane.filter)"
@@ -7317,7 +7317,7 @@ onMount(() => {
           <Icon :symbol="collapsedListGroupIds().includes(group.id) ? 'chevron.right' : 'chevron.down'" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
           <Icon :symbol="group.symbol" class="h-[13px] w-[13px]" :style="{ color: group.color }" aria-hidden="true" />
           <Text class="font-medium text-[12px]" :text="group.label" />
-          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="String(group.cards.length)" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="String(group.cards.length)" />
         </Pressable>
         <Button variant="toolbar" iconOnly symbol="plus" :title="'Add card to ' + group.label" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="openComposer(group.colId ?? undefined)" />
       </View>
@@ -7440,7 +7440,7 @@ onMount(() => {
             <Text class="text-[12px]" :style="theme().secondary" :numberOfLines="2" :text="item.actor_name + ' · ' + item.summary" />
           </View>
         </Pressable>
-        <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(item.created_at)" />
+        <Text class="text-[10px]" :style="theme().metadata" :text="formatRelativeTime(item.created_at)" />
         <Button :if="inboxFilter() !== 'archived'" variant="ghost" class="h-[22px] text-[11px]" :style="theme().secondary" title="Snooze" @click="void handleDesktopInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })" />
         <Button :if="inboxFilter() !== 'archived'" variant="ghost" class="h-[22px] text-[11px]" :style="theme().secondary" title="Dismiss" @click="void handleDesktopInboxState(item.id, { archive: true })" />
         <Button :if="inboxFilter() === 'archived'" variant="secondary" class="h-[22px] text-[11px]" :style="theme().text" title="Restore" @click="void handleDesktopInboxState(item.id, { archive: false })" />
@@ -7529,18 +7529,18 @@ onMount(() => {
           <View class="overflow-hidden flex-1 h-[6px] rounded-full" :style="theme().track">
             <View class="h-[6px] rounded-full" :style="'background-color: ' + theme().accent.color + '; width: ' + activeSprintStats().pct + '%'" />
           </View>
-          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by cards)')" />
         </View>
         <!-- Cycle Insights & Velocity Summary Strip -->
         <View :if="desktopCycleInsights() || desktopCycleVelocity()" class="flex-row flex-wrap gap-[8px] items-center pt-[6px]">
-          <Text :if="desktopCycleInsights()" class="font-mono text-[11px]" :style="theme().metadata" :text="(desktopCycleInsights()?.completion_rate ?? 0) + '% complete · ' + (desktopCycleInsights()?.blocked_cards ?? 0) + ' blocked · ' + (desktopCycleInsights()?.unassigned_cards ?? 0) + ' unassigned'" />
-          <Text :if="desktopCycleVelocity()" class="font-mono text-[11px]" :style="theme().metadata" :text="'Average velocity: ' + (desktopCycleVelocity()?.average_delivered_points ?? 0) + ' pts, ' + counted(desktopCycleVelocity()?.average_delivered_cards ?? 0, 'issue')" />
+          <Text :if="desktopCycleInsights()" class="text-[11px]" :style="theme().metadata" :text="(desktopCycleInsights()?.completion_rate ?? 0) + '% complete · ' + (desktopCycleInsights()?.blocked_cards ?? 0) + ' blocked · ' + (desktopCycleInsights()?.unassigned_cards ?? 0) + ' unassigned'" />
+          <Text :if="desktopCycleVelocity()" class="text-[11px]" :style="theme().metadata" :text="'Average velocity: ' + (desktopCycleVelocity()?.average_delivered_points ?? 0) + ' pts, ' + counted(desktopCycleVelocity()?.average_delivered_cards ?? 0, 'issue')" />
         </View>
         <!-- Paired Ideal vs Actual Cycle Burndown Bar Strip -->
         <View :if="sprintBurndown() && (sprintBurndown()?.points?.length ?? 0) > 0" class="flex-col gap-[4px] mt-[6px] p-[8px] rounded-[6px]" :style="theme().column">
           <View class="flex-row items-center justify-between">
             <Text class="font-medium text-[11px]" :style="theme().metadata" :text="'Cycle Burndown' + (desktopBurndownPace() ? ' · ' + desktopBurndownPace() : '')" />
-            <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'Scope: ' + (sprintBurndown()?.total_scope ?? 0) + ' pts · ' + (sprintBurndown()?.points?.length ?? 0) + ' days'" />
+            <Text class="text-[10px]" :style="theme().metadata" :text="'Scope: ' + (sprintBurndown()?.total_scope ?? 0) + ' pts · ' + (sprintBurndown()?.points?.length ?? 0) + ' days'" />
           </View>
           <View class="flex-row gap-[4px] items-end h-[36px]">
             <View
@@ -7609,7 +7609,7 @@ onMount(() => {
         <View class="flex-row gap-[7px] items-center pb-[4px]">
           <Icon :symbol="group.id === 'scope' ? 'flag.checkered' : 'tray'" class="h-[14px] w-[14px]" :style="theme().metadata" />
           <Text accessibilityRole="header" class="font-medium text-[13px]" :text="group.label" />
-          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="String(group.count)" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="String(group.count)" />
         </View>
         <View :for="card in group.cards" :key="'sprint-' + card.id" class="flex-row gap-[8px] items-center px-[8px] py-[7px] border-b" :style="{ ...listRowStyle(card.id), ...theme().lineSubtle }">
           <Pressable :testID="'sprint-card-' + card.id" accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 flex-col gap-[3px]" @click="openCardInspector(card)" @contextmenu="void openCardActionsMenu(card)">
@@ -7648,13 +7648,13 @@ onMount(() => {
             <Text class="font-medium text-[13px]" :numberOfLines="1" :text="sp.name" />
             <DesktopBadge :theme="theme()" :label="titled(sp.status || 'planned')" :tone="sp.status === 'active' ? 'accent' : 'neutral'" />
           </View>
-          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="cycleDates(sp)" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="cycleDates(sp)" />
         </View>
         <View class="flex-row gap-[10px] items-center">
           <View class="overflow-hidden flex-1 h-[5px] rounded-full" :style="theme().track">
             <View class="h-[5px] rounded-full" :style="'background-color: ' + theme().accent.color + '; width: ' + computeSprintProgress(sp, cards(), columns()).pct + '%'" />
           </View>
-          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="computeSprintProgress(sp, cards(), columns()).pct + '%'" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="computeSprintProgress(sp, cards(), columns()).pct + '%'" />
         </View>
       </View>
     </View>
@@ -7662,7 +7662,7 @@ onMount(() => {
     <View class="flex-col gap-[6px] p-[14px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-row items-center justify-between pb-[4px]">
         <Text accessibilityRole="header" class="font-semibold text-[13px]" text="Scheduled Milestones" />
-        <Text class="font-mono text-[11px]" :style="theme().metadata" :text="roadmapScheduledCards().length + ' due'" />
+        <Text class="text-[11px]" :style="theme().metadata" :text="roadmapScheduledCards().length + ' due'" />
       </View>
       <Pressable
         :for="card in roadmapScheduledCards()"
@@ -7678,7 +7678,7 @@ onMount(() => {
         <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
         <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
-        <Text class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
+        <Text class="text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
       </Pressable>
       <Text :if="roadmapScheduledCards().length === 0" class="py-[10px] text-[12px]" :style="theme().metadata" text="No issues have due dates set yet. Click any issue to set a target date." />
     </View>
@@ -7947,7 +7947,7 @@ onMount(() => {
             <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="col.name" />
           </View>
           <View class="flex-row gap-[4px] items-center">
-            <Text class="font-medium font-mono text-[11px]" :style="theme().secondary" :text="String(memberCardsInColumn(col.id).length)" />
+            <Text class="font-medium text-[11px]" :style="theme().secondary" :text="String(memberCardsInColumn(col.id).length)" />
             <Button variant="toolbar" iconOnly symbol="plus" class="h-[20px] w-[20px] text-[11px]" :style="theme().secondary" title="Add issue" tooltip="Add issue to member board" @click="focusNativeControl('member-quick-add-input')" />
           </View>
         </Pressable>
@@ -8080,12 +8080,12 @@ onMount(() => {
           <Text class="font-medium text-[12px]" :text="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' min'" />
           <Switch variant="mac" :accessibilityLabel="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' minutes'" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
         </View>
-        <View class="flex-1 flex-row gap-[6px] items-center justify-between">
-          <Text class="flex-1 font-medium text-[12px]" text="Push card moves" />
+        <View class="flex-row gap-[8px] items-center">
+          <Text class="font-medium text-[12px]" text="Push card moves" />
           <Switch variant="mac" accessibilityLabel="Push card moves" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
         </View>
-        <View class="flex-1 flex-row gap-[6px] items-center justify-between">
-          <Text class="flex-1 font-medium text-[12px]" text="Include pull requests" />
+        <View class="flex-row gap-[8px] items-center">
+          <Text class="font-medium text-[12px]" text="Include pull requests" />
           <Switch variant="mac" accessibilityLabel="Include pull requests in GitHub sync" :checked="Boolean(githubInfo().sync_prs)" @change="handleToggleGitHubSetting('sync_prs')" />
         </View>
       </View>
@@ -8159,10 +8159,10 @@ onMount(() => {
         </View>
         <Text :if="desktopGhDeliveries().length === 0" class="text-[11px]" :style="theme().metadata" text="No webhook deliveries recorded yet." />
         <View :for="d in desktopGhDeliveries().slice(0, 12)" :key="'ghd-' + d.id" class="flex-row gap-[8px] items-center py-[4px] border-t" :style="theme().lineSubtle">
-          <Text class="font-mono text-[10px]" :style="d.status === 'processed' ? theme().success : (d.status === 'failed' || d.status === 'error') ? theme().danger : theme().metadata" :text="d.status" />
+          <Text class="text-[10px]" :style="d.status === 'processed' ? theme().success : (d.status === 'failed' || d.status === 'error') ? theme().danger : theme().metadata" :text="d.status" />
           <Text class="font-mono text-[11px]" :text="d.event_type" />
           <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="(d.repo_full_name || '') + (d.error ? (' · ' + d.error) : '')" />
-          <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(d.received_at || '')" />
+          <Text class="text-[10px]" :style="theme().metadata" :text="formatRelativeTime(d.received_at || '')" />
         </View>
       </View>
 
@@ -8321,7 +8321,7 @@ onMount(() => {
             <View class="flex-row gap-[8px] items-center">
               <Icon symbol="calendar" class="h-[14px] w-[14px]" :style="inspectorDeadline()?.tone || theme().metadata" aria-hidden="true" />
               <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Due date" />
-              <TextInput testID="inspector-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="YYYY-MM-DD" class="flex-1 h-[24px] font-mono text-[12px]" :value="editDueDate()" @input="editDueDate.set(readEventText($event))" @submit="void handleInspectorDueDateSave()" />
+              <TextInput testID="inspector-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="YYYY-MM-DD" class="flex-1 h-[24px] text-[12px]" :value="editDueDate()" @input="editDueDate.set(readEventText($event))" @submit="void handleInspectorDueDateSave()" />
               <Button :if="dueDateDirty()" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" title="Set" :disabled="detailBusy() || editConflict()" @click="void handleInspectorDueDateSave()" />
             </View>
             <View class="flex-row flex-wrap gap-[4px] pl-[108px]">
@@ -8375,7 +8375,7 @@ onMount(() => {
         </View>
         <View :if="selectedCard()?.github_ci_status" class="flex-row gap-[8px] items-center">
           <View class="h-[7px] w-[7px] rounded-full" :style="checksStyle(selectedCard()?.github_ci_status)" />
-          <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :text="'CI Checks: ' + (selectedCard()?.github_ci_status || 'pending')" />
+          <Text class="flex-1 text-[11px]" :style="theme().metadata" :text="'CI Checks: ' + (selectedCard()?.github_ci_status || 'pending')" />
           <Button :if="selectedCard()?.github_ci_url" variant="secondary" class="h-[22px] text-[10px]" :style="theme().text" title="View Checks" @click="openExternalUrl(selectedCard()?.github_ci_url || '')" />
         </View>
       </View>
@@ -8384,7 +8384,7 @@ onMount(() => {
         <Text class="font-semibold text-[12px]" text="Deployments" />
         <View :for="dep in detailDeployments()" :key="'dep-' + (dep.id ?? dep.commit_sha ?? dep.environment)" class="flex-row gap-[6px] items-center">
           <Text class="font-medium text-[11px]" :text="dep.environment || 'preview'" />
-          <Text class="font-mono text-[10px]" :style="theme().metadata" :text="dep.status || 'deployed'" />
+          <Text class="text-[10px]" :style="theme().metadata" :text="dep.status || 'deployed'" />
           <View class="flex-1" />
           <Button :if="dep.preview_url?.startsWith('https://')" variant="secondary" class="h-[22px] text-[10px]" :style="theme().text" title="Preview" @click="openExternalUrl(dep.preview_url || '')" />
         </View>
@@ -8479,7 +8479,7 @@ onMount(() => {
           <View :for="act in detailActivities()" :key="'act-' + act.id" class="flex-row gap-[6px] items-center">
             <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: theme().accent.color }" aria-hidden="true" />
             <Text class="flex-1 text-[11px]" :style="theme().secondary" :numberOfLines="2" :text="act.actor_name + ' · ' + (act.summary || act.action)" />
-            <Text class="font-mono text-[10px]" :style="theme().metadata" :text="formatRelativeTime(act.created_at)" />
+            <Text class="text-[10px]" :style="theme().metadata" :text="formatRelativeTime(act.created_at)" />
           </View>
         </View>
         <View :for="cm in detailComments()" :key="'cm-' + cm.id" :testID="'comment-' + cm.id" class="flex-row gap-[9px] items-start pb-[12px] border-b" :style="theme().line">

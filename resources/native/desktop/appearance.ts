@@ -118,7 +118,7 @@ export function desktopAppearance(dark: boolean, id?: string | null, dress: Wind
       urgent: { label: 'Urgent', bg: rex.dangerContainer, fg: rex.danger, icon: 'exclamationmark.square.fill' },
       high: { label: 'High', bg: rex.warningContainer, fg: rex.warning, icon: 'chart.bar.fill' },
       medium: { label: 'Medium', bg: rex.controlHover, fg: rex.contentSecondary, icon: 'chart.bar.fill' },
-      low: { label: 'Low', bg: rex.surfaceSubtle, fg: rex.contentSecondary, icon: 'minus' },
+      low: { label: 'Low', bg: rex.controlHover, fg: rex.contentSecondary, icon: 'minus' },
     },
   }
 }
