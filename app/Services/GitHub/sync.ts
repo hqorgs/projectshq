@@ -5,7 +5,7 @@ import { recordActivity } from '../../Support/access'
 import { publishWorkspaceEvent } from '../../Support/events'
 import { decryptSecret } from '../../Support/crypto'
 import { ensureBoardForRepo } from './boards'
-import { type FetchLike, listIssueComments, listRepoIssues } from './client'
+import { type FetchLike, GitHubRequestError, listIssueComments, listRepoIssues } from './client'
 import { importComment, importIssue } from './inbound'
 import { concurrently, connection, type GithubRepoRow, message, rows, withRepository } from './repository'
 
@@ -80,7 +80,11 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
       await lease.commit(async () => {
         await db.unsafe('UPDATE github_repos SET comments_pending = 1 WHERE id = ?', [repo.id])
       })
+      let limited = false
       await concurrently([...threads], 3, async ([number, cardId]) => {
+        // The threads left over stay pending, and the next sync reads them.
+        if (limited)
+          return
         try {
           const comments = await listIssueComments(token, repo.full_name, number, options.fetcher)
           const changed = await lease.commit(async () => {
@@ -94,6 +98,7 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
           result.commentsSynced += changed
         }
         catch (err) {
+          limited ||= isLimited(err)
           result.failed++
           result.errors.push(`${repo.full_name}#${number} comments: ${message(err)}`)
         }
@@ -110,6 +115,30 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
     })
     return result
   })
+}
+
+function isLimited(error: unknown): boolean {
+  return error instanceof GitHubRequestError && error.limited
+}
+
+function count(value: number, noun: string): string {
+  return `${value} ${noun}${value === 1 ? '' : 's'}`
+}
+
+/** What a sync did, in the words the apps show under the account name. */
+function describeSync(total: SyncSummary, repos: number, limited: boolean): string {
+  const all = repos === 1 ? '1 repository' : `${repos} repositories`
+  const reach = total.reposSynced === repos ? `Synced ${all}.` : `Synced ${total.reposSynced} of ${all}.`
+  if (limited)
+    return `${reach} GitHub's request limit was reached, so the rest will sync when it resets, within the hour.`
+  const parts = [
+    total.created && `${count(total.created, 'issue')} added`,
+    total.updated && `${count(total.updated, 'issue')} updated`,
+    total.commentsSynced && `${count(total.commentsSynced, 'comment')} updated`,
+  ].filter(Boolean)
+  const changes = parts.length ? `${parts.join(', ')}.` : total.failed ? '' : 'Nothing new.'
+  const problem = total.failed ? `${count(total.failed, 'problem')}, starting with ${total.errors[0]}` : ''
+  return [reach, changes, problem].filter(Boolean).join(' ')
 }
 
 export async function syncAllEnabledRepos(
@@ -130,7 +159,11 @@ export async function syncAllEnabledRepos(
     changed: 0, skipped: 0, failed: 0, errors: [], results: [],
   }
 
+  // Once GitHub refuses requests it refuses them all, and asking again only prolongs it.
+  let limited = false
   await concurrently(repos, 3, async (repo) => {
+    if (limited)
+      return
     try {
       const result = await syncSingleRepo(connectionId, repo.id, options)
       total.results.push(result)
@@ -141,12 +174,13 @@ export async function syncAllEnabledRepos(
         total[key] += result[key]
     }
     catch (err) {
+      limited ||= isLimited(err)
       total.failed++
       total.errors.push(`${repo.full_name}: ${message(err)}`)
     }
   })
   const now = new Date().toISOString()
-  const summary = `Synced ${total.reposSynced} of ${repos.length} repositories. ${total.checked} issues checked, ${total.created} created, ${total.updated} updated, ${total.skipped} skipped. ${total.failed} failures.`
+  const summary = describeSync(total, repos.length, limited)
   const status = total.failed ? total.results.length ? 'partial' : 'error' : 'ok'
   await db.unsafe(
     `UPDATE github_connections SET last_synced_at = ?, last_sync_status = ?, last_sync_summary = ?, updated_at = ?

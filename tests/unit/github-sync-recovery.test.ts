@@ -401,3 +401,29 @@ it('does not publish a later local-only edit while waiting for another push', as
   await expect(push).rejects.toThrow('changed')
   expect(published).toBe(false)
 })
+
+it('stops at GitHub\'s request limit and says so, without asking for the other repositories', async () => {
+  await fixture(1)
+  for (let id = 2; id <= 30; id++)
+    await db.unsafe("INSERT INTO github_repos (id, connection_id, github_repo_id, full_name, owner, name, sync_enabled) VALUES (?, 1, ?, ?, 'org', ?, 1)", [id, String(100 + id), `org/r${id}`, `r${id}`])
+  let requests = 0
+  const fetcher: FetchLike = async () => {
+    requests++
+    return Response.json({}, { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
+  }
+  const total = await syncAllEnabledRepos(1, { fetcher })
+  expect(requests).toBeLessThanOrEqual(3)
+  expect(total.reposSynced).toBe(0)
+  const [conn] = await db.unsafe('SELECT last_sync_status, last_sync_summary FROM github_connections') as Array<{ last_sync_status: string, last_sync_summary: string }>
+  expect(conn).toEqual({
+    last_sync_status: 'error',
+    last_sync_summary: 'Synced 0 of 30 repositories. GitHub\'s request limit was reached, so the rest will sync when it resets, within the hour.',
+  })
+})
+
+it('does not call a refused repository a request limit', async () => {
+  await fixture(1)
+  await syncAllEnabledRepos(1, { fetcher: async () => Response.json({}, { status: 403, headers: { 'x-ratelimit-remaining': '4999' } }) })
+  const [conn] = await db.unsafe('SELECT last_sync_summary FROM github_connections') as Array<{ last_sync_summary: string }>
+  expect(conn?.last_sync_summary).toBe('Synced 0 of 1 repository. 1 problem, starting with org/demo: GitHub API 403 on GET /repos/org/demo/issues?state=all&sort=updated&direction=desc&per_page=100&page=1')
+})

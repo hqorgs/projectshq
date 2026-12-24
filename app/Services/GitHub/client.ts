@@ -124,13 +124,16 @@ async function githubRequest<T>(
       await Bun.sleep(Math.max(delay, retryAfter))
       continue
     }
-    throw new GitHubRequestError(res.status, method, path)
+    throw new GitHubRequestError(res.status, method, path, res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after'))))
   }
 }
 
 export class GitHubRequestError extends Error {
-  constructor(readonly status: number, method: string, path: string) {
-    super(`GitHub API ${status} on ${method} ${path}`)
+  /** `limited` is GitHub refusing every request for now, not something wrong with this one. */
+  constructor(readonly status: number, method: string, path: string, readonly limited = false) {
+    super(limited
+      ? 'GitHub is refusing requests because its request limit was reached. Try again within the hour.'
+      : `GitHub API ${status} on ${method} ${path}`)
   }
 
   get rejected(): boolean {
