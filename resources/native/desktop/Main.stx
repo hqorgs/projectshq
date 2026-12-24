@@ -788,6 +788,7 @@ function setError(msg: string): void {
 }
 
 const boards = derived<ProjectsBoard[]>(() => workspace()?.boards ?? [])
+const boardNames = derived(() => new Map(boards().map(board => [Number(board.id), board.name])))
 const projects = derived(() => boards().filter(board => board.member_user_id == null))
 const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const visibleColumns = derived<ProjectsColumn[]>(() => {
@@ -6415,7 +6416,7 @@ onMount(() => {
           <Button testID="dismiss-auth-error" variant="ghost" symbol="xmark.circle.fill" iconOnly title="Dismiss error" class="h-[22px] w-[22px] text-[14px]" :style="theme().secondary" @click="errorText.set('')" />
         </View>
       </View>
-      <Button testID="auth-submit-btn" variant="primary" :style="{ ...theme().primaryCta, borderRadius: 8 }" controlSize="large" class="h-[38px] font-semibold text-[14px]"
+      <Button testID="auth-submit-btn" variant="primary" :style="{ ...theme().primaryCta, borderRadius: 8 }" controlSize="large" class="h-[32px] font-semibold text-[14px]"
         :disabled="authBusy()" :title="submitLabel(authMode(), authBusy())"
         @click="handleAuthSubmit()" />
       <View class="flex-col gap-[8px] pt-[12px] border-t" :style="theme().lineSubtle">
@@ -6505,7 +6506,6 @@ onMount(() => {
     <!-- Floating Linear Command Menu (⌘K / ⇧⌘P) -->
     <View :if="commandMenuOpen()" testID="desktop-command-menu" animationType="fade-scale" class="flex-col gap-[8px] shrink-0 mt-[8px] mx-[14px] p-[10px] rounded-[8px]" :style="theme().popover">
       <View class="flex-row gap-[8px] items-center">
-        <Icon symbol="magnifyingglass" class="h-[13px] w-[13px]" :style="theme().metadata" aria-hidden="true" />
         <TextInput testID="command-menu-input" :autoFocus="true" class="flex-1 h-[26px] text-[13px]" type="search" accessibilityLabel="Command menu search" placeholder="Type a command, team, project, or issue key…" :value="commandMenuQuery()" @input="setCommandMenuQueryInput(readEventText($event))" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
         <Text :if="cmdRemoteSearching()" class="text-[11px]" :style="theme().metadata" text="Searching…" />
         <Button variant="ghost" symbol="xmark" iconOnly title="Close command menu" class="h-[24px] w-[24px] text-[12px]" :style="theme().secondary" @click="commandMenuOpen.set(false); commandMenuQuery.set(''); commandMenuIndex.set(0)" />
@@ -6650,7 +6650,7 @@ onMount(() => {
       <View :if="projectSettingsOpen() && activeBoard()" testID="project-settings-panel" animationType="fade-scale" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
         <View class="flex-row items-center justify-between">
           <Text class="font-semibold text-[13px]" text="Project Settings" />
-          <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px]" @click="projectSettingsOpen.set(false)" />
+          <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="projectSettingsOpen.set(false)" />
         </View>
         <View class="flex-row gap-[8px] items-center">
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Project name" :value="editProjectName()" @input="editProjectName.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
@@ -6699,7 +6699,7 @@ onMount(() => {
         <View class="flex-row gap-[8px] items-center justify-between">
           <Text class="font-semibold text-[12px]" :text="'Archived Issues (' + filteredArchivedCards().length + ')'" />
           <TextInput class="h-[22px] w-[180px] text-[11px]" type="search" placeholder="Filter archived…" :value="archivedSearchQuery()" @input="archivedSearchQuery.set(readEventText($event))" />
-          <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px]" @click="archivedOpen.set(false)" />
+          <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="archivedOpen.set(false)" />
         </View>
         <Text :if="archivedLoading()" class="text-[12px]" :style="theme().metadata" text="Loading archived issues…" />
         <Text :if="!archivedLoading() && filteredArchivedCards().length === 0" class="text-[12px]" :style="theme().metadata" text="No matching archived issues." />
@@ -7126,8 +7126,7 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
         <Text class="shrink font-medium text-[13px]" :numberOfLines="1" :text="col.name" />
-        <Text class="font-mono text-[11px]" :style="isColumnOverWip(col) ? theme().danger : theme().metadata" :text="String(cardsInColumn(col.id).length) + (col.wip_limit ? ' / ' + col.wip_limit : '')" />
-        <Icon :if="isColumnOverWip(col)" symbol="exclamationmark.triangle.fill" class="h-[11px] w-[11px]" :style="theme().danger" />
+        <Text class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : theme().metadata" :tooltip="col.wip_limit ? 'Limit of ' + col.wip_limit + (isColumnOverWip(col) ? ', over by ' + (cardsInColumn(col.id).length - col.wip_limit) : '') : undefined" :text="String(cardsInColumn(col.id).length) + (col.wip_limit ? '/' + col.wip_limit : '')" />
         <Icon :if="focusedColumnId() === col.id" symbol="arrow.down.right.and.arrow.up.left" class="h-[11px] w-[11px]" :style="theme().link" />
       </Pressable>
       <Button variant="toolbar" iconOnly symbol="pencil" :title="'Edit ' + col.name" :tooltip="'Edit column ' + col.name" class="h-[22px] w-[20px] text-[11px]" :style="theme().secondary" @click="editingColId() === col.id ? editingColId.set(null) : openColumnEditor(col)" />
@@ -7514,8 +7513,8 @@ onMount(() => {
         <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
         <Text class="w-[68px] font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
-        <Text :if="card.due_date" class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
-        <Text class="text-[11px]" :style="theme().metadata" :text="boards().find(b => b.id === card.board_id)?.name || ''" />
+        <Text class="shrink-0 w-[150px] text-[11px] text-right" :numberOfLines="1" :style="theme().metadata" :tooltip="boardNames().get(Number(card.board_id))" :text="boardNames().get(Number(card.board_id)) || ''" />
+        <Text class="shrink-0 w-[78px] text-[11px] text-right" :numberOfLines="1" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
       </Pressable>
     </View>
   </View>
@@ -8337,7 +8336,7 @@ onMount(() => {
               <TextInput testID="inspector-due-input" accessibilityLabel="Due date (YYYY-MM-DD)" placeholder="YYYY-MM-DD" class="flex-1 h-[24px] font-mono text-[12px]" :value="editDueDate()" @input="editDueDate.set(readEventText($event))" @submit="void handleInspectorDueDateSave()" />
               <Button :if="dueDateDirty()" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" title="Set" :disabled="detailBusy() || editConflict()" @click="void handleInspectorDueDateSave()" />
             </View>
-            <View class="flex-row flex-wrap gap-[4px] pl-[96px]">
+            <View class="flex-row flex-wrap gap-[4px] pl-[108px]">
               <Button variant="ghost" class="h-[20px] text-[10px]" :style="theme().secondary" title="Today" :disabled="detailBusy() || editConflict()" @click="setDuePreset(0)" />
               <Button variant="ghost" class="h-[20px] text-[10px]" :style="theme().secondary" title="Tomorrow" :disabled="detailBusy() || editConflict()" @click="setDuePreset(1)" />
               <Button variant="ghost" class="h-[20px] text-[10px]" :style="theme().secondary" title="+1w" :disabled="detailBusy() || editConflict()" @click="setDuePreset(7)" />
@@ -8350,7 +8349,7 @@ onMount(() => {
               <Text class="w-[74px] text-[12px]" :style="theme().metadata" text="Labels" />
               <TextInput testID="inspector-label-input" accessibilityLabel="Add label" placeholder="+ Add label…" class="flex-1 h-[24px] text-[12px]" :value="newLabelInput()" @input="newLabelInput.set(readEventText($event))" @submit="void handleAddInspectorLabel()" />
             </View>
-            <View :if="boardLabelSuggestions().length > 0" class="flex-row flex-wrap gap-[4px] pl-[22px]">
+            <View :if="boardLabelSuggestions().length > 0" class="flex-row flex-wrap gap-[4px] pl-[104px]">
               <Pressable
                 :for="sug in boardLabelSuggestions()"
                 :key="'lsug-' + sug.name"
@@ -8362,7 +8361,7 @@ onMount(() => {
                 <Text class="text-[10px]" :style="theme().metadata" :text="'+ ' + sug.name" />
               </Pressable>
             </View>
-            <View :if="normalizedCardLabels(selectedCard()).length > 0" class="flex-row flex-wrap gap-[5px] pl-[22px]">
+            <View :if="normalizedCardLabels(selectedCard()).length > 0" class="flex-row flex-wrap gap-[5px] pl-[104px]">
               <Pressable
                 :for="lbl in normalizedCardLabels(selectedCard())"
                 :key="'ilbl-' + lbl.name"
