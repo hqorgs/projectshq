@@ -11,7 +11,7 @@ import {
 } from '../../resources/functions/projectshq-api'
 import {
   buildBoardSwimlanes, buildBurndownSvg, buildListGroups, bulkUpdate, cardChanges, captureDestination,
-  dashboardLogin, indexBoard, insertionIndex, latestRequest, matchesSmartSearch, renderMarkdownSafe,
+  dashboardLogin, indexBoard, insertionIndex, laneWindow, latestRequest, matchesSmartSearch, renderMarkdownSafe,
   roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask,
 } from '../../resources/functions/projectshq-dashboard'
 
@@ -61,6 +61,16 @@ describe('web dashboard', () => {
     expect(insertionIndex(lane, 10)).toBe(2)
     expect(insertionIndex(lane, 30, 10)).toBe(0)
     expect(insertionIndex(lane, 50, 20)).toBe(1)
+  })
+
+  test('a long lane draws its first cards and never hides the focused one', () => {
+    const lane = Array.from({ length: 100 }, (_, i) => ({ id: i + 1 }))
+    const ids = (limit: number, focused: number | null = null) => laneWindow(lane, limit, focused).map(card => card.id)
+    expect(laneWindow(lane, 100)).toBe(lane)
+    expect(ids(3)).toEqual([1, 2, 3])
+    expect(ids(3, 2)).toEqual([1, 2, 3])
+    expect(ids(3, 90)).toEqual([1, 2, 3, 90])
+    expect(ids(3, 500)).toEqual([1, 2, 3])
   })
 
   test('full column occupancy survives filtering and progress prefers points', () => {

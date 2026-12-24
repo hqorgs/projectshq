@@ -91,6 +91,23 @@ export function groupByColumn<T extends { column_id: number }>(cards: T[]) {
   return columns
 }
 
+/** How many cards a lane draws at first, and how many more each time it is scrolled near its end. */
+export const LANE_BATCH = 40
+
+/**
+ * The cards of a lane worth drawing: the first `limit`, and the focused card
+ * wherever it is, so the keyboard and a card just moved are never out of sight.
+ */
+export function laneWindow<T extends { id: number }>(cards: T[], limit: number, focusedId: number | null = null): T[] {
+  if (cards.length <= limit)
+    return cards
+  const shown = cards.slice(0, limit)
+  const focused = focusedId === null ? undefined : cards.find((card, index) => index >= limit && card.id === focusedId)
+  if (focused)
+    shown.push(focused)
+  return shown
+}
+
 export function indexBoard<T extends Pick<PhqCard, 'column_id' | 'sprint_id' | 'story_points'>>(cards: T[], closed: Set<number>) {
   const totals = new Map<number, SprintTotals>()
   const sprints = new Map<number | null, T[]>()

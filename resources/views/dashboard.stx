@@ -80,7 +80,7 @@ import type {
 } from '../functions/projectshq-dashboard'
 import {
   buildBoardSwimlanes, buildBurndownSvg, buildListGroups, bulkUpdate, captureDestination, cardChanges, dashboardFocus,
-  dashboardLogin, focusCard, groupByColumn, indexBoard, insertionIndex, latestRequest, localToday,
+  dashboardLogin, focusCard, groupByColumn, indexBoard, insertionIndex, LANE_BATCH, laneWindow, latestRequest, localToday,
   matchesSmartSearch, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask, wrapMarkdownSelection,
 } from '../functions/projectshq-dashboard'
 
@@ -2674,8 +2674,7 @@ function moveFocusCursor(delta: -1 | 1): void {
   if (!next)
     return
   focusedCardId.set(next.id)
-  if (typeof document !== 'undefined')
-    document.querySelector<HTMLElement>(`[data-card-row="${next.id}"]`)?.scrollIntoView({ block: 'nearest' })
+  void nextTick(() => document.querySelector<HTMLElement>(`[data-card-row="${next.id}"]`)?.scrollIntoView({ block: 'nearest' }))
 }
 
 function hopBoardColumnFocus(delta: -1 | 1): void {
@@ -2898,6 +2897,28 @@ const visibleColumns = derived(() => groupByColumn(filteredCards()))
 const sprintStats = derived(() => new Map(sprints().map(sp => [sp.id, sprintTotals(sp, boardIndex().totals.get(sp.id))])))
 const visibleGroups = derived(() => buildListGroups(filteredCards(), columns(), sprints(), listGroupBy(), showEmptyColumns()))
 const boardSwimlanes = derived(() => buildBoardSwimlanes(filteredCards(), boardSwimlaneBy()))
+// A lane draws its first cards and adds a batch as it is scrolled. Counts, filters,
+// selection and keyboard order still read the whole lane.
+const laneLimits = state<Record<string, number>>({})
+
+function laneLimit(key: string): number {
+  return laneLimits()[key] ?? LANE_BATCH
+}
+
+function shownCards(list: PhqCard[], key: string): PhqCard[] {
+  return laneWindow(list, laneLimit(key), focusedCardId())
+}
+
+function growLane(key: string, limit = laneLimit(key) + LANE_BATCH): void {
+  laneLimits.set({ ...laneLimits(), [key]: limit })
+}
+
+function onLaneScroll(e: Event, key: string, total: number): void {
+  const lane = e.currentTarget as HTMLElement
+  if (laneLimit(key) < total && lane.scrollTop + lane.clientHeight > lane.scrollHeight - 600)
+    growLane(key)
+}
+
 const visibleBoardColumns = derived(() => showEmptyColumns() ? columns() : columns().filter(col => cardsInColumn(col.id).length > 0))
 const assignableSprints = derived(() => sprints().filter(sp => sp.status !== 'completed' || sp.id === selectedCard()?.sprint_id))
 
@@ -3025,6 +3046,7 @@ type BoardPayload = { board: PhqBoard, columns: PhqColumn[], cards: PhqCard[], s
 function installBoard(data: BoardPayload | null): void {
   const next = data?.board.id ?? null
   if (next !== activeBoardId() || next === null) {
+    laneLimits.set({})
     archiveSelection.set(null)
     selectedCardIds.set([])
     collapsed.set([])
@@ -3442,6 +3464,13 @@ async function onColumnDrop(colId: number, e: DragEvent, before?: number): Promi
   if (!cardId)
     return
   const lane = boardIndex().columns.get(colId) ?? []
+  const key = `col-${colId}`
+  const firstHidden = cardsInColumn(colId)[laneLimit(key)]
+  if (before === undefined && firstHidden) {
+    // Below the last card drawn, not at the far end of a lane nobody has scrolled.
+    before = firstHidden.id
+    growLane(key, laneLimit(key) + 1)
+  }
   await moveCardToColumn(cardId, colId, insertionIndex(lane, cardId, before))
 }
 
@@ -3486,8 +3515,12 @@ async function moveCardToColumn(cardId: number, colId: number, position = occupa
       })
     }
     await loadWorkspace(true)
-    if (activeBoardId() === card.board_id && !selectedCard() && !commandOpen())
+    if (activeBoardId() === card.board_id && !selectedCard() && !commandOpen()) {
+      // A card moved to the end of a long lane is only drawn while it is focused.
+      if (!document.querySelector(`[data-card-row="${cardId}"]`))
+        focusedCardId.set(cardId)
       void nextTick(() => focusCard(cardId))
+    }
   }
   catch (err) {
     cards.set(previousCards)

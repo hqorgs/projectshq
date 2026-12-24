@@ -54,7 +54,7 @@
 
       <!-- Locked Single-Line 38px Linear Issue Rows (with DnD & Inline Edit) -->
       <div
-        :for="card in (collapsed().includes(group.id) ? [] : group.cards)"
+        :for="card in (collapsed().includes(group.id) ? [] : shownCards(group.cards, group.id))"
         :key="card.id"
         :data-card-row="card.id"
         draggable="true"
@@ -287,6 +287,14 @@
           </div>
         </div>
       </div>
+
+      <button
+        :if="!collapsed().includes(group.id) && group.cards.length > laneLimit(group.id)"
+        type="button"
+        class="px-4 h-[38px] w-full text-[12px] text-left text-subtle hover:text-ink hover:bg-[var(--hover)] border-b border-subtle transition-colors"
+        @click="growLane(group.id, laneLimit(group.id) * 2)"
+        :text="'Show more · ' + (group.cards.length - laneLimit(group.id)) + ' hidden'"
+      ></button>
     </div>
 
     <!-- Empty List State -->
