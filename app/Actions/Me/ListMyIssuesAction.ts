@@ -73,7 +73,7 @@ export default new Action({
     ])
     const { checklistMap, commentMap } = await hydrateCardCounts((found ?? []).map(r => Number(r.id)))
     const hydrated = (found ?? []).map(r => ({
-      ...formatCard(r, checklistMap.get(Number(r.id)), commentMap.get(Number(r.id)) ?? 0),
+      ...formatCard(r, checklistMap.get(Number(r.id)), commentMap.get(Number(r.id)) ?? 0, { compact: true }),
       board_name: r.board_name,
       board_key_prefix: r.board_key_prefix,
       column_name: r.column_name,
@@ -83,7 +83,6 @@ export default new Action({
     return jsonResponse({
       tab,
       issues: hydrated,
-      cards: hydrated,
       counts: {
         assigned: Number(countRow?.assigned || 0),
         created: Number(countRow?.created || 0),

@@ -32,6 +32,7 @@ export default new Action({
     return jsonResponse({
       items: found.map(r => ({
         ...formatCard(r, checklistMap.get(Number(r.id)), commentMap.get(Number(r.id)) ?? 0, {
+          compact: true,
           subIssues: subIssueMap.get(Number(r.id)),
           blockedByCount: blockedByMap.get(Number(r.id)) ?? 0,
         }),
