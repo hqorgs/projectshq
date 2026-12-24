@@ -924,13 +924,13 @@ const inspecting = derived(() => Boolean(selectedCard()) && inspectorSection() =
 const compactDetail = derived(() => inspecting() && !inspectorCollapsed() && (!contentWidth() || contentWidth() < 800))
 const stackedBoard = derived(() => compactDetail() && (contentWidth() ? contentWidth() < 560 : narrowWindow()))
 // Use the live split width so a resized inspector never squeezes a card into a sliver.
-const laneWidth = derived(() => (contentWidth() || (narrowWindow() ? 706 : 1024)) / Math.max(1, visibleColumns().length))
+const laneWidth = derived(() => boardWidth() / Math.max(1, visibleColumns().length))
 // Use whole columns at rest. The outer document scrolls horizontally, and
 // each column keeps its own vertical position beneath a fixed header.
-const lanesPerPage = derived(() => Math.max(1, Math.floor((contentWidth() - 12) / 224)))
-const laneStride = derived(() => (contentWidth() - 12) / lanesPerPage())
+const lanesPerPage = derived(() => Math.max(1, Math.floor((boardWidth() - 12) / 224)))
+const laneStride = derived(() => (boardWidth() - 12) / lanesPerPage())
 // The search field needs the room the board's secondary buttons take beside a wide sidebar or in a small window.
-const foldBoardTools = derived(() => contentWidth() > 0 && contentWidth() < 840)
+const foldBoardTools = derived(() => boardWidth() < 840)
 const wideCards = derived(() => visibleColumns().length === 1 && laneWidth() >= 650)
 // On smaller displays, place deadlines below the title so they never take its last line.
 const stackedDeadline = derived(() => wideCards() && laneWidth() < 860)
@@ -958,6 +958,8 @@ function trackBoardScroll(event: { nativeEvent?: { contentOffset?: { x?: number 
   const offset = event.nativeEvent?.contentOffset?.x ?? event.contentOffset?.x ?? 0
   const first = Math.max(0, Math.round(offset / laneStride()))
   if (first !== leftmostColumn())
+// The split view reports its width only once it changes, so a window that opens small starts from an estimate.
+const boardWidth = derived(() => contentWidth() || (narrowWindow() ? 706 : 1024))
     leftmostColumn.set(first)
 }
 
@@ -7532,8 +7534,8 @@ onMount(() => {
     <View :if="editSprintOpen() && activeSprint()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
       <TextInput class="h-[26px] w-[170px] text-[12px]" placeholder="Cycle name" :value="editSprintName()" @input="editSprintName.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
       <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Cycle goal" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
-      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))" />
-      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))" />
       <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="editSprintBusy() || !editSprintName().trim()" title="Save" @click="void handleSaveSprintEdit()" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="editSprintOpen.set(false)" />
     </View>
@@ -7541,8 +7543,8 @@ onMount(() => {
     <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
       <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[180px] text-[13px]" accessibilityLabel="Cycle name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
       <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Cycle goal" placeholder="Cycle goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
-      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" accessibilityLabel="Start date" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
-      <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" accessibilityLabel="End date" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" accessibilityLabel="Start date" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
+      <TextInput class="h-[26px] shrink-0 w-[136px] text-[11px]" accessibilityLabel="End date" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="!newSprintName().trim()" title="Create" @click="handleCreateSprint()" />
     </View>
 
@@ -8021,10 +8023,10 @@ onMount(() => {
       </View>
 
       <!-- Global Sync Switches -->
-      <View class="flex-row gap-[12px] items-center p-[12px] border rounded-[10px]" :style="theme().panel">
-        <View class="flex-1 flex-row gap-[6px] items-center justify-between">
-          <Text class="flex-1 font-medium text-[12px]" :text="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' min'" />
-          <Switch variant="mac" accessibilityLabel="Auto-sync GitHub repositories every 5 minutes" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
+      <View class="flex-row flex-wrap gap-[28px] items-center p-[12px] border rounded-[10px]" :style="theme().panel">
+        <View class="flex-row gap-[8px] items-center">
+          <Text class="font-medium text-[12px]" :text="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' min'" />
+          <Switch variant="mac" :accessibilityLabel="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' minutes'" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
         </View>
         <View class="flex-1 flex-row gap-[6px] items-center justify-between">
           <Text class="flex-1 font-medium text-[12px]" text="Push card moves" />

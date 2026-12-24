@@ -93,6 +93,8 @@ it('renders the desktop board and binds saves to the current full card only', as
     expect(screen.byTestID('lane-scroll-1')?.type).toBe('ScrollView')
     expect(screen.byTestID('card-due-10')?.props.accessibilityLabel).toContain('Overdue')
     expect(screen.texts()).toContain('Release · Desktop')
+    screen.press(screen.byTestID('detail-split')!, 'onResize', { sizes: [900, 0] })
+    await screen.settle()
     screen.press(screen.byTestID('board-density')!)
     await screen.settle()
     expect(screen.texts()).not.toContain('Release · Desktop')

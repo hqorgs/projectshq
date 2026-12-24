@@ -237,7 +237,12 @@ it('folds the secondary board buttons into one menu when the page is narrow', as
   const { screen, host, node } = launch('Main')
   await screen.waitFor(() => !!node('nav-project-1'), 'projects')
   host.command('nav-board')
-  await screen.waitFor(() => !!node('archived-cards-btn'), 'the board toolbar')
+  // A window that opens small folds them before the split view has reported any width.
+  await screen.waitFor(() => !!node('board-more-btn'), 'the board toolbar')
+  expect(node('archived-cards-btn')).toBeUndefined()
+  screen.press(node('detail-split')!, 'onResize', { sizes: [1000, 0] })
+  await screen.settle()
+  expect(node('archived-cards-btn')).toBeDefined()
   expect(node('board-more-btn')).toBeUndefined()
   screen.press(node('detail-split')!, 'onResize', { sizes: [690, 0] })
   await screen.settle()
