@@ -1,11 +1,7 @@
 <section :if="!loading() && activeSection() === 'team'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
-  <div class="flex flex-wrap gap-3 items-center justify-between">
-    <div>
-      <h2 class="font-semibold text-ink text-lg tracking-tight">Team Workload</h2>
-      <p class="text-muted text-xs">Live open, in-progress, urgent, and completed counts per teammate.</p>
-    </div>
+  <PageHeading title="Team Workload" hint="Live open, in-progress, urgent, and completed counts per teammate.">
     <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadTeamWorkload()">Refresh</button>
-  </div>
+  </PageHeading>
 
   <div :if="teamWorkloadLoading()" class="grid gap-3 grid-cols-1 md:grid-cols-2 lg:grid-cols-3">
     <div class="h-36 phq-skeleton"></div>

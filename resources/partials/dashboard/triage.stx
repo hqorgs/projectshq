@@ -1,11 +1,7 @@
-<section :if="!loading() && activeSection() === 'triage'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-4xl w-full">
-  <div class="flex flex-wrap gap-3 items-center justify-between">
-    <div>
-      <h2 class="font-semibold text-ink text-lg tracking-tight">Triage Queue</h2>
-      <p class="text-muted text-xs">Incoming issues awaiting review across projects. Accept to backlog/todo, snooze for 24h, or decline.</p>
-    </div>
+<section :if="!loading() && activeSection() === 'triage'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
+  <PageHeading title="Triage Queue" hint="Incoming issues awaiting review across projects. Accept to backlog/todo, snooze for 24h, or decline.">
     <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void loadTriage()">Refresh</button>
-  </div>
+  </PageHeading>
   <div class="overflow-hidden panel">
     <div :if="triageLoading()" class="flex flex-col gap-2 p-4">
       <div class="h-10 w-full phq-skeleton"></div>
@@ -19,13 +15,13 @@
     <div :if="!triageLoading() && triageItems().length > 0" class="flex flex-col">
       <div :for="item in triageItems()" :key="item.id" class="flex flex-col gap-2 px-4 py-3 phq-row">
         <div class="flex flex-wrap gap-3 items-center justify-between">
-          <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="void openRemoteCard(item.board_id, item)">
+          <button type="button" class="flex sm:flex-1 gap-2.5 items-center min-w-0 w-full sm:w-auto text-left" @click="void openRemoteCard(item.board_id, item)">
             <span class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
             <span class="shrink-0 text-[11px] text-subtle mono" :text="item.card_key"></span>
             <span class="flex-1 font-medium text-[13px] text-ink truncate" :text="item.title"></span>
             <span :if="item.board_name" class="phq-chip" :text="item.board_name || ''"></span>
           </button>
-          <div class="flex flex-wrap gap-1.5 items-center shrink-0">
+          <div class="flex flex-wrap gap-1.5 items-center w-full sm:w-auto sm:shrink-0">
             <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="void triageAction(item, 'accept')">Accept</button>
             <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="triageDupCardId.set(triageDupCardId() === item.id ? null : item.id); triageDupQuery.set(''); triageDupResults.set([])">Duplicate…</button>
             <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="void triageAction(item, 'snooze', { until: new Date(Date.now() + 24 * 3600_000).toISOString() })">Tomorrow</button>

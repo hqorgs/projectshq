@@ -1,22 +1,16 @@
 <section :if="!loading() && activeSection() === 'roadmap'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
-  <div class="flex flex-wrap gap-3 items-center justify-between">
-    <div>
-      <h2 class="font-semibold text-ink text-lg tracking-tight">Roadmap &amp; Timeline</h2>
-      <p class="text-muted text-xs">Cycles, scheduled milestones, and project progress aligned on a shared calendar axis.</p>
+  <PageHeading title="Roadmap &amp; Timeline" hint="Cycles, scheduled milestones, and project progress aligned on a shared calendar axis.">
+    <div class="flex overflow-x-auto items-center p-0.5 max-w-full text-xs whitespace-nowrap bg-recessed border border-line rounded-md phq-tabs">
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="roadmapMode() === 'issues' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapMode.set('issues')">Cycles &amp; Issues</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="roadmapMode() === 'projects' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapMode.set('projects')">Projects</button>
     </div>
-    <div class="flex flex-wrap gap-2 items-center">
-      <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="roadmapMode() === 'issues' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapMode.set('issues')">Cycles &amp; Issues</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="roadmapMode() === 'projects' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapMode.set('projects')">Projects</button>
-      </div>
-      <div :if="roadmapMode() === 'issues'" class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'fit' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('fit')">Fit</button>
-        <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'month' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('month')">Month</button>
-        <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'quarter' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('quarter')">Quarter</button>
-        <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'year' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('year')">Year</button>
-      </div>
+    <div :if="roadmapMode() === 'issues'" class="flex overflow-x-auto items-center p-0.5 max-w-full text-xs whitespace-nowrap bg-recessed border border-line rounded-md phq-tabs">
+      <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'fit' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('fit')">Fit</button>
+      <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'month' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('month')">Month</button>
+      <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'quarter' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('quarter')">Quarter</button>
+      <button type="button" class="px-2 h-6 rounded transition-colors" :class="roadmapZoom() === 'year' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="roadmapZoom.set('year')">Year</button>
     </div>
-  </div>
+  </PageHeading>
 
   <!-- Multi-Project Lanes View -->
   <div :if="roadmapMode() === 'projects'" class="flex flex-col gap-2 p-4 panel">

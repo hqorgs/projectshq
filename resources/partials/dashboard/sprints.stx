@@ -1,19 +1,13 @@
 <section :if="!loading() && activeSection() === 'sprints'" class="flex flex-1 flex-col gap-5 mx-auto p-5 md:p-7 max-w-6xl w-full">
-  <div class="flex flex-wrap gap-3 items-center justify-between">
-    <div>
-      <h2 class="font-semibold text-ink text-lg tracking-tight">Cycles &amp; Backlog</h2>
-      <p class="text-muted text-xs">Plan focused cycles, track points, and groom your backlog.</p>
+  <PageHeading title="Cycles &amp; Backlog" hint="Plan focused cycles, track points, and groom your backlog.">
+    <div class="flex overflow-x-auto items-center p-0.5 max-w-full text-xs whitespace-nowrap bg-recessed border border-line rounded-md phq-tabs">
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('all')">All</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'active' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('active')">Active</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'planned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('planned')">Upcoming</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('completed')">Completed</button>
     </div>
-    <div class="flex gap-2 items-center">
-      <div class="flex items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('all')">All</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'active' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('active')">Active</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'planned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('planned')">Upcoming</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="sprintTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="sprintTab.set('completed')">Completed</button>
-      </div>
-      <button type="button" class="px-3 h-7 text-xs btn-primary" @click="newSprintOpen.set(!newSprintOpen())">+ New Cycle</button>
-    </div>
-  </div>
+    <button type="button" class="px-3 h-7 text-xs btn-primary" @click="newSprintOpen.set(!newSprintOpen())">+ New Cycle</button>
+  </PageHeading>
 
   <form :if="newSprintOpen()" class="grid gap-2.5 grid-cols-1 md:grid-cols-4 p-4 panel" @submit="submitNewSprint">
     <input type="text" required class="px-2.5 h-8 text-xs phq-input" placeholder="Cycle name (e.g. Cycle 02)" aria-label="Sprint name" :value="newSprintName()" @input="newSprintName.set(readInputVal($event))">
@@ -107,7 +101,7 @@
       </div>
       <div class="flex flex-col gap-0.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
         <span class="text-[10px] text-subtle">Avg Cycle Time</span>
-        <span class="font-semibold text-ink text-sm mono" :text="cycleInsights()?.avg_cycle_time_hours != null ? (cycleInsights()!.avg_cycle_time_hours! >= 24 ? (Math.round((cycleInsights()!.avg_cycle_time_hours! / 24) * 10) / 10 + 'd') : (Math.round(cycleInsights()!.avg_cycle_time_hours!) + 'h')) : '—'"></span>
+        <span class="font-semibold text-ink text-sm mono" :text="formatHours(cycleInsights()?.avg_cycle_time_hours)"></span>
       </div>
       <div class="flex flex-col gap-0.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
         <span class="text-[10px] text-subtle">Blocked</span>
@@ -146,7 +140,7 @@
           <span class="flex gap-1 items-center"><span class="inline-block h-0.5 w-3 bg-[var(--accent)]"></span>Completed</span>
         </div>
       </div>
-      <svg viewBox="0 0 440 110" class="overflow-visible h-24 w-full" aria-label="Cycle burndown chart">
+      <svg viewBox="0 0 440 110" preserveAspectRatio="none" class="overflow-visible h-28 w-full phq-chart" aria-label="Cycle burndown chart">
         <line x1="8" :y1="activeBurndownSvg()?.scopeY || 10" x2="432" :y2="activeBurndownSvg()?.scopeY || 10" stroke="var(--border)" stroke-width="1" stroke-dasharray="3 3" />
         <polyline :points="activeBurndownSvg()?.idealPath || ''" fill="none" stroke="var(--text-3)" stroke-width="1.25" stroke-dasharray="4 3" />
         <polygon :if="activeBurndownSvg()?.completedArea" :points="activeBurndownSvg()?.completedArea || ''" fill="var(--accent)" fill-opacity="0.14" />

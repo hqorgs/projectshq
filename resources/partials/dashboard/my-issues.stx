@@ -1,20 +1,14 @@
-<section :if="!loading() && activeSection() === 'my-issues'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-5xl w-full">
-  <div class="flex flex-wrap gap-3 items-center justify-between">
-    <div>
-      <h2 class="font-semibold text-ink text-lg tracking-tight">My Issues</h2>
-      <p class="text-muted text-xs">Every issue assigned to you across all workspace projects.</p>
+<section :if="!loading() && activeSection() === 'my-issues'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
+  <PageHeading title="My Issues" hint="Every issue assigned to you across all workspace projects.">
+    <div class="flex overflow-x-auto items-center p-0.5 max-w-full text-xs whitespace-nowrap bg-recessed border border-line rounded-md phq-tabs">
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('assigned')" :text="'Assigned' + (myIssuesCounts().assigned ? ' (' + myIssuesCounts().assigned + ')' : '')"></button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'created' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('created')" :text="'Created' + (myIssuesCounts().created ? ' (' + myIssuesCounts().created + ')' : '')"></button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'activity' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('activity')" :text="'Activity' + (myIssuesCounts().activity ? ' (' + myIssuesCounts().activity + ')' : '')"></button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('completed')" :text="'Completed' + (myIssuesCounts().completed ? ' (' + myIssuesCounts().completed + ')' : '')"></button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'unassigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('unassigned')" :text="'Unassigned' + (myIssuesCounts().unassigned ? ' (' + myIssuesCounts().unassigned + ')' : '')"></button>
     </div>
-    <div class="flex gap-2 items-center">
-      <div class="flex flex-wrap items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('assigned')" :text="'Assigned' + (myIssuesCounts().assigned ? ' (' + myIssuesCounts().assigned + ')' : '')"></button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'created' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('created')" :text="'Created' + (myIssuesCounts().created ? ' (' + myIssuesCounts().created + ')' : '')"></button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'activity' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('activity')" :text="'Activity' + (myIssuesCounts().activity ? ' (' + myIssuesCounts().activity + ')' : '')"></button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('completed')" :text="'Completed' + (myIssuesCounts().completed ? ' (' + myIssuesCounts().completed + ')' : '')"></button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'unassigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('unassigned')" :text="'Unassigned' + (myIssuesCounts().unassigned ? ' (' + myIssuesCounts().unassigned + ')' : '')"></button>
-      </div>
-      <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadMyIssues()">Refresh</button>
-    </div>
-  </div>
+    <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadMyIssues()">Refresh</button>
+  </PageHeading>
 
   <div class="overflow-hidden panel">
     <div :if="myIssuesLoading()" class="flex flex-col gap-2 p-4">

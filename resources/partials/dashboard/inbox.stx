@@ -1,22 +1,16 @@
-<section :if="!loading() && activeSection() === 'inbox'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-4xl w-full">
-  <div class="flex flex-wrap gap-3 items-center justify-between">
-    <div>
-      <h2 class="font-semibold text-ink text-lg tracking-tight">Inbox</h2>
-      <p class="text-muted text-xs">Assignments, @mentions, comments, and linked pull request transitions. Use J/K, Enter, E.</p>
+<section :if="!loading() && activeSection() === 'inbox'" class="flex flex-1 flex-col gap-4 mx-auto p-5 md:p-7 max-w-6xl w-full">
+  <PageHeading title="Inbox" hint="Assignments, @mentions, comments, and linked pull request transitions. Use J/K, Enter, E.">
+    <div class="flex overflow-x-auto items-center p-0.5 max-w-full text-xs whitespace-nowrap bg-recessed border border-line rounded-md phq-tabs">
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('all')">All</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'unread' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('unread')">Unread</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'mentions' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('mentions')">Mentions</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('assigned')">Assigned</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'snoozed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('snoozed')">Snoozed</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'archived' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('archived')">Archived</button>
     </div>
-    <div class="flex flex-wrap gap-2 items-center">
-      <div class="flex flex-wrap items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('all')">All</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'unread' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('unread')">Unread</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'mentions' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('mentions')">Mentions</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('assigned')">Assigned</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'snoozed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('snoozed')">Snoozed</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'archived' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('archived')">Archived</button>
-      </div>
-      <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadInbox()">Refresh</button>
-      <button :if="unreadInboxCount() > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void markAllServerInboxRead()">Mark all read</button>
-    </div>
-  </div>
+    <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadInbox()">Refresh</button>
+    <button :if="unreadInboxCount() > 0" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="void markAllServerInboxRead()">Mark all read</button>
+  </PageHeading>
 
   <div class="grid gap-4 grid-cols-1 items-start lg:grid-cols-[1fr_320px]">
   <div class="overflow-hidden panel">
@@ -29,10 +23,10 @@
       <div
         :for="(item, idx) in visibleInboxItems()"
         :key="item.id"
-        class="flex gap-2 items-center justify-between px-4 py-3 phq-row"
+        class="flex flex-wrap sm:flex-nowrap gap-x-2 gap-y-1 items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 phq-row"
         :class="(inboxFocusedIndex() === idx || selectedInboxItem()?.id === item.id) ? 'phq-row-focused' : ''"
       >
-        <button type="button" class="flex flex-1 gap-2.5 items-center min-w-0 text-left" @click="inboxFocusedIndex.set(idx); selectedInboxId.set(item.id); markInboxItemRead(item.id); if (typeof window !== 'undefined' && window.innerWidth < 1024) void openInboxItem(item)">
+        <button type="button" class="flex sm:flex-1 gap-2.5 items-center min-w-0 w-full sm:w-auto text-left" @click="inboxFocusedIndex.set(idx); selectedInboxId.set(item.id); markInboxItemRead(item.id); if (typeof window !== 'undefined' && window.innerWidth < 1024) void openInboxItem(item)">
           <span class="shrink-0 h-2 w-2 rounded-full" :class="isInboxItemUnread(item) ? 'bg-[var(--accent)]' : 'bg-transparent'"></span>
           <span class="flex items-center justify-center shrink-0 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(item.actor_name)" :text="userInitials(item.actor_name)"></span>
           <div class="flex flex-1 flex-col min-w-0">
@@ -46,10 +40,10 @@
             </div>
           </div>
         </button>
-        <div class="flex gap-1.5 items-center shrink-0">
+        <div class="flex gap-1.5 items-center justify-end shrink-0 w-full sm:w-auto">
           <span :if="item.board_name" class="hidden sm:inline-flex phq-chip" :text="item.board_name || ''"></span>
           <span class="text-[11px] text-subtle mono" :text="formatRelativeDate(item.created_at)"></span>
-          <button type="button" class="lg:hidden px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void openInboxItem(item)">Open</button>
+          <button type="button" class="hidden sm:inline-flex lg:hidden items-center px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void openInboxItem(item)">Open</button>
           <button :if="inboxFilter() === 'snoozed'" type="button" class="px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void setServerInboxState(item.id, { snooze_until: null })">Unsnooze</button>
           <button :if="inboxFilter() === 'archived'" type="button" class="px-1.5 h-6 text-[10px] text-ink btn-ghost" @click.stop="void setServerInboxState(item.id, { archive: false })">Restore</button>
           <button :if="inboxFilter() !== 'snoozed' && inboxFilter() !== 'archived' && !isInboxItemUnread(item)" type="button" class="px-1.5 h-6 text-[10px] text-subtle hover:text-ink btn-subtle" title="Mark unread (U)" @click.stop="void setServerInboxState(item.id, { read: false })">Unread</button>
