@@ -159,10 +159,31 @@ export function sidebarBadge(page: string, scheme: Scheme, themeId: string, mode
   return appearance.sidebarBadge(SIDEBAR_ICON_PATHS[page] ?? SIDEBAR_ICON_PATHS.project!, scheme, themeId, { mode, viewBox: ICON_VIEW_BOX, strokeWidth: 2 })
 }
 
+/** The lightest part of the graphite badge behind most of an icon, as relative luminance. */
+const BADGE_LUMINANCE = 0.04
+
+/** A project's color, lightened only when it falls under the 3:1 contrast an icon needs on the graphite badge. */
+function readableOnBadge(color: string): string {
+  const hex = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color.trim())
+  if (!hex)
+    return color
+  const channels = hex.slice(1).map(part => Number.parseInt(part, 16))
+  for (let white = 0; white < 1; white += 0.05) {
+    const mixed = channels.map(channel => Math.round(channel + (255 - channel) * white))
+    const [red, green, blue] = mixed.map((channel) => {
+      const part = channel / 255
+      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4
+    }) as [number, number, number]
+    if ((0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05) / (BADGE_LUMINANCE + 0.05) >= 3)
+      return `#${mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')}`
+  }
+  return '#ffffff'
+}
+
 /** A project's badge: a graphite folder in the project's own color. */
 export function projectBadge(color: string | null | undefined, scheme: Scheme, themeId: string): DesktopSidebarBadge {
   const badge = sidebarBadge('project', scheme, themeId, 'monochrome')
-  return color ? { ...badge, stroke: color } : badge
+  return color ? { ...badge, stroke: readableOnBadge(color) } : badge
 }
 
 /** Pins the whole app, its menus and materials included, to Light or Dark, or follows macOS again. */
