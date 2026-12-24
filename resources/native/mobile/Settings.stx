@@ -295,8 +295,8 @@ onMount(() => {
 <div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
   <scroll-view class="flex-1 px-4">
     @if(notice())
-      <view class="mt-4 p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
-        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      <view class="mt-4 p-3 bg-[#4a52d6]/10 border border-[#4a52d6]/30 rounded-xl">
+        <text class="text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
       </view>
     @endif
 
@@ -314,13 +314,13 @@ onMount(() => {
         </view>
         <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
           <text class="flex-1 pr-2 font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="pingText() || profile()?.url"></text>
-          <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="pingActive">
+          <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="pingActive">
             <text class="font-semibold text-white text-xs">Test</text>
           </a>
         </view>
         <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
           <text class="text-neutral-800 text-xs dark:text-neutral-200">Post new issues to GitHub by default</text>
-          <a class="px-2.5 py-1.5 rounded-lg" :class="defaultPushGh() ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleDefaultPush">
+          <a class="px-2.5 py-1.5 rounded-lg" :class="defaultPushGh() ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleDefaultPush">
             <text class="font-medium text-xs" :class="defaultPushGh() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="defaultPushGh() ? 'ON' : 'OFF'"></text>
           </a>
         </view>
@@ -328,7 +328,7 @@ onMount(() => {
           <text class="text-neutral-800 text-xs dark:text-neutral-200">Default new issue priority</text>
           <view class="flex-row gap-1.5">
             @foreach(priorityChoices as pr)
-              <a class="flex-1 items-center py-1.5 rounded-lg" :class="defaultPriority() === pr ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseDefaultPriority(pr)">
+              <a class="flex-1 items-center py-1.5 rounded-lg" :class="defaultPriority() === pr ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseDefaultPriority(pr)">
                 <text class="capitalize font-medium text-xs" :class="defaultPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
               </a>
             @endforeach
@@ -338,7 +338,7 @@ onMount(() => {
           <text class="text-neutral-800 text-xs dark:text-neutral-200">Appearance</text>
           <view class="flex-row gap-1.5">
             @foreach(themeChoices as mode)
-              <a class="flex-1 items-center py-1.5 rounded-lg" :class="mobileThemePref() === mode ? 'bg-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseMobileTheme(mode)">
+              <a class="flex-1 items-center py-1.5 rounded-lg" :class="mobileThemePref() === mode ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseMobileTheme(mode)">
                 <text class="capitalize font-medium text-xs" :class="mobileThemePref() === mode ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="mode"></text>
               </a>
             @endforeach
@@ -354,7 +354,7 @@ onMount(() => {
           <text class="text-neutral-800 text-xs dark:text-neutral-200">GitHub username (for auto-assignment)</text>
           <view class="flex-row gap-2">
             <text-input class="flex-1 px-3 py-1.5 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="@github_login" :value="profileGhLogin()" @input="profileGhLogin.set(readEventText($event))"></text-input>
-            <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="saveMobileProfile">
+            <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="saveMobileProfile">
               <text class="font-semibold text-white text-xs" :text="profileSaving() ? '...' : 'Save'"></text>
             </a>
           </view>
@@ -381,7 +381,7 @@ onMount(() => {
         <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" :secure="true" placeholder="Password" :value="passwordInput()" @input="passwordInput.set(readEventText($event))"></text-input>
       </view>
       <view class="flex-row gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
-        <a class="flex-1 items-center py-2 bg-[#5e6ad2] rounded-lg" @click="signIn">
+        <a class="flex-1 items-center py-2 bg-[#4a52d6] rounded-lg" @click="signIn">
           <text class="font-semibold text-white text-xs" :text="busy() ? 'Working...' : 'Sign In'"></text>
         </a>
         <a class="items-center px-3.5 py-2 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="createAccount">
@@ -392,7 +392,7 @@ onMount(() => {
         <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Or Connect with Bearer Token</text>
         <view class="flex-row gap-2">
           <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" :secure="true" placeholder="Paste bearer token..." :value="tokenInput()" @input="tokenInput.set(readEventText($event))"></text-input>
-          <a class="px-3.5 py-2 bg-[#5e6ad2] rounded-lg" @click="connectToken">
+          <a class="px-3.5 py-2 bg-[#4a52d6] rounded-lg" @click="connectToken">
             <text class="font-semibold text-white text-xs">Use</text>
           </a>
         </view>
@@ -426,7 +426,7 @@ onMount(() => {
     <view class="flex-row items-center justify-between my-6 px-4 py-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
       <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="'ProjectsHQ ' + appVersion"></text>
       <a @click="openExternalUrl(hostUrl().replace(/\/+$/, '') + '/dashboard')">
-        <text class="font-medium text-[#5e6ad2] text-xs">Open Web</text>
+        <text class="font-medium text-[#4a52d6] dark:text-[#a5b4fc] text-xs">Open Web</text>
       </a>
     </view>
   </scroll-view>

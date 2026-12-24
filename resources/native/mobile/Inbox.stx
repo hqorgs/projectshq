@@ -278,8 +278,8 @@ onMount(() => {
       </view>
       <view class="flex-row gap-2">
         @if(unreadCount() > 0)
-          <a class="px-2.5 py-1.5 bg-[#5e6ad2]/15 rounded-lg" @click="markAllRead">
-            <text class="font-medium text-[#5e6ad2] text-xs dark:text-[#a5b4fc]">Mark Read</text>
+          <a class="px-2.5 py-1.5 bg-[#4a52d6]/15 rounded-lg" @click="markAllRead">
+            <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]">Mark Read</text>
           </a>
         @endif
         <a class="px-2.5 py-1.5 bg-neutral-100 dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="refresh">
@@ -289,22 +289,22 @@ onMount(() => {
     </view>
 
     <view class="flex-row flex-wrap gap-1.5 mt-3">
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'all' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('all'); triggerHaptic('selection'); if (wasArch) void refresh()">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'all' ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('all'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'all' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">All</text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'unread' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('unread'); triggerHaptic('selection'); if (wasArch) void refresh()">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'unread' ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('unread'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'unread' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'" :text="'Unread (' + unreadCount() + ')'"></text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'mention' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('mention'); triggerHaptic('selection'); if (wasArch) void refresh()">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'mention' ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('mention'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'mention' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Mentions</text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'assigned' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('assigned'); triggerHaptic('selection'); if (wasArch) void refresh()">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'assigned' ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="const wasArch = filter() === 'archived'; filter.set('assigned'); triggerHaptic('selection'); if (wasArch) void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'assigned' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Assigned</text>
       </a>
       <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'triage' ? 'bg-[#f97316] border-[#f97316]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('triage'); triggerHaptic('selection'); void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'triage' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'" :text="'Triage (' + triageItems().length + ')'"></text>
       </a>
-      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'archived' ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('archived'); triggerHaptic('selection'); void refresh()">
+      <a class="px-2.5 py-1 border rounded-full" :class="filter() === 'archived' ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="filter.set('archived'); triggerHaptic('selection'); void refresh()">
         <text class="font-medium text-[11px]" :class="filter() === 'archived' ? 'text-white' : 'text-neutral-600 dark:text-neutral-300'">Archived</text>
       </a>
     </view>
@@ -312,15 +312,15 @@ onMount(() => {
 
   <view class="gap-2.5 pb-8 pt-4 px-4">
     @if(notice())
-      <view class="p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
-        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      <view class="p-3 bg-[#4a52d6]/10 border border-[#4a52d6]/30 rounded-xl">
+        <text class="text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
       </view>
     @endif
 
     @if(!profile())
       <view class="gap-2.5 p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
         <text class="text-neutral-500 text-sm dark:text-neutral-400">Sign in under Settings to view workspace notifications.</text>
-        <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="navigateMobileTab('/settings')">
+        <a class="items-center py-2 bg-[#4a52d6] rounded-lg" @click="navigateMobileTab('/settings')">
           <text class="font-semibold text-white text-xs">Open Settings</text>
         </a>
       </view>
@@ -340,7 +340,7 @@ onMount(() => {
             <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="tri.title"></text>
           </a>
           <view class="flex-row gap-2">
-            <a class="px-2.5 py-1 bg-[#5e6ad2] rounded-lg" @click="handleMobileTriage(tri, 'accept')">
+            <a class="px-2.5 py-1 bg-[#4a52d6] rounded-lg" @click="handleMobileTriage(tri, 'accept')">
               <text class="font-semibold text-white text-xs">Accept</text>
             </a>
             <a class="px-2.5 py-1 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="handleMobileTriage(tri, 'snooze')">
@@ -363,7 +363,7 @@ onMount(() => {
       @foreach(visibleItems() as item)
         <view class="gap-2 p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
           <a class="flex-row gap-2.5 items-start" @click="openInboxItem(item)">
-            <view class="mt-1.5 h-2 w-2 rounded-full" :style="'background-color: ' + ((item.read_at !== undefined ? !item.read_at : (item.unread && !readIds().includes(item.id))) ? '#5e6ad2' : 'transparent')"></view>
+            <view class="mt-1.5 h-2 w-2 rounded-full" :style="'background-color: ' + ((item.read_at !== undefined ? !item.read_at : (item.unread && !readIds().includes(item.id))) ? '#4a52d6' : 'transparent')"></view>
             <view class="flex-1 gap-1">
               <view class="flex-row items-center justify-between">
                 <text class="font-medium text-neutral-900 text-xs dark:text-white" :text="(item.card_key ? item.card_key + ' · ' : '') + (item.card_title || item.board_name)"></text>
@@ -381,8 +381,8 @@ onMount(() => {
                 <text class="text-[10px] text-neutral-600 dark:text-neutral-300">Dismiss</text>
               </a>
             @else
-              <a class="px-2 py-0.5 bg-[#5e6ad2]/15 rounded" @click="handleInboxState(item.id, { archive: false })">
-                <text class="text-[#5e6ad2] text-[10px] dark:text-[#a5b4fc]">Restore</text>
+              <a class="px-2 py-0.5 bg-[#4a52d6]/15 rounded" @click="handleInboxState(item.id, { archive: false })">
+                <text class="text-[#4a52d6] text-[10px] dark:text-[#a5b4fc]">Restore</text>
               </a>
             @endif
           </view>

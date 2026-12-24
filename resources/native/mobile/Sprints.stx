@@ -421,7 +421,7 @@ onMount(() => {
         <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="activeSprint()?.goal || 'Plan cycles and groom your backlog'"></text>
       </view>
       <view class="flex-row gap-2">
-        <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="newSprintOpen.set(!newSprintOpen())">
+        <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="newSprintOpen.set(!newSprintOpen())">
           <text class="font-semibold text-white text-xs">+ Cycle</text>
         </a>
         <a class="px-2.5 py-1.5 bg-neutral-100 dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="refresh">
@@ -433,8 +433,8 @@ onMount(() => {
     @if(boards().length > 1)
       <view class="flex-row flex-wrap gap-1.5 mt-3">
         @foreach(boards() as b)
-          <a class="px-2.5 py-1 border rounded-full" :class="boardData()?.board.id === b.id ? 'bg-[#5e6ad2]/15 border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="switchProject(b.id)">
-            <text class="font-medium text-[11px]" :class="boardData()?.board.id === b.id ? 'text-[#5e6ad2] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'" :text="b.name"></text>
+          <a class="px-2.5 py-1 border rounded-full" :class="boardData()?.board.id === b.id ? 'bg-[#4a52d6]/15 border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="switchProject(b.id)">
+            <text class="font-medium text-[11px]" :class="boardData()?.board.id === b.id ? 'text-[#4a52d6] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'" :text="b.name"></text>
           </a>
         @endforeach
       </view>
@@ -443,7 +443,7 @@ onMount(() => {
     @if(sprints().length > 1)
       <view class="flex-row flex-wrap gap-1.5 mt-3">
         @foreach(sprints() as sprint)
-          <a class="px-2.5 py-1.5 border rounded-lg" :class="activeSprint()?.id === sprint.id ? 'bg-[#5e6ad2] border-[#5e6ad2]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="selectCycle(sprint.id)">
+          <a class="px-2.5 py-1.5 border rounded-lg" :class="activeSprint()?.id === sprint.id ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="selectCycle(sprint.id)">
             <text class="font-medium text-xs" :class="activeSprint()?.id === sprint.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="sprint.name + ' · ' + sprint.status"></text>
           </a>
         @endforeach
@@ -462,7 +462,7 @@ onMount(() => {
           <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="sprintStats().donePoints + ' of ' + sprintStats().totalPoints + ' points delivered · ' + (activeSprint()?.carried_cards ?? 0) + ' cards carried over'"></text>
         @endif
         <view class="overflow-hidden h-1.5 bg-black/10 dark:bg-white/10 rounded-full">
-          <view class="h-1.5 bg-[#5e6ad2] rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
+          <view class="h-1.5 bg-[#4a52d6] rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
         </view>
         @if(cycleInsights() || cycleVelocity())
           <view class="flex-row flex-wrap gap-2 pt-0.5">
@@ -477,7 +477,7 @@ onMount(() => {
         @if(burndownPoints().length > 0)
           <view class="flex-row gap-0.5 items-end mt-1 h-7">
             @foreach(burndownPoints().slice(-14) as pt)
-              <view class="flex-1 rounded-t-sm" :style="'height: ' + Math.max(3, Math.min(26, Math.round(((pt.completed ?? pt.ideal) / Math.max(1, burndownScope() || 1)) * 26))) + 'px; background-color: ' + (pt.completed != null ? '#5e6ad2' : '#64748b44')"></view>
+              <view class="flex-1 rounded-t-sm" :style="'height: ' + Math.max(3, Math.min(26, Math.round(((pt.completed ?? pt.ideal) / Math.max(1, burndownScope() || 1)) * 26))) + 'px; background-color: ' + (pt.completed != null ? '#4a52d6' : '#64748b44')"></view>
             @endforeach
           </view>
         @endif
@@ -493,17 +493,17 @@ onMount(() => {
             </a>
           @endif
           @if(activeSprint()?.status === 'planned')
-            <a class="px-3 py-1.5 bg-[#5e6ad2] rounded-lg" @click="changeSprintStatus">
+            <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="changeSprintStatus">
               <text class="font-semibold text-white text-xs">Start Cycle</text>
             </a>
           @endif
           @if(activeSprint()?.status === 'active')
             <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="rolloverSprintId.set(null)">
-              <text class="font-medium text-xs" :class="rolloverSprintId() == null ? 'text-[#5e6ad2]' : 'text-neutral-600 dark:text-neutral-300'">Rollover: Backlog</text>
+              <text class="font-medium text-xs" :class="rolloverSprintId() == null ? 'text-[#4a52d6] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'">Rollover: Backlog</text>
             </a>
             @foreach((boardData()?.sprints ?? []).filter(s => s.status === 'planned') as ps)
               <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="rolloverSprintId.set(ps.id)">
-                <text class="font-medium text-xs" :class="rolloverSprintId() === ps.id ? 'text-[#5e6ad2]' : 'text-neutral-600 dark:text-neutral-300'" :text="'→ ' + ps.name"></text>
+                <text class="font-medium text-xs" :class="rolloverSprintId() === ps.id ? 'text-[#4a52d6] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'" :text="'→ ' + ps.name"></text>
               </a>
             @endforeach
             <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="changeSprintStatus">
@@ -522,8 +522,8 @@ onMount(() => {
 
   <view class="gap-4 pb-8 pt-4 px-4">
     @if(notice())
-      <view class="p-3 bg-[#5e6ad2]/10 border border-[#5e6ad2]/30 rounded-xl">
-        <text class="text-[#5e6ad2] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      <view class="p-3 bg-[#4a52d6]/10 border border-[#4a52d6]/30 rounded-xl">
+        <text class="text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
       </view>
     @endif
 
@@ -536,7 +536,7 @@ onMount(() => {
           <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))"></text-input>
           <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))"></text-input>
         </view>
-        <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="handleSaveEditSprint">
+        <a class="items-center py-2 bg-[#4a52d6] rounded-lg" @click="handleSaveEditSprint">
           <text class="font-semibold text-white text-xs">Save Cycle</text>
         </a>
       </view>
@@ -551,7 +551,7 @@ onMount(() => {
           <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))"></text-input>
           <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))"></text-input>
         </view>
-        <a class="items-center py-2 bg-[#5e6ad2] rounded-lg" @click="handleCreateSprint">
+        <a class="items-center py-2 bg-[#4a52d6] rounded-lg" @click="handleCreateSprint">
           <text class="font-semibold text-white text-xs">Create Cycle</text>
         </a>
       </view>
@@ -595,7 +595,7 @@ onMount(() => {
             </view>
           </a>
           @if(activeSprint() && activeSprint()?.status !== 'completed')
-            <a class="px-2.5 py-1.5 bg-[#5e6ad2] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
+            <a class="px-2.5 py-1.5 bg-[#4a52d6] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
               <text class="font-semibold text-white text-xs">+ Cycle</text>
             </a>
           @endif
