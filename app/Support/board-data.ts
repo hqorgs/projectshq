@@ -116,7 +116,7 @@ export async function hydrateCardCounts(cardIds: number[]) {
 
 export async function hydrateBoardData(boardId: number, options: ReturnType<typeof pageOptions>) {
   const archivedFlag = options.archived ? 1 : 0
-  const [rawColumns, rawCards, sprints] = await Promise.all([
+  const [rawColumns, rawCards, sprints, totals] = await Promise.all([
     db.unsafe(
       'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
       [boardId],
@@ -136,6 +136,10 @@ export async function hydrateBoardData(boardId: number, options: ReturnType<type
       'SELECT * FROM sprints WHERE board_id = ? ORDER BY CASE status WHEN \'active\' THEN 0 WHEN \'planned\' THEN 1 ELSE 2 END, id DESC',
       [boardId],
     ) as unknown as Promise<any[]>,
+    // The first page says how many cards there are, so the rest can be read side by side.
+    options.limit > 0 && options.offset === 0
+      ? rows<{ n: number }>('SELECT COUNT(*) AS n FROM cards WHERE board_id = ? AND is_archived = ?', [boardId, archivedFlag])
+      : null,
   ])
   const { checklistMap, commentMap, subIssueMap, blockedByMap } = await hydrateCardCounts(rawCards.map(c => Number(c.id)))
 
@@ -151,7 +155,13 @@ export async function hydrateBoardData(boardId: number, options: ReturnType<type
     subIssues: subIssueMap.get(Number(c.id)),
     blockedByCount: blockedByMap.get(Number(c.id)) ?? 0,
   }))
-  return { columns, cards, sprints: sprints ?? [], nextOffset: hasMore ? options.offset + options.limit : null }
+  return {
+    columns,
+    cards,
+    sprints: sprints ?? [],
+    nextOffset: hasMore ? options.offset + options.limit : null,
+    ...(totals ? { total: Number(totals[0]?.n || 0) } : {}),
+  }
 }
 
 export async function hasParentCycle(cardId: number, candidateParentId: number): Promise<boolean> {
