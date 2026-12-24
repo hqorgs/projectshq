@@ -22,6 +22,11 @@ export default defineModel({
     { name: 'cards_board_sprint_idx', columns: ['board_id', 'sprint_id'] },
     { name: 'cards_key_idx', columns: ['card_key'] },
     { name: 'cards_github_repo_issue_idx', columns: ['github_repo', 'github_issue_number'] },
+    { name: 'cards_parent_card_id_idx', columns: ['parent_card_id'], where: 'parent_card_id IS NOT NULL' },
+    { name: 'cards_board_active_col_idx', columns: ['board_id', 'is_archived', 'column_id'] },
+    { name: 'cards_assignee_active_idx', columns: ['assignee_user_id', 'is_archived'], where: 'assignee_user_id IS NOT NULL' },
+    { name: 'cards_sprint_active_idx', columns: ['sprint_id', 'is_archived'], where: 'sprint_id IS NOT NULL' },
+    { name: 'cards_github_pr_idx', columns: ['github_pr_number'], where: 'github_pr_number IS NOT NULL' },
   ],
 
   attributes: {

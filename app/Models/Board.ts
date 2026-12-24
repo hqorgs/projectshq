@@ -18,6 +18,7 @@ export default defineModel({
     { name: 'board_member_unique', columns: ['workspace_id', 'member_user_id'], unique: true },
     { name: 'boards_workspace_slug_unique', columns: ['workspace_id', 'slug'], unique: true },
     { name: 'boards_github_repo_idx', columns: ['github_repo_full_name'] },
+    { name: 'boards_ws_active_pos_idx', columns: ['workspace_id', 'is_archived', 'position', 'id'] },
   ],
 
   attributes: {

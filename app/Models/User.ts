@@ -14,6 +14,7 @@ export default defineModel({
 
   indexes: [
     { name: 'users_email_unique', columns: ['email'], unique: true },
+    { name: 'users_github_login_idx', columns: ['github_login'] },
   ],
 
   attributes: {

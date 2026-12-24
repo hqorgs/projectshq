@@ -139,6 +139,9 @@ const config: PickierOptions & LintConfig = {
       allow: [
         '0000000013-check-project-identities.ts',
         '0000000038-backfill-project-identities.ts',
+        // A data-only backfill, and the FTS5 / collated / descending indexes models cannot declare.
+        '0000000066-backfill-column-state-categories.ts',
+        '0000000067-index-card-search.ts',
       ],
     }],
   },

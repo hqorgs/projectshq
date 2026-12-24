@@ -17,6 +17,7 @@ export default defineModel({
     { name: 'comment_remote_unique', columns: ['card_id', 'github_comment_id'], unique: true },
     { name: 'card_comments_card_idx', columns: ['card_id'] },
     { name: 'card_comments_github_id_idx', columns: ['github_comment_id'] },
+    { name: 'card_comments_card_order_idx', columns: ['card_id', 'id'] },
   ],
 
   attributes: {

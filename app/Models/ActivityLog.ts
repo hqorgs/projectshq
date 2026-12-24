@@ -16,6 +16,9 @@ export default defineModel({
   indexes: [
     { name: 'activity_logs_workspace_idx', columns: ['workspace_id'] },
     { name: 'activity_logs_card_idx', columns: ['card_id'] },
+    { name: 'activity_logs_ws_id_idx', columns: ['workspace_id', 'id'] },
+    { name: 'activity_logs_card_id_idx', columns: ['card_id', 'id'] },
+    { name: 'activity_logs_ws_actor_idx', columns: ['workspace_id', 'actor_user_id', 'id'] },
   ],
 
   attributes: {
