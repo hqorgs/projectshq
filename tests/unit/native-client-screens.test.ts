@@ -819,20 +819,20 @@ it('says it is offline while the server is out of reach and clears that by itsel
   try {
     const status = () => String(screen.byTestID('workspace-status')?.props.text ?? screen.byTestID('workspace-status')?.children.join(''))
     await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
-    await screen.waitFor(() => status() === 'Synced just now', 'sync time')
+    await screen.waitFor(() => status() === 'Updated just now', 'sync time')
     expect(screen.byTestID('offline-banner')).toBeUndefined()
 
     reachable = false
     screen.press(screen.byTestID('toolbar-refresh')!)
     await screen.waitFor(() => !!screen.byTestID('offline-banner'), 'offline notice')
-    expect(status()).toBe('Offline · synced just now')
+    expect(status()).toBe('Offline · updated just now')
     expect(screen.byTestID('error-banner')).toBeUndefined()
     expect(screen.texts()).toContain('My board')
 
     reachable = true
     screen.press(screen.byTestID('offline-retry')!)
     await screen.waitFor(() => !screen.byTestID('offline-banner'), 'back online')
-    expect(status()).toBe('Synced just now')
+    expect(status()).toBe('Updated just now')
 
     // Finished work is not waiting in the backlog.
     screen.press(screen.byTestID('nav-sprints')!)

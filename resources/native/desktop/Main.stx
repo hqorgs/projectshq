@@ -944,8 +944,8 @@ const syncStatusLabel = derived(() => {
   const at = lastSyncedAt()
   const age = formatRelativeTime(at ? new Date(at).toISOString() : workspace()?.fetchedAt)
   if (offline())
-    return age ? `Offline · synced ${age}` : 'Offline'
-  return age ? `Synced ${age}` : 'ProjectsHQ'
+    return age ? `Offline · updated ${age}` : 'Offline'
+  return age ? `Updated ${age}` : 'ProjectsHQ'
 })
 
 const overviewSubtitle = derived(() => {
