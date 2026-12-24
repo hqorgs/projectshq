@@ -1,7 +1,7 @@
 <script client>
 import type { DesktopInterfacePrefs, DesktopNavItemContent, LaunchSplashFrame, LaunchSplashPhase } from '@stacksjs/stx/native/desktop'
 import { computeLaunchSplashVisuals, createDesktopToolbarController, desktopInterfaceCommand, desktopInterfaceMenu, desktopPaneInsets, desktopPopoverPosition, desktopTabIconMode, desktopToolbarStyle, isHorizontalToolbar, playLaunchSplash, takeLaunchSplash } from '@stacksjs/stx/native/desktop'
-import { desktopAppearance, lookFromMessage, projectBadge, selectedLook, settleAppearanceMode, shell, sidebarBadge } from './appearance'
+import { desktopAppearance, labelDot, lookFromMessage, projectBadge, selectedLook, settleAppearanceMode, shell, sidebarBadge } from './appearance'
 import type { Destination } from './navigation'
 import { destinationCommand, destinationFor, destinationGroups, destinationMenu, destinations } from './navigation'
 import type { AuthMode } from './auth'
@@ -6661,7 +6661,7 @@ onMount(() => {
           <Text class="font-semibold text-[11px]" :style="theme().metadata" text="Workspace Labels" />
           <View :if="workspaceLabels().length > 0" class="flex-row flex-wrap gap-[5px]">
             <View :for="wl in workspaceLabels()" :key="'wlm-' + wl.id" class="flex-row gap-[4px] items-center px-[7px] h-[20px] rounded-full" :style="theme().chip">
-              <View class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: wl.color }" />
+              <View class="h-[6px] w-[6px] rounded-full" :style="labelDot(wl.color, scheme() === 'dark')" />
               <Text class="text-[11px]" :text="wl.name" />
               <Pressable :accessibilityLabel="'Delete label ' + wl.name" @click="void handleDeleteDesktopWorkspaceLabel(wl)">
                 <Icon symbol="xmark" class="h-[8px] w-[8px]" :style="theme().secondary" />
@@ -6892,7 +6892,7 @@ onMount(() => {
               :style="chip.count ? { backgroundColor: chip.background } : theme().track"
               @click="clearAllFilters(); priorityFilter.set(chip.priority); selectSection('list')"
             >
-              <View class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: chip.color }" aria-hidden="true" />
+              <View class="h-[6px] w-[6px] rounded-full" :style="labelDot(chip.color, scheme() === 'dark')" aria-hidden="true" />
               <Text class="font-medium text-[11px]" :style="theme().text" :text="chip.label + ' ' + chip.count" />
             </Pressable>
           </View>
@@ -7208,7 +7208,7 @@ onMount(() => {
               class="flex-row gap-[4px] items-center px-[6px] h-[18px] max-w-[116px] rounded-full"
               :style="theme().chip"
             >
-              <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: lbl.color }" aria-hidden="true" />
+              <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(lbl.color, scheme() === 'dark')" aria-hidden="true" />
               <Text class="text-[10px]" :numberOfLines="1" :tooltip="lbl.name" :style="theme().metadata" :text="lbl.name" />
             </View>
             <Text :if="showBoardLabels() && !compactCards() && !wideCards() && normalizedCardLabels(card).length > 3" class="text-[10px]" :style="theme().metadata" :text="'+' + (normalizedCardLabels(card).length - 3)" />
@@ -8345,7 +8345,7 @@ onMount(() => {
                 :style="theme().plain"
                 @click="void quickAddBoardLabel(sug)"
               >
-                <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: sug.color }" aria-hidden="true" />
+                <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(sug.color, scheme() === 'dark')" aria-hidden="true" />
                 <Text class="text-[10px]" :style="theme().metadata" :text="'+ ' + sug.name" />
               </Pressable>
             </View>
@@ -8359,7 +8359,7 @@ onMount(() => {
                 tooltip="Click to remove label"
                 @click="void handleRemoveInspectorLabel(lbl.name)"
               >
-                <View class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: lbl.color }" aria-hidden="true" />
+                <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(lbl.color, scheme() === 'dark')" aria-hidden="true" />
                 <Text class="text-[11px]" :style="theme().secondary" :text="lbl.name" />
                 <Icon symbol="xmark" class="h-[8px] w-[8px]" :style="theme().secondary" aria-hidden="true" />
               </Pressable>

@@ -123,6 +123,17 @@ export function desktopAppearance(dark: boolean, id?: string | null, dress: Wind
   }
 }
 
+/** A label's dot, outlined when its color would disappear into the chip behind it. */
+export function labelDot(color: string, dark: boolean): Record<string, string | number> {
+  const hex = /^#?([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color.trim())
+  if (!hex)
+    return { backgroundColor: color }
+  const [red, green, blue] = hex.slice(1).map(part => Number.parseInt(part, 16) / 255) as [number, number, number]
+  const brightness = 0.299 * red + 0.587 * green + 0.114 * blue
+  const lost = dark ? brightness < 0.24 : brightness > 0.86
+  return lost ? { backgroundColor: color, borderWidth: 1, borderColor: dark ? '#8b8f9c' : '#8d929e' } : { backgroundColor: color }
+}
+
 const ICON_VIEW_BOX = '8 5 24 24'
 
 const SIDEBAR_ICON_PATHS: Readonly<Record<string, string>> = {

@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'bun:test'
-import { defaultThemes, desktopAppearance, desktopTheme, paletteFor, projectBadge, sidebarBadge, themeOptions } from '../../resources/native/desktop/appearance'
+import { defaultThemes, desktopAppearance, desktopTheme, labelDot, paletteFor, projectBadge, sidebarBadge, themeOptions } from '../../resources/native/desktop/appearance'
 import { destinations } from '../../resources/native/desktop/navigation'
 
 describe('ProjectsHQ native desktop appearance', () => {
+  it('outlines a label dot only where its color would disappear', () => {
+    expect(labelDot('#ededed', false).borderWidth).toBe(1)
+    expect(labelDot('#ededed', true).borderWidth).toBeUndefined()
+    expect(labelDot('#0d1117', true).borderWidth).toBe(1)
+    expect(labelDot('#d73a4a', false)).toEqual({ backgroundColor: '#d73a4a' })
+    expect(labelDot('red', false)).toEqual({ backgroundColor: 'red' })
+  })
+
   it('provides all 41 Rex themes (14 light, 27 dark) with Display P3 chrome', () => {
     const light = themeOptions('light')
     const dark = themeOptions('dark')
