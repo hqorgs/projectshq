@@ -3607,8 +3607,8 @@ async function openBoardToolsMenu(): Promise<void> {
   const choice = await openNativeContextMenu([
     ...(activeSection() === 'board' && foldBoardTools()
       ? [
-          { id: 'select', title: bulkSelectMode() ? 'Done Selecting' : 'Select Issues', icon: 'checkmark.circle' },
           { id: 'density', title: compactCards() ? 'Show Full Cards' : 'Show Compact Cards', icon: compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical' },
+    ...(foldBoardTools() ? [{ id: 'select', title: bulkSelectMode() ? 'Done Selecting' : 'Select Issues', icon: 'checkmark.circle' }] : []),
           { separator: true },
         ]
       : []),
@@ -6708,7 +6708,7 @@ onMount(() => {
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
         <Picker testID="board-sort" accessibilityLabel="Sort issues by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); keepDisplay(); resetMainScroll()" />
         <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display, swimlanes & saved views" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
-        <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-select-mode" :symbol="bulkSelectMode() || selectedBulkIds().length > 0 ? 'checkmark.circle.fill' : 'checkmark.circle'" :title="bulkSelectMode() ? 'Done Selecting' : 'Select Issues'" :tooltip="bulkSelectMode() ? 'Exit multi-select mode' : 'Toggle bulk selection mode'" :style="bulkSelectMode() || selectedBulkIds().length > 0 ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="toggleBulkSelectMode()" />
+        <Button :if="!foldBoardTools()" variant="toolbar" iconOnly testID="board-select-mode" :symbol="bulkSelectMode() || selectedBulkIds().length > 0 ? 'checkmark.circle.fill' : 'checkmark.circle'" :title="bulkSelectMode() ? 'Done Selecting' : 'Select Issues'" :tooltip="bulkSelectMode() ? 'Exit multi-select mode' : 'Toggle bulk selection mode'" :style="bulkSelectMode() || selectedBulkIds().length > 0 ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="toggleBulkSelectMode()" />
         <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="toggleCompactCards()" />
         <Button variant="toolbar" iconOnly testID="board-more-btn" symbol="ellipsis.circle" title="More" tooltip="More board actions" :style="(foldBoardTools() && bulkSelectMode()) || archivedOpen() || projectSettingsOpen() || newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void openBoardToolsMenu()" />
         <Button variant="primary" :style="theme().primaryCta" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Issue'" tooltip="Create a new issue (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
@@ -7479,6 +7479,7 @@ onMount(() => {
           :accessibilityLabel="'Select ' + card.card_key + ' for bulk action'"
           :checked="isBulkSelected(card.id)"
           class="h-[16px] w-[16px]"
+          :if="bulkSelectMode() || selectedBulkIds().length > 0"
           @change="toggleBulkSelect(card.id)"
         />
         <Pressable
@@ -7504,7 +7505,7 @@ onMount(() => {
           accessibilityRole="button"
           :accessibilityLabel="card.card_key + ', ' + card.title + ', ' + priorityTone(card.priority).label + ' priority, column ' + columnNameById(card.column_id)"
           :class="stackedBoard() ? 'flex-1 flex-col gap-[4px] items-start' : 'flex-1 flex-row gap-[10px] items-center'"
-          @click="openCardInspector(card)"
+          @click="handleBoardCardClick(card, $event)"
           @contextmenu="void openCardActionsMenu(card)"
         >
           <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :tooltip="card.title" :text="card.title" />
