@@ -1,4 +1,4 @@
-<header class="flex sticky top-0 z-20 gap-2 items-center justify-between px-4 h-11 bg-canvas/95 border-b border-line backdrop-blur">
+<header class="flex sticky top-0 z-20 gap-2 items-center justify-between shrink-0 px-4 h-11 bg-canvas/95 border-b border-line backdrop-blur">
   <div class="flex gap-2 items-center min-w-0">
     <button type="button" class="flex lg:hidden items-center justify-center h-7 w-7 btn-subtle" @click="sidebarOpen.set(true)" aria-label="Open menu">
       <i class="h-4 w-4 i-hugeicons-menu-01"></i>

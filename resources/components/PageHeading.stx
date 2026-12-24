@@ -1,0 +1,12 @@
+{{-- PageHeading: a section's title and hint, with its controls in the slot. --}}
+<script server>
+const title = $props.title || ''
+const hint = $props.hint || ''
+</script>
+<div class="flex flex-wrap gap-3 items-center justify-between">
+  <div class="min-w-0">
+    <h2 class="font-semibold text-ink text-lg tracking-tight">{{ title }}</h2>
+    <p class="mt-0.5 text-muted text-xs">{{ hint }}</p>
+  </div>
+  <div class="flex flex-wrap gap-2 items-center min-w-0 max-w-full"><slot /></div>
+</div>

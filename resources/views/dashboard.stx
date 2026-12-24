@@ -59,6 +59,7 @@ import {
   cardTypeIcon,
   columnStatusKind,
   dueDateBadge,
+  formatHours,
   formatRelativeDate,
   formatShortDate,
   priorityColor,
@@ -1042,6 +1043,11 @@ async function openRemoteCard(boardId: number, card: PhqCard): Promise<void> {
   if (activeSection() !== 'board' && activeSection() !== 'list')
     activeSection.set('board')
   await openCardDrawer(card)
+}
+
+function openSection(section: WorkspaceSection): void {
+  activeSection.set(section)
+  sidebarOpen.set(false)
 }
 
 function openInboxSection(): void {
@@ -5228,7 +5234,7 @@ onDestroy(() => {
     </div>
   </div>
 @endif
-  <div :if="authenticated" class="flex lg:overflow-hidden min-h-[100dvh] lg:h-[100dvh] text-ink bg-canvas">
+  <div :if="authenticated" class="flex lg:overflow-hidden min-h-[100dvh] lg:h-[100dvh] text-ink phq-shell">
     <a href="#main-content" class="phq-skip-link">Skip to main content</a>
     <!-- Mobile backdrop -->
     <div :if="sidebarOpen()" class="lg:hidden fixed inset-0 z-30 bg-black/50" @click="sidebarOpen.set(false)"></div>
@@ -5237,7 +5243,7 @@ onDestroy(() => {
     @include('dashboard/sidebar')
 
     <!-- Main Workspace Column -->
-    <div id="main-content" class="flex lg:overflow-y-auto flex-1 flex-col min-w-0 phq-scroll">
+    <div id="main-content" class="flex lg:overflow-y-auto flex-1 flex-col min-w-0 phq-pane phq-scroll" :class="sidebarCollapsed() ? 'lg:ml-2' : ''">
       <!-- Slim 44px Linear Top Bar with Breadcrumbs & View Switcher -->
       @include('dashboard/top-bar')
 

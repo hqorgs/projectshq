@@ -13,7 +13,9 @@ export async function renderDashboard(): Promise<string> {
   const template = (await Bun.file(path).text())
     .replace(/^[\s\S]*?<script client>/, '<script server>const authenticated = true; defineClientPayload({ authenticated })</script>\n<script client>')
     .replace('@endsection', '')
-  const html = await renderTemplateString(template, path, { options: { partialsDir: resolve(resources, ui.partialsDir) } })
+  const html = await renderTemplateString(template, path, {
+    options: { partialsDir: resolve(resources, ui.partialsDir), componentsDir: resolve(resources, ui.componentsDir) },
+  })
   // stx writes a failed include into the page instead of throwing.
   if (html.includes('include error:'))
     throw new Error(html.match(/[^\n]*include error:[^\n]*/)?.[0])

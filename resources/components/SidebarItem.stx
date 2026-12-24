@@ -1,0 +1,23 @@
+{{--
+  SidebarItem: one destination in the web sidebar. `current` and `open` are
+  expressions run in the dashboard's own scope; the slot holds the count at the end.
+
+    <SidebarItem icon="i-hugeicons-inbox" label="Inbox" current="activeSection() === 'inbox'" open="openInboxSection()" />
+--}}
+<script server>
+const current = $props.current || 'false'
+const icon = $props.icon || ''
+const label = $props.label || ''
+const open = $props.open || ''
+</script>
+<button
+  type="button"
+  class="w-full text-left phq-nav-item"
+  :class="{{ current }} ? 'phq-nav-item-active' : ''"
+  :aria-current="{{ current }} ? 'page' : null"
+  @click="{{ open }}"
+>
+  <i class="shrink-0 h-3.5 w-3.5 {{ icon }}"></i>
+  <span class="flex-1 truncate">{{ label }}</span>
+  <slot />
+</button>

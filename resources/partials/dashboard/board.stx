@@ -70,8 +70,8 @@
                   <div class="flex gap-1.5 items-center min-w-0">
                     <input
                       type="checkbox"
-                      class="shrink-0 h-3.5 w-3.5 transition-opacity cursor-pointer"
-                      :class="selectedCardIds().includes(card.id) ? 'opacity-100' : 'opacity-0 focus:opacity-100 group-hover:opacity-100'"
+                      class="shrink-0 h-3.5 w-3.5 cursor-pointer"
+                      :class="selectedCardIds().includes(card.id) ? '' : 'phq-hover-check'"
                       :aria-label="'Select ' + card.card_key"
                       :checked="selectedCardIds().includes(card.id)"
                       @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
@@ -126,12 +126,12 @@
     </div>
   </div>
 
-  <div :if="boards().length > 0 && boardSwimlaneBy() === 'none'" class="overflow-x-auto flex-1 p-4 phq-scroll">
-    <div class="flex gap-3 items-start min-h-[calc(100dvh-160px)]">
+  <div :if="boards().length > 0 && boardSwimlaneBy() === 'none'" class="overflow-x-auto flex-1 p-3 lg:min-h-0 phq-scroll">
+    <div class="flex gap-3 items-start lg:h-full">
       <div
         :for="col in visibleBoardColumns()"
         :key="col.id"
-        class="flex flex-col shrink-0 rounded-lg transition-all"
+        class="flex flex-col shrink-0 max-h-full rounded-lg transition-colors"
         :class="(collapsedBoardCols().includes(col.id) ? 'w-11 p-2 items-center bg-recessed/70 border border-subtle' : 'w-[300px] p-2 bg-recessed/55 border border-subtle') + (dragOverColumnId() === col.id ? ' phq-col-drop' : '')"
         @dragover="onColumnDragOver(col.id, $event)"
         @dragleave="onColumnDragLeave(col.id)"
@@ -151,7 +151,7 @@
         </button>
 
         <!-- Expanded Column -->
-        <div :if="!collapsedBoardCols().includes(col.id)" class="flex flex-col w-full">
+        <div :if="!collapsedBoardCols().includes(col.id)" class="flex flex-col min-h-0 w-full">
           <!-- Clean Linear Column Header -->
           <div class="flex gap-1.5 items-center justify-between pb-2 px-1">
             <div class="flex gap-2 items-center min-w-0">
@@ -240,7 +240,7 @@
           </div>
 
           <!-- Cards Stack -->
-          <div class="flex lg:overflow-y-auto flex-col gap-2 min-h-[72px] lg:max-h-[calc(100dvh-172px)] phq-scroll" @scroll="onLaneScroll($event, 'col-' + col.id, cardsInColumn(col.id).length)">
+          <div class="flex lg:overflow-y-auto flex-col gap-2 min-h-[72px] phq-scroll" @scroll="onLaneScroll($event, 'col-' + col.id, cardsInColumn(col.id).length)">
             <div
               :for="card in shownCards(cardsInColumn(col.id), 'col-' + col.id)"
               :key="card.id"
@@ -262,8 +262,8 @@
                 <div class="flex gap-1.5 items-center min-w-0 text-[11px] text-subtle mono">
                   <input
                     type="checkbox"
-                    class="shrink-0 transition-opacity cursor-pointer"
-                    :class="selectedCardIds().includes(card.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
+                    class="shrink-0 cursor-pointer"
+                    :class="selectedCardIds().includes(card.id) ? '' : 'phq-hover-check'"
                     :disabled="bulkBusy()"
                     :aria-label="'Select ' + card.card_key"
                     :checked="selectedCardIds().includes(card.id)"
