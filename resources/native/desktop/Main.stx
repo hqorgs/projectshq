@@ -1,6 +1,6 @@
 <script client>
-import type { DesktopInterfacePrefs, DesktopNavItemContent, LaunchSplashFrame, LaunchSplashPhase } from '@stacksjs/stx/native/desktop'
-import { computeLaunchSplashVisuals, createDesktopToolbarController, desktopInterfaceCommand, desktopInterfaceMenu, desktopPaneInsets, desktopPopoverPosition, desktopTabIconMode, desktopToolbarStyle, isHorizontalToolbar, playLaunchSplash, takeLaunchSplash } from '@stacksjs/stx/native/desktop'
+import type { DesktopInterfacePrefs, DesktopNavItemContent } from '@stacksjs/stx/native/desktop'
+import { createDesktopToolbarController, desktopInterfaceCommand, desktopInterfaceMenu, desktopPaneInsets, desktopPopoverPosition, desktopTabIconMode, desktopToolbarStyle, isHorizontalToolbar, useLaunchSplash } from '@stacksjs/stx/native/desktop'
 import { desktopAppearance, labelDot, lookFromMessage, projectBadge, selectedLook, settleAppearanceMode, shell, sidebarBadge } from './appearance'
 import type { Destination } from './navigation'
 import { destinationCommand, destinationFor, destinationGroups, destinationMenu, destinations } from './navigation'
@@ -6343,12 +6343,7 @@ function checksStyle(status: string | null | undefined): { backgroundColor: stri
   return status === 'success' ? look.dotSuccess : status === 'failure' ? look.dotDanger : look.dotWarning
 }
 
-const _initialLaunchSplash = takeLaunchSplash()
-const _splashPhase = state<LaunchSplashPhase>(_initialLaunchSplash ? 'full' : 'done')
-const _splashCollapse = state(_initialLaunchSplash ? 0 : 1)
-const _splashOpacity = state(_initialLaunchSplash ? 1 : 0)
-const _splashExit = state(_initialLaunchSplash ? 0 : 1)
-const _splashGlyphs = [
+const LAUNCH_GLYPHS = [
   { char: "P", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 0, cx: 12.28 },
   { char: "r", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 24.6, cx: 31.36 },
   { char: "o", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 38.1, cx: 49.12 },
@@ -6360,19 +6355,15 @@ const _splashGlyphs = [
   { char: "H", base: [163, 169, 255] as const, muted: [70, 74, 132] as const, x: 145.3, cx: 159.61 },
   { char: "Q", base: [163, 169, 255] as const, muted: [70, 74, 132] as const, x: 173.9, cx: 188.86 },
 ] as const
-const splash = derived(() => computeLaunchSplashVisuals({
-  phase: _splashPhase(),
-  collapse: _splashCollapse(),
-  opacity: _splashOpacity(),
-  exit: _splashExit(),
+const launch = useLaunchSplash(() => ({
   scheme: scheme(),
   backgroundHex: theme().backgroundHex || '#121214',
-  cursorHex: theme().cursorHex,
   darkStartRgb: [18, 21, 56],
   lightStartRgb: [18, 21, 56],
-  glyphs: _splashGlyphs,
+  glyphs: LAUNCH_GLYPHS,
   stageWidth: 296,
 }))
+const splash = derived(() => launch.visuals())
 const dashboardShellStyle = derived(() => splash().dashboardStyle(theme().canvas))
 onMount(() => {
   const timer = setTimeout(() => splitRestored.set(true), 400)
@@ -6390,18 +6381,7 @@ onMount(() => {
   }, 30_000)
 })
 
-onMount(() => {
-  if (_splashPhase() === 'done')
-    return
-  return playLaunchSplash((frame: LaunchSplashFrame) => {
-    batch(() => {
-      _splashPhase.set(frame.phase)
-      _splashCollapse.set(frame.collapse)
-      _splashOpacity.set(frame.opacity)
-      _splashExit.set(frame.exit)
-    })
-  })
-})
+onMount(() => launch.play())
 onMount(() => {
   void cleanupLegacyStorageCaches()
   const landing = getDefaultLandingSection()
