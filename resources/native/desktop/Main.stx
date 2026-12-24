@@ -7403,11 +7403,8 @@ onMount(() => {
 
   <!-- SECTION 0A: INBOX -->
   <View :if="!showInspectorList() && activeSection() === 'inbox'" testID="section-inbox" animationType="fade" class="flex-col gap-[12px]">
-    <View class="flex-row items-center justify-between p-[14px] border rounded-[10px]" :style="theme().panel">
-      <View class="flex-col gap-[2px]">
-        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Inbox" />
-        <Text class="text-[12px]" :style="theme().secondary" :text="inboxUnreadCount() + ' unread · ' + inboxItems().length + ' recent updates'" />
-      </View>
+    <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
+      <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="inboxUnreadCount() + ' unread · ' + inboxItems().length + ' recent updates'" />
       <View class="flex-row gap-[8px] items-center">
         <NativeSegmentedControl
           testID="inbox-filter"
@@ -7453,11 +7450,8 @@ onMount(() => {
 
   <!-- SECTION 0A-2: TRIAGE QUEUE -->
   <View :if="!showInspectorList() && activeSection() === 'triage'" testID="section-triage" animationType="fade" class="flex-col gap-[12px]">
-    <View class="flex-row items-center justify-between p-[14px] border rounded-[10px]" :style="theme().panel">
-      <View class="flex-col gap-[2px]">
-        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Triage Queue" />
-        <Text class="text-[12px]" :style="theme().secondary" :text="desktopTriageItems().length + ' incoming issue' + (desktopTriageItems().length === 1 ? '' : 's') + ' awaiting review'" />
-      </View>
+    <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
+      <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="desktopTriageItems().length + ' incoming issue' + (desktopTriageItems().length === 1 ? '' : 's') + ' awaiting review'" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Refresh" @click="void loadDesktopTriage()" />
     </View>
     <Text :if="desktopTriageLoading()" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading triage queue…" />
@@ -7483,11 +7477,8 @@ onMount(() => {
 
   <!-- SECTION 0B: CROSS-PROJECT MY ISSUES -->
   <View :if="!showInspectorList() && activeSection() === 'my-issues'" testID="section-my-issues" animationType="fade" class="flex-col gap-[12px]">
-    <View class="flex-row items-center justify-between p-[14px] border rounded-[10px]" :style="theme().panel">
-      <View class="flex-col gap-[2px]">
-        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="My Issues" />
-        <Text class="text-[12px]" :style="theme().secondary" text="Issues assigned to you, created by you, or recently active across every project." />
-      </View>
+    <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
+      <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" text="Issues assigned to you, created by you, or recently active across every project." />
       <NativeSegmentedControl
         testID="my-issues-tab"
         accessibilityLabel="My issues tab"
@@ -7644,11 +7635,8 @@ onMount(() => {
 
   <!-- SECTION 4B: ROADMAP & TIMELINE -->
   <View :if="!showInspectorList() && activeSection() === 'roadmap'" testID="section-roadmap" animationType="fade" class="flex-col gap-[12px]">
-    <View class="flex-row items-center justify-between p-[16px] border rounded-[10px]" :style="theme().panel">
-      <View class="flex-1 flex-col gap-[3px]">
-        <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Roadmap & Timeline" />
-        <Text class="text-[12px]" :style="theme().secondary" :text="counted(sprints().length, 'cycle') + ' · ' + counted(roadmapScheduledCards().length, 'scheduled milestone')" />
-      </View>
+    <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
+      <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="counted(sprints().length, 'cycle') + ' · ' + counted(roadmapScheduledCards().length, 'scheduled milestone')" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" symbol="flag" title="Manage Cycles" @click="selectSection('sprints')" />
     </View>
 
