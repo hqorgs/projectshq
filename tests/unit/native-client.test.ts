@@ -15,6 +15,7 @@ import {
   fetchBoard,
   fetchTeamBoards,
   loadCachedBoard,
+  subscribeWorkspaceStream,
   profileScope,
   syncGitHub,
   updateCard,
@@ -667,6 +668,32 @@ it('stops before sending a password when the server check fails or redirects', a
     expect(requests).toEqual([input.url + '/api/v1/summary', input.url + '/api/v1/summary'])
   }
   finally {
+    g.fetch = original
+  }
+})
+
+it('reopens an ended live stream quietly and only reports one it cannot reopen', async () => {
+  const g = globalThis as { fetch: unknown }
+  const original = g.fetch
+  const statuses: string[] = []
+  let attempts = 0
+  g.fetch = async () => {
+    attempts++
+    if (attempts === 3)
+      throw new Error('offline')
+    return new Response(new ReadableStream({ start: controller => controller.close() }), { headers: { 'content-type': 'text/event-stream' } })
+  }
+  const stop = subscribeWorkspaceStream({ id: 'live', name: 'Live', url: 'https://live.example.test', email: 'a@example.test', token: 't', createdAt: '2026-01-01' }, () => {}, status => statuses.push(status))
+  try {
+    await Bun.sleep(1700)
+    expect(attempts).toBe(2)
+    expect(statuses).toEqual(['connecting', 'connected'])
+    await Bun.sleep(1500)
+    expect(attempts).toBe(3)
+    expect(statuses).toEqual(['connecting', 'connected', 'disconnected'])
+  }
+  finally {
+    stop()
     g.fetch = original
   }
 })

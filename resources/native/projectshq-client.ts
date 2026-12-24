@@ -2196,11 +2196,23 @@ export function subscribeWorkspaceStream(
   let retryMs = 1500
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let lastEventId = ''
+  // A stream that ends after working is reopened without a word: only a failed attempt is worth showing.
+  let reopening = false
 
   const connect = async (): Promise<void> => {
     if (controller.signal.aborted)
       return
-    onStatus?.('connecting')
+    let opened = false
+    const ended = () => {
+      if (controller.signal.aborted)
+        return
+      reopening = opened
+      if (!opened)
+        onStatus?.('disconnected')
+      scheduleReconnect()
+    }
+    if (!reopening)
+      onStatus?.('connecting')
     const base = normalizeBaseUrl(profile.url)
     const registered = matchingProfile(profile)
     const source = registered ?? profile
@@ -2233,12 +2245,13 @@ export function subscribeWorkspaceStream(
         }
       }
       if (!res.ok || !res.body) {
-        onStatus?.('disconnected')
-        scheduleReconnect()
+        ended()
         return
       }
       retryMs = 1500
-      onStatus?.('connected')
+      opened = true
+      if (!reopening)
+        onStatus?.('connected')
       const reader = res.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
@@ -2277,16 +2290,10 @@ export function subscribeWorkspaceStream(
           splitIdx = buffer.indexOf('\n\n')
         }
       }
-      if (!controller.signal.aborted) {
-        onStatus?.('disconnected')
-        scheduleReconnect()
-      }
+      ended()
     }
     catch {
-      if (!controller.signal.aborted) {
-        onStatus?.('disconnected')
-        scheduleReconnect()
-      }
+      ended()
     }
   }
 
