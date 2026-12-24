@@ -949,6 +949,8 @@ const syncStatusLabel = derived(() => {
 })
 
 const overviewSubtitle = derived(() => {
+const githubSyncTrouble = derived(() => ['error', 'partial'].includes(githubInfo().last_sync_status ?? ''))
+
   const count = projects().length
   return `${teamName()} · ${count} ${count === 1 ? 'project' : 'projects'}`
 })
@@ -8216,7 +8218,7 @@ onMount(() => {
       <View :class="narrowWindow() || compactDetail() ? 'flex-col gap-[10px] p-[16px] border rounded-[10px]' : 'flex-row gap-[12px] items-center p-[16px] border rounded-[10px]'" :style="theme().panel">
         <View :class="narrowWindow() || compactDetail() ? 'flex-col gap-[3px]' : 'flex-1 flex-col gap-[3px] min-w-0'">
           <Text accessibilityRole="header" class="font-semibold text-[17px]" :numberOfLines="1" :text="'GitHub @' + (githubInfo().account_login || 'connected')" />
-          <Text class="text-[12px]" :style="theme().secondary" :text="githubInfo().last_sync_summary || (stats().syncedReposCount ? 'Syncing ' + stats().syncedReposCount + (stats().syncedReposCount === 1 ? ' repository' : ' repositories') : 'No repositories are syncing yet')" />
+          <Text testID="github-sync-summary" class="text-[12px]" :style="githubSyncTrouble() ? theme().warning : theme().secondary" :accessibilityLabel="githubSyncTrouble() ? 'GitHub sync problem: ' + githubInfo().last_sync_summary : undefined" :text="githubInfo().last_sync_summary || (stats().syncedReposCount ? 'Syncing ' + stats().syncedReposCount + (stats().syncedReposCount === 1 ? ' repository' : ' repositories') : 'No repositories are syncing yet')" />
         </View>
         <View class="flex-row flex-wrap gap-[8px] items-center">
           <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing…' : 'Sync Now'" @click="handleSyncAllGitHub(false)" />
