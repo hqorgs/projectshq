@@ -12,14 +12,17 @@ if (process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production
 
 setWorkspaceWebhookFanout(dispatchWorkspaceWebhooks)
 
+// Clients poll these. They carry a weak ETag, and an answer that has not changed is an empty 304.
+const revalidated = { private: true, noCache: true }
+
 // Health & version checks
 route.get('/health', 'Actions/HealthAction')
 route.get('/version', 'Actions/VersionAction')
 
 // Authenticated workspace overview & bootstrap
-route.get('/workspace', 'Actions/Workspace/ShowWorkspaceAction')
+route.get('/workspace', 'Actions/Workspace/ShowWorkspaceAction').cache(revalidated)
 route.patch('/workspace', 'Actions/Workspace/UpdateWorkspaceAction')
-route.get('/team/boards', request => teamBoards(request, false))
+route.get('/team/boards', request => teamBoards(request, false)).cache(revalidated)
 route.post('/team/boards', request => teamBoards(request, true))
 route.get('/workspace/transfer', request => transferBoard(request, false))
 route.post('/workspace/transfer', request => transferBoard(request, true))
@@ -27,7 +30,7 @@ route.post('/team/members/:userId/board', 'Actions/Team/CreateMemberBoardAction'
 
 // Boards
 route.post('/boards', 'Actions/Boards/CreateBoardAction')
-route.get('/boards/:boardId', 'Actions/Boards/ShowBoardAction')
+route.get('/boards/:boardId', 'Actions/Boards/ShowBoardAction').cache(revalidated)
 route.patch('/boards/:boardId', 'Actions/Boards/UpdateBoardAction')
 route.post('/boards/reorder', 'Actions/Boards/ReorderBoardsAction')
 route.post('/boards/:boardId/unarchive', 'Actions/Boards/UnarchiveBoardAction')
@@ -69,13 +72,13 @@ route.post('/comments/:commentId/reactions', 'Actions/Comments/CreateReactionAct
 route.delete('/comments/:commentId/reactions/:emoji', 'Actions/Comments/DeleteReactionAction')
 
 // Workspace Labels Catalog
-route.get('/labels', 'Actions/Labels/ListLabelsAction')
+route.get('/labels', 'Actions/Labels/ListLabelsAction').cache(revalidated)
 route.post('/labels', 'Actions/Labels/CreateLabelAction')
 route.patch('/labels/:labelId', 'Actions/Labels/UpdateLabelAction')
 route.delete('/labels/:labelId', 'Actions/Labels/DeleteLabelAction')
 
 // Reusable Board Issue Templates
-route.get('/boards/:boardId/templates', 'Actions/Templates/ListTemplatesAction')
+route.get('/boards/:boardId/templates', 'Actions/Templates/ListTemplatesAction').cache(revalidated)
 route.post('/boards/:boardId/templates', 'Actions/Templates/CreateTemplateAction')
 route.patch('/templates/:templateId', 'Actions/Templates/UpdateTemplateAction')
 route.delete('/templates/:templateId', 'Actions/Templates/DeleteTemplateAction')
@@ -98,13 +101,13 @@ route.get('/boards/:boardId/export', 'Actions/Boards/ExportBoardAction').rateLim
 route.post('/boards/:boardId/import', 'Actions/Boards/ImportCardsAction').rateLimit(15, 'minute').maxBodySize(2 * 1024 * 1024)
 
 // Server-Side Saved Views CRUD
-route.get('/views', 'Actions/Views/ListViewsAction')
+route.get('/views', 'Actions/Views/ListViewsAction').cache(revalidated)
 route.post('/views', 'Actions/Views/CreateViewAction')
 route.patch('/views/:viewId', 'Actions/Views/UpdateViewAction')
 route.delete('/views/:viewId', 'Actions/Views/DeleteViewAction')
 
 // Triage Queue API
-route.get('/triage', 'Actions/Triage/ListTriageAction')
+route.get('/triage', 'Actions/Triage/ListTriageAction').cache(revalidated)
 route.post('/triage/:cardId/accept', 'Actions/Triage/AcceptCardAction')
 route.post('/triage/:cardId/decline', 'Actions/Triage/DeclineCardAction')
 route.post('/triage/:cardId/duplicate', 'Actions/Triage/MarkDuplicateAction')
@@ -120,8 +123,8 @@ route.post('/webhooks/:webhookId/test', 'Actions/Webhooks/TestWebhookAction').ra
 
 // Workspace-wide Global Search, Cross-Board My Issues, Inbox & Real-Time SSE
 route.get('/search', 'Actions/SearchAction').rateLimit(120, 'minute')
-route.get('/me/issues', 'Actions/Me/ListMyIssuesAction')
-route.get('/inbox', 'Actions/Inbox/ListInboxAction')
+route.get('/me/issues', 'Actions/Me/ListMyIssuesAction').cache(revalidated)
+route.get('/inbox', 'Actions/Inbox/ListInboxAction').cache(revalidated)
 route.post('/inbox/:activityId/state', 'Actions/Inbox/UpdateInboxItemAction')
 route.post('/inbox/read-all', 'Actions/Inbox/MarkAllReadAction')
 route.get('/events/stream', 'Actions/Events/StreamEventsAction')

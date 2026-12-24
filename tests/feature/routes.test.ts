@@ -170,6 +170,27 @@ it('round trips compact pages, totals and archived board statistics through HTTP
   expect((await request('/api/workspace')).stats).toEqual(before.stats)
 })
 
+it('answers an unchanged poll with an empty 304 and a changed one in full', async () => {
+  const read = (tag = '') => route.handleRequest(new Request(new URL('/api/boards/' + boardId + '?compact=1&limit=250', origin), {
+    headers: { accept: 'application/json', authorization: 'Bearer ' + token, ...(tag ? { 'if-none-match': tag } : {}) },
+  }))
+  const first = await read()
+  const tag = first.headers.get('etag')!
+  expect(tag).toStartWith('W/"')
+  expect(first.headers.get('cache-control')).toBe('private, no-cache')
+  const { total } = await first.json() as any
+  const same = await read(tag)
+  expect(same.status).toBe(304)
+  expect(await same.text()).toBe('')
+  await request('/api/boards/' + boardId + '/cards', 'POST', { title: 'New', column_id: columnId }, token, 201)
+  const changed = await read(tag)
+  expect(changed.status).toBe(200)
+  expect((await changed.json() as any).total).toBe(total + 1)
+  expect((await read('W/"x"')).status).toBe(200)
+  const signedOut = await route.handleRequest(new Request(new URL('/api/boards/' + boardId, origin), { headers: { 'if-none-match': tag } }))
+  expect(signedOut.status).toBe(401)
+})
+
 it('protects cookie approval, records denials and expires pending sessions', async () => {
   const cli = await request('/api/cli/connect', 'POST', { app: 'Builder' }, '')
   const path = '/api/cli/connect/' + cli.code
