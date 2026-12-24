@@ -2889,6 +2889,18 @@ const sprintGroups = derived(() => [
   { id: 'scope', label: 'Cycle Scope', cards: activeSprintCards(), count: activeSprintCards().length },
   { id: 'backlog', label: 'Backlog', cards: backlogCards().slice(0, backlogLimit()), count: backlogCards().length },
 ])
+/** What needs a look in the cycle, leaving out every count that is zero. */
+const cycleFacts = derived(() => {
+  const [insights, velocity] = [desktopCycleInsights(), desktopCycleVelocity()]
+  const points = velocity?.average_delivered_points ?? 0
+  const delivered = velocity?.average_delivered_cards ?? 0
+  return [
+    insights?.blocked_cards ? `${insights.blocked_cards} blocked` : '',
+    insights?.unassigned_cards ? `${insights.unassigned_cards} unassigned` : '',
+    delivered || points ? `Usually finishes ${[delivered ? counted(delivered, 'issue') : '', points ? pointsLabel(points) : ''].filter(Boolean).join(', ')}` : '',
+  ].filter(Boolean).join(' · ')
+})
+
 
 const wipOverages = derived(() => {
   let count = 0
@@ -7048,13 +7060,14 @@ onMount(() => {
 
           <View :if="activeSprint()" class="flex-col gap-[8px]">
             <Text :if="activeSprint()?.goal" class="text-[12px]" :style="theme().secondary" :numberOfLines="2" :text="activeSprint()?.goal || ''" />
-            <View class="overflow-hidden h-[5px] w-full rounded-full" :style="theme().track">
+            <View :if="activeSprintStats().totalCards" class="overflow-hidden h-[5px] w-full rounded-full" :style="theme().track">
               <View
                 class="h-[5px] rounded-full"
                 :style="{ width: activeSprintStats().pct + '%', backgroundColor: theme().success.color }"
               />
             </View>
-            <View class="flex-row items-center justify-between">
+            <Text :if="!activeSprintStats().totalCards" class="text-[12px]" :style="theme().secondary" text="No issues in this cycle yet." />
+            <View :if="activeSprintStats().totalCards" class="flex-row items-center justify-between">
               <Text class="font-medium text-[11px]" :text="sprintCompletion() + ' completed'" />
               <Text class="font-medium text-[11px]" :style="theme().success" :text="activeSprintStats().pct + '%' + (activeSprintStats().totalPoints ? ' · ' + activeSprintStats().donePoints + '/' + activeSprintStats().totalPoints + ' pts' : '')" />
             </View>
@@ -7645,12 +7658,12 @@ onMount(() => {
     <View class="flex-row items-center justify-between p-[16px] border rounded-[8px]" :style="theme().panel">
       <View class="flex-1 flex-col gap-[4px] pr-[12px]">
         <View class="flex-row gap-[8px] items-center">
-          <Text accessibilityRole="header" class="font-semibold text-[18px]" :text="activeSprint()?.name || 'No active cycle yet'" />
-          <Picker :if="sprintSelectorOptions().length > 1" testID="sprint-selector" accessibilityLabel="Switch cycle" class="h-[24px] w-[170px] text-[12px]" :options="sprintSelectorOptions()" :value="String(activeSprint()?.id ?? '')" @change="selectedSprintId.set(Number($event.value)); void loadSprintBurndown()" />
+          <Text accessibilityRole="header" class="font-semibold text-[18px]" :if="sprintSelectorOptions().length < 2" :text="activeSprint()?.name || 'No cycles yet'" />
+          <Picker :if="sprintSelectorOptions().length > 1" testID="sprint-selector" accessibilityLabel="Cycle" class="h-[28px] w-[240px] font-medium text-[13px]" :options="sprintSelectorOptions()" :value="String(activeSprint()?.id ?? '')" @change="selectedSprintId.set(Number($event.value)); void loadSprintBurndown()" />
         </View>
         <Text :if="!activeSprint() || activeSprint()?.goal" class="text-[12px]" :style="theme().secondary" :text="activeSprint()?.goal || 'Create a cycle, then add issues from the backlog.'" />
         <View
-          :if="activeSprint()"
+          :if="activeSprintStats().totalCards"
           accessibilityRole="progressbar"
           accessibilityLabel="Cycle completion progress"
           :accessibilityValue="sprintCompletion() + ', ' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points' : '% by issues')"
@@ -7662,12 +7675,9 @@ onMount(() => {
           <Text class="text-[11px]" :style="theme().metadata" :text="sprintCompletion() + ' (' + activeSprintStats().pct + (activeSprintStats().totalPoints ? '% by points)' : '% by issues)')" />
         </View>
         <!-- Cycle Insights & Velocity Summary Strip -->
-        <View :if="desktopCycleInsights() || desktopCycleVelocity()" class="flex-row flex-wrap gap-[8px] items-center pt-[6px]">
-          <Text :if="desktopCycleInsights()" class="text-[11px]" :style="theme().metadata" :text="(desktopCycleInsights()?.completion_rate ?? 0) + '% complete · ' + (desktopCycleInsights()?.blocked_cards ?? 0) + ' blocked · ' + (desktopCycleInsights()?.unassigned_cards ?? 0) + ' unassigned'" />
-          <Text :if="desktopCycleVelocity()" class="text-[11px]" :style="theme().metadata" :text="'Average velocity: ' + (desktopCycleVelocity()?.average_delivered_points ?? 0) + ' pts, ' + counted(desktopCycleVelocity()?.average_delivered_cards ?? 0, 'issue')" />
-        </View>
+        <Text :if="cycleFacts()" testID="cycle-facts" class="pt-[4px] text-[11px]" :style="theme().metadata" :text="cycleFacts()" />
         <!-- Paired Ideal vs Actual Cycle Burndown Bar Strip -->
-        <View :if="sprintBurndown() && (sprintBurndown()?.points?.length ?? 0) > 0" class="flex-col gap-[4px] mt-[6px] p-[8px] rounded-[6px]" :style="theme().column">
+        <View :if="(sprintBurndown()?.total_scope ?? 0) > 0 && (sprintBurndown()?.points?.length ?? 0) > 0" class="flex-col gap-[4px] mt-[6px] p-[8px] rounded-[6px]" :style="theme().column">
           <View class="flex-row items-center justify-between">
             <Text class="font-medium text-[11px]" :style="theme().metadata" :text="'Cycle Burndown' + (desktopBurndownPace() ? ' · ' + desktopBurndownPace() : '')" />
             <Text class="text-[10px]" :style="theme().metadata" :text="'Scope: ' + (sprintBurndown()?.total_scope ?? 0) + ' pts · ' + (sprintBurndown()?.points?.length ?? 0) + ' days'" />
@@ -7702,7 +7712,7 @@ onMount(() => {
           :value="desktopRolloverSprintId()"
           @change="desktopRolloverSprintId.set($event.value)"
         />
-        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]"
+        <Button :variant="activeSprintStats().totalCards ? 'primary' : 'secondary'" :style="activeSprintStats().totalCards ? theme().primaryCta : theme().text" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'active'"
           title="Complete Cycle"
           @click="handleCompleteSprint(activeSprint())"
