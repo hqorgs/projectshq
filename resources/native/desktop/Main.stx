@@ -1,7 +1,9 @@
 <script client>
-import type { LaunchSplashFrame, LaunchSplashPhase } from '@stacksjs/stx/native/desktop'
-import { computeLaunchSplashVisuals, playLaunchSplash, takeLaunchSplash } from '@stacksjs/stx/native/desktop'
-import { desktopAppearance, selectedSidebarIconMode, selectedTheme, sidebarIconPath, sidebarIconStroke, sidebarIconFrameStyle, sidebarIconScreenStyle } from './appearance'
+import type { DesktopInterfacePrefs, DesktopNavItemContent, LaunchSplashFrame, LaunchSplashPhase } from '@stacksjs/stx/native/desktop'
+import { computeLaunchSplashVisuals, createDesktopToolbarController, desktopInterfaceCommand, desktopInterfaceMenu, desktopPaneInsets, desktopPopoverPosition, desktopTabIconMode, desktopToolbarStyle, isHorizontalToolbar, playLaunchSplash, takeLaunchSplash } from '@stacksjs/stx/native/desktop'
+import { desktopAppearance, lookFromMessage, projectBadge, selectedLook, settleAppearanceMode, shell, sidebarBadge } from './appearance'
+import type { Destination } from './navigation'
+import { destinationCommand, destinationFor, destinationGroups, destinationMenu, destinations } from './navigation'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
@@ -179,22 +181,15 @@ import {
   writeCraftStorage,
 } from '../desktop-sync'
 
-type Section = 'inbox' | 'triage' | 'my-issues' | 'overview' | 'board' | 'list' | 'sprints' | 'roadmap' | 'team' | 'member' | 'github'
+type Section = Destination | 'member'
 type GitHubRepoFilter = 'all' | 'syncing' | 'paused' | 'issues'
 type GitHubRepoSort = 'issues' | 'synced' | 'name'
 
-const SECTION_LABELS: Record<Section, string> = {
-  inbox: 'Inbox',
-  triage: 'Triage',
-  'my-issues': 'My Issues',
-  overview: 'Overview',
-  board: 'Kanban Board',
-  list: 'List',
-  sprints: 'Cycles & Backlog',
-  roadmap: 'Roadmap & Timeline',
-  team: 'Team Boards',
-  member: 'Member Board',
-  github: 'GitHub Two-Way Sync',
+function sectionLabel(section: Section): string {
+  if (section === 'member')
+    return 'Member Board'
+  const page = destinationFor(section)
+  return page?.title ?? page?.label ?? ''
 }
 
 const EMPTY_CARDS: ProjectsCard[] = []
@@ -202,14 +197,26 @@ const EMPTY_CARDS: ProjectsCard[] = []
 const activeSection = state<Section>('overview')
 const shortWindow = useMediaQuery('(max-height: 690px)')
 const narrowWindow = useMediaQuery('(max-width: 1219px)')
-const darkMode = useMediaQuery('(prefers-color-scheme: dark)')
-const lightThemeId = state(selectedTheme('light'))
-const darkThemeId = state(selectedTheme('dark'))
-const iconMode = state(selectedSidebarIconMode())
-const theme = derived(() => desktopAppearance(darkMode(), darkMode() ? darkThemeId() : lightThemeId()))
-const sidebarHidden = state(false)
+const systemDark = useMediaQuery('(prefers-color-scheme: dark)')
+const look = state(selectedLook())
+const prefs = state<DesktopInterfacePrefs>(shell.load())
+const darkMode = derived(() => look().appearanceMode === 'system' ? systemDark() : look().appearanceMode === 'dark')
+const scheme = derived<'light' | 'dark'>(() => darkMode() ? 'dark' : 'light')
+const themeId = derived(() => look()[scheme()])
+const theme = derived(() => desktopAppearance(darkMode(), themeId(), { style: prefs().style, paneMaterial: prefs().paneMaterial, tint: look().tintWindow }))
+
+const switcherOpen = state(false)
+const toolbarShown = state(prefs().behavior === 'always')
+const toolbar = createDesktopToolbarController({ prefs, shown: toolbarShown, setShown: shown => toolbarShown.set(shown), held: switcherOpen })
+const horizontal = derived(() => isHorizontalToolbar(prefs().layout))
+// A toolbar that hides floats over the page, so only a permanent one makes room for itself.
+const toolbarDocked = derived(() => toolbarShown() && prefs().behavior === 'always')
+const lightsOverPage = derived(() => !toolbarDocked() || prefs().layout === 'right' || prefs().layout === 'below')
+const toolbarStyle = derived(() => desktopToolbarStyle(theme(), scheme(), prefs()))
+const paneStyle = derived(() => ({ ...theme().pane, ...desktopPaneInsets(toolbarDocked() ? prefs().layout : null) }))
+const commandHeld = state(false)
+const showShortcutHints = derived(() => look().shortcutHintMode === 'always' || (look().shortcutHintMode === 'command' && commandHeld()))
 const profile = state<ProjectsProfile | null>(activeProfile())
-const rootCanvasStyle = derived(() => ({ backgroundColor: theme().backgroundHex }))
 
 const workspace = state<WorkspaceBootstrap | null>(null)
 const boardData = state<BoardSnapshot | null>(null)
@@ -263,7 +270,6 @@ async function retryGitHubSave(): Promise<void> {
 const noticeText = state('')
 
 // Switcher & board creation
-const switcherOpen = state(false)
 const switcherSearch = state('')
 const teamName = derived(() => workspace()?.team?.name || workspace()?.workspace.name || 'Personal')
 const projectBusy = state(false)
@@ -355,7 +361,7 @@ function selectSection(next: Section): void {
       void loadDesktopWebhooks()
       void loadDesktopGhDeliveries()
     }
-    announceForAccessibility(`Switched to ${SECTION_LABELS[next]}.`)
+    announceForAccessibility(`Switched to ${sectionLabel(next)}.`)
   }
 }
 
@@ -399,7 +405,7 @@ const composerTemplateLabels = state<Array<{ name: string, color: string }>>([])
 const composerTemplateChecklist = state<string[]>([])
 const workspaceLabels = state<ProjectsWorkspaceLabel[]>([])
 const newDesktopLabelName = state('')
-const newDesktopLabelColor = state('#5e6ad2')
+const newDesktopLabelColor = state('#4a52d6')
 const boardTemplates = state<ProjectsBoardTemplate[]>([])
 const editColStateCat = state<'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'>('unstarted')
 const editColGhMap = state<'open' | 'closed' | 'none'>('open')
@@ -852,7 +858,7 @@ const toolbarTitle = derived(() => {
     return activeBoard()?.name || 'Kanban Board'
   if (sec === 'member')
     return activeMemberLane()?.member.name || 'Member Board'
-  return SECTION_LABELS[sec]
+  return sectionLabel(sec)
 })
 
 const parentBreadcrumbLabel = derived(() => activeSection() === 'member' ? 'Team' : '')
@@ -922,6 +928,8 @@ const laneWidth = derived(() => (contentWidth() || (narrowWindow() ? 706 : 1024)
 // each column keeps its own vertical position beneath a fixed header.
 const lanesPerPage = derived(() => Math.max(1, Math.floor((contentWidth() - 12) / 224)))
 const laneStride = derived(() => (contentWidth() - 12) / lanesPerPage())
+// The search field needs the room the board's secondary buttons take beside a wide sidebar or in a small window.
+const foldBoardTools = derived(() => contentWidth() > 0 && contentWidth() < 840)
 const wideCards = derived(() => visibleColumns().length === 1 && laneWidth() >= 650)
 // On smaller displays, place deadlines below the title so they never take its last line.
 const stackedDeadline = derived(() => wideCards() && laneWidth() < 860)
@@ -940,7 +948,7 @@ const pageStart = derived(() => Math.min(lastPageStart(), leftmostColumn()))
 const columnRange = derived(() => {
   const first = pageStart() + 1
   const last = Math.min(visibleColumns().length, pageStart() + lanesPerPage())
-  return (first === last ? 'Column ' + first : 'Columns ' + first + '–' + last) + ' of ' + visibleColumns().length
+  return (first === last ? 'Column ' + first : 'Columns ' + first + ' to ' + last) + ' of ' + visibleColumns().length
 })
 
 function trackBoardScroll(event: { nativeEvent?: { contentOffset?: { x?: number } }, contentOffset?: { x?: number } }): void {
@@ -1001,7 +1009,7 @@ const sprintOptions = derived(() => {
     .filter(s => s.status !== 'completed' || s.id === id)
     .map(s => ({ label: s.name, value: String(s.id) }))
   if (id != null && !options.some(o => o.value === String(id)))
-    options.push({ label: `Sprint #${id}`, value: String(id) })
+    options.push({ label: `Cycle #${id}`, value: String(id) })
   return [{ label: 'Backlog', value: 'backlog' }, ...options]
 })
 const composerSprintOptions = derived(() => {
@@ -1147,7 +1155,7 @@ function cardKind(type?: string) {
     case 'feature': return { symbol: 'sparkles', tone: palette.accent }
     case 'bug': return { symbol: 'ladybug.fill', tone: palette.danger }
     case 'epic': return { symbol: 'bolt.fill', tone: palette.warning }
-    case 'issue': return { symbol: 'exclamationmark.circle', tone: palette.pink }
+    case 'issue': return { symbol: 'exclamationmark.circle', tone: palette.accent }
     default: return { symbol: 'checkmark.square', tone: palette.link }
   }
 }
@@ -1157,20 +1165,43 @@ function cardLabels(card: ProjectsCard): string {
 }
 
 // Date-only deadlines are local calendar days, not midnight UTC timestamps.
-function cardDeadline(card: ProjectsCard) {
-  const raw = card.due_date
+/** The calendar day a date names, at midnight here. */
+function calendarDay(raw: string | null | undefined): Date | null {
   if (!raw)
     return null
   const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw + 'T00:00:00' : raw)
   if (!Number.isFinite(date.getTime()))
     return null
+  date.setHours(0, 0, 0, 0)
+  return date
+}
+
+/** `Dec 20`, with the year only when it is not this one. */
+function dayLabel(date: Date): string {
+  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined })
+}
+
+function cycleDates(cycle: ProjectsSprint): string {
+  const [start, end] = [calendarDay(cycle.start_date || cycle.starts_at), calendarDay(cycle.end_date || cycle.ends_at)]
+  if (start && end)
+    return dayLabel(start) + ' to ' + dayLabel(end)
+  return start ? 'From ' + dayLabel(start) : end ? 'Until ' + dayLabel(end) : 'No dates'
+}
+
+function counted(count: number, noun: string): string {
+  return count + ' ' + noun + (count === 1 ? '' : 's')
+}
+
+function cardDeadline(card: ProjectsCard) {
+  const date = calendarDay(card.due_date)
+  if (!date)
+    return null
   const today = new Date()
   today.setHours(0, 0, 0, 0)
-  date.setHours(0, 0, 0, 0)
   const open = !isColumnClosed(columnByIdMap().get(card.column_id))
   const overdue = open && date < today
   const dueToday = open && date.getTime() === today.getTime()
-  const label = dueToday ? 'Today' : date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() !== today.getFullYear() ? 'numeric' : undefined })
+  const label = dueToday ? 'Today' : dayLabel(date)
   return { label, hint: (overdue ? 'Overdue' : 'Due') + ' ' + date.toLocaleDateString(), tone: overdue ? theme().danger : dueToday ? theme().warning : theme().metadata }
 }
 
@@ -1301,7 +1332,6 @@ const showBoardAssignee = state(true)
 const bulkBusy = state(false)
 const lastBulkAnchorId = state<number | null>(null)
 let shiftKeyHeld = false
-let commandKeyHeld = false
 const desktopUndoStack = state<Array<{ label: string, run: () => Promise<void> }>>([])
 const desktopUndo = derived(() => desktopUndoStack()[0] ?? null)
 const desktopUndoBusy = state(false)
@@ -1407,7 +1437,7 @@ const editColBusy = state(false)
 const projectSettingsOpen = state(false)
 const editProjectName = state('')
 const editProjectDesc = state('')
-const editProjectColor = state('#5e6ad2')
+const editProjectColor = state('#4a52d6')
 const editProjectBusy = state(false)
 
 const archivedOpen = state(false)
@@ -1988,7 +2018,7 @@ const boardSwimlanes = derived(() => {
 
 function handleBoardCardClick(card: ProjectsCard, event?: unknown): void {
   const ev = event as { metaKey?: boolean, ctrlKey?: boolean, shiftKey?: boolean } | undefined
-  const modHeld = Boolean(commandKeyHeld || shiftKeyHeld || ev?.metaKey || ev?.ctrlKey || ev?.shiftKey || bulkSelectMode())
+  const modHeld = Boolean(commandHeld() || shiftKeyHeld || ev?.metaKey || ev?.ctrlKey || ev?.shiftKey || bulkSelectMode())
   if (modHeld) {
     if (ev?.shiftKey && !shiftKeyHeld) {
       shiftKeyHeld = true
@@ -2129,7 +2159,7 @@ async function handleCreateDesktopWorkspaceLabel(): Promise<void> {
   if (!p || !name)
     return
   try {
-    const res = await createWorkspaceLabel(p, { name, color: newDesktopLabelColor() || '#5e6ad2' })
+    const res = await createWorkspaceLabel(p, { name, color: newDesktopLabelColor() || '#4a52d6' })
     workspaceLabels.set([...workspaceLabels(), res.label].sort((a, b) => a.name.localeCompare(b.name)))
     newDesktopLabelName.set('')
     flashNotice(`Created label "${res.label.name}".`)
@@ -2290,7 +2320,7 @@ function openDesktopProjectSettings(): void {
     return
   editProjectName.set(b.name)
   editProjectDesc.set(b.description || '')
-  editProjectColor.set(b.color || '#5e6ad2')
+  editProjectColor.set(b.color || '#4a52d6')
   projectSettingsOpen.set(true)
 }
 
@@ -2525,17 +2555,8 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
         ]
       : []),
     { id: 'cmd-new', group: 'Actions', label: 'Create New Issue', meta: '⌘N', symbol: 'plus.circle', run: () => { selectSection('board'); openComposer() } },
-    { id: 'cmd-toggle-sidebar', group: 'View', label: sidebarHidden() ? 'Show Sidebar' : 'Hide Sidebar', meta: '⌃⌘S', symbol: 'sidebar.left', run: () => sidebarHidden.set(!sidebarHidden()) },
-    { id: 'cmd-triage', group: 'Navigation', label: 'Go to Triage Queue', meta: '⌘0', symbol: 'tray.and.arrow.down.fill', run: () => selectSection('triage') },
-    { id: 'cmd-inbox', group: 'Navigation', label: 'Go to Inbox', meta: '⌘8', symbol: 'tray.fill', run: () => selectSection('inbox') },
-    { id: 'cmd-my-issues', group: 'Navigation', label: 'Go to My Issues', meta: '⌘9', symbol: 'person.crop.circle', run: () => selectSection('my-issues') },
-    { id: 'cmd-board', group: 'Navigation', label: 'Go to Board', meta: '⌘2', symbol: 'rectangle.3.group', run: () => selectSection('board') },
-    { id: 'cmd-list', group: 'Navigation', label: 'Go to List & Triage', meta: '⌘3', symbol: 'list.bullet', run: () => selectSection('list') },
-    { id: 'cmd-cycles', group: 'Navigation', label: 'Go to Cycles', meta: '⌘4', symbol: 'flag', run: () => selectSection('sprints') },
-    { id: 'cmd-roadmap', group: 'Navigation', label: 'Go to Roadmap', meta: '⌘7', symbol: 'calendar', run: () => selectSection('roadmap') },
-    { id: 'cmd-overview', group: 'Navigation', label: 'Go to Overview', meta: '⌘1', symbol: 'square.grid.2x2', run: () => selectSection('overview') },
-    { id: 'cmd-team', group: 'Navigation', label: 'Go to Team Boards', meta: '⌘5', symbol: 'person.2', run: () => selectSection('team') },
-    { id: 'cmd-github', group: 'Navigation', label: 'Go to GitHub Sync', meta: '⌘6', symbol: 'arrow.triangle.2.circlepath', run: () => selectSection('github') },
+    { id: 'cmd-toggle-sidebar', group: 'View', label: toolbarShown() ? 'Hide Toolbar' : 'Show Toolbar', meta: '⌃⌘S', symbol: 'sidebar.left', run: () => toggleToolbar() },
+    ...destinations.map(page => ({ id: 'cmd-' + page.id, group: 'Navigation', label: 'Go to ' + page.label, meta: '⌘' + page.key, symbol: page.icon, run: () => selectSection(page.id) })),
     ...(activeBoard()
       ? [
           { id: 'cmd-proj-settings', group: 'Actions', label: `Project Settings (${activeBoard()?.name || ''})`, symbol: 'slider.horizontal.3', run: () => openDesktopProjectSettings() },
@@ -2675,8 +2696,8 @@ function normalizedCardLabels(card: ProjectsCard | null): Array<{ name: string, 
     return []
   return raw.map((item) => {
     if (typeof item === 'string')
-      return { name: item, color: '#6e7bf2' }
-    return { name: String(item?.name || ''), color: String(item?.color || '#6e7bf2') }
+      return { name: item, color: '#636bff' }
+    return { name: String(item?.name || ''), color: String(item?.color || '#636bff') }
   }).filter(item => item.name.length > 0)
 }
 
@@ -2702,8 +2723,8 @@ async function handleAddInspectorLabel(): Promise<void> {
     newLabelInput.set('')
     return
   }
-  const palette = ['#5e6ad2', '#3b82f6', '#10b981', '#f59e0b', '#f97316', '#ec4899', '#8b5cf6']
-  const color = palette[existing.length % palette.length] || '#5e6ad2'
+  const palette = ['#4a52d6', '#3b82f6', '#10b981', '#f59e0b', '#f97316', '#ec4899', '#8b5cf6']
+  const color = palette[existing.length % palette.length] || '#4a52d6'
   newLabelInput.set('')
   await setCardField(card, { labels: [...existing, { name, color }] })
 }
@@ -2735,7 +2756,7 @@ const backlogCards = derived<ProjectsCard[]>(() => {
 
 const backlogLimit = state(60)
 const sprintGroups = derived(() => [
-  { id: 'scope', label: 'Sprint Scope', cards: activeSprintCards(), count: activeSprintCards().length },
+  { id: 'scope', label: 'Cycle Scope', cards: activeSprintCards(), count: activeSprintCards().length },
   { id: 'backlog', label: 'Backlog', cards: backlogCards().slice(0, backlogLimit()), count: backlogCards().length },
 ])
 
@@ -2891,6 +2912,7 @@ const teamLanes = derived<TeamLaneView[]>(() => {
   const allBoards = boards()
   const activeCards = cards().filter(c => !c.is_archived)
   const avatarCache = resolvedAvatars()
+  const doneIds = doneColumnIdSet()
   const serverMap = new Map<number, TeamMemberBoardEntry>()
   for (const entry of teamServerMembers() ?? [])
     serverMap.set(Number(entry.user_id), entry)
@@ -2900,8 +2922,9 @@ const teamLanes = derived<TeamLaneView[]>(() => {
     const personalBoard = serverEntry?.board ?? matchMemberPersonalBoard(member, allBoards)
     const localAssigned = activeCards.filter(c => cardBelongsToMember(c, member, personalBoard?.id))
     const mergedCards = serverEntry?.cards ?? localAssigned
-    const openCount = serverEntry ? serverEntry.open_count : (personalBoard ? Math.max(Number(personalBoard.open_count ?? 0), mergedCards.length) : mergedCards.length)
-    const urgentCount = serverEntry ? serverEntry.urgent_count : mergedCards.filter(c => String(c.priority || '').toLowerCase() === 'urgent').length
+    const openHere = mergedCards.filter(c => !doneIds.has(Number(c.column_id)))
+    const openCount = serverEntry ? serverEntry.open_count : Math.max(Number(personalBoard?.open_count ?? 0), openHere.length)
+    const urgentCount = serverEntry ? serverEntry.urgent_count : openHere.filter(c => String(c.priority || '').toLowerCase() === 'urgent').length
     const doneCount = serverEntry ? serverEntry.done_count : 0
     const avatar = resolveMemberAvatar(
       { ...member, avatar: member.avatar ?? serverEntry?.avatar ?? null },
@@ -3115,7 +3138,7 @@ const overviewColumnPipeline = derived<OverviewPipelineRow[]>(() => {
     return {
       id: col.id,
       name: col.name,
-      color: col.color || (isDone ? '#26b569' : '#5e6ad2'),
+      color: col.color || (isDone ? theme().success.color : theme().accentSolid),
       count,
       pct: count > 0 ? Math.max(8, Math.round((count / maxCount) * 100)) : 0,
       wipLimit,
@@ -3130,6 +3153,7 @@ interface OverviewPriorityChip {
   label: string
   count: number
   color: string
+  background: string
 }
 
 const overviewPriorityMix = derived<OverviewPriorityChip[]>(() => {
@@ -3143,10 +3167,10 @@ const overviewPriorityMix = derived<OverviewPriorityChip[]>(() => {
       counts[p] += 1
   }
   return [
-    { priority: 'urgent', label: 'Urgent', count: counts.urgent, color: '#e5484d' },
-    { priority: 'high', label: 'High', count: counts.high, color: '#f2994a' },
-    { priority: 'medium', label: 'Medium', count: counts.medium, color: '#f2be42' },
-    { priority: 'low', label: 'Low', count: counts.low, color: '#6e7280' },
+    { priority: 'urgent', label: 'Urgent', count: counts.urgent, color: theme().priorities.urgent.fg, background: theme().priorities.urgent.bg },
+    { priority: 'high', label: 'High', count: counts.high, color: theme().priorities.high.fg, background: theme().priorities.high.bg },
+    { priority: 'medium', label: 'Medium', count: counts.medium, color: theme().priorities.medium.fg, background: theme().priorities.medium.bg },
+    { priority: 'low', label: 'Low', count: counts.low, color: theme().priorities.low.fg, background: theme().priorities.low.bg },
   ]
 })
 
@@ -3182,7 +3206,7 @@ const overviewBoardRows = derived<OverviewBoardRow[]>(() => {
       totalCount,
       doneCount,
       progressPct,
-      color: b.color || '#5e6ad2',
+      color: b.color || theme().accentSolid,
     }
   })
 })
@@ -3203,10 +3227,8 @@ function activityVisual(act: ProjectsActivity): { symbol: string, color: string,
   return { symbol: 'circle.fill', color: theme().metadata.color, bg }
 }
 
-function priorityMixChipStyle(color: string, hasItems: boolean) {
-  return hasItems
-    ? { ...theme().item, backgroundColor: color + '14', borderColor: color + '40' }
-    : theme().item
+function priorityBadgeTone(priority: string | null | undefined): string {
+  return priority === 'urgent' ? 'danger' : priority === 'high' ? 'warning' : 'neutral'
 }
 
 function kanbanColumnStyle(colId: number) {
@@ -3427,6 +3449,39 @@ async function openInlineStatusMenu(card: ProjectsCard): Promise<void> {
   }
 }
 
+function toggleBulkSelectMode(): void {
+  bulkSelectMode.set(!bulkSelectMode())
+  if (!bulkSelectMode())
+    selectedBulkIds.set([])
+}
+
+async function openBoardToolsMenu(): Promise<void> {
+  const choice = await openNativeContextMenu([
+    ...(activeSection() === 'board'
+      ? [
+          { id: 'select', title: bulkSelectMode() ? 'Done Selecting' : 'Select Issues', icon: 'checkmark.circle' },
+          { id: 'density', title: compactCards() ? 'Show Full Cards' : 'Show Compact Cards', icon: compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical' },
+          { id: 'column', title: 'Add Column', icon: 'plus.rectangle.on.rectangle' },
+        ]
+      : []),
+    { id: 'archived', title: 'Archived Issues', icon: 'archivebox', checked: archivedOpen() },
+    { id: 'settings', title: 'Project Settings', icon: 'gearshape', checked: projectSettingsOpen() },
+    { id: 'export', title: 'Export Issues', icon: 'doc.on.clipboard' },
+  ])
+  if (choice === 'select')
+    toggleBulkSelectMode()
+  else if (choice === 'density')
+    compactCards.set(!compactCards())
+  else if (choice === 'column')
+    newColumnOpen.set(!newColumnOpen())
+  else if (choice === 'archived')
+    await toggleArchivedDrawer()
+  else if (choice === 'settings')
+    projectSettingsOpen() ? projectSettingsOpen.set(false) : openDesktopProjectSettings()
+  else if (choice === 'export')
+    await handleExportDesktopFormat('csv')
+}
+
 async function openInlineAssigneeMenu(card: ProjectsCard): Promise<void> {
   const members = teamRoster()
   const choice = await openNativeContextMenu([
@@ -3633,9 +3688,7 @@ function changeAccount(next: ProjectsProfile | null): void {
   activeSection.set('overview')
   newBoardName.set('')
   newBoardPrefix.set('')
-  switcherSearch.set('')
-  switcherOpen.set(false)
-  newBoardOpen.set(false)
+  closeSwitcher()
   ghPatInput.set('')
   ghOrgsInput.set('')
   setGhRepoSearchInput('')
@@ -3707,7 +3760,7 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
       const authOrMissing = err instanceof RequestError && [401, 403, 404].includes(err.status)
       if (!cached || authOrMissing)
         resetBoard()
-      setError(formatSyncError(err, cached ? 'Offline — showing cached board.' : 'Unable to load board.'))
+      setError(formatSyncError(err, cached ? 'Offline. Showing the last saved board.' : 'Unable to load board.'))
     }
   }
   finally {
@@ -3754,6 +3807,8 @@ async function refresh(silent = false): Promise<void> {
       if (activeSection() === 'sprints')
         void loadSprintBurndown()
     }
+    if (ws.team && ['overview', 'team', 'member'].includes(activeSection()))
+      void refreshTeamBoards(false, 0, activeSection() === 'overview')
     lastRefreshAt = Date.now()
   }
   catch (err) {
@@ -3964,17 +4019,24 @@ function closeCardInspector(remember = true): void {
 function openSwitcher(withNewBoard = false): void {
   if (!profile())
     return
-  sidebarHidden.set(false)
-  switcherSearch.set('')
-  switcherOpen.set(true)
-  newBoardOpen.set(withNewBoard)
+  batch(() => {
+    toolbar.show()
+    switcherSearch.set('')
+    newBoardOpen.set(withNewBoard)
+    switcherOpen.set(true)
+  })
   setTimeout(() => focusNativeControl(withNewBoard ? 'switcher-new-board-name' : 'switcher-search-input'), 30)
 }
 
 function closeSwitcher(): void {
-  switcherOpen.set(false)
-  switcherSearch.set('')
-  newBoardOpen.set(false)
+  if (!switcherOpen())
+    return
+  batch(() => {
+    switcherOpen.set(false)
+    switcherSearch.set('')
+    newBoardOpen.set(false)
+  })
+  toolbar.released()
 }
 
 function toggleSwitcher(): void {
@@ -3982,6 +4044,34 @@ function toggleSwitcher(): void {
     closeSwitcher()
   else
     openSwitcher(false)
+}
+
+function toggleToolbar(): void {
+  closeSwitcher()
+  toolbar.toggle()
+}
+
+function toggleCommandMenu(): void {
+  const opening = !commandMenuOpen()
+  batch(() => {
+    commandMenuOpen.set(opening)
+    commandMenuQuery.set('')
+    commandMenuIndex.set(0)
+  })
+  if (opening)
+    setTimeout(() => focusNativeControl('command-menu-input'), 30)
+}
+
+function applyInterface(next: DesktopInterfacePrefs): void {
+  const moved = next.layout !== prefs().layout || next.behavior !== prefs().behavior
+  batch(() => {
+    prefs.set(next)
+    if (moved) {
+      closeSwitcher()
+      toolbar.reset()
+    }
+  })
+  installMenus()
 }
 
 function handleEscapeDismiss(): void {
@@ -4047,6 +4137,8 @@ function handleEscapeDismiss(): void {
     bulkSelectMode.set(false)
     return
   }
+  if (prefs().behavior !== 'always' && toolbarShown())
+    toggleToolbar()
 }
 
 function handleSwitcherSubmit(): void {
@@ -4068,8 +4160,7 @@ async function handleCreateBoard(): Promise<void> {
       return
     newBoardName.set('')
     newBoardPrefix.set('')
-    newBoardOpen.set(false)
-    switcherOpen.set(false)
+    closeSwitcher()
     await refresh()
     if (!signal.aborted && projects().some(b => b.id === res.board.id)) {
       openProject(res.board.id)
@@ -4936,10 +5027,10 @@ async function handleBulkAddLabel(labelName: string): Promise<void> {
   const wl = workspaceLabels().find(l => l.name === labelName)
   bulkBusy.set(true)
   try {
-    const res = await bulkUpdateCards(p, { card_ids: ids, add_labels: [{ name: labelName, color: wl?.color || '#5e6ad2' }] })
+    const res = await bulkUpdateCards(p, { card_ids: ids, add_labels: [{ name: labelName, color: wl?.color || '#4a52d6' }] })
     await refresh(true)
     selectedBulkIds.set(res.skippedIds)
-    flashNotice(`Added "${labelName}" to ${res.updated} issue(s).`)
+    flashNotice(`Added "${labelName}" to ${counted(res.updated, 'issue')}.`)
   }
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Bulk label update failed.')
@@ -4961,7 +5052,7 @@ async function handleBulkDueDate(): Promise<void> {
     bulkDueDateDraft.set('')
     await refresh(true)
     selectedBulkIds.set(res.skippedIds)
-    flashNotice(`Updated due date on ${res.updated} issue(s).`)
+    flashNotice(`Updated due date on ${counted(res.updated, 'issue')}.`)
   }
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Bulk due date update failed.')
@@ -4990,7 +5081,7 @@ async function handleBulkDelete(): Promise<void> {
     const res = await bulkUpdateCards(p, { card_ids: ids, delete: true })
     await refresh(true)
     selectedBulkIds.set(res.skippedIds)
-    flashNotice(`Deleted ${res.updated} issue(s).`)
+    flashNotice(`Deleted ${counted(res.updated, 'issue')}.`)
   }
   catch (err) {
     flashNotice(err instanceof Error ? err.message : 'Bulk delete failed.')
@@ -5214,7 +5305,8 @@ function patchGitHubInfoLocally(patch: Partial<WorkspaceBootstrap['github']>): v
   })
 }
 
-async function refreshTeamBoards(ensureAll = false, offset = 0): Promise<void> {
+/** `quiet` is for totals shown beside other content: without them the page still stands. */
+async function refreshTeamBoards(ensureAll = false, offset = 0, quiet = false): Promise<void> {
   const p = profile()
   if (!p)
     return
@@ -5236,7 +5328,7 @@ async function refreshTeamBoards(ensureAll = false, offset = 0): Promise<void> {
     }))
   }
   catch (err) {
-    if (!controller.signal.aborted)
+    if (!controller.signal.aborted && !quiet)
       setError(formatSyncError(err, 'Unable to refresh team boards.'))
   }
   finally {
@@ -5285,7 +5377,7 @@ async function refreshMemberBoard(): Promise<void> {
 }
 
 async function openMemberSubpage(member: TeamMemberInfo): Promise<void> {
-  switcherOpen.set(false)
+  closeSwitcher()
   activeMemberUserId.set(member.user_id)
   memberFocusedColumnId.set(null)
   memberSearchQuery.set('')
@@ -5671,42 +5763,124 @@ function filterColumn(value: string): void {
   resetMainScroll()
 }
 
-const navigation = derived(() => {
-  const sections = [{
-    header: 'Workspace',
-    items: [
-      { id: 'inbox', label: 'Inbox', icon: 'tray.fill', badge: inboxUnreadCount() ? formatCount(inboxUnreadCount()) : '', color: inboxUnreadCount() ? theme().accent.color : 'secondaryLabel' },
-      { id: 'triage', label: 'Triage', icon: 'tray.and.arrow.down.fill', badge: desktopTriageItems().length ? formatCount(desktopTriageItems().length) : '', color: desktopTriageItems().length ? theme().warning.color : 'secondaryLabel' },
-      { id: 'my-issues', label: 'My Issues', icon: 'person.crop.circle', badge: myIssuesCounts().assigned ? formatCount(myIssuesCounts().assigned) : '', color: 'secondaryLabel' },
-      { id: 'overview', label: 'Overview', icon: 'square.grid.2x2', badge: '', color: 'secondaryLabel' },
-      { id: 'board', label: 'Board', icon: 'rectangle.3.group', badge: formatCount(cards().length), color: 'secondaryLabel' },
-      { id: 'list', label: 'List', icon: 'list.bullet', badge: '', color: 'secondaryLabel' },
-      { id: 'sprints', label: 'Cycles', icon: 'flag', badge: '', color: 'secondaryLabel' },
-      { id: 'roadmap', label: 'Roadmap', icon: 'calendar', badge: '', color: 'secondaryLabel' },
-      { id: 'team', label: 'Team', icon: 'person.2', badge: formatCount(teamRoster().length), color: 'secondaryLabel' },
-      { id: 'github', label: 'GitHub Sync', icon: 'arrow.triangle.2.circlepath', badge: stats().syncedReposCount ? formatCount(stats().syncedReposCount) : '', color: 'secondaryLabel' },
-    ],
-  }]
-  if (projects().length) {
-    sections.push({
-      header: 'Projects',
-      items: projects().map(project => ({
-        id: 'project-' + project.id,
-        label: project.name,
-        icon: 'folder.fill',
-        color: project.color || '#6e7bf2',
-        badge: project.open_count ? formatCount(project.open_count) : (activeBoardId() === project.id ? '•' : ''),
-      })),
-    })
+const activeDestination = derived<Destination>(() => {
+  const section = activeSection()
+  return section === 'member' ? 'team' : section
+})
+const currentPage = derived(() => destinationFor(activeDestination())!)
+
+function destinationCount(id: Destination): string {
+  const counts: Partial<Record<Destination, number>> = {
+    'board': cards().length,
+    'team': teamRoster().length,
+    'github': stats().syncedReposCount,
+    'inbox': inboxUnreadCount(),
+    'my-issues': myIssuesCounts().assigned,
+    'triage': desktopTriageItems().length,
   }
-  return sections
+  return counts[id] ? formatCount(counts[id]) : ''
+}
+
+const navigation = derived(() => destinationGroups.map(group => ({
+  header: group.header,
+  items: group.items.map((page): DesktopNavItemContent => {
+    const selected = activeDestination() === page.id
+    return {
+      id: page.id,
+      label: page.label,
+      selected,
+      badge: prefs().showIcons ? sidebarBadge(page.id, scheme(), themeId(), desktopTabIconMode(look().iconMode, prefs().iconColor, selected)) : null,
+      hint: showShortcutHints() ? '⌘' + page.key : '',
+      count: destinationCount(page.id),
+      compact: look().compactSidebar,
+      fill: prefs().fillTabs,
+    }
+  }),
+})))
+
+// Ten tabs share one bar: it names the pages and leaves the counts to the sidebar.
+const tabs = derived(() => navigation().flatMap(group => group.items).map(item => ({ ...item, count: '' })))
+
+const projectItems = derived(() => projects().map((project): DesktopNavItemContent => ({
+  id: 'project-' + project.id,
+  label: project.name,
+  current: activeBoardId() === project.id,
+  badge: prefs().showIcons ? projectBadge(project.color, scheme(), themeId()) : null,
+  count: project.open_count ? formatCount(project.open_count) : '',
+  compact: look().compactSidebar,
+})))
+
+const connection = derived(() => {
+  if (sseStatus() === 'connected')
+    return { label: 'Live updates connected', style: theme().dotSuccess }
+  if (sseStatus() === 'connecting')
+    return { label: 'Connecting to live updates…', style: theme().dotWarning }
+  return { label: 'Live updates are off', style: theme().dotMuted }
 })
 
 function chooseNavigation(id: string): void {
-  if (id.startsWith('project-'))
+  const page = destinationFor(id)
+  if (page)
+    selectSection(page.id)
+  else if (id.startsWith('project-'))
     openProject(Number(id.slice(8)))
-  else if (id === 'inbox' || id === 'triage' || id === 'my-issues' || id === 'overview' || id === 'board' || id === 'list' || id === 'sprints' || id === 'roadmap' || id === 'team' || id === 'github')
-    selectSection(id)
+}
+
+/** Sent whole each time: the host replaces a menu by its title, and the checks move. */
+function installMenus(): void {
+  setNativeAppMenus([
+    {
+      label: 'Go',
+      items: [
+        ...destinationMenu(),
+        { separator: true },
+        { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+k', icon: 'command' },
+        { id: 'command-menu-alt', label: 'Command Palette...', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
+        { id: 'switcher', label: 'Switch Team...', shortcut: 'cmd+shift+t', icon: 'folder.fill' },
+      ],
+    },
+    {
+      label: 'Issue',
+      items: [
+        { id: 'new-card', label: 'New Issue', shortcut: 'cmd+n', icon: 'plus.circle.fill' },
+        { id: 'save-card', label: 'Save Changes', shortcut: 'cmd+s', icon: 'checkmark.circle' },
+        { id: 'assign-to-me', label: 'Assign to Me', shortcut: 'cmd+shift+m', icon: 'person.fill.checkmark' },
+        { separator: true },
+        { id: 'prev-card', label: 'Previous Issue', shortcut: 'cmd+up', icon: 'chevron.up' },
+        { id: 'next-card', label: 'Next Issue', shortcut: 'cmd+down', icon: 'chevron.down' },
+        { id: 'move-card-left', label: 'Move Left', shortcut: 'cmd+[', icon: 'arrow.left' },
+        { id: 'move-card-right', label: 'Move Right', shortcut: 'cmd+]', icon: 'arrow.right' },
+        { separator: true },
+        { id: 'undo-action', label: 'Undo Last Issue Change', shortcut: 'cmd+shift+z', icon: 'arrow.uturn.backward' },
+        { id: 'archive-card', label: 'Archive Issue', shortcut: 'cmd+backspace', icon: 'archivebox' },
+        { separator: true },
+        { id: 'copy-ai-prompt', label: 'Copy AI Implementation Prompt', shortcut: 'cmd+shift+c', icon: 'sparkles' },
+        { id: 'copy-link', label: 'Copy Link', shortcut: 'cmd+shift+l', icon: 'link' },
+      ],
+    },
+    {
+      label: 'View',
+      items: [
+        ...desktopInterfaceMenu(prefs()),
+        { separator: true },
+        { id: 'focus-search', label: 'Search Cards or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
+        { id: 'toggle-archived', label: 'Archived Issues', icon: 'archivebox' },
+        { id: 'project-settings', label: 'Project Settings...', icon: 'slider.horizontal.3' },
+        { separator: true },
+        { id: 'close-overlay', label: 'Close Inspector / Panel', shortcut: 'escape', icon: 'xmark.circle' },
+      ],
+    },
+    {
+      label: 'Sync',
+      items: [
+        { id: 'sync-github', label: 'Sync All GitHub Repos', shortcut: 'cmd+shift+g', icon: 'arrow.triangle.2.circlepath' },
+        { id: 'refresh', label: 'Refresh Workspace', shortcut: 'cmd+r', icon: 'arrow.clockwise' },
+        { separator: true },
+        { id: 'copy-digest', label: 'Copy Markdown Board Digest', shortcut: 'cmd+shift+d', icon: 'doc.on.clipboard' },
+        { id: 'open-web', label: 'Open in Web', shortcut: 'cmd+shift+o', icon: 'safari' },
+      ],
+    },
+  ])
 }
 
 function stepSelectedCard(delta: -1 | 1): void {
@@ -5856,6 +6030,17 @@ function openProject(id: number): void {
 }
 
 
+/** A pull request's state in the theme's own colors: merged, draft, else open. */
+function pullRequestStyle(status: string | null | undefined): { color: string } {
+  const look = theme()
+  return { color: status === 'merged' ? look.link.color : status === 'draft' ? look.dotMuted.backgroundColor : look.dotSuccess.backgroundColor }
+}
+
+function checksStyle(status: string | null | undefined): { backgroundColor: string } {
+  const look = theme()
+  return status === 'success' ? look.dotSuccess : status === 'failure' ? look.dotDanger : look.dotWarning
+}
+
 const _initialLaunchSplash = takeLaunchSplash()
 const _splashPhase = state<LaunchSplashPhase>(_initialLaunchSplash ? 'full' : 'done')
 const _splashCollapse = state(_initialLaunchSplash ? 0 : 1)
@@ -5870,23 +6055,23 @@ const _splashGlyphs = [
   { char: "c", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 90.6, cx: 101.22 },
   { char: "t", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 111.8, cx: 118.58 },
   { char: "s", base: [251, 251, 252] as const, muted: [91, 105, 120] as const, x: 125.4, cx: 135.35 },
-  { char: "H", base: [56, 189, 248] as const, muted: [26, 84, 118] as const, x: 145.3, cx: 159.61 },
-  { char: "Q", base: [56, 189, 248] as const, muted: [26, 84, 118] as const, x: 173.9, cx: 188.86 },
+  { char: "H", base: [163, 169, 255] as const, muted: [70, 74, 132] as const, x: 145.3, cx: 159.61 },
+  { char: "Q", base: [163, 169, 255] as const, muted: [70, 74, 132] as const, x: 173.9, cx: 188.86 },
 ] as const
 const splash = derived(() => computeLaunchSplashVisuals({
   phase: _splashPhase(),
   collapse: _splashCollapse(),
   opacity: _splashOpacity(),
   exit: _splashExit(),
-  scheme: darkMode() ? 'dark' : 'light',
+  scheme: scheme(),
   backgroundHex: theme().backgroundHex || '#121214',
   cursorHex: theme().cursorHex,
-  darkStartRgb: [12, 32, 54],
-  lightStartRgb: [12, 32, 54],
+  darkStartRgb: [18, 21, 56],
+  lightStartRgb: [18, 21, 56],
   glyphs: _splashGlyphs,
   stageWidth: 296,
 }))
-const dashboardShellStyle = derived(() => splash().dashboardStyle(rootCanvasStyle()))
+const dashboardShellStyle = derived(() => splash().dashboardStyle(theme().canvas))
 onMount(() => {
   if (_splashPhase() === 'done')
     return
@@ -5923,67 +6108,11 @@ onMount(() => {
     })
   })
 
-  setNativeAppMenus([
-    {
-      label: 'Go',
-      items: [
-        { id: 'nav-overview', label: 'Overview', shortcut: 'cmd+1', icon: 'sparkles' },
-        { id: 'nav-board', label: 'Kanban Board', shortcut: 'cmd+2', icon: 'rectangle.3.group.fill' },
-        { id: 'nav-list', label: 'List & Triage', shortcut: 'cmd+3', icon: 'list.bullet.rectangle.portrait.fill' },
-        { id: 'nav-sprints', label: 'Cycles & Backlog', shortcut: 'cmd+4', icon: 'flag.checkered' },
-        { id: 'nav-team', label: 'Team Boards', shortcut: 'cmd+5', icon: 'person.2.fill' },
-        { id: 'nav-github', label: 'GitHub Sync', shortcut: 'cmd+6', icon: 'arrow.triangle.2.circlepath.circle.fill' },
-        { id: 'nav-roadmap', label: 'Roadmap & Timeline', shortcut: 'cmd+7', icon: 'calendar' },
-        { id: 'nav-inbox', label: 'Inbox', shortcut: 'cmd+8', icon: 'tray.fill' },
-        { id: 'nav-my-issues', label: 'My Issues', shortcut: 'cmd+9', icon: 'person.crop.circle' },
-        { id: 'nav-triage', label: 'Triage Queue', shortcut: 'cmd+0', icon: 'tray.and.arrow.down.fill' },
-        { separator: true },
-        { id: 'command-menu', label: 'Command Menu...', shortcut: 'cmd+k', icon: 'command' },
-        { id: 'command-menu-alt', label: 'Command Palette...', shortcut: 'cmd+shift+p', icon: 'magnifyingglass' },
-        { id: 'switcher', label: 'Switch Team...', shortcut: 'cmd+shift+t', icon: 'folder.fill' },
-      ],
-    },
-    {
-      label: 'Issue',
-      items: [
-        { id: 'new-card', label: 'New Issue', shortcut: 'cmd+n', icon: 'plus.circle.fill' },
-        { id: 'save-card', label: 'Save Changes', shortcut: 'cmd+s', icon: 'checkmark.circle' },
-        { id: 'assign-to-me', label: 'Assign to Me', shortcut: 'cmd+shift+m', icon: 'person.fill.checkmark' },
-        { separator: true },
-        { id: 'prev-card', label: 'Previous Issue', shortcut: 'cmd+up', icon: 'chevron.up' },
-        { id: 'next-card', label: 'Next Issue', shortcut: 'cmd+down', icon: 'chevron.down' },
-        { id: 'move-card-left', label: 'Move Left', shortcut: 'cmd+[', icon: 'arrow.left' },
-        { id: 'move-card-right', label: 'Move Right', shortcut: 'cmd+]', icon: 'arrow.right' },
-        { separator: true },
-        { id: 'undo-action', label: 'Undo Last Issue Change', shortcut: 'cmd+shift+z', icon: 'arrow.uturn.backward' },
-        { id: 'archive-card', label: 'Archive Issue', shortcut: 'cmd+backspace', icon: 'archivebox' },
-        { separator: true },
-        { id: 'copy-ai-prompt', label: 'Copy AI Implementation Prompt', shortcut: 'cmd+shift+c', icon: 'sparkles' },
-        { id: 'copy-link', label: 'Copy Link', shortcut: 'cmd+shift+l', icon: 'link' },
-      ],
-    },
-    {
-      label: 'View',
-      items: [
-        { id: 'toggle-sidebar', label: 'Toggle Sidebar', shortcut: 'cmd+ctrl+s', icon: 'sidebar.left' },
-        { id: 'focus-search', label: 'Search Cards or Repos', shortcut: 'cmd+f', icon: 'magnifyingglass' },
-        { id: 'toggle-archived', label: 'Archived Issues', icon: 'archivebox' },
-        { id: 'project-settings', label: 'Project Settings...', icon: 'slider.horizontal.3' },
-        { separator: true },
-        { id: 'close-overlay', label: 'Close Inspector / Panel', shortcut: 'escape', icon: 'xmark.circle' },
-      ],
-    },
-    {
-      label: 'Sync',
-      items: [
-        { id: 'sync-github', label: 'Sync All GitHub Repos', shortcut: 'cmd+shift+g', icon: 'arrow.triangle.2.circlepath' },
-        { id: 'refresh', label: 'Refresh Workspace', shortcut: 'cmd+r', icon: 'arrow.clockwise' },
-        { separator: true },
-        { id: 'copy-digest', label: 'Copy Markdown Board Digest', shortcut: 'cmd+shift+d', icon: 'doc.on.clipboard' },
-        { id: 'open-web', label: 'Open in Web', shortcut: 'cmd+shift+o', icon: 'safari' },
-      ],
-    },
-  ])
+  installMenus()
+  void settleAppearanceMode().then((appearanceMode) => {
+    if (appearanceMode)
+      look.set({ ...look(), appearanceMode })
+  })
 
   const initial = activeProfile()
   if (initial) {
@@ -6018,17 +6147,22 @@ onMount(() => {
   const stopOpenUrls = onNativeOpenUrl(handleDeepLinks)
   const stopModifiers = onDesktopModifiers((mods) => {
     shiftKeyHeld = Boolean(mods.shift)
-    commandKeyHeld = Boolean(mods.command)
+    commandHeld.set(Boolean(mods.command))
   })
 
   const stopCommands = onDesktopCommand((id) => {
+    const interfaceChange = desktopInterfaceCommand(id)
+    if (interfaceChange) {
+      applyInterface(shell.save(interfaceChange))
+      return
+    }
+    const page = destinationCommand(id)
+    if (page) {
+      selectSection(page)
+      return
+    }
     if (id === 'command-menu' || id === 'command-menu-alt') {
-      const opening = !commandMenuOpen()
-      commandMenuOpen.set(opening)
-      commandMenuQuery.set('')
-      commandMenuIndex.set(0)
-      if (opening)
-        setTimeout(() => focusNativeControl('command-menu-input'), 30)
+      toggleCommandMenu()
       return
     }
     if (id === 'undo-action') {
@@ -6040,8 +6174,10 @@ onMount(() => {
       return
     if (id === 'save-card' && inspecting())
       void saveInspectorCard()
-    else if (id === 'toggle-sidebar')
-      sidebarHidden.set(!sidebarHidden())
+    else if (id === 'toggle-toolbar')
+      toggleToolbar()
+    else if (id === 'reveal-toolbar')
+      toolbar.show()
     else if (id === 'settings')
       openProjectsSettings('workspaces')
     else if (id === 'refresh')
@@ -6087,26 +6223,6 @@ onMount(() => {
       handleEscapeDismiss()
     else if (id === 'open-web')
       openExternalUrl(selectedCard()?.github_url || profileDashboardUrl())
-    else if (id === 'nav-overview')
-      selectSection('overview')
-    else if (id === 'nav-board')
-      selectSection('board')
-    else if (id === 'nav-list')
-      selectSection('list')
-    else if (id === 'nav-sprints')
-      selectSection('sprints')
-    else if (id === 'nav-team')
-      selectSection('team')
-    else if (id === 'nav-github')
-      selectSection('github')
-    else if (id === 'nav-roadmap')
-      selectSection('roadmap')
-    else if (id === 'nav-inbox')
-      selectSection('inbox')
-    else if (id === 'nav-triage')
-      selectSection('triage')
-    else if (id === 'nav-my-issues')
-      selectSection('my-issues')
     else if (id === 'assign-to-me') {
       const card = selectedCard()
       const me = workspace()?.user
@@ -6125,13 +6241,14 @@ onMount(() => {
   })
 
   const stopMessages = onDesktopMessage((msg) => {
-    if (msg.type === 'projectshq:theme') {
-      if (typeof msg.id === 'string') {
-        if (msg.scheme === 'light') lightThemeId.set(msg.id)
-        else if (msg.scheme === 'dark') darkThemeId.set(msg.id)
-      }
-      if (msg.iconMode === 'theme' || msg.iconMode === 'rex-green' || msg.iconMode === 'monochrome')
-        iconMode.set(msg.iconMode)
+    const lookChange = lookFromMessage(msg)
+    if (lookChange) {
+      look.set({ ...look(), ...lookChange })
+      return
+    }
+    const interfaceChange = shell.fromMessage(msg)
+    if (interfaceChange) {
+      applyInterface(interfaceChange)
       return
     }
     if (msg.type === 'projectshq:sync') {
@@ -6179,6 +6296,7 @@ onMount(() => {
     teamLoad?.abort()
     deepLinkLoad?.abort()
     account.abort()
+    toolbar.dispose()
     stopLifecycle()
     stopOpenUrls()
     stopModifiers()
@@ -6189,7 +6307,7 @@ onMount(() => {
 </script>
 
 <DesktopWindow testID="projectshq-window">
-<View testID="projectshq-main" class="flex-1 flex-row" :style="dashboardShellStyle()" @escape="handleEscapeDismiss()">
+<DesktopLayout testID="projectshq-main" :style="dashboardShellStyle()" @escape="handleEscapeDismiss()">
   <View :if="!profile()" testID="auth-stage" class="flex-1 flex-col gap-[14px] items-center justify-center p-[24px]">
     <View class="flex-col gap-[18px] p-[28px] w-[420px] border rounded-[16px]" :style="theme().authCard">
       <View class="flex-col gap-[10px] items-center">
@@ -6231,12 +6349,12 @@ onMount(() => {
           <Button testID="dismiss-auth-error" variant="ghost" symbol="xmark.circle.fill" iconOnly title="Dismiss error" class="h-[22px] w-[22px] text-[14px]" :style="theme().secondary" @click="errorText.set('')" />
         </View>
       </View>
-      <Button testID="auth-submit-btn" variant="primary" :style="theme().primaryCta" controlSize="large" class="h-[38px] rounded-[8px] font-semibold text-[14px]"
+      <Button testID="auth-submit-btn" variant="primary" :style="{ ...theme().primaryCta, borderRadius: 8 }" controlSize="large" class="h-[38px] font-semibold text-[14px]"
         :disabled="authBusy()" :title="submitLabel(authMode(), authBusy())"
         @click="handleAuthSubmit()" />
       <View class="flex-col gap-[8px] pt-[12px] border-t" :style="theme().lineSubtle">
         <View class="flex-row gap-[8px] items-center">
-          <View class="h-[7px] w-[7px] rounded-[4px]" :style="normalizeBaseUrl(authUrl()) === 'https://projectshq.org' ? theme().statusDotOnline : theme().statusDotCustom" />
+          <View class="h-[7px] w-[7px] rounded-[4px]" :style="normalizeBaseUrl(authUrl()) === 'https://projectshq.org' ? theme().dotSuccess : theme().dotInfo" />
           <Icon aria-hidden="true" symbol="globe" class="h-[13px] w-[13px]" :style="theme().secondary" />
           <Text class="flex-1 text-[12px] font-medium" :style="theme().secondary" :numberOfLines="1" :text="editServer() ? 'Server URL' : normalizeBaseUrl(authUrl()).replace('https://', '').replace('http://', '')" />
           <Button testID="auth-server" variant="ghost" :disabled="authBusy()" :title="editServer() ? 'Done' : 'Change Server…'" :accessibilityLabel="editServer() ? 'Close server settings' : 'Edit server URL'" :accessibilityState="{ expanded: editServer() }" class="h-[24px] text-[12px]" :style="theme().link" @click="editServer.set(!editServer())" />
@@ -6249,129 +6367,74 @@ onMount(() => {
       <Text class="text-[11px]" :style="theme().mutedHint" text="Sessions are stored securely in macOS Keychain" />
     </View>
   </View>
-  <div data-native="SplitView" testID="workspace-split" :class="profile() ? 'flex-1' : 'hidden'" dividerStyle="thin" dividerColor="#00000000" autosaveName="projectshq-navigation"
-    @collapse-change="sidebarHidden.set($event.collapsed)">
-  <View testID="sidebar-pane" initialSize="218" minSize="192" maxSize="300" collapsible :collapsed="sidebarHidden()" class="flex-col w-[218px]">
-    <View :if="profile()" class="flex-1 flex-col gap-[8px] pb-[12px] pt-[40px] px-[8px]">
-    <View class="flex-row gap-[4px] items-center">
-      <Button testID="team-switcher" accessibilityRole="button" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" class="flex-1 h-[28px] font-semibold text-[13px]" :style="theme().text" symbol="person.2.fill" :title="teamName()" tooltip="Switch team (⇧⌘T)" @click="toggleSwitcher()" />
-      <Button testID="sidebar-command-menu" variant="toolbar" iconOnly symbol="magnifyingglass" title="Command Menu" accessibilityLabel="Open Command Menu" tooltip="Command Menu (⌘K)" class="h-[28px] w-[26px] text-[13px]" :style="theme().secondary" @click="const next = !commandMenuOpen(); commandMenuOpen.set(next); commandMenuQuery.set(''); commandMenuIndex.set(0); if (next) setTimeout(() => focusNativeControl('command-menu-input'), 30)" />
-      <Button testID="sidebar-new-card" variant="toolbar" iconOnly symbol="square.and.pencil" title="New Card" accessibilityLabel="Create new card" tooltip="New Card (⌘N)" class="h-[28px] w-[26px] text-[13px]" :style="theme().secondary" @click="openComposer()" />
-    </View>
-    <View :if="switcherOpen()" testID="team-switcher-panel" class="flex-col gap-[8px] shrink-0 mb-[8px] p-[8px] border rounded-[8px]" :style="theme().form">
-      <View class="flex-row items-center justify-between px-[4px]">
-        <Text class="font-semibold text-[12px]" :text="newBoardOpen() ? 'New project' : 'Switch team'" />
-        <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" title="Close" @click="closeSwitcher()" />
-      </View>
-      <View :if="!newBoardOpen()" class="flex-col gap-[6px]">
-        <TextInput class="h-[26px] text-[13px]" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
-        <ScrollView :if="filteredTeams().length" :style="'height: ' + Math.min(160, filteredTeams().length * 30) + 'px'">
-          <View class="flex-col gap-[2px]">
-            <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" :accessibilityLabel="'Select team ' + t.name" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[6px]" :style="workspace()?.team?.id === t.id ? theme().selected : theme().plain" @click="switchTeam(t.id)">
-              <Icon :symbol="workspace()?.team?.id === t.id ? 'checkmark' : 'person.2.fill'" class="h-[12px] w-[12px]" />
-              <Text class="flex-1 font-medium text-[12px]" :numberOfLines="1" :text="t.name" />
-              <Text class="text-[11px]" :style="theme().secondary" :text="t.role" />
-            </Pressable>
-          </View>
-        </ScrollView>
-        <Text :if="!filteredTeams().length" class="p-[8px] text-[12px]" :style="theme().secondary" :text="switcherSearch() ? 'No matching teams' : (workspace() ? 'Personal workspace' : 'Team unavailable')" />
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :if="!workspace()" title="Reload available teams" @click="switchTeam()" />
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Manage accounts" @click="closeSwitcher(); openProjectsSettings('workspaces')" />
-      </View>
-      <View :if="newBoardOpen()" class="flex-col gap-[6px]">
-        <TextInput class="h-[26px] text-[13px]" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(readEventText($event))" @submit="void handleCreateBoard()" />
-        <TextInput class="h-[26px] text-[13px]" accessibilityLabel="Project key prefix" placeholder="Key prefix (APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(readEventText($event))" @submit="void handleCreateBoard()" />
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="projectBusy() || !newBoardName().trim()" title="Create Project" @click="handleCreateBoard()" />
-      </View>
-    </View>
+  <View :if="profile() && prefs().behavior === 'hover'" testID="toolbar-hover-sensor" class="absolute bottom-0 left-0 right-0 top-0" pointerEvents="none" @pointermove="toolbar.pointerMoved($event)" @hoverchange="if (!$event.hovered) toolbar.pointerLeft()" />
+  <DesktopSidebar :if="profile() && toolbarShown() && !horizontal()" testID="sidebar" :style="toolbarStyle()">
+    <DesktopSidebarHeader :style="{ paddingLeft: prefs().layout === 'right' ? 0 : 80 }">
+      <DesktopToolbarButton testID="toggle-sidebar" size="large" title="Hide Sidebar" tooltip="Hide Sidebar (⌃⌘S)" :symbol="prefs().layout === 'right' ? 'sidebar.right' : 'sidebar.left'" :style="theme().sidebarText" @click="toggleToolbar()" />
+      <View class="flex-1" />
+      <DesktopToolbarButton testID="sidebar-command-menu" size="large" title="Command Menu" tooltip="Command Menu (⌘K)" accessibilityLabel="Open Command Menu" symbol="magnifyingglass" :style="theme().sidebarText" @click="toggleCommandMenu()" />
+      <DesktopToolbarButton testID="sidebar-new-card" size="large" title="New Issue" tooltip="New Issue (⌘N)" accessibilityLabel="Create new issue" symbol="square.and.pencil" :style="theme().sidebarText" @click="selectSection('board'); openComposer()" />
+    </DesktopSidebarHeader>
+    <DesktopSidebarSwitcher testID="team-switcher" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" tooltip="Switch team (⇧⌘T)" :style="theme().plain" @click="toggleSwitcher()">
+      <View testID="connection-dot" class="shrink-0 h-[6px] w-[6px] rounded-full" :tooltip="connection().label" :style="connection().style" />
+      <Text class="flex-1 font-medium text-[11px]" :style="theme().caption" :numberOfLines="1" :text="teamName()" />
+      <Text :if="showShortcutHints()" class="text-[11px]" :style="theme().secondary" text="⇧⌘T" />
+      <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.up.chevron.down'" class="h-[9px] w-[9px]" :style="theme().caption" aria-hidden="true" />
+    </DesktopSidebarSwitcher>
     <ScrollView testID="workspace-navigation" class="flex-1 min-h-0">
-      <View class="flex-col gap-[8px] px-[2px] py-[4px]">
-        <View :for="sec in navigation()" :key="sec.header" class="flex-col gap-[2px]">
-          <Text class="px-[8px] pb-[2px] font-semibold text-[11px]" :style="theme().caption" :text="sec.header" />
+      <View class="flex-col pb-[8px]">
+        <View :for="group in navigation()" :key="group.header" class="flex-col">
+          <DesktopSidebarHeading :style="theme().caption" :text="group.header" />
           <DesktopSidebarList>
-            <DesktopSidebarItem
-              :for="item in sec.items"
-              :key="item.id"
-              :testID="'nav-' + item.id"
-              :accessibilityLabel="item.label"
-              :accessibilityState="{ selected: (activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId() }"
-              :style="((activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId()) ? theme().selection : theme().plain"
-              @click="chooseNavigation(item.id)"
-            >
-              <View class="items-center justify-center shrink-0 h-[18px] w-[22px] rounded-[5px]" :style="sidebarIconFrameStyle((darkMode() ? 'dark' : 'light'), (darkMode() ? darkThemeId() : lightThemeId()), iconMode(), (activeSection() === item.id || item.id === 'project-' + activeBoardId()))">
-  <View class="items-center justify-center h-[14px] w-[18px] rounded-[3px]" :style="sidebarIconScreenStyle((darkMode() ? 'dark' : 'light'), (darkMode() ? darkThemeId() : lightThemeId()), iconMode(), (activeSection() === item.id || item.id === 'project-' + activeBoardId()))">
-    <svg :testID="'sidebar-icon-' + item.id" viewBox="8 5 24 24" class="h-[11px] w-[11px]">
-      <path :d="sidebarIconPath(item.id.startsWith('project-') ? 'project' : item.id)" fill="none" :stroke="sidebarIconStroke((darkMode() ? 'dark' : 'light'), (darkMode() ? darkThemeId() : lightThemeId()), iconMode(), (activeSection() === item.id || item.id === 'project-' + activeBoardId()))" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
-    </svg>
-  </View>
-</View>
-              <DesktopSidebarLabel
-                :style="((activeSection() === 'member' ? 'team' : activeSection()) === item.id || item.id === 'project-' + activeBoardId()) ? theme().text : theme().sidebarText"
-                :text="item.label"
-              />
-              <Text :if="item.badge" class="font-medium text-[11px]" :style="theme().secondary" :text="item.badge" />
-            </DesktopSidebarItem>
+            <DesktopNavItem :for="page in group.items" :key="page.id" :item="page" :theme="theme()" @select="chooseNavigation(page.id)" />
           </DesktopSidebarList>
         </View>
+        <View class="flex-row items-center">
+          <DesktopSidebarHeading class="flex-1" :style="theme().caption" text="Projects" />
+          <DesktopToolbarButton testID="add-project" title="New Project" symbol="plus" class="mt-[6px]" :style="theme().caption" @click="openSwitcher(true)" />
+        </View>
+        <DesktopSidebarList>
+          <DesktopNavItem :for="project in projectItems()" :key="project.id" :item="project" :theme="theme()" @select="chooseNavigation(project.id)" />
+        </DesktopSidebarList>
       </View>
     </ScrollView>
-    <View class="flex-col gap-[4px] px-[8px]">
-      <Button testID="add-project" variant="ghost" symbol="plus" title="New Project" class="h-[26px] text-[12px] text-left" :style="theme().secondary" @click="openSwitcher(true)" />
-      <Button testID="nav-settings" variant="ghost" symbol="gearshape" title="Settings" tooltip="Settings (⌘,)" class="h-[26px] text-[12px] text-left" :style="theme().secondary" @click="openProjectsSettings('workspaces')" />
-      <View class="my-[3px] h-[1px]" :style="theme().track" />
-      <View class="flex-row gap-[6px] items-center px-[6px]">
-        <View
-          class="h-[7px] w-[7px] rounded-full"
-          :tooltip="sseStatus() === 'connected' ? 'Live updates connected' : sseStatus() === 'connecting' ? 'Connecting live stream…' : 'Live stream offline'"
-          :style="{ backgroundColor: sseStatus() === 'connected' ? '#10b981' : sseStatus() === 'connecting' ? '#f59e0b' : '#64748b' }"
-        />
-        <Icon :symbol="profile()?.url.startsWith('https:') ? 'lock.fill' : 'network'" class="h-[11px] w-[11px]" :style="theme().secondary" />
-        <Text class="flex-1 text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="profileHost()" />
-      </View>
-    </View>
-  </View>
+    <DesktopSidebarFooter>
+      <DesktopToolbarButton testID="nav-settings" size="large" title="Settings" tooltip="Settings (⌘,)" symbol="line.3.horizontal.circle" :style="theme().sidebarText" @click="openProjectsSettings('interface')" />
+      <Text :if="showShortcutHints()" class="text-[11px]" :style="theme().secondary" text="⌘," />
+      <View class="flex-1" />
+      <Text testID="sidebar-host" class="mr-[4px] text-[11px]" :style="theme().caption" :numberOfLines="1" :tooltip="profile()?.url" :text="profileHost()" />
+      <DesktopToolbarButton testID="manage-accounts" size="large" title="Accounts" tooltip="Manage accounts" symbol="person.crop.circle" :style="theme().sidebarText" @click="openProjectsSettings('workspaces')" />
+    </DesktopSidebarFooter>
+  </DesktopSidebar>
 
-  </View>
-  <View minSize="706" :class="sidebarHidden() ? 'flex-col px-[8px] pb-[8px] pt-[6px] min-w-0' : 'flex-col pr-[8px] py-[8px] min-w-0'">
-  <View testID="workspace-sheet" class="overflow-hidden flex-1 flex-col min-w-0 rounded-[10px]" :style="theme().workspace">
+  <DesktopTopbar :if="profile() && toolbarShown() && horizontal()" testID="topbar" :style="{ ...toolbarStyle(), paddingLeft: prefs().layout === 'above' ? 84 : 10, paddingTop: prefs().layout === 'above' ? 4 : 0 }">
+    <DesktopToolbarButton testID="hide-topbar" size="large" title="Hide Toolbar" tooltip="Hide Toolbar (⌃⌘S)" :symbol="prefs().layout === 'above' ? 'menubar.rectangle' : 'dock.rectangle'" :style="theme().sidebarText" @click="toggleToolbar()" />
+    <DesktopSidebarSwitcher testID="topbar-team" class="max-w-[146px]" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" tooltip="Switch team (⇧⌘T)" :style="theme().plain" @click="toggleSwitcher()">
+      <View class="shrink-0 h-[6px] w-[6px] rounded-full" :tooltip="connection().label" :style="connection().style" />
+      <Text class="font-medium text-[12px]" :style="theme().caption" :numberOfLines="1" :text="teamName()" />
+      <Icon symbol="chevron.up.chevron.down" class="h-[8px] w-[8px]" :style="theme().caption" aria-hidden="true" />
+    </DesktopSidebarSwitcher>
+    <DesktopTabStrip testID="topbar-navigation" :items="tabs()" :theme="theme()" @select="chooseNavigation($event)" />
+    <DesktopToolbarButton size="large" title="Command Menu" tooltip="Command Menu (⌘K)" symbol="magnifyingglass" :style="theme().sidebarText" @click="toggleCommandMenu()" />
+    <DesktopToolbarButton testID="topbar-settings" size="large" title="Settings" tooltip="Settings (⌘,)" symbol="line.3.horizontal.circle" :style="theme().sidebarText" @click="openProjectsSettings('interface')" />
+  </DesktopTopbar>
+
+  <DesktopPane testID="workspace-sheet" :class="profile() ? '' : 'hidden'" :style="paneStyle()">
   <View :if="profile()" class="flex-col shrink-0">
-  <View :class="sidebarHidden() ? 'flex-row gap-[8px] items-center shrink-0 pl-[78px] pr-[14px] h-[42px] border-b' : 'flex-row gap-[8px] items-center shrink-0 px-[14px] h-[42px] border-b'" :style="theme().toolbar">
-    <Button testID="toggle-sidebar" variant="toolbar" iconOnly symbol="sidebar.left" :title="sidebarHidden() ? 'Show Sidebar' : 'Hide Sidebar'" tooltip="Toggle Sidebar (⌃⌘S)" class="h-[26px] w-[28px] text-[15px]" :style="theme().secondary" @click="sidebarHidden.set(!sidebarHidden())" />
-    <Text :if="activeSection() !== 'member'" class="max-w-[140px] text-[12px]" :style="theme().secondary" :numberOfLines="1" :text="teamName()" />
-    <Icon :if="activeSection() !== 'member'" symbol="chevron.right" class="h-[9px] w-[9px]" :style="theme().secondary" aria-hidden="true" />
-    <Button variant="secondary" class="h-[24px] text-[12px]" :style="theme().text" :if="parentBreadcrumbLabel()" :title="parentBreadcrumbLabel()" @click="selectSection('team')" />
-    <Icon :if="activeSection() === 'board' || activeSection() === 'list'" symbol="folder.fill" class="h-[13px] w-[14px]" :style="{ color: activeBoard()?.color || theme().accent.color }" aria-hidden="true" />
-    <Text accessibilityRole="header" class="flex-1 font-semibold text-[13px]" :numberOfLines="1" :text="toolbarTitle()" />
-    <Button :if="inspecting() && inspectorCollapsed()" testID="show-inspector" variant="toolbar" iconOnly symbol="sidebar.right" title="Show Inspector" tooltip="Show Inspector" class="h-[26px] w-[28px] text-[15px]" :style="theme().secondary" @click="inspectorCollapsed.set(false)" />
-    <Icon :if="!noticeText() && !loading() && !errorText() && workspace()?.fetchedAt" symbol="checkmark.circle" class="h-[12px] w-[12px]" :style="theme().success" aria-hidden="true" />
+  <DesktopToolbar testID="workspace-toolbar" class="gap-[4px]">
+    <View :if="lightsOverPage()" class="shrink-0 w-[70px]" />
+    <DesktopToolbarButton :if="!toolbarShown()" testID="show-sidebar" title="Show Toolbar" tooltip="Show Toolbar (⌃⌘S)" symbol="sidebar.left" :style="theme().sidebarText" @click="toggleToolbar()" />
+    <Button variant="ghost" class="h-[22px] text-[12px]" :style="theme().secondary" :if="parentBreadcrumbLabel()" :title="parentBreadcrumbLabel()" @click="selectSection('team')" />
+    <Icon :if="parentBreadcrumbLabel()" symbol="chevron.right" class="h-[9px] w-[9px]" :style="theme().secondary" aria-hidden="true" />
+    <DesktopToolbarIcon :symbol="currentPage().icon" :style="theme().text" />
+    <DesktopToolbarTitle testID="page-title" accessibilityRole="header" class="ml-[2px] font-medium" :numberOfLines="1" :style="theme().text" :text="toolbarTitle()" />
     <Text testID="workspace-status" :class="narrowWindow() ? 'max-w-[160px] text-[11px]' : 'max-w-[300px] text-[11px]'" :numberOfLines="1" :tooltip="noticeText() || syncStatusLabel()" :style="noticeText() ? theme().link : theme().metadata" :text="noticeText() || (loading() ? 'Refreshing…' : syncStatusLabel())" />
-    <Button :if="desktopUndo()" testID="toolbar-undo" variant="secondary" symbol="arrow.uturn.backward" title="Undo" tooltip="Undo last issue change (⇧⌘Z)" :disabled="desktopUndoBusy()" class="h-[22px] text-[11px]" :style="theme().text" @click="void runDesktopUndo()" />
-    <Button variant="toolbar" iconOnly class="h-[26px] w-[28px] text-[14px]" :style="theme().secondary"
-      :if="githubInfo().connected"
-      testID="toolbar-sync-github"
-      symbol="arrow.triangle.2.circlepath"
-      :disabled="syncingGithub()"
-      :title="syncingGithub() ? 'Syncing...' : 'Sync GitHub'"
-      tooltip="Sync all enabled GitHub repositories (⌘⇧G)"
-      @click="handleSyncAllGitHub(false)"
-    />
-    <Button variant="toolbar" iconOnly class="h-[26px] w-[28px] text-[14px]" :style="theme().secondary"
-      testID="toolbar-refresh"
-      symbol="arrow.clockwise"
-      :disabled="loading()"
-      :title="loading() ? 'Loading' : 'Refresh'"
-      tooltip="Refresh workspace and active board (⌘R)"
-      @click="refresh()"
-    />
-    <Button variant="toolbar" iconOnly class="h-[26px] w-[28px] text-[14px]" :style="theme().secondary"
-      testID="toolbar-open-web"
-      symbol="safari"
-      title="Web"
-      accessibilityLabel="Open ProjectsHQ in Web Browser"
-      tooltip="Open in Web Browser (⌘⇧O)"
-      @click="openExternalUrl(profileDashboardUrl())"
-    />
-  </View>
+    <Button :if="desktopUndo()" testID="toolbar-undo" variant="ghost" symbol="arrow.uturn.backward" title="Undo" tooltip="Undo last issue change (⇧⌘Z)" :disabled="desktopUndoBusy()" class="h-[22px] text-[11px]" :style="theme().link" @click="void runDesktopUndo()" />
+    <DesktopToolbarButton :if="githubInfo().connected" testID="toolbar-sync-github" symbol="arrow.triangle.2.circlepath" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing…' : 'Sync GitHub'" tooltip="Sync all enabled GitHub repositories (⇧⌘G)" :style="syncingGithub() ? theme().link : theme().secondary" @click="handleSyncAllGitHub(false)" />
+    <DesktopToolbarButton testID="toolbar-refresh" symbol="arrow.clockwise" :disabled="loading()" :title="loading() ? 'Refreshing…' : 'Refresh'" tooltip="Refresh workspace and active board (⌘R)" :style="loading() ? theme().link : theme().secondary" @click="refresh()" />
+    <DesktopToolbarButton testID="toolbar-open-web" symbol="safari" title="Open in Browser" accessibilityLabel="Open ProjectsHQ in Web Browser" tooltip="Open in Web Browser (⇧⌘O)" :style="theme().secondary" @click="openExternalUrl(selectedCard()?.github_url || profileDashboardUrl())" />
+    <DesktopToolbarButton :if="inspecting() && inspectorCollapsed()" testID="show-inspector" symbol="sidebar.right" title="Show Inspector" :style="theme().secondary" @click="inspectorCollapsed.set(false)" />
+  </DesktopToolbar>
 
     <!-- Floating Linear Command Menu (⌘K / ⇧⌘P) -->
     <View :if="commandMenuOpen()" testID="desktop-command-menu" animationType="fade-scale" class="flex-col gap-[8px] shrink-0 mt-[8px] mx-[14px] p-[10px] rounded-[8px]" :style="theme().popover">
@@ -6402,7 +6465,7 @@ onMount(() => {
       <Text :if="!desktopCommandItems().length" class="py-[8px] text-[12px] text-center" :style="theme().metadata" text="No matching commands, teams, projects, or issues." />
     </View>
 
-    <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mt-[6px] mx-[14px] p-[8px] rounded-[7px]" style="background-color: #f59e0b1a">
+    <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mt-[6px] mx-[14px] p-[8px] rounded-[8px]" :style="theme().notice">
       <Text class="flex-1 text-[12px]" :text="pendingGitHub()[0]?.message" />
       <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="retryBusy()" title="Dismiss" @click="pendingGitHub.set(pendingGitHub().slice(1))" />
       <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="retryBusy()" title="Retry GitHub" @click="retryGitHubSave()" />
@@ -6410,12 +6473,12 @@ onMount(() => {
     <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[6px] mx-[14px] px-[12px] py-[8px] border rounded-[8px]" :style="theme().error">
       <Text class="flex-1 font-medium text-[12px]" :style="theme().danger" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
-        <Button variant="primary" style="color: #ffffff" class="h-[24px] text-[11px]" :if="needsSignIn()" title="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @click="openProjectsSettings('connect')" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[24px] text-[11px]" :if="needsSignIn()" title="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @click="openProjectsSettings('connect')" />
         <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" title="Dismiss" accessibilityLabel="Dismiss error message" @click="errorText.set('')" />
       </View>
     </View>
 
-    <View :if="activeSection() === 'board' || activeSection() === 'list'" class="flex-col gap-[8px] shrink-0 px-[14px] py-[8px] border-b" :style="theme().toolbar">
+    <View :if="activeSection() === 'board' || activeSection() === 'list'" class="flex-col gap-[8px] shrink-0 px-[14px] py-[8px] border-b" :style="theme().bar">
       <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-row gap-[8px] items-center'">
         <NativeSegmentedControl testID="project-view" accessibilityLabel="Project view" class="h-[26px] w-[128px] text-[12px]" :items="cardViewOptions" :value="activeSection()" @change="chooseNavigation($event.value)" />
         <Text :if="!narrowWindow()" class="text-[11px]" :style="theme().metadata" :text="resultCount()" />
@@ -6425,13 +6488,14 @@ onMount(() => {
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
         <Picker testID="board-sort" accessibilityLabel="Sort cards by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); resetMainScroll()" />
         <Button testID="desktop-display-btn" variant="toolbar" iconOnly symbol="slider.horizontal.3" title="Display options" tooltip="Display, swimlanes & saved views" :style="displayOptionsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="displayOptionsOpen.set(!displayOptionsOpen())" />
-        <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="board-select-mode" :symbol="bulkSelectMode() || selectedBulkIds().length > 0 ? 'checkmark.circle.fill' : 'checkmark.circle'" :title="bulkSelectMode() ? 'Done Selecting' : 'Select Issues'" :tooltip="bulkSelectMode() ? 'Exit multi-select mode' : 'Toggle bulk selection mode'" :style="bulkSelectMode() || selectedBulkIds().length > 0 ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="bulkSelectMode.set(!bulkSelectMode()); if (!bulkSelectMode()) selectedBulkIds.set([])" />
-        <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="compactCards.set(!compactCards())" />
-        <Button :if="activeSection() === 'board'" variant="toolbar" iconOnly testID="add-column-btn" symbol="plus.rectangle.on.rectangle" title="Add Column" tooltip="Add a new column to this board" :style="newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="newColumnOpen.set(!newColumnOpen())" />
-        <Button variant="toolbar" iconOnly testID="archived-cards-btn" symbol="archivebox" title="Archived Issues" tooltip="View & restore archived issues" :style="archivedOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void toggleArchivedDrawer()" />
-        <Button variant="toolbar" iconOnly testID="project-settings-btn" symbol="gearshape" title="Project Settings" tooltip="Edit project name, color, or archive" :style="projectSettingsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="projectSettingsOpen() ? projectSettingsOpen.set(false) : openDesktopProjectSettings()" />
-        <Button variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" :style="theme().secondary" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Export CSV/MD" tooltip="Export board issues to file (⌘⇧D)" @click="void handleExportDesktopFormat('csv')" />
-        <Button variant="primary" style="color: #ffffff" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Issue'" tooltip="Create a new issue (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
+        <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-select-mode" :symbol="bulkSelectMode() || selectedBulkIds().length > 0 ? 'checkmark.circle.fill' : 'checkmark.circle'" :title="bulkSelectMode() ? 'Done Selecting' : 'Select Issues'" :tooltip="bulkSelectMode() ? 'Exit multi-select mode' : 'Toggle bulk selection mode'" :style="bulkSelectMode() || selectedBulkIds().length > 0 ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="toggleBulkSelectMode()" />
+        <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="board-density" :symbol="compactCards() ? 'rectangle.expand.vertical' : 'rectangle.compress.vertical'" :title="compactCards() ? 'Show full cards' : 'Show compact cards'" :tooltip="compactCards() ? 'Show full cards' : 'Show compact cards'" :style="compactCards() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="compactCards.set(!compactCards())" />
+        <Button :if="activeSection() === 'board' && !foldBoardTools()" variant="toolbar" iconOnly testID="add-column-btn" symbol="plus.rectangle.on.rectangle" title="Add Column" tooltip="Add a new column to this board" :style="newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="newColumnOpen.set(!newColumnOpen())" />
+        <Button :if="!foldBoardTools()" variant="toolbar" iconOnly testID="archived-cards-btn" symbol="archivebox" title="Archived Issues" tooltip="View & restore archived issues" :style="archivedOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void toggleArchivedDrawer()" />
+        <Button :if="!foldBoardTools()" variant="toolbar" iconOnly testID="project-settings-btn" symbol="gearshape" title="Project Settings" tooltip="Edit project name, color, or archive" :style="projectSettingsOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="projectSettingsOpen() ? projectSettingsOpen.set(false) : openDesktopProjectSettings()" />
+        <Button :if="!foldBoardTools()" variant="toolbar" iconOnly class="h-[26px] w-[24px] text-[14px]" :style="theme().secondary" testID="copy-digest-btn" symbol="doc.on.clipboard" title="Export CSV/MD" tooltip="Export board issues to file (⌘⇧D)" @click="void handleExportDesktopFormat('csv')" />
+        <Button :if="foldBoardTools()" variant="toolbar" iconOnly testID="board-more-btn" symbol="ellipsis.circle" title="More" tooltip="More board actions" :style="bulkSelectMode() || archivedOpen() || projectSettingsOpen() || newColumnOpen() ? theme().link : theme().metadata" class="h-[26px] w-[24px] text-[14px]" @click="void openBoardToolsMenu()" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] font-medium text-[12px]" testID="new-card-btn" :title="composerOpen() ? 'Close' : 'New Issue'" tooltip="Create a new issue (⌘N)" @click="composerOpen() ? composerOpen.set(false) : openComposer()" />
       </View>
       <!-- Inline Removable Active Filter Chips (Visible even when drawer closed) -->
       <View :if="!filtersOpen() && activeFilterChips().length > 0" class="flex-row flex-wrap gap-[6px] items-center">
@@ -6508,7 +6572,7 @@ onMount(() => {
         <TextInput class="flex-1 h-[26px] text-[12px]" :autoFocus="true" placeholder="New column name (e.g. QA Review)" :value="newColumnName()" @input="newColumnName.set(readEventText($event))" @submit="void handleCreateColumn()" />
         <TextInput class="h-[26px] w-[72px] text-[12px]" inputMode="numeric" placeholder="WIP" :value="newColumnWip()" @input="newColumnWip.set(readEventText($event))" @submit="void handleCreateColumn()" />
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="newColumnOpen.set(false)" />
-        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :disabled="newColumnBusy() || !newColumnName().trim()" :title="newColumnBusy() ? 'Adding…' : 'Add Column'" @click="void handleCreateColumn()" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="newColumnBusy() || !newColumnName().trim()" :title="newColumnBusy() ? 'Adding…' : 'Add Column'" @click="void handleCreateColumn()" />
       </View>
 
       <!-- Project Settings Panel -->
@@ -6520,7 +6584,7 @@ onMount(() => {
         <View class="flex-row gap-[8px] items-center">
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Project name" :value="editProjectName()" @input="editProjectName.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Description" :value="editProjectDesc()" @input="editProjectDesc.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
-          <TextInput class="h-[26px] w-[86px] font-mono text-[11px]" placeholder="#5e6ad2" :value="editProjectColor()" @input="editProjectColor.set(readEventText($event))" />
+          <TextInput class="h-[26px] w-[86px] font-mono text-[11px]" placeholder="#4a52d6" :value="editProjectColor()" @input="editProjectColor.set(readEventText($event))" />
         </View>
         <View class="flex-col gap-[6px] pt-[6px] border-t" :style="theme().lineSubtle">
           <Text class="font-semibold text-[11px]" :style="theme().metadata" text="Workspace Labels" />
@@ -6535,7 +6599,7 @@ onMount(() => {
           </View>
           <View class="flex-row gap-[6px] items-center">
             <TextInput class="flex-1 h-[24px] text-[11px]" placeholder="New workspace label…" :value="newDesktopLabelName()" @input="newDesktopLabelName.set(readEventText($event))" @submit="void handleCreateDesktopWorkspaceLabel()" />
-            <TextInput class="h-[24px] w-[78px] font-mono text-[11px]" placeholder="#5e6ad2" :value="newDesktopLabelColor()" @input="newDesktopLabelColor.set(readEventText($event))" />
+            <TextInput class="h-[24px] w-[78px] font-mono text-[11px]" placeholder="#4a52d6" :value="newDesktopLabelColor()" @input="newDesktopLabelColor.set(readEventText($event))" />
             <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="!newDesktopLabelName().trim()" title="Add Label" @click="void handleCreateDesktopWorkspaceLabel()" />
           </View>
           <View :if="boardTemplates().length > 0" class="flex-col gap-[4px] pt-[4px]">
@@ -6554,7 +6618,7 @@ onMount(() => {
           <Button variant="danger" class="h-[25px] text-[12px]" :style="theme().danger" :disabled="editProjectBusy()" title="Archive Project" @click="void handleArchiveCurrentProject()" />
           <View class="flex-row gap-[6px]">
             <Button variant="secondary" class="h-[25px] text-[12px]" :style="theme().text" title="Cancel" @click="projectSettingsOpen.set(false)" />
-            <Button variant="primary" style="color: #ffffff" class="h-[25px] text-[12px]" :disabled="editProjectBusy() || !editProjectName().trim()" :title="editProjectBusy() ? 'Saving…' : 'Save Project'" @click="void handleSaveProjectSettings()" />
+            <Button variant="primary" :style="theme().primaryCta" class="h-[25px] text-[12px]" :disabled="editProjectBusy() || !editProjectName().trim()" :title="editProjectBusy() ? 'Saving…' : 'Save Project'" @click="void handleSaveProjectSettings()" />
           </View>
         </View>
       </View>
@@ -6601,7 +6665,7 @@ onMount(() => {
               <Switch variant="mac" :accessibilityLabel="'Post to ' + quickDestination()" :checked="composerPostGitHub()" @change="composerPostGitHub.set($event)" />
             </View>
             <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="composerOpen.set(false)" />
-            <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" testID="composer-submit-btn" :disabled="composerBusy() || !composerTitle().trim()" :title="composerBusy() ? 'Creating...' : 'Create Issue'" @click="handleComposerSubmit()" />
+            <Button variant="primary" class="h-[26px] text-[12px]" :style="theme().primaryCta" testID="composer-submit-btn" :disabled="composerBusy() || !composerTitle().trim()" :title="composerBusy() ? 'Creating...' : 'Create Issue'" @click="handleComposerSubmit()" />
           </View>
         </View>
       </View>
@@ -6639,17 +6703,17 @@ onMount(() => {
       <View class="flex-row gap-[8px] items-center">
         <Icon :symbol="hasCardDraft(item.id) ? 'pencil' : cardKind(item.card_type).symbol" :style="hasCardDraft(item.id) ? theme().warning : cardKind(item.card_type).tone" class="h-[13px] w-[13px]" />
         <Text class="flex-1 font-semibold text-[12px]" :style="theme().metadata" :numberOfLines="1" :text="item.card_key" />
-        <PhqBadge :label="priorityTone(item.priority).label" :color="priorityTone(item.priority).fg" :bg="priorityTone(item.priority).bg" size="xs" />
+        <DesktopBadge :theme="theme()" :tone="priorityBadgeTone(item.priority)" :label="priorityTone(item.priority).label" />
       </View>
       <Text class="font-semibold text-[14px]" :numberOfLines="3" :text="item.title" />
-      <Text :if="activeSection() === 'sprints'" class="text-[12px]" :style="theme().metadata" :text="(item.sprint_id ? 'Sprint Scope' : 'Backlog') + ' · ' + columnNameById(item.column_id)" />
+      <Text :if="activeSection() === 'sprints'" class="text-[12px]" :style="theme().metadata" :text="(item.sprint_id ? 'Cycle Scope' : 'Backlog') + ' · ' + columnNameById(item.column_id)" />
       <Text :if="activeSection() === 'team'" class="text-[12px]" :style="theme().metadata" :text="item.assignee_name || 'Unassigned'" />
     </Pressable>
   </View>
 
   <!-- Overview -->
   <View :if="!showInspectorList() && activeSection() === 'overview'" testID="section-overview" animationType="fade" class="flex-col gap-[14px]">
-    <View class="flex-col gap-[12px] p-[16px] border rounded-[10px]" :style="theme().summary">
+    <View class="flex-col gap-[12px] p-[16px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-row flex-wrap gap-[12px] items-center">
         <View class="flex-1 flex-col gap-[3px]">
           <Text class="font-medium text-[12px]" :style="theme().secondary" :numberOfLines="1" :text="overviewSubtitle()" />
@@ -6657,12 +6721,12 @@ onMount(() => {
         </View>
         <Button testID="kpi-urgent-open" :if="stats().urgentOpen" variant="secondary" symbol="exclamationmark.circle" class="h-[26px] text-[12px]" :style="theme().danger" :title="formatCount(stats().urgentOpen) + ' urgent'" @click="clearAllFilters(); priorityFilter.set('urgent'); selectSection('list')" />
         <Button testID="overview-open-list" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Triage List" @click="selectSection('list')" />
-        <Button testID="overview-open-board" variant="primary" :style="theme().primaryCta" class="h-[26px] px-[12px] rounded-[6px] font-medium text-[12px]" title="Open Board" @click="selectSection('board')" />
+        <Button testID="overview-open-board" variant="primary" :style="theme().primaryCta" class="h-[26px] px-[12px] font-medium text-[12px]" title="Open Board" @click="selectSection('board')" />
       </View>
       <View accessibilityRole="progressbar" accessibilityLabel="Workspace completion" :accessibilityValue="completionPct() + '%'" class="overflow-hidden flex-row h-[5px] rounded-full" :style="theme().track">
-        <View :if="overviewProgressSegments().donePct" :style="{ width: overviewProgressSegments().donePct + '%', backgroundColor: '#26b569' }" />
-        <View :if="overviewProgressSegments().inProgPct" :style="{ width: overviewProgressSegments().inProgPct + '%', backgroundColor: '#f2be42' }" />
-        <View :if="overviewProgressSegments().queuedPct" :style="{ width: overviewProgressSegments().queuedPct + '%', backgroundColor: '#5e6ad2' }" />
+        <View :if="overviewProgressSegments().donePct" :style="{ width: overviewProgressSegments().donePct + '%', backgroundColor: theme().success.color }" />
+        <View :if="overviewProgressSegments().inProgPct" :style="{ width: overviewProgressSegments().inProgPct + '%', backgroundColor: theme().warning.color }" />
+        <View :if="overviewProgressSegments().queuedPct" :style="{ width: overviewProgressSegments().queuedPct + '%', backgroundColor: theme().accentSolid }" />
       </View>
       <View class="flex-row gap-[16px] items-center">
         <Text class="font-medium text-[12px]" :style="theme().success" :text="formatCount(overviewProgressSegments().done) + ' done (' + completionPct() + '%)'" />
@@ -6676,10 +6740,10 @@ onMount(() => {
       <Text accessibilityRole="header" class="flex-1 font-semibold text-[15px]" :numberOfLines="1" :text="activeBoard()?.name || 'Projects'" />
       <Button testID="overview-open-github" variant="ghost" symbol="arrow.triangle.2.circlepath" class="h-[24px] text-[12px]" :style="theme().link" :title="githubInfo().connected ? (formatCount(stats().githubSyncedCards) + ' synced with GitHub') : 'Connect GitHub'" @click="selectSection('github')" />
     </View>
-    <Button :if="workspace() && !projects().length" variant="primary" style="color: #ffffff" title="Create a project" class="h-[28px]" @click="openSwitcher(true)" />
+    <Button :if="workspace() && !projects().length" variant="primary" :style="theme().primaryCta" title="Create a project" class="h-[28px]" @click="openSwitcher(true)" />
     <View :if="activeBoard()" :class="narrowWindow() && quickDestination() ? 'flex-col gap-[8px]' : 'flex-row gap-[8px] items-center'">
       <View :class="narrowWindow() && quickDestination() ? 'flex-row gap-[8px] items-center' : 'flex-1 flex-row gap-[8px] items-center'">
-        <PhqBadge :dotColor="activeBoard()?.color || '#5e6ad2'" :label="activeBoard()?.key_prefix || 'Project'" />
+        <DesktopBadge :theme="theme()" :dotColor="activeBoard()?.color || theme().accentSolid" :label="activeBoard()?.key_prefix || 'Project'" />
         <TextInput class="flex-1 h-[26px] text-[13px]" testID="quick-capture-input" :accessibilityLabel="'Quick capture card onto ' + (activeBoard()?.name || 'board')" placeholder="New card title…" :value="quickCaptureTitle()" @input="quickCaptureTitle.set(readEventText($event))" @submit="void handleQuickCapture()" />
       </View>
       <View class="flex-row gap-[8px] items-center">
@@ -6707,7 +6771,7 @@ onMount(() => {
             <Icon symbol="chart.bar.xaxis" aria-hidden="true" class="h-[13px] w-[13px]" :style="theme().metadata" />
             <Text accessibilityRole="header" class="font-semibold text-[13px]" :numberOfLines="1" :text="'Board activity'" />
           </View>
-          <PhqBadge :label="formatCount(cards().length) + (cards().length === 1 ? ' card' : ' cards')" tone="neutral" size="xs" />
+          <DesktopBadge :theme="theme()" :label="formatCount(cards().length) + (cards().length === 1 ? ' card' : ' cards')" />
         </View>
 
         <View :if="overviewColumnPipeline().length === 0" class="py-[10px]">
@@ -6730,7 +6794,7 @@ onMount(() => {
                 <Text class="font-medium text-[12px]" :numberOfLines="1" :text="stage.name" />
               </View>
               <View class="flex-row gap-[6px] items-center shrink-0">
-                <PhqBadge :if="stage.overWip" :label="'WIP ' + stage.count + '/' + stage.wipLimit" tone="urgent" size="xs" />
+                <DesktopBadge :theme="theme()" :if="stage.overWip" :label="'WIP ' + stage.count + '/' + stage.wipLimit" tone="danger" />
                 <Text :if="!stage.overWip" class="font-medium font-mono text-[11px]" :style="theme().secondary" :text="stage.wipLimit > 0 ? (stage.count + '/' + stage.wipLimit) : String(stage.count)" />
               </View>
             </View>
@@ -6738,7 +6802,7 @@ onMount(() => {
               <View
                 :if="stage.pct > 0"
                 class="h-[4px] rounded-full"
-                :style="{ width: stage.pct + '%', backgroundColor: stage.overWip ? '#e5484d' : stage.color }"
+                :style="{ width: stage.pct + '%', backgroundColor: stage.overWip ? theme().danger.color : stage.color }"
               />
             </View>
           </Pressable>
@@ -6753,11 +6817,12 @@ onMount(() => {
               :key="'ov-prio-' + chip.priority"
               accessibilityRole="button"
               :accessibilityLabel="chip.label + ' priority: ' + chip.count + ' open cards'"
-              class="flex-1 flex-row items-center justify-center h-[26px] rounded-[7px]"
-              :style="priorityMixChipStyle(chip.color, chip.count > 0)"
+              class="flex-1 flex-row gap-[5px] items-center justify-center h-[26px] rounded-full"
+              :style="chip.count ? { backgroundColor: chip.background } : theme().track"
               @click="clearAllFilters(); priorityFilter.set(chip.priority); selectSection('list')"
             >
-              <PhqBadge :dotColor="chip.color" :label="chip.label + ' ' + chip.count" bg="transparent" :ariaHidden="true" />
+              <View class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: chip.color }" aria-hidden="true" />
+              <Text class="font-medium text-[11px]" :style="theme().text" :text="chip.label + ' ' + chip.count" />
             </Pressable>
           </View>
         </View>
@@ -6783,7 +6848,7 @@ onMount(() => {
             <View class="overflow-hidden h-[5px] w-full rounded-full" :style="theme().track">
               <View
                 class="h-[5px] rounded-full"
-                :style="{ width: activeSprintStats().pct + '%', backgroundColor: '#26b569' }"
+                :style="{ width: activeSprintStats().pct + '%', backgroundColor: theme().success.color }"
               />
             </View>
             <View class="flex-row items-center justify-between">
@@ -6838,7 +6903,7 @@ onMount(() => {
         <View class="flex-row gap-[7px] items-center">
           <Icon symbol="person.2" aria-hidden="true" class="h-[13px] w-[13px]" :style="theme().metadata" />
           <Text accessibilityRole="header" class="font-semibold text-[13px]" :text="'Team Pulse'" />
-          <PhqBadge :label="teamLanes().length + (teamLanes().length === 1 ? ' member' : ' members')" tone="neutral" size="xs" />
+          <DesktopBadge :theme="theme()" :label="teamLanes().length + (teamLanes().length === 1 ? ' member' : ' members')" />
         </View>
         <Button variant="secondary" class="h-[24px] text-[12px]" :style="theme().text" title="Team Boards" @click="selectSection('team')" />
       </View>
@@ -6892,9 +6957,9 @@ onMount(() => {
             <View class="flex-1 flex-row gap-[7px] items-center min-w-0">
               <View class="shrink-0 h-[8px] w-[8px] rounded-full" :style="{ backgroundColor: row.color }" />
               <Text class="font-medium text-[13px]" :numberOfLines="1" :text="row.board.name" />
-              <PhqBadge :label="row.board.key_prefix" :mono="true" size="xs" />
+              <DesktopBadge :theme="theme()" :label="row.board.key_prefix" :mono="true" />
             </View>
-            <PhqBadge :label="row.openCount + ' open'" :tone="row.isActive ? 'accent' : 'neutral'" size="xs" :ariaHidden="true" />
+            <DesktopBadge :theme="theme()" :label="row.openCount + ' open'" :tone="row.isActive ? 'accent' : 'neutral'" aria-hidden="true" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="row.board.github_repo_full_name ? ('GitHub · ' + row.board.github_repo_full_name) : 'No GitHub repository'" />
@@ -6904,7 +6969,7 @@ onMount(() => {
             <View
               :if="row.progressPct > 0"
               class="h-[3px] rounded-full"
-              :style="{ width: Math.max(6, row.progressPct) + '%', backgroundColor: row.isActive ? '#5e6ad2' : '#26b569' }"
+              :style="{ width: Math.max(6, row.progressPct) + '%', backgroundColor: row.isActive ? theme().accentSolid : theme().success.color }"
             />
           </View>
         </Pressable>
@@ -7011,7 +7076,7 @@ onMount(() => {
           <Button variant="secondary" iconOnly symbol="arrow.right" title="Move right" class="h-[22px] w-[22px] text-[10px]" :style="theme().text" :disabled="columns().findIndex(x => x.id === col.id) >= columns().length - 1" @click="void handleReorderDesktopColumn(col, 1)" />
           <View class="flex-1" />
           <Button variant="danger" class="h-[22px] text-[11px]" :style="theme().danger" title="Remove" @click="void handleDeleteColumn(col)" />
-          <Button variant="primary" style="color: #ffffff" class="h-[22px] text-[11px]" :disabled="editColBusy() || !editColName().trim()" title="Save" @click="void handleSaveColumnEdit(col)" />
+          <Button variant="primary" :style="theme().primaryCta" class="h-[22px] text-[11px]" :disabled="editColBusy() || !editColName().trim()" title="Save" @click="void handleSaveColumnEdit(col)" />
         </View>
       </View>
 
@@ -7047,9 +7112,9 @@ onMount(() => {
             </Pressable>
             <Icon :if="hasCardDraft(card.id)" :testID="'card-draft-' + card.id" symbol="pencil" :style="theme().warning" class="h-[12px] w-[12px]" tooltip="Unsaved draft" />
             <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
-            <View :if="showBoardAssignee() && card.assignee_name" :testID="'card-avatar-' + card.id" :tooltip="card.assignee_name" :accessibilityLabel="card.assignee_name" class="overflow-hidden items-center justify-center h-[18px] w-[18px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
-              <Image :if="cardAvatarUrl(card)" :src="cardAvatarUrl(card)" class="h-[18px] w-[18px] rounded-full" />
-              <Text :if="!cardAvatarUrl(card)" class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)" />
+            <View :if="showBoardAssignee() && card.assignee_name" :testID="'card-avatar-' + card.id" :tooltip="card.assignee_name" :accessibilityLabel="card.assignee_name" class="overflow-hidden items-center justify-center h-[20px] w-[20px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
+              <Image :if="cardAvatarUrl(card)" :src="cardAvatarUrl(card)" class="h-[20px] w-[20px] rounded-full" />
+              <Text :if="!cardAvatarUrl(card)" class="font-semibold text-[8px] text-white" :numberOfLines="1" :text="memberInitials(card.assignee_name)" />
             </View>
           </View>
           <!-- Row 2: Crisp 13px Medium Title -->
@@ -7078,7 +7143,7 @@ onMount(() => {
             </View>
             <Text :if="showBoardLabels() && !compactCards() && !wideCards() && normalizedCardLabels(card).length > 3" class="font-mono text-[10px]" :style="theme().metadata" :text="'+' + (normalizedCardLabels(card).length - 3)" />
             <View :if="!compactCards() && card.github_pr_number" class="flex-row gap-[3px] items-center px-[5px] h-[18px] rounded-full" :style="theme().chip" :tooltip="'PR #' + card.github_pr_number + ' (' + (card.github_pr_state || 'open') + ')'">
-              <Icon symbol="arrow.triangle.pull" class="h-[10px] w-[10px]" :style="{ color: card.github_pr_state === 'merged' ? '#a855f7' : card.github_pr_state === 'draft' ? '#64748b' : '#10b981' }" />
+              <Icon symbol="arrow.triangle.pull" class="h-[10px] w-[10px]" :style="pullRequestStyle(card.github_pr_state)" />
               <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'PR #' + card.github_pr_number" />
             </View>
             <View :if="showBoardDue() && !stackedDeadline() && boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[3px] items-center" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
@@ -7249,7 +7314,7 @@ onMount(() => {
           @click.stop="void openInlineAssigneeMenu(card)"
         >
           <View :if="card.assignee_name" class="items-center justify-center h-[18px] w-[18px] rounded-full" :style="{ backgroundColor: cardAvatar(card) }">
-            <Text class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)" />
+            <Text class="font-semibold text-[8px] text-white" :numberOfLines="1" :text="memberInitials(card.assignee_name)" />
           </View>
           <Icon :if="!card.assignee_name" symbol="person.crop.circle.dashed" class="h-[16px] w-[16px]" :style="theme().metadata" aria-hidden="true" />
         </Pressable>
@@ -7262,7 +7327,7 @@ onMount(() => {
     />
     <View :if="filteredCards().length === 0" class="flex-col gap-[10px] items-center justify-center py-[36px]">
       <Text class="font-medium text-[14px]" text="No issues yet" />
-      <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" title="Create First Issue" @click="openComposer()" />
+      <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" title="Create First Issue" @click="openComposer()" />
     </View>
   </View>
 
@@ -7339,7 +7404,7 @@ onMount(() => {
           <Text class="flex-1 font-medium text-[12px]" :numberOfLines="1" :text="item.title" />
           <Text :if="item.board_name" class="text-[11px]" :style="theme().metadata" :text="item.board_name || ''" />
         </Pressable>
-        <Button variant="primary" style="color: #ffffff" class="h-[24px] text-[11px]" title="Accept" @click="void handleDesktopTriageAction(item, 'accept')" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[24px] text-[11px]" title="Accept" @click="void handleDesktopTriageAction(item, 'accept')" />
         <Button variant="secondary" :style="theme().text" class="h-[24px] text-[11px]" title="Snooze" @click="void handleDesktopTriageAction(item, 'snooze')" />
         <Button variant="danger" :style="theme().danger" class="h-[24px] text-[11px]" title="Decline" @click="void handleDesktopTriageAction(item, 'decline')" />
       </View>
@@ -7378,7 +7443,7 @@ onMount(() => {
         <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
         <Text class="w-[68px] font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
-        <Text :if="card.due_date" class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="(card.due_date || '').slice(0, 10)" />
+        <Text :if="card.due_date" class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
         <Text class="text-[11px]" :style="theme().metadata" :text="boards().find(b => b.id === card.board_id)?.name || ''" />
       </Pressable>
     </View>
@@ -7407,8 +7472,8 @@ onMount(() => {
         </View>
         <!-- Cycle Insights & Velocity Summary Strip -->
         <View :if="desktopCycleInsights() || desktopCycleVelocity()" class="flex-row flex-wrap gap-[8px] items-center pt-[6px]">
-          <Text :if="desktopCycleInsights()" class="font-mono text-[11px]" :style="theme().metadata" :text="'Completion: ' + (desktopCycleInsights()?.completion_rate ?? 0) + '% · Blocked: ' + (desktopCycleInsights()?.blocked_cards ?? 0) + ' · Unassigned: ' + (desktopCycleInsights()?.unassigned_cards ?? 0)" />
-          <Text :if="desktopCycleVelocity()" class="font-mono text-[11px]" :style="theme().metadata" :text="'· Avg Velocity: ' + (desktopCycleVelocity()?.average_delivered_points ?? 0) + ' pts / ' + (desktopCycleVelocity()?.average_delivered_cards ?? 0) + ' issues'" />
+          <Text :if="desktopCycleInsights()" class="font-mono text-[11px]" :style="theme().metadata" :text="(desktopCycleInsights()?.completion_rate ?? 0) + '% complete · ' + (desktopCycleInsights()?.blocked_cards ?? 0) + ' blocked · ' + (desktopCycleInsights()?.unassigned_cards ?? 0) + ' unassigned'" />
+          <Text :if="desktopCycleVelocity()" class="font-mono text-[11px]" :style="theme().metadata" :text="'Average velocity: ' + (desktopCycleVelocity()?.average_delivered_points ?? 0) + ' pts, ' + counted(desktopCycleVelocity()?.average_delivered_cards ?? 0, 'issue')" />
         </View>
         <!-- Paired Ideal vs Actual Cycle Burndown Bar Strip -->
         <View :if="sprintBurndown() && (sprintBurndown()?.points?.length ?? 0) > 0" class="flex-col gap-[4px] mt-[6px] p-[8px] rounded-[6px]" :style="theme().column">
@@ -7421,9 +7486,9 @@ onMount(() => {
               :for="pt in (sprintBurndown()?.points ?? []).slice(-14)"
               :key="'bd-' + pt.date"
               class="flex-1 flex-row gap-[1px] items-end h-[36px]"
-              :tooltip="pt.date + ' · Ideal: ' + Math.round(pt.ideal) + ' · Completed: ' + (pt.completed ?? '—')"
+              :tooltip="pt.date + ' · Ideal: ' + Math.round(pt.ideal) + ' · Completed: ' + (pt.completed ?? 'none yet')"
             >
-              <View class="flex-1 rounded-t-[2px]" :style="'height: ' + Math.max(3, Math.min(34, Math.round((pt.ideal / Math.max(1, sprintBurndown()?.total_scope || 1)) * 34))) + 'px; background-color: #64748b44'" />
+              <View class="flex-1 rounded-t-[2px]" :style="'height: ' + Math.max(3, Math.min(34, Math.round((pt.ideal / Math.max(1, sprintBurndown()?.total_scope || 1)) * 34))) + 'px; background-color: ' + theme().chip.backgroundColor" />
               <View :if="pt.completed != null" class="flex-1 rounded-t-[2px]" :style="'height: ' + Math.max(3, Math.min(34, Math.round((pt.completed / Math.max(1, sprintBurndown()?.total_scope || 1)) * 34))) + 'px; background-color: ' + theme().accent.color" />
             </View>
           </View>
@@ -7433,7 +7498,7 @@ onMount(() => {
         <Button :if="activeSprint() && activeBoard()?.github_repo_full_name && githubInfo().connected" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="syncingDesktopMilestone()" :title="syncingDesktopMilestone() ? 'Syncing…' : (activeSprint()?.github_milestone_number ? ('Milestone #' + activeSprint()?.github_milestone_number) : 'Sync Milestone')" @click="void handleSyncDesktopMilestone(activeSprint())" />
         <Button :if="activeSprint() && activeSprint()?.status !== 'completed'" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Edit" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditActiveSprint()" />
         <Button :if="activeSprint() && activeSprint()?.status === 'planned'" variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Delete" @click="void handleDeleteSprint(activeSprint())" />
-        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'planned'"
           title="Start Cycle"
           @click="handleStartSprint(activeSprint())"
@@ -7441,12 +7506,12 @@ onMount(() => {
         <Picker
           :if="activeSprint() && activeSprint()?.status === 'active' && sprints().some(s => s.status === 'planned')"
           accessibilityLabel="Rollover target cycle"
-          class="h-[26px] w-[140px] text-[11px]"
-          :options="[{ value: '', label: 'Rollover → Backlog' }, ...sprints().filter(s => s.status === 'planned').map(s => ({ value: String(s.id), label: '→ ' + s.name }))]"
+          class="h-[26px] w-[168px] text-[11px]"
+          :options="[{ value: '', label: 'Rollover: Backlog' }, ...sprints().filter(s => s.status === 'planned').map(s => ({ value: String(s.id), label: 'Rollover: ' + s.name }))]"
           :value="desktopRolloverSprintId()"
           @change="desktopRolloverSprintId.set($event.value)"
         />
-        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]"
           :if="activeSprint() && activeSprint()?.status === 'active'"
           title="Complete Cycle"
           @click="handleCompleteSprint(activeSprint())"
@@ -7465,13 +7530,13 @@ onMount(() => {
       <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Cycle goal" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
       <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))" />
       <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))" />
-      <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :disabled="editSprintBusy() || !editSprintName().trim()" title="Save" @click="void handleSaveSprintEdit()" />
+      <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="editSprintBusy() || !editSprintName().trim()" title="Save" @click="void handleSaveSprintEdit()" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="editSprintOpen.set(false)" />
     </View>
 
     <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
-      <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[180px] text-[13px]" accessibilityLabel="Sprint name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
-      <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Sprint goal" placeholder="Cycle goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[180px] text-[13px]" accessibilityLabel="Cycle name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
+      <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Cycle goal" placeholder="Cycle goal..." :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
       <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" accessibilityLabel="Start date" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
       <TextInput class="h-[26px] w-[108px] font-mono text-[11px]" accessibilityLabel="End date" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="!newSprintName().trim()" title="Create" @click="handleCreateSprint()" />
@@ -7512,7 +7577,7 @@ onMount(() => {
     <View class="flex-row items-center justify-between p-[16px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-1 flex-col gap-[3px]">
         <Text accessibilityRole="header" class="font-semibold text-[18px]" text="Roadmap & Timeline" />
-        <Text class="text-[12px]" :style="theme().secondary" :text="sprints().length + ' cycle(s) · ' + roadmapScheduledCards().length + ' scheduled milestone(s)'" />
+        <Text class="text-[12px]" :style="theme().secondary" :text="counted(sprints().length, 'cycle') + ' · ' + counted(roadmapScheduledCards().length, 'scheduled milestone')" />
       </View>
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" symbol="flag" title="Manage Cycles" @click="selectSection('sprints')" />
     </View>
@@ -7523,9 +7588,9 @@ onMount(() => {
         <View class="flex-row gap-[8px] items-center justify-between">
           <View class="flex-1 flex-row gap-[8px] items-center min-w-0">
             <Text class="font-medium text-[13px]" :numberOfLines="1" :text="sp.name" />
-            <PhqBadge :label="String(sp.status || 'planned')" :tone="sp.status === 'active' ? 'accent' : 'glass'" size="xs" />
+            <DesktopBadge :theme="theme()" :label="String(sp.status || 'planned')" :tone="sp.status === 'active' ? 'accent' : 'neutral'" />
           </View>
-          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="((sp.start_date || sp.starts_at) ? String(sp.start_date || sp.starts_at).slice(0, 10) : 'No start') + ' → ' + ((sp.end_date || sp.ends_at) ? String(sp.end_date || sp.ends_at).slice(0, 10) : 'No end')" />
+          <Text class="font-mono text-[11px]" :style="theme().metadata" :text="cycleDates(sp)" />
         </View>
         <View class="flex-row gap-[10px] items-center">
           <View class="overflow-hidden flex-1 h-[5px] rounded-full" :style="theme().track">
@@ -7555,7 +7620,7 @@ onMount(() => {
         <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
         <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
-        <Text class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="(card.due_date || '').slice(0, 10)" />
+        <Text class="font-mono text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
       </Pressable>
       <Text :if="roadmapScheduledCards().length === 0" class="py-[10px] text-[12px]" :style="theme().metadata" text="No issues have due dates set yet. Click any issue to set a target date." />
     </View>
@@ -7597,7 +7662,7 @@ onMount(() => {
           :title="loadingTeamPage() ? 'Loading cards...' : 'Load more cards'"
           @click="refreshTeamBoards(false, teamNextOffset() ?? 0)"
         />
-        <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]"
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]"
           :if="missingPersonalBoardsCount() > 0"
           testID="team-provision-all"
           :disabled="teamProvisionAllBusy()"
@@ -7642,7 +7707,7 @@ onMount(() => {
               <Text class="font-semibold text-[13px]" :numberOfLines="1" :text="lane.member.name" />
               <Text class="text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="lane.openCount + ' open' + (lane.urgentCount > 0 ? (' · ' + lane.urgentCount + ' urgent') : '')" />
             </View>
-            <PhqBadge :label="lane.member.role || 'member'" tone="glass" size="xs" />
+            <DesktopBadge :theme="theme()" :label="lane.member.role || 'member'" />
           </View>
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="flex-1 text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="lane.board ? (lane.board.name === lane.member.name ? 'Personal board' : lane.board.name) : 'No board yet'" />
@@ -7712,7 +7777,7 @@ onMount(() => {
             <Text class="font-semibold text-[13px]" :style="theme().secondary" :text="'Unassigned (' + (activeBoard()?.name || 'Board') + ')'" />
             <Text class="text-[11px]" :style="theme().secondary" :text="'Drag onto any team member to assign'" />
           </View>
-          <PhqBadge :label="String(unassignedActiveCards().length)" tone="glass" size="xs" />
+          <DesktopBadge :theme="theme()" :label="String(unassignedActiveCards().length)" />
         </View>
         <View class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="Unassigned cards">
           <Pressable
@@ -7752,15 +7817,15 @@ onMount(() => {
     <!-- Member Identity & Personal Board Hero -->
     <View :class="narrowWindow() ? 'flex-col gap-[12px] p-[16px] border rounded-[10px]' : 'flex-row gap-[14px] items-center justify-between p-[16px] border rounded-[10px]'" :style="theme().panel">
       <View :class="narrowWindow() ? 'flex-row gap-[12px] items-center' : 'flex-1 flex-row gap-[12px] items-center min-w-0'">
-        <View class="items-center justify-center h-[42px] w-[42px] rounded-full" :style="{ backgroundColor: activeMemberLane()?.gradient.from || '#5e6ad2' }">
+        <View class="items-center justify-center h-[42px] w-[42px] rounded-full" :style="{ backgroundColor: activeMemberLane()?.gradient.from || theme().accentSolid }">
           <Image :if="activeMemberLane()?.avatar || ''" class="h-[42px] w-[42px] rounded-full" :src="activeMemberLane()?.avatar || ''" />
           <Text :if="!(activeMemberLane()?.avatar || '')" class="font-semibold text-[11px] text-white" :text="activeMemberLane()?.initials || 'TM'" />
         </View>
         <View class="flex-1 flex-col gap-[3px] min-w-0">
           <View class="flex-row gap-[8px] items-center">
             <Text accessibilityRole="header" class="font-semibold text-[18px]" :numberOfLines="1" :text="activeMemberLane()?.member.name || 'Member'" />
-            <PhqBadge :label="activeMemberLane()?.member.role || 'member'" tone="accent" size="xs" />
-            <PhqBadge :if="memberBoardData()?.board?.name && memberBoardData()?.board?.name !== activeMemberLane()?.member.name" :label="memberBoardData()?.board?.name || ''" tone="glass" size="xs" />
+            <DesktopBadge :theme="theme()" :label="activeMemberLane()?.member.role || 'member'" tone="accent" />
+            <DesktopBadge :theme="theme()" :if="memberBoardData()?.board?.name && memberBoardData()?.board?.name !== activeMemberLane()?.member.name" :label="memberBoardData()?.board?.name || ''" />
           </View>
           <Text class="text-[12px]" :style="theme().secondary" :numberOfLines="1" :text="(activeMemberLane()?.member.email || '') + ' · ' + memberStats().open + ' open · ' + memberStats().inProgress + ' in progress · ' + memberStats().done + ' done'" />
         </View>
@@ -7883,7 +7948,7 @@ onMount(() => {
         <Icon :symbol="prioritySymbol(card.priority)" :style="prioritySymbolStyle(card.priority)" class="shrink-0 h-[13px] w-[13px]" :tooltip="priorityTone(card.priority).label" />
         <Text class="shrink-0 w-[70px] font-medium font-mono text-[11px]" :style="theme().secondary" :text="card.card_key" />
         <Text :class="stackedBoard() ? 'font-medium text-[13px]' : 'flex-1 font-medium text-[13px]'" :numberOfLines="stackedBoard() ? 2 : 1" :text="card.title" />
-        <PhqBadge :label="columnNameById(card.column_id)" tone="glass" size="xs" :ariaHidden="true" />
+        <DesktopBadge :theme="theme()" :label="columnNameById(card.column_id)" aria-hidden="true" />
       </Pressable>
       <View :if="memberFilteredCards().length === 0" class="items-center justify-center py-[24px]">
         <Text class="text-[12px]" :style="theme().secondary" :text="'No cards on ' + (activeMemberLane()?.member.name || 'this') + ' board yet. Use the bar above to add one.'" />
@@ -7932,7 +7997,7 @@ onMount(() => {
           <Text class="font-medium text-[13px]" text="Organizations (optional)" />
           <TextInput class="h-[28px] text-[13px]" accessibilityLabel="Watched GitHub organizations" returnKeyType="go" placeholder="Separate organization names with commas" :value="ghOrgsInput()" @input="ghOrgsInput.set(readEventText($event))" @submit="handleConnectGitHub()" />
         </View>
-        <Button variant="primary" class="h-[32px] text-[13px]" style="color: #ffffff" :disabled="syncingGithub() || !ghPatInput().trim()" :title="syncingGithub() ? 'Connecting…' : 'Connect and Find Repositories'" @click="handleConnectGitHub()" />
+        <Button variant="primary" class="h-[32px] text-[13px]" :style="theme().primaryCta" :disabled="syncingGithub() || !ghPatInput().trim()" :title="syncingGithub() ? 'Connecting…' : 'Connect and Find Repositories'" @click="handleConnectGitHub()" />
       </View>
     </View>
 
@@ -7944,7 +8009,7 @@ onMount(() => {
           <Text class="text-[12px]" :style="theme().secondary" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
         </View>
         <View class="flex-row flex-wrap gap-[8px] items-center">
-          <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
+          <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing...' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
           <Button variant="secondary" :style="theme().text" class="h-[26px] text-[12px]" :disabled="syncingGithub()" title="Enable & Sync All" @click="handleSyncAllGitHub(true)" />
           <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="syncingGithub()" title="Discover Repos" @click="handleDiscoverRepos()" />
           <Button variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Disconnect" @click="handleDisconnectGitHub()" />
@@ -8051,7 +8116,7 @@ onMount(() => {
         <View class="flex-row gap-[6px] items-center">
           <TextInput class="h-[26px] w-[140px] text-[12px]" placeholder="Webhook name" :value="desktopWebhookName()" @input="desktopWebhookName.set(readEventText($event))" />
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="https://example.com/hook" :value="desktopWebhookUrl()" @input="desktopWebhookUrl.set(readEventText($event))" @submit="void handleCreateDesktopWebhook()" />
-          <Button variant="primary" style="color: #ffffff" class="h-[26px] text-[11px]" :disabled="!desktopWebhookName().trim() || !desktopWebhookUrl().trim()" title="Add" @click="void handleCreateDesktopWebhook()" />
+          <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[11px]" :disabled="!desktopWebhookName().trim() || !desktopWebhookUrl().trim()" title="Add" @click="void handleCreateDesktopWebhook()" />
         </View>
         <Text :if="desktopWebhooks().length === 0" class="text-[11px]" :style="theme().metadata" text="No outbound webhooks configured." />
         <View :for="hook in desktopWebhooks()" :key="'wh-' + hook.id" class="flex-row gap-[8px] items-center py-[6px] border-t" :style="theme().lineSubtle">
@@ -8070,7 +8135,7 @@ onMount(() => {
 
   </View>
   </ScrollView>
-  <View :if="boardMinWidth() > 0" class="flex-row gap-[8px] items-center px-[10px] h-[34px] border-t" :style="theme().toolbar">
+  <View :if="boardMinWidth() > 0" class="flex-row gap-[8px] items-center px-[10px] h-[34px] border-t" :style="theme().bar">
     <Button testID="previous-column" variant="toolbar" iconOnly symbol="chevron.left" title="Previous column" tooltip="Previous column" class="h-[26px] w-[28px] text-[13px]" :style="theme().text" :disabled="pageStart() === 0" @click="scrollColumns(-1)" />
     <Text testID="column-range" class="flex-1 font-medium text-[12px] text-center" :style="theme().metadata" :text="columnRange()" />
     <Button testID="next-column" variant="toolbar" iconOnly symbol="chevron.right" title="Next column" tooltip="Next column" class="h-[26px] w-[28px] text-[13px]" :style="theme().text" :disabled="pageStart() >= lastPageStart()" @click="scrollColumns(1)" />
@@ -8108,7 +8173,7 @@ onMount(() => {
       <Text :if="detailLoading()" class="text-[12px]" text="Loading full card..." />
       <View :if="detailLoaded() && !detailReady()" testID="inspector-read-only" class="flex-col gap-[14px] pb-[18px]">
         <Text class="font-bold text-[19px]" :text="selectedCard()?.title || ''" />
-        <View class="flex-row gap-[8px] items-center p-[10px] rounded-[8px]" style="background-color: #5e6ad21f">
+        <View class="flex-row gap-[8px] items-center p-[10px] rounded-[8px]" :style="theme().tint">
           <Icon symbol="lock.fill" class="h-[14px] w-[14px]" :style="theme().accent" />
           <Text class="flex-1 text-[12px]" :style="theme().secondary" text="Read only. This server needs an update to support versioned edits." />
         </View>
@@ -8246,12 +8311,12 @@ onMount(() => {
         </View>
       <View :if="selectedCard()?.github_pr_number || selectedCard()?.github_ci_status" class="flex-col gap-[6px] p-[10px] rounded-[10px]" :style="theme().panel">
         <View :if="selectedCard()?.github_pr_number" class="flex-row gap-[8px] items-center">
-          <Icon symbol="arrow.triangle.pull" class="h-[14px] w-[14px]" :style="{ color: selectedCard()?.github_pr_state === 'merged' ? '#a855f7' : selectedCard()?.github_pr_state === 'draft' ? '#64748b' : '#10b981' }" />
+          <Icon symbol="arrow.triangle.pull" class="h-[14px] w-[14px]" :style="pullRequestStyle(selectedCard()?.github_pr_state)" />
           <Text class="flex-1 font-mono text-[12px]" :numberOfLines="1" :text="'PR #' + selectedCard()?.github_pr_number + ' · ' + (selectedCard()?.github_pr_state || 'open') + (selectedCard()?.github_pr_review_state ? ' · ' + selectedCard()?.github_pr_review_state : '') + (selectedCard()?.github_branch ? ' (' + selectedCard()?.github_branch + ')' : '')" />
           <Button :if="selectedCard()?.github_pr_url" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" title="Open PR" @click="openExternalUrl(selectedCard()?.github_pr_url || '')" />
         </View>
         <View :if="selectedCard()?.github_ci_status" class="flex-row gap-[8px] items-center">
-          <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: selectedCard()?.github_ci_status === 'success' ? '#10b981' : selectedCard()?.github_ci_status === 'failure' ? '#ef4444' : '#f59e0b' }" />
+          <View class="h-[7px] w-[7px] rounded-full" :style="checksStyle(selectedCard()?.github_ci_status)" />
           <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :text="'CI Checks: ' + (selectedCard()?.github_ci_status || 'pending')" />
           <Button :if="selectedCard()?.github_ci_url" variant="secondary" class="h-[22px] text-[10px]" :style="theme().text" title="View Checks" @click="openExternalUrl(selectedCard()?.github_ci_url || '')" />
         </View>
@@ -8338,7 +8403,7 @@ onMount(() => {
           </Pressable>
           <View :if="editingStepId() === item.id" class="flex-1 flex-row gap-[6px] items-center">
             <TextInput class="flex-1 h-[24px] text-[12px]" :autoFocus="true" :value="editingStepTitle()" @input="editingStepTitle.set(readEventText($event))" @submit="void handleSaveStepRename(item)" />
-            <Button variant="primary" style="color: #ffffff" class="h-[22px] text-[11px]" title="Save" @click="void handleSaveStepRename(item)" />
+            <Button variant="primary" :style="theme().primaryCta" class="h-[22px] text-[11px]" title="Save" @click="void handleSaveStepRename(item)" />
             <Button variant="ghost" class="h-[22px] text-[11px]" title="Cancel" @click="editingStepId.set(null)" />
           </View>
           <Button :if="editingStepId() !== item.id" iconOnly title="Rename" variant="ghost" class="h-[24px] w-[24px]" :style="theme().secondary" symbol="pencil" :accessibilityLabel="'Rename checklist item ' + item.title" @click="editingStepId.set(item.id); editingStepTitle.set(item.title)" />
@@ -8396,7 +8461,7 @@ onMount(() => {
               <TextInput :multiline="true" :autoGrow="true" class="min-h-[42px] text-[12px]" :value="editingCommentBody()" @input="editingCommentBody.set(readEventText($event))" @submit="void handleSaveCommentEdit(cm)" />
               <View class="flex-row gap-[6px] justify-end">
                 <Button variant="secondary" class="h-[22px] text-[11px]" :style="theme().text" title="Cancel" @click="editingCommentId.set(null)" />
-                <Button variant="primary" style="color: #ffffff" class="h-[22px] text-[11px]" title="Save" @click="void handleSaveCommentEdit(cm)" />
+                <Button variant="primary" :style="theme().primaryCta" class="h-[22px] text-[11px]" title="Save" @click="void handleSaveCommentEdit(cm)" />
               </View>
             </View>
           </View>
@@ -8418,7 +8483,7 @@ onMount(() => {
             </Pressable>
           </View>
           <View :if="!selectedCard()?.github_issue_number" class="flex-1" />
-          <Button variant="primary" class="h-[26px] text-[12px]" style="color: #ffffff" tooltip="Post comment (Return)" :disabled="addingComment() || !newCommentBody().trim()" testID="inspector-post" :title="addingComment() ? 'Posting…' : 'Post Comment'" accessibilityLabel="Post comment" @click="handleAddComment()" />
+          <Button variant="primary" class="h-[26px] text-[12px]" :style="theme().primaryCta" tooltip="Post comment (Return)" :disabled="addingComment() || !newCommentBody().trim()" testID="inspector-post" :title="addingComment() ? 'Posting…' : 'Post Comment'" accessibilityLabel="Post comment" @click="handleAddComment()" />
         </View>
     </View>
     <Text :if="detailReady() && inspectorEdit().error" testID="inspector-validation" accessibilityRole="alert" class="font-medium text-[12px]" :style="theme().danger" :text="inspectorEdit().error" />
@@ -8427,14 +8492,51 @@ onMount(() => {
       <Text :if="inspectorDirty()" class="font-medium text-[12px]" :style="theme().warning" text="Unsaved changes" />
       <View class="flex-1" />
       <Button :if="inspectorDirty() && !editConflict()" variant="secondary" testID="inspector-revert" title="Revert" tooltip="Revert title, description and points" class="h-[26px] text-[12px]" :disabled="detailBusy()" @click="revertInspectorEdits()" />
-      <Button tooltip="Save card changes (⌘S)" variant="primary" style="color: #ffffff" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || Boolean(inspectorEdit().error) || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
+      <Button tooltip="Save card changes (⌘S)" variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" testID="inspector-save-btn" accessibilityLabel="Save Changes" :disabled="!inspectorDirty() || Boolean(inspectorEdit().error) || detailBusy() || editConflict()" :title="detailBusy() ? 'Saving…' : 'Save'" @click="saveInspectorCard()" />
     </View>
   </View>
   </View>
   </div>
-  </View>
-  </View>
-  </div>
-</View>
-  <NativeLaunchSplash :splash="splash()" baseBgClass="bg-[#0c2036]" :stageWidth="296" :wordmarkWidth="210" />
+  </DesktopPane>
+
+  <DesktopDismissLayer :if="profile() && switcherOpen()" testID="team-switcher-dismiss" accessibilityLabel="Close team menu" @click="closeSwitcher()" />
+  <DesktopSidebarPopover :if="profile() && switcherOpen()" testID="team-switcher-panel" class="gap-[6px]" :style="{ ...theme().popover, ...desktopPopoverPosition(prefs().layout) }">
+    <View :if="!newBoardOpen()" class="flex-col gap-[4px]">
+      <TextInput class="h-[26px] text-[12px]" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
+      <ScrollView :if="filteredTeams().length" :style="{ height: Math.min(180, filteredTeams().length * 30) }">
+        <View class="flex-col gap-[2px]">
+          <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" accessibilityRole="button" :accessibilityLabel="'Select team ' + t.name" :accessibilityState="{ selected: workspace()?.team?.id === t.id }" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="workspace()?.team?.id === t.id ? theme().track : theme().plain" @click="switchTeam(t.id)">
+            <Icon :symbol="workspace()?.team?.id === t.id ? 'checkmark' : 'person.2'" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+            <Text class="flex-1 font-medium text-[12px]" :style="theme().text" :numberOfLines="1" :text="t.name" />
+            <Text class="text-[11px]" :style="theme().secondary" :text="t.role" />
+          </Pressable>
+        </View>
+      </ScrollView>
+      <Text :if="!filteredTeams().length" class="p-[8px] text-[12px]" :style="theme().secondary" :text="switcherSearch() ? 'No matching teams' : (workspace() ? 'Personal workspace' : 'Team unavailable')" />
+      <Pressable :if="!workspace()" testID="reload-teams" accessibilityRole="button" accessibilityLabel="Reload available teams" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="switchTeam()">
+        <Icon symbol="arrow.clockwise" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="Reload available teams" />
+      </Pressable>
+      <View class="my-[2px] h-[1px]" :style="theme().track" />
+      <Pressable testID="switcher-new-project" accessibilityRole="button" accessibilityLabel="New project" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="openSwitcher(true)">
+        <Icon symbol="plus" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="New Project…" />
+      </Pressable>
+      <Pressable testID="switcher-accounts" accessibilityRole="button" accessibilityLabel="Manage accounts" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="closeSwitcher(); openProjectsSettings('workspaces')">
+        <Icon symbol="gearshape" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="Manage Accounts…" />
+      </Pressable>
+    </View>
+    <View :if="newBoardOpen()" class="flex-col gap-[6px]">
+      <Text accessibilityRole="header" class="px-[2px] font-semibold text-[12px]" :style="theme().text" text="New Project" />
+      <TextInput class="h-[26px] text-[12px]" testID="switcher-new-board-name" accessibilityLabel="New project name" placeholder="Project name" :value="newBoardName()" @input="newBoardName.set(readEventText($event))" @submit="void handleCreateBoard()" />
+      <TextInput class="h-[26px] text-[12px]" accessibilityLabel="Project key prefix" placeholder="Key prefix (APP)" :value="newBoardPrefix()" @input="newBoardPrefix.set(readEventText($event))" @submit="void handleCreateBoard()" />
+      <View class="flex-row gap-[6px]">
+        <Button variant="secondary" class="flex-1 h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="closeSwitcher()" />
+        <Button testID="create-project" variant="primary" class="flex-1 h-[26px] text-[12px]" :style="theme().primaryCta" :disabled="projectBusy() || !newBoardName().trim()" :title="projectBusy() ? 'Creating…' : 'Create'" accessibilityLabel="Create project" @click="handleCreateBoard()" />
+      </View>
+    </View>
+  </DesktopSidebarPopover>
+</DesktopLayout>
+  <NativeLaunchSplash :splash="splash()" baseBgClass="bg-[#121538]" :stageWidth="296" :wordmarkWidth="210" />
 </DesktopWindow>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
-import { defaultThemes, desktopAppearance, desktopTheme, paletteFor, themeOptions } from '../../resources/native/desktop/appearance'
+import { defaultThemes, desktopAppearance, desktopTheme, paletteFor, projectBadge, sidebarBadge, themeOptions } from '../../resources/native/desktop/appearance'
+import { destinations } from '../../resources/native/desktop/navigation'
 
 describe('ProjectsHQ native desktop appearance', () => {
   it('provides all 41 Rex themes (14 light, 27 dark) with Display P3 chrome', () => {
@@ -25,8 +26,18 @@ describe('ProjectsHQ native desktop appearance', () => {
     expect(paletteFor('dark', 'missing').id).toBe('ink-meridian')
     const lightLook = desktopAppearance(false, 'merino-light')
     const darkLook = desktopAppearance(true, 'ink-meridian')
-    expect(lightLook.canvas).toContain('color(display-p3')
-    expect(darkLook.workspace.backgroundColor).toMatch(/^color\(display-p3 /)
+    expect(lightLook.canvas.backgroundColor).toMatch(/^color\(display-p3 /)
+    expect(darkLook.pane.backgroundColor).toMatch(/^color\(display-p3 /)
     expect(darkLook.priorities.urgent.fg).toMatch(/^color\(display-p3 /)
+  })
+
+  it('lights page badges in the app icon\'s indigo on the default themes, and projects in their own color', () => {
+    expect(sidebarBadge('board', 'light', 'merino-light', 'theme')).toMatchObject({ stroke: '#ffffff', screen: { gradientFrom: '#636bff', gradientTo: '#3e46bf' } })
+    expect(sidebarBadge('board', 'light', 'peach-veranda', 'theme').screen.gradientFrom).not.toBe('#636bff')
+    expect(sidebarBadge('board', 'light', 'merino-light', 'monochrome').screen.gradientFrom).not.toBe('#636bff')
+    expect(projectBadge('#10b981', 'dark', 'ink-meridian').stroke).toBe('#10b981')
+    expect(projectBadge(null, 'dark', 'ink-meridian').stroke).toBe('#f1f5f9')
+    for (const page of destinations)
+      expect(sidebarBadge(page.id, 'dark', 'ink-meridian', 'theme').path, page.id).not.toBe(projectBadge(null, 'dark', 'ink-meridian').path)
   })
 })

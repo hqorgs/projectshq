@@ -1,0 +1,254 @@
+import { compileNativeBundle } from '@stacksjs/stx/native'
+import { mountNativeScreen } from '@stacksjs/stx/native/testing'
+import { afterAll, beforeAll, expect, it } from 'bun:test'
+import { desktopAppearance } from '../../resources/native/desktop/appearance'
+import { destinationCommand, destinationMenu, destinations } from '../../resources/native/desktop/navigation'
+
+const profile = { id: 'test', name: 'Test', token: 'sample', url: 'https://example.test', email: 'test@example.test', activeBoardId: 1 }
+const boards = [
+  { id: 1, name: 'Platform', color: '#3366ff', workspace_id: 1, slug: 'platform', key_prefix: 'PLT', open_count: 3 },
+  { id: 2, name: 'Website', color: '#10b981', workspace_id: 1, slug: 'website', key_prefix: 'WEB', open_count: 0 },
+]
+const columns = [
+  { id: 1, name: 'Todo', board_id: 1, slug: 'todo', position: 1, state_category: 'unstarted' },
+  { id: 2, name: 'Done', board_id: 1, slug: 'done', position: 2, state_category: 'completed' },
+]
+const cards = [10, 11, 12].map((id, index) => ({ id, title: `Card ${id}`, card_type: 'task', priority: 'low', position: id, column_id: index === 2 ? 2 : 1, board_id: 1, card_key: `PLT-${id}`, revision: 1, assignee_user_id: 1 }))
+const member = { user_id: 1, name: 'Ada Park', email: 'ada@example.test', role: 'owner', status: 'active' }
+const workspace = {
+  workspace: { id: 1, name: 'Acme', slug: 'acme' },
+  team: { id: 1, name: 'Acme', role: 'owner', members: [member] },
+  teams: [{ id: 1, name: 'Acme', role: 'owner' }],
+  boards,
+  user: { id: 1, name: 'Ada Park', email: 'ada@example.test' },
+  stats: { totalCards: 3, openCards: 2, doneCards: 1, urgentOpen: 0, inProgressCards: 0, githubSyncedCards: 0, syncedReposCount: 0, totalReposCount: 0 },
+  github: { connected: false, repos: [] },
+  activities: [],
+  priorityBreakdown: [],
+}
+
+let code = ''
+beforeAll(async () => {
+  const screens = { Main: 'resources/native/desktop/Main.stx', Settings: 'resources/native/desktop/Settings.stx' }
+  code = (await compileNativeBundle({ screens, root: process.cwd() })).code
+}, 30000)
+
+const open: Array<() => void> = []
+afterAll(() => open.forEach(close => close()))
+
+/** Both windows of the app on one preference store, with the messages one sends reaching the other. */
+function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown } = {}) {
+  const host = {
+    command: (_id: string) => {},
+    message: (_message: Record<string, unknown>) => {},
+    modifiers: (_held: Record<string, boolean>) => {},
+    sent: [] as Array<Record<string, unknown>>,
+    menus: [] as Array<{ label: string, items: Array<{ id?: string, checked?: boolean }> }>,
+    native: 'system',
+    shown: [] as string[],
+    choose: null as string | null,
+  }
+  const screen = mountNativeScreen(code, name, {
+    platform: 'macos',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }), ...options.storage },
+    globals: { AbortController, URL },
+    craft: {
+      menu: { set: (menus: typeof host.menus) => { host.menus = menus } },
+      desktop: {
+        onCommand(handler: typeof host.command) { host.command = handler },
+        onMessage(handler: typeof host.message) { host.message = handler },
+        onModifiers(handler: typeof host.modifiers) { host.modifiers = handler },
+        post(message: Record<string, unknown>) { host.sent.push(message) },
+        contextMenu: async (items: Array<{ title: string }>) => {
+          host.shown = items.map(item => item.title)
+          return host.choose
+        },
+        appearance: { get: async () => host.native, set: async (value: string) => (host.native = value) },
+      },
+    },
+    api(path) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (path.includes('/api/team/boards'))
+        return options.teamBoards ? options.teamBoards() : { team: workspace.team, members: [] }
+      const project = boards.find(b => path.startsWith(`/api/boards/${b.id}?`))
+      if (project)
+        return { board: project, columns, cards, sprints: [] }
+      return {}
+    },
+  })
+  open.push(() => screen.unmount())
+  return { screen, host, node: (id: string) => screen.byTestID(id) }
+}
+
+const selected = (node: { props: Record<string, unknown> } | undefined) => (node?.props.accessibilityState as { selected?: boolean } | undefined)?.selected
+
+it('draws one selection, marks the open project, and opens each page by row, shortcut and menu', async () => {
+  const { screen, host, node } = launch('Main')
+  await screen.waitFor(() => !!node('nav-project-1'), 'projects')
+  const rows = () => [...destinations.map(page => 'nav-' + page.id), 'nav-project-1', 'nav-project-2'].filter(id => selected(node(id)))
+  expect(rows()).toEqual(['nav-overview'])
+  expect(node('nav-project-1')?.props.accessibilityLabel).toBe('Platform, 3, current')
+  expect(node('nav-project-2')?.props.accessibilityLabel).toBe('Website')
+  for (const page of destinations) {
+    host.command('nav-' + page.id)
+    await screen.settle()
+    expect(rows()).toEqual(['nav-' + page.id])
+  }
+  screen.press(node('nav-list')!)
+  await screen.settle()
+  expect(rows()).toEqual(['nav-list'])
+  expect(destinationCommand('nav-nowhere')).toBeNull()
+  expect(destinationMenu().filter(item => item.id).map(item => item.shortcut)).toEqual(destinations.map(page => 'cmd+' + page.key))
+  expect(new Set(destinations.map(page => page.key)).size).toBe(destinations.length)
+  expect(screen.mutationErrors).toEqual([])
+}, 30000)
+
+it('shows shortcuts while Command is held, in place of the counts', async () => {
+  const { screen, host, node } = launch('Main')
+  await screen.waitFor(() => String(node('nav-board')?.props.accessibilityLabel) === 'Board, 3', 'board count')
+  expect(screen.texts()).not.toContain('⌘2')
+  host.modifiers({ command: true })
+  await screen.settle()
+  expect(screen.texts()).toEqual(expect.arrayContaining(['⌘1', '⌘2', '⌘0', '⌘,']))
+  host.modifiers({})
+  await screen.settle()
+  expect(screen.texts()).not.toContain('⌘2')
+}, 30000)
+
+it('follows every choice made in Settings', async () => {
+  const main = launch('Main')
+  const settings = launch('Settings')
+  await main.screen.waitFor(() => !!main.node('nav-project-1'), 'main window')
+  const pane = () => main.node('workspace-sheet')!.style
+  const choose = async (id: string, value: unknown, event = 'onValueChange') => {
+    settings.screen.press(settings.node(id)!, event, event === 'onValueChange' && typeof value !== 'boolean' ? { value } : value)
+    await settings.screen.settle()
+    for (const message of settings.host.sent.splice(0))
+      main.host.message(message)
+    await main.screen.settle()
+  }
+
+  const light = pane().backgroundColor
+  await choose('appearance-mode', 'dark')
+  expect(settings.host.native).toBe('dark')
+  expect(pane().backgroundColor).not.toBe(light)
+  await choose('appearance-mode', 'light')
+  expect(pane().backgroundColor).toBe(light)
+
+  await choose('interface-style', 'classic')
+  expect(pane().backgroundColor).not.toBe(light)
+  await choose('interface-style', 'glass')
+
+  expect(pane()).toMatchObject({ marginLeft: 240, marginRight: 8 })
+  await choose('toolbar-layout', 'right')
+  expect(main.node('sidebar')?.style).toMatchObject({ right: 0 })
+  expect(pane()).toMatchObject({ marginLeft: 8, marginRight: 240 })
+  await choose('toolbar-layout', 'above')
+  expect(main.node('sidebar')).toBeUndefined()
+  expect(selected(main.node('tab-overview'))).toBe(true)
+  expect(pane()).toMatchObject({ marginTop: 46, marginLeft: 8 })
+  main.screen.press(main.node('tab-board')!)
+  await main.screen.settle()
+  expect(selected(main.node('tab-board'))).toBe(true)
+  await choose('toolbar-layout', 'left')
+
+  await choose('shortcut-hint-mode', 'always')
+  expect(main.screen.texts()).toContain('⌘2')
+  await choose('toolbar-behavior', 'hidden')
+  expect(main.node('sidebar')).toBeUndefined()
+  expect(pane()).toMatchObject({ marginLeft: 8 })
+  main.host.command('reveal-toolbar')
+  await main.screen.settle()
+  expect(main.node('sidebar')).toBeDefined()
+  expect(pane()).toMatchObject({ marginLeft: 8 })
+  main.host.command('close-overlay')
+  await main.screen.settle()
+  expect(main.node('sidebar')).toBeUndefined()
+
+  // And from the main window's own View menu.
+  main.host.command('behavior-always')
+  await main.screen.settle()
+  expect(main.node('sidebar')).toBeDefined()
+  expect(main.screen.mutationErrors).toEqual([])
+  expect(settings.screen.mutationErrors).toEqual([])
+}, 30000)
+
+it('shows the toolbar at its edge under Show on hover, and hides it when the pointer leaves', async () => {
+  const { screen, node } = launch('Main', { storage: { 'projectshq.native.interface.v1': JSON.stringify({ behavior: 'hover' }) } })
+  await screen.waitFor(() => screen.texts().includes('Platform'), 'workspace')
+  const move = (x: number) => screen.press(node('toolbar-hover-sensor')!, 'onPointerMove', { x, y: 300, width: 1260, height: 800 })
+  expect(node('sidebar')).toBeUndefined()
+  move(600)
+  await screen.settle()
+  expect(node('sidebar')).toBeUndefined()
+  move(3)
+  await screen.settle()
+  expect(node('sidebar')).toBeDefined()
+  move(700)
+  await screen.waitFor(() => !node('sidebar'), 'the toolbar to hide')
+}, 30000)
+
+it('opens the team menu over the page and closes it from outside', async () => {
+  const { screen, host, node } = launch('Main')
+  await screen.waitFor(() => !!node('nav-project-1'), 'projects')
+  host.command('toggle-toolbar')
+  await screen.settle()
+  expect(node('sidebar')).toBeUndefined()
+  host.command('switcher')
+  await screen.settle()
+  expect(node('sidebar')).toBeDefined()
+  expect(selected(node('select-team-1'))).toBe(true)
+  screen.press(node('team-switcher-dismiss')!)
+  await screen.settle()
+  expect(node('team-switcher-panel')).toBeUndefined()
+  screen.press(node('add-project')!)
+  await screen.settle()
+  expect(node('switcher-new-board-name')).toBeDefined()
+  expect(node('create-project')?.props.disabled).toBe(true)
+}, 30000)
+
+it('counts only open work in Team Pulse, and uses the team totals once they load', async () => {
+  const label = (count: number) => `Open personal board for Ada Park, ${count} open cards`
+  const local = launch('Main', { teamBoards: () => { throw new Error('offline') } })
+  await local.screen.waitFor(() => !!local.screen.find(n => n.props.accessibilityLabel === label(2)), 'open cards on this board')
+  await local.screen.settle()
+  expect(local.node('error-banner')).toBeUndefined()
+  const team = launch('Main', { teamBoards: () => ({ team: workspace.team, members: [{ ...member, board: null, open_count: 9, in_progress_count: 1, urgent_count: 0, done_count: 4, cards: [] }] }) })
+  await team.screen.waitFor(() => !!team.screen.find(n => n.props.accessibilityLabel === label(9)), 'team totals')
+}, 30000)
+
+it('keeps text readable on the brand color in both schemes', () => {
+  const channel = (value: number) => (value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4)
+  const luminance = (hex: string) => [1, 3, 5].reduce((sum, at, i) => sum + channel(Number.parseInt(hex.slice(at, at + 2), 16) / 255) * [0.2126, 0.7152, 0.0722][i]!, 0)
+  const contrast = (a: string, b: string) => {
+    const [low, high] = [luminance(a), luminance(b)].sort((x, y) => x - y)
+    return (high! + 0.05) / (low! + 0.05)
+  }
+  for (const dark of [false, true]) {
+    const look = desktopAppearance(dark)
+    expect(contrast(look.primaryCta.color, look.primaryCta.backgroundColor)).toBeGreaterThan(4.5)
+    expect(contrast(look.link.color, look.backgroundHex)).toBeGreaterThan(4.5)
+  }
+})
+
+it('folds the secondary board buttons into one menu when the page is narrow', async () => {
+  const { screen, host, node } = launch('Main')
+  await screen.waitFor(() => !!node('nav-project-1'), 'projects')
+  host.command('nav-board')
+  await screen.waitFor(() => !!node('archived-cards-btn'), 'the board toolbar')
+  expect(node('board-more-btn')).toBeUndefined()
+  screen.press(node('detail-split')!, 'onResize', { sizes: [690, 0] })
+  await screen.settle()
+  for (const id of ['board-select-mode', 'board-density', 'add-column-btn', 'archived-cards-btn', 'project-settings-btn', 'copy-digest-btn'])
+    expect(node(id)).toBeUndefined()
+  host.choose = 'settings'
+  screen.press(node('board-more-btn')!)
+  await screen.settle()
+  expect(host.shown).toEqual(['Select Issues', 'Show Compact Cards', 'Add Column', 'Archived Issues', 'Project Settings', 'Export Issues'])
+  screen.press(node('detail-split')!, 'onResize', { sizes: [1000, 0] })
+  await screen.settle()
+  expect(node('board-more-btn')).toBeUndefined()
+  expect(node('project-settings-btn')).toBeDefined()
+}, 30000)

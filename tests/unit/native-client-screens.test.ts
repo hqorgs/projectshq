@@ -73,24 +73,23 @@ it('renders the desktop board and binds saves to the current full card only', as
   })
   try {
     await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
-    expect(screen.byTestID('workspace-split')?.type).toBe('SplitView')
     expect(screen.byTestID('detail-split')?.type).toBe('SplitView')
     screen.press(screen.byTestID('toggle-sidebar')!)
     await screen.settle()
-    expect(screen.byTestID('sidebar-pane')?.props.collapsed).toBe(true)
-    screen.press(screen.byTestID('toggle-sidebar')!)
+    expect(screen.byTestID('sidebar')).toBeUndefined()
+    screen.press(screen.byTestID('show-sidebar')!)
     await screen.settle()
-    expect(screen.byTestID('sidebar-pane')?.props.collapsed).toBe(false)
+    expect(screen.byTestID('sidebar')).toBeDefined()
     expect(screen.byTestID('quick-capture-priority')?.type).toBe('Picker')
     expect(screen.byTestID('quick-capture-type')?.type).toBe('Picker')
     screen.stored['projectshq.native.defaultPriority.v1'] = 'low'
     sync({ type: 'projectshq:sync', reason: 'priority-default' })
     await screen.settle()
     expect(screen.byTestID('quick-capture-priority')?.props.value).toBe('low')
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'board' })
+    screen.press(screen.byTestID('nav-board')!)
     const card = (id: number) => screen.find(n => String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
     await screen.waitFor(() => !!card(10), 'first card')
-    expect(screen.byTestID('workspace-navigation')?.type).toBe('Sidebar')
+    expect(screen.byTestID('nav-board')?.props.accessibilityState).toEqual({ selected: true })
     expect(screen.byTestID('lane-scroll-1')?.type).toBe('ScrollView')
     expect(screen.byTestID('card-due-10')?.props.accessibilityLabel).toContain('Overdue')
     expect(screen.texts()).toContain('Release · Desktop')
@@ -196,7 +195,7 @@ it('renders the desktop board and binds saves to the current full card only', as
     expect(screen.byTestID('inspector-save-btn')).toBeUndefined()
     screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
     await screen.settle()
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'list' })
+    screen.press(screen.byTestID('nav-list')!)
     await screen.settle()
     const checkbox = screen.find(n => n.type === 'Checkbox' && n.props.accessibilityLabel === 'Select APP-10 for bulk action')
     screen.press(checkbox!, 'onValueChange', { value: true })
@@ -235,7 +234,7 @@ it('restores rejected inspector selections without losing a draft or changing th
   })
   try {
     await screen.waitFor(() => screen.texts().includes('My board'), 'workspace')
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'board' })
+    screen.press(screen.byTestID('nav-board')!)
     const card = (id: number) => screen.find(n => String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
     await screen.waitFor(() => !!card(10), 'board')
     screen.press(card(10)!)
@@ -327,7 +326,7 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
     await screen.settle()
     expect(screen.byTestID('pulse-row-1')).toBeDefined()
     expect(screen.byTestID('priority-row-1')).toBeDefined()
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'github' })
+    screen.press(screen.byTestID('nav-github')!)
     await screen.settle()
     screen.press(screen.byTestID('gh-filter')!, 'onValueChange', { value: 'paused' })
     await screen.settle()
@@ -336,7 +335,7 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
     await screen.settle()
     expect(screen.byTestID('gh-filter')?.props.value).toBe('all')
     expect(screen.byTestID('empty-repositories')).toBeUndefined()
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'board' })
+    screen.press(screen.byTestID('nav-board')!)
     await screen.settle()
     screen.press(screen.byTestID('toggle-filters')!)
     await screen.settle()
@@ -382,7 +381,7 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
     ])
     screen.press(screen.find(n => n.props.accessibilityLabel === 'Close card inspector')!)
     await screen.settle()
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'team' })
+    screen.press(screen.byTestID('nav-team')!)
     await screen.settle()
     expect(screen.byTestID('team-row-2')).toBeDefined()
     screen.viewport(1260, 800)
@@ -403,7 +402,7 @@ it('shows GitHub publishing choices and assigns a card beyond the first five mem
     screen.press(screen.byTestID('team-quick-submit')!)
     await screen.settle()
     expect(created).toEqual([expect.objectContaining({ title: 'Sixth member', assignee_user_id: 6, assignee_name: 'Member 6' })])
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'overview' })
+    screen.press(screen.byTestID('nav-overview')!)
     await screen.settle()
     expect(screen.texts()).toContain('3 open cards')
     expect(screen.find(n => n.props.accessibilityLabel === 'Open board My board, 3 open cards')).toBeDefined()
@@ -436,7 +435,7 @@ it('opens an existing personal board from Team even when absent from the project
   })
   try {
     await screen.waitFor(() => screen.texts().includes('My board'), 'workspace')
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'team' })
+    screen.press(screen.byTestID('nav-team')!)
     await screen.settle()
     screen.press(screen.byTestID('member-board-btn-7')!)
     await screen.settle()
@@ -561,20 +560,13 @@ for (const [name, platform, path] of [
       },
     })
     try {
-      function hasProject(id: number): boolean {
-        if (platform !== 'macos')
-          return !!screen.byTestID('project-' + id)
-        const groups = screen.byTestID('workspace-navigation')?.props.sections as Array<{ items: Array<{ id: string }> }> | undefined
-        return groups?.some(group => group.items.some(item => item.id === 'project-' + id)) ?? false
-      }
+      const projectRow = (id: number) => screen.byTestID((platform === 'macos' ? 'nav-project-' : 'project-') + id)
+      const hasProject = (id: number): boolean => !!projectRow(id)
       await screen.waitFor(() => hasProject(2), 'second project in the team')
       expect(screen.byTestID('board-switcher')).toBeUndefined()
       expect(hasProject(4)).toBe(false)
       expect(screen.requests.some(p => p.includes('/boards/4'))).toBe(false)
-      if (platform === 'macos')
-        screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'project-2' })
-      else
-        screen.press(screen.byTestID('project-2')!)
+      screen.press(projectRow(2)!)
       await screen.waitFor(() => screen.requests.some(p => p.includes('/boards/2')), 'website')
       screen.press(screen.byTestID('team-switcher')!)
       await screen.waitFor(() => !!screen.byTestID('select-team-2'), 'team menu')
@@ -613,12 +605,12 @@ it('uses the packaged Mac icon on the sign-in and accounts screens', async () =>
     try {
       expect(screen.byTestID(id)?.props.source).toBe('bundle://AppIcon.icns')
       if (name === 'Settings') {
-        await screen.waitFor(() => !!screen.byTestID('settings-appearance'), 'appearance preference')
-        expect(screen.byTestID('settings-appearance')?.props.value).toBe('system')
+        await screen.waitFor(() => !!screen.byTestID('appearance-mode'), 'appearance preference')
+        expect(screen.byTestID('appearance-mode')?.props.value).toBe('system')
         for (const value of ['dark', 'light', 'system']) {
-          screen.press(screen.byTestID('settings-appearance')!, 'onValueChange', { value })
+          screen.press(screen.byTestID('appearance-mode')!, 'onValueChange', { value })
           await screen.settle()
-          expect(screen.byTestID('settings-appearance')?.props.value).toBe(value)
+          expect(screen.byTestID('appearance-mode')?.props.value).toBe(value)
         }
         expect(choices).toEqual(['dark', 'light', 'system'])
         expect(screen.byTestID('settings-auth-mode')?.type).toBe('SegmentedControl')
@@ -708,7 +700,7 @@ it('keeps the whole sprint backlog reachable and separates cards in scope', asyn
   })
   try {
     await screen.waitFor(() => !!screen.byTestID('workspace-navigation'), 'workspace')
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'sprints' })
+    screen.press(screen.byTestID('nav-sprints')!)
     await screen.waitFor(() => !!screen.byTestID('more-backlog'), 'backlog pagination')
     expect(screen.byTestID('sprint-card-10')).toBeDefined()
     expect(backlog.filter(card => screen.byTestID(`sprint-card-${card.id}`))).toHaveLength(60)
@@ -725,7 +717,7 @@ it('keeps the whole sprint backlog reachable and separates cards in scope', asyn
 it('opens the desktop command menu, switches cycles, and edits inspector due dates and labels', async () => {
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const patches: Array<{ path: string, body: Record<string, unknown> }> = []
-  let currentCard = { ...cards[0]!, labels: [{ name: 'Release', color: '#5e6ad2' }] }
+  let currentCard = { ...cards[0]!, labels: [{ name: 'Release', color: '#4a52d6' }] }
   const sprints = [
     { id: 8, name: 'Cycle 8', status: 'active', goal: 'Ship Linear UI' },
     { id: 9, name: 'Cycle 9', status: 'planning', goal: 'Polish sync' },
@@ -770,7 +762,7 @@ it('opens the desktop command menu, switches cycles, and edits inspector due dat
     expect(screen.byTestID('sprint-selector')?.props.value).toBe('9')
     expect(screen.texts().some(t => t.includes('Polish sync'))).toBe(true)
 
-    screen.press(screen.byTestID('workspace-navigation')!, 'onValueChange', { value: 'board' })
+    screen.press(screen.byTestID('nav-board')!)
     await screen.waitFor(() => !!screen.byTestID('board-card-10'), 'board card')
     screen.press(screen.byTestID('board-card-10')!)
     await screen.waitFor(() => !!screen.byTestID('inspector-due-input'), 'inspector due date')
@@ -783,7 +775,7 @@ it('opens the desktop command menu, switches cycles, and edits inspector due dat
     screen.press(screen.byTestID('inspector-label-input')!, 'onSubmitEditing', {})
     await screen.waitFor(() => patches.length === 2, 'label patch')
     expect(patches[1]?.body.labels).toEqual([
-      { name: 'Release', color: '#5e6ad2' },
+      { name: 'Release', color: '#4a52d6' },
       expect.objectContaining({ name: 'Auth' }),
     ])
     expect(screen.mutationErrors).toHaveLength(0)

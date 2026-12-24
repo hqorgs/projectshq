@@ -1,28 +1,25 @@
 <script client>
+import type { DesktopAppearanceMode, DesktopInterfacePrefs, DesktopNavItemContent, DesktopScheme } from '@stacksjs/stx/native/desktop'
+import { DESKTOP_INTERFACE_STYLE_OPTIONS, DESKTOP_PANE_MATERIAL_OPTIONS, DESKTOP_TAB_ICON_COLOR_OPTIONS, DESKTOP_TOOLBAR_BEHAVIOR_OPTIONS, DESKTOP_TOOLBAR_LAYOUT_OPTIONS, desktopInterfaceCommand, desktopTabIconMode, isHorizontalToolbar } from '@stacksjs/stx/native/desktop'
 import {
+  chooseAppearanceMode,
   desktopAppearance,
   desktopTheme,
   interfaceOptions,
-  selectedAppearanceMode,
-  selectedCompactSidebar,
-  selectedExtendedPalette,
-  selectedShortcutHintMode,
-  selectedSidebarIconMode,
-  selectedSidebarPosition,
-  selectedTheme,
-  selectedTintWindow,
-  selectAppearanceMode,
+  lookFromMessage,
   selectCompactSidebar,
-  selectExtendedPalette,
+  selectedLook,
   selectShortcutHintMode,
   selectSidebarIconMode,
-  selectSidebarPosition,
   selectTheme,
   selectTintWindow,
+  settleAppearanceMode,
+  shell,
+  sidebarBadge,
   sidebarIconModeOptions,
-  themeOptions,
   themeSwatches,
 } from './appearance'
+import { destinations } from './navigation'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import type { CardPriority, ProjectsProfile } from '../projectshq-client'
@@ -50,10 +47,8 @@ import {
 } from '../projectshq-client'
 import {
   type DefaultLandingSection,
-  type DesktopAppearance,
   type DockBadgeSource,
   announceForAccessibility,
-  appAppearance,
   checkForNativeUpdates,
   confirmNativeAction,
   copyToClipboard,
@@ -70,6 +65,7 @@ import {
   getRefreshIntervalSec,
   getSseEnabled,
   notifyOtherWindows,
+  onDesktopCommand,
   onDesktopMessage,
   onDesktopScheme,
   readCraftStorage,
@@ -86,24 +82,85 @@ import {
 } from '../desktop-sync'
 
 const currentPane = state(getInitialWindowParam('pane') || 'workspaces')
-const darkMode = useMediaQuery('(prefers-color-scheme: dark)')
-const lightThemes = themeOptions('light')
-const darkThemes = themeOptions('dark')
-const lightId = state(selectedTheme('light'))
-const darkId = state(selectedTheme('dark'))
-const iconMode = state(selectedSidebarIconMode())
-const iconModeOptions = sidebarIconModeOptions
-const lightSwatches = themeSwatches('light')
-const darkSwatches = themeSwatches('dark')
-const appearanceMode = state(selectedAppearanceMode())
-const extendedPalette = state(selectedExtendedPalette())
-const shortcutHintMode = state(selectedShortcutHintMode())
-const tintWindow = state(selectedTintWindow())
-const compactSidebar = state(selectedCompactSidebar())
-const sidebarPosition = state(selectedSidebarPosition())
-const scheme = state(desktopScheme())
-const theme = derived(() => desktopAppearance(darkMode(), darkMode() ? darkId() : lightId()))
-const rexTheme = derived(() => desktopTheme(scheme(), scheme() === 'dark' ? darkId() : lightId()))
+const systemScheme = state<DesktopScheme>(desktopScheme())
+const look = state(selectedLook())
+const prefs = state<DesktopInterfacePrefs>(shell.load())
+const scheme = derived<DesktopScheme>(() => look().appearanceMode === 'system' ? systemScheme() : look().appearanceMode as DesktopScheme)
+const themeId = derived(() => look()[scheme()])
+const theme = derived(() => desktopAppearance(scheme() === 'dark', themeId()))
+const rexTheme = derived(() => desktopTheme(scheme(), themeId()))
+const appearanceBusy = state(false)
+const appearanceError = state('')
+const layoutOptions = DESKTOP_TOOLBAR_LAYOUT_OPTIONS.map(option => ({ label: option.label, value: option.value }))
+const swatches = { light: themeSwatches('light'), dark: themeSwatches('dark') }
+const themeGroups = derived(() => (['light', 'dark'] as const).map(id => ({
+  id,
+  header: (id === 'light' ? 'Light Mode' : 'Dark Mode') + (scheme() === id ? ' (Active)' : ''),
+  footer: `Choose any of the ${swatches[id].length} ${id} themes. ProjectsHQ opens with ${id === 'light' ? 'Merino Light' : 'Ink Meridian'}.`,
+  swatches: swatches[id],
+  selected: look()[id],
+})))
+
+const horizontalToolbar = derived(() => isHorizontalToolbar(prefs().layout))
+const previewItems = derived(() => destinations.slice(0, 3).map((page, index): DesktopNavItemContent => ({
+  id: 'preview-' + page.id,
+  label: page.label,
+  selected: index === 0,
+  badge: prefs().showIcons ? sidebarBadge(page.id, scheme(), themeId(), desktopTabIconMode(look().iconMode, prefs().iconColor, index === 0)) : null,
+  hint: look().shortcutHintMode === 'always' ? '⌘' + page.key : '',
+  compact: look().compactSidebar,
+})))
+
+// Keyboard shortcuts pane
+const shortcutGroups = [
+  {
+    header: 'Navigation & Views',
+    rows: [
+      { id: 'sc-sections', label: 'Switch sections', description: 'Jump between Overview, Board, List, Cycles, Team, GitHub Sync, Roadmap, Inbox, My Issues and Triage.', keys: '⌘1 to ⌘9, ⌘0' },
+      { id: 'sc-command-menu', label: 'Command menu', description: 'Jump to commands, projects, teams, and workspace-wide issues.', keys: '⌘K / ⇧⌘P' },
+      { id: 'sc-settings', label: 'Open Settings', description: 'Open ProjectsHQ Settings window.', keys: '⌘,' },
+      { id: 'sc-switcher', label: 'Switch teams', description: 'Open the quick team and project switcher.', keys: '⇧⌘T' },
+      { id: 'sc-sidebar', label: 'Show or hide the toolbar', description: '', keys: '⌃⌘S' },
+      { id: 'sc-reveal', label: 'Reveal a hidden toolbar', description: 'Shows the toolbar while it is set to hide.', keys: '⌃⌘T' },
+      { id: 'sc-search', label: 'Focus search', description: 'Jump straight to the issue or repository search field.', keys: '⌘F' },
+      { id: 'sc-close', label: 'Close inspector or clear selection', description: '', keys: 'Esc' },
+    ],
+  },
+  {
+    header: 'Issue Editing & Triage',
+    rows: [
+      { id: 'sc-new-card', label: 'Create new issue', description: 'Start an issue in the current project.', keys: '⌘N' },
+      { id: 'sc-save', label: 'Save issue changes', description: '', keys: '⌘S' },
+      { id: 'sc-assign-me', label: 'Assign issue to me', description: 'Immediately assign the inspected issue to yourself.', keys: '⇧⌘M' },
+      { id: 'sc-archive', label: 'Archive selected issue', description: 'Archive the inspected issue (undoable with ⇧⌘Z).', keys: '⌘⌫' },
+      { id: 'sc-undo', label: 'Undo last change', description: 'Revert the most recent status, priority, assignment, or archive action.', keys: '⇧⌘Z' },
+      { id: 'sc-nav-cards', label: 'Navigate issues', description: 'Move selection to the previous or next issue.', keys: '⌘↑ / ⌘↓' },
+      { id: 'sc-move-card', label: 'Move issue between columns', description: 'Move the inspected issue left or right by one Kanban column.', keys: '⌘[ / ⌘]' },
+      { id: 'sc-multi', label: 'Multi-select cards on Board', description: 'Hold ⌘ or ⇧ while clicking cards to select for bulk actions.', keys: '⌘+Click' },
+    ],
+  },
+  {
+    header: 'Sharing & GitHub Sync',
+    rows: [
+      { id: 'sc-link', label: 'Copy shareable issue link', description: '', keys: '⇧⌘L' },
+      { id: 'sc-ai-prompt', label: 'Copy AI implementation prompt', description: 'Copy a structured Markdown engineering prompt for the selected issue.', keys: '⇧⌘C' },
+      { id: 'sc-digest', label: 'Copy board Markdown digest', description: 'Copy a formatted Markdown table of visible issues.', keys: '⇧⌘D' },
+      { id: 'sc-github-sync', label: 'Sync all GitHub repositories', description: 'Pull latest GitHub issues across all enabled repositories.', keys: '⇧⌘G' },
+      { id: 'sc-web', label: 'Open in browser', description: '', keys: '⇧⌘O' },
+      { id: 'sc-refresh', label: 'Refresh workspace', description: 'Fetch latest boards, cycles, and GitHub sync status.', keys: '⌘R' },
+    ],
+  },
+]
+
+function setInterface(change: Partial<DesktopInterfacePrefs>): void {
+  prefs.set(shell.save(change))
+}
+
+/** The option a picker reports, or the current one when it reports something else. */
+function picked<T extends string>(options: readonly { value: T }[], event: unknown, current: T): T {
+  return options.find(option => option.value === readEventText(event))?.value ?? current
+}
+
 const profile = state<ProjectsProfile | null>(activeProfile())
 const profiles = state<ProjectsProfile[]>(loadProfiles().profiles)
 
@@ -236,14 +293,6 @@ const defaultLandingOptions = [
   { label: 'Inbox', value: 'inbox' },
   { label: 'Triage', value: 'triage' },
   { label: 'My Issues', value: 'my-issues' },
-]
-const appearance = state<DesktopAppearance | null>(null)
-const appearanceBusy = state(false)
-const appearanceError = state('')
-const appearanceOptions = [
-  { value: 'system', label: 'System' },
-  { value: 'light', label: 'Light' },
-  { value: 'dark', label: 'Dark' },
 ]
 const launchAtLogin = state(false)
 const appVersion = getAppVersionLabel()
@@ -468,32 +517,45 @@ async function toggleLaunchAtLogin(nextVal: boolean): Promise<void> {
   announceForAccessibility(confirmed ? 'Launch at login enabled.' : 'Launch at login disabled.')
 }
 
-async function changeAppearance(value: DesktopAppearance): Promise<void> {
+async function changeAppearance(value: DesktopAppearanceMode): Promise<void> {
   if (appearanceBusy())
     return
-  appearanceBusy.set(true)
-  appearanceError.set('')
-  const previous = appearance()
-  appearance.set(value)
-  const saved = await appAppearance(value)
-  appearance.set(saved ?? previous)
-  if (!saved)
+  const previous = look().appearanceMode
+  batch(() => {
+    appearanceBusy.set(true)
+    appearanceError.set('')
+    look.set({ ...look(), appearanceMode: value })
+  })
+  if (!await chooseAppearanceMode(value)) {
+    look.set({ ...look(), appearanceMode: previous })
     appearanceError.set('Could not save the appearance. Please try again.')
+  }
   appearanceBusy.set(false)
 }
 
 onMount(() => {
-  void appAppearance().then(value => appearance.set(value))
+  void settleAppearanceMode().then((appearanceMode) => {
+    if (appearanceMode)
+      look.set({ ...look(), appearanceMode })
+  })
   void getLaunchAtLogin().then(val => launchAtLogin.set(val))
   hydrateProfileFields(profile())
-  const stopScheme = onDesktopScheme(next => scheme.set(next))
+  const stopScheme = onDesktopScheme(next => systemScheme.set(next))
+  // AppKit sends a menu command to the key window only: the View menu works here too.
+  const stopCommands = onDesktopCommand((id) => {
+    const change = desktopInterfaceCommand(id)
+    if (change)
+      setInterface(change)
+  })
   const stopMessages = onDesktopMessage((msg) => {
     if (msg.type === 'projectshq:settings-pane' && typeof msg.pane === 'string' && msg.pane)
       currentPane.set(msg.pane)
-    if (msg.type === 'projectshq:theme' && typeof msg.id === 'string') {
-      if (msg.scheme === 'light') lightId.set(msg.id)
-      else if (msg.scheme === 'dark') darkId.set(msg.id)
-    }
+    const lookChange = lookFromMessage(msg)
+    if (lookChange)
+      look.set({ ...look(), ...lookChange })
+    const interfaceChange = shell.fromMessage(msg)
+    if (interfaceChange)
+      prefs.set(interfaceChange)
     if (msg.type === 'projectshq:sync') {
       profiles.set(loadProfiles().profiles)
       const nextProf = activeProfile()
@@ -512,6 +574,7 @@ onMount(() => {
   })
   return () => {
     stopScheme()
+    stopCommands()
     stopMessages()
   }
 })
@@ -526,8 +589,8 @@ onMount(() => {
     </SettingsSidebarGroup>
     <SettingsSidebarGroup>
       <SettingsSidebarItem id="shortcuts" label="Shortcuts" symbol="command" tone="orange" keywords="keyboard shortcuts hotkeys keys" />
-      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="appearance system light dark startup dock badge haptics version about" />
-      <SettingsSidebarItem id="interface" label="Interface" symbol="sidebar.left" tone="blue" keywords="appearance mode sidebar icons tint compact hints position rex" />
+      <SettingsSidebarItem id="general" label="General" symbol="gearshape.fill" tone="grey" keywords="startup login dock badge haptics version about" />
+      <SettingsSidebarItem id="interface" label="Interface" symbol="sidebar.left" tone="blue" keywords="appearance light dark toolbar sidebar icons tint glass compact hints position" />
       <SettingsSidebarItem id="themes" label="Themes" symbol="paintpalette.fill" tone="pink" keywords="theme palette colors light dark swatch rex" />
     </SettingsSidebarGroup>
   </template>
@@ -560,7 +623,7 @@ onMount(() => {
           <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="copiedToken() ? 'Copied' : 'Copy Token'"
             testID="settings-copy-token"
             accessibilityLabel="Copy active session token"
-            tooltip="Copy active Bearer token to clipboard"
+            tooltip="Copy the active token to the clipboard"
             @click="copyActiveToken()"
           />
         </View>
@@ -569,14 +632,14 @@ onMount(() => {
       <SettingsRow :if="profile()" label="Session Token" :description="maskToken(profile()?.token) + (profile()?.sessionOnly ? ' · Session only' : '')" setting="session-token" />
       <SettingsRow :if="profile()" label="Profile & GitHub Handle" description="Map your @github_login for automatic assignee sync." setting="profile-github">
         <View class="flex-row gap-[6px] items-center">
-          <TextInput class="h-[26px] w-[118px] text-[12px]" placeholder="Display name" :value="profileNameInput()" @input="profileNameInput.set(readEventText($event))" />
-          <TextInput class="h-[26px] w-[112px] text-[12px]" placeholder="@github_login" :value="profileGhInput()" @input="profileGhInput.set(readEventText($event))" @submit="void saveDesktopProfile()" />
+          <TextInput class="h-[26px] w-[118px] text-[12px]" :style="theme().authInput" placeholder="Display name" :value="profileNameInput()" @input="profileNameInput.set(readEventText($event))" />
+          <TextInput class="h-[26px] w-[112px] text-[12px]" :style="theme().authInput" placeholder="@github_login" :value="profileGhInput()" @input="profileGhInput.set(readEventText($event))" @submit="void saveDesktopProfile()" />
           <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="profileBusy()" :title="profileBusy() ? 'Saving…' : 'Save'" @click="void saveDesktopProfile()" />
         </View>
       </SettingsRow>
       <SettingsRow :if="profile()" label="API Tokens (PAT)" :description="myTokens().length + ' active token' + (myTokens().length === 1 ? '' : 's') + ' · Minting copies token to clipboard'" setting="personal-tokens">
         <View class="flex-row gap-[6px] items-center">
-          <TextInput class="h-[26px] w-[140px] text-[12px]" placeholder="New token name" :value="newTokenName()" @input="newTokenName.set(readEventText($event))" @submit="void handleCreateDesktopToken()" />
+          <TextInput class="h-[26px] w-[140px] text-[12px]" :style="theme().authInput" placeholder="New token name" :value="newTokenName()" @input="newTokenName.set(readEventText($event))" @submit="void handleCreateDesktopToken()" />
           <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="tokenBusy() || !newTokenName().trim()" :title="tokenBusy() ? 'Minting…' : 'Mint Token'" @click="void handleCreateDesktopToken()" />
         </View>
       </SettingsRow>
@@ -589,12 +652,12 @@ onMount(() => {
       >
         <Button variant="danger" class="h-[24px] text-[11px]" :style="theme().danger" title="Revoke" @click="void handleRevokeDesktopToken(tok.id)" />
       </SettingsRow>
-      <SettingsRow :if="serverVersionInfo()" label="Server Version" :description="(serverVersionInfo()?.version || '') + (serverVersionInfo()?.releaseSha ? (' · ' + String(serverVersionInfo()?.releaseSha).slice(0, 7)) : '') + ' · ' + (serverVersionInfo()?.environment || '')" setting="server-version" />
+      <SettingsRow :if="serverVersionInfo()" label="Server Version" :description="[serverVersionInfo()?.version, String(serverVersionInfo()?.releaseSha || '').slice(0, 7), serverVersionInfo()?.environment].filter(Boolean).join(' · ')" setting="server-version" />
     </SettingsGroup>
 
     <SettingsGroup header="Connected Accounts" :footer="statusNotice() || (profiles().length + (profiles().length === 1 ? ' saved account' : ' saved accounts'))">
       <SettingsRow :if="profiles().length === 0" label="No accounts connected" description="Sign in with your ProjectsHQ email and password or bearer token." setting="empty-accounts">
-        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] px-[12px] rounded-[6px] font-semibold text-[12px]" testID="settings-open-signin" title="Sign In" accessibilityLabel="Open Sign In pane" @click="currentPane.set('connect')" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] px-[12px] font-semibold text-[12px]" testID="settings-open-signin" title="Sign In" accessibilityLabel="Open Sign In pane" @click="currentPane.set('connect')" />
       </SettingsRow>
 
       <SettingsRow
@@ -610,7 +673,7 @@ onMount(() => {
             :accessibilityLabel="'Switch active account to ' + accountLabel(item)"
             @click="chooseWorkspace(item.id)"
           />
-          <PhqBadge :if="isProfileActive(item)" label="Active" tone="accent" size="xs" />
+          <DesktopBadge :if="isProfileActive(item)" :theme="theme()" tone="accent" label="Active" />
           <Button variant="danger" class="h-[26px] text-[12px]" title="Sign Out"
             :accessibilityLabel="'Sign out of ' + accountLabel(item)"
             @click="void disconnectWorkspace(item)"
@@ -630,22 +693,22 @@ onMount(() => {
         <NativeSegmentedControl testID="settings-auth-mode" accessibilityLabel="Authentication mode" class="h-[28px] w-[326px] text-[12px]" :items="authOptions" :value="connectMode()" :disabled="connectBusy()" @change="chooseMode($event.value)" />
       </SettingsRow>
       <SettingsRow label="Server URL" setting="connect-url">
-        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-url-input" :disabled="connectBusy()" accessibilityLabel="Server URL" type="url" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
+        <TextInput class="h-[28px] w-[280px] text-[13px]" :style="theme().authInput" testID="settings-url-input" :disabled="connectBusy()" accessibilityLabel="Server URL" type="url" placeholder="https://projectshq.org" :value="formUrl()" @input="formUrl.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow :if="connectMode() !== 'login'" :label="connectMode() === 'register' ? 'Full name' : 'Account label'" setting="connect-name">
-        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-name-input" :disabled="connectBusy()" :accessibilityLabel="connectMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="connectMode() === 'register' ? 'Your name' : 'Optional account name'" :value="formName()" @input="formName.set(readEventText($event))" />
+        <TextInput class="h-[28px] w-[280px] text-[13px]" :style="theme().authInput" testID="settings-name-input" :disabled="connectBusy()" :accessibilityLabel="connectMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="connectMode() === 'register' ? 'Your name' : 'Optional account name'" :value="formName()" @input="formName.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow :if="connectMode() !== 'token'" label="Email" setting="connect-email">
-        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-email-input" :disabled="connectBusy()" accessibilityLabel="Email address" type="email" placeholder="name@example.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
+        <TextInput class="h-[28px] w-[280px] text-[13px]" :style="theme().authInput" testID="settings-email-input" :disabled="connectBusy()" accessibilityLabel="Email address" type="email" placeholder="name@example.com" :value="formEmail()" @input="formEmail.set(readEventText($event))" />
       </SettingsRow>
       <SettingsRow :if="connectMode() !== 'token'" label="Password" setting="connect-password">
-        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-password-input" :disabled="connectBusy()" accessibilityLabel="Account password" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void submitAccount()" />
+        <TextInput class="h-[28px] w-[280px] text-[13px]" :style="theme().authInput" testID="settings-password-input" :disabled="connectBusy()" accessibilityLabel="Account password" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Password" :value="formPassword()" @input="formPassword.set(readEventText($event))" @submit="void submitAccount()" />
       </SettingsRow>
       <SettingsRow :if="connectMode() === 'token'" label="Access token" setting="manual-token">
-        <TextInput class="h-[28px] w-[280px] text-[13px]" testID="settings-token-input" :disabled="connectBusy()" accessibilityLabel="Personal access token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste a personal access token" :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void submitAccount()" />
+        <TextInput class="h-[28px] w-[280px] text-[13px]" :style="theme().authInput" testID="settings-token-input" :disabled="connectBusy()" accessibilityLabel="Personal access token" returnKeyType="go" secureTextEntry="true" type="password" placeholder="Paste a personal access token" :value="formToken()" @input="formToken.set(readEventText($event))" @submit="void submitAccount()" />
       </SettingsRow>
       <SettingsRow label="" setting="connect-actions">
-        <Button variant="primary" :style="theme().primaryCta" class="h-[30px] px-[14px] rounded-[7px] font-semibold text-[13px]" testID="settings-signin-btn" :disabled="connectBusy()" :title="submitLabel(connectMode(), connectBusy())" @click="submitAccount()" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[30px] px-[14px] font-semibold text-[13px]" testID="settings-signin-btn" :disabled="connectBusy()" :title="submitLabel(connectMode(), connectBusy())" @click="submitAccount()" />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
@@ -675,21 +738,7 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="general" title="General" keywords="appearance light dark login startup dock badge shortcuts about version">
-    <SettingsGroup header="Appearance" :footer="appearanceError() || 'ProjectsHQ follows the macOS appearance and remembers a Rex theme for each mode.'">
-      <SettingsRow :if="appearance()" label="Window appearance" description="System follows the appearance of your Mac." setting="appearance">
-        <NativeSegmentedControl testID="settings-appearance" accessibilityLabel="Window appearance" class="h-[28px] w-[216px] text-[12px]" :items="appearanceOptions" :value="appearance()" :disabled="appearanceBusy()" @change="changeAppearance($event.value)" />
-      </SettingsRow>
-      <SettingsRow label="Light theme" symbol="sun.max" tone="orange" setting="light-theme" keywords="appearance colors rex theme light">
-        <Picker testID="light-theme" accessibilityLabel="Light theme" class="h-[26px] w-[180px]" :options="lightThemes" :value="lightId()" @change="lightId.set(selectTheme('light', readEventText($event)))" />
-      </SettingsRow>
-      <SettingsRow label="Dark theme" symbol="moon" tone="indigo" setting="dark-theme" keywords="appearance colors rex theme dark">
-        <Picker testID="dark-theme" accessibilityLabel="Dark theme" class="h-[26px] w-[180px]" :options="darkThemes" :value="darkId()" @change="darkId.set(selectTheme('dark', readEventText($event)))" />
-      </SettingsRow>
-      <SettingsRow label="Sidebar icons" symbol="square.grid.2x2" tone="grey" setting="sidebar-icon-mode" keywords="icons color green monochrome rex theme sidebar">
-        <Picker testID="sidebar-icon-mode" accessibilityLabel="Sidebar icons" class="h-[26px] w-[180px]" :options="iconModeOptions" :value="iconMode()" @change="iconMode.set(selectSidebarIconMode(readEventText($event)))" />
-      </SettingsRow>
-    </SettingsGroup>
+  <SettingsPane id="general" title="General" keywords="login startup dock badge shortcuts about version">
     <SettingsGroup header="Startup & Dock">
       <SettingsRow label="Launch ProjectsHQ at login" description="Start ProjectsHQ automatically when you sign in to macOS." setting="launch-at-login">
         <Switch variant="mac" accessibilityLabel="Launch ProjectsHQ at login" :checked="launchAtLogin()" @change="toggleLaunchAtLogin($event)" />
@@ -728,269 +777,113 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="shortcuts" title="Keyboard Shortcuts" keywords="keyboard shortcuts hotkeys command keys">
-    <SettingsGroup header="Navigation & Views">
-      <SettingsRow label="Switch sections" description="Jump between Overview, Board, List, Cycles, Team, GitHub, Roadmap, Inbox, and My Issues." setting="sc-sections">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘1 – ⌘9" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Command menu" description="Jump to commands, projects, teams, and workspace-wide issues." setting="sc-command-menu">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘K / ⇧⌘P" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Open Settings" description="Open ProjectsHQ Settings window." setting="sc-settings">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘," />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Switch teams" description="Open the quick team and project switcher." setting="sc-switcher">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘T" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Show or hide sidebar" setting="sc-sidebar">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌃⌘S" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Focus search" description="Jump straight to the issue or repository search field." setting="sc-search">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘F" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Close inspector or clear selection" setting="sc-close">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="Esc" />
-        </View>
-      </SettingsRow>
-    </SettingsGroup>
-
-    <SettingsGroup header="Issue Editing & Triage">
-      <SettingsRow label="Create new issue" description="Start an issue in the current project." setting="sc-new-card">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘N" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Save issue changes" setting="sc-save">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘S" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Assign issue to me" description="Immediately assign the inspected issue to yourself." setting="sc-assign-me">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘M" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Archive selected issue" description="Archive the inspected issue (undoable with ⇧⌘Z)." setting="sc-archive">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘⌫" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Undo last change" description="Revert the most recent status, priority, assignment, or archive action." setting="sc-undo">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘Z" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Navigate issues" description="Move selection to the previous or next issue." setting="sc-nav-cards">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘↑ / ⌘↓" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Move issue between columns" description="Move the inspected issue left or right by one Kanban column." setting="sc-move-card">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘[ / ⌘]" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Multi-select cards on Board" description="Hold ⌘ or ⇧ while clicking cards to select for bulk actions." setting="sc-multi">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘+Click" />
-        </View>
-      </SettingsRow>
-    </SettingsGroup>
-
-    <SettingsGroup header="Sharing & GitHub Sync">
-      <SettingsRow label="Copy shareable issue link" setting="sc-link">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘L" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Copy AI implementation prompt" description="Copy a structured Markdown engineering prompt for the selected issue." setting="sc-ai-prompt">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘C" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Copy board Markdown digest" description="Copy a formatted Markdown table of visible issues." setting="sc-digest">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘D" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Sync all GitHub repositories" description="Pull latest GitHub issues across all enabled repositories." setting="sc-github-sync">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘G" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Open in browser" setting="sc-web">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⇧⌘O" />
-        </View>
-      </SettingsRow>
-      <SettingsRow label="Refresh workspace" description="Fetch latest boards, cycles, and GitHub sync status." setting="sc-refresh">
-        <View class="px-[7px] py-[2px] rounded-[5px]" :style="theme().chip">
-          <Text class="font-mono font-semibold text-[11px]" :style="theme().secondary" text="⌘R" />
-        </View>
+    <SettingsGroup :for="group in shortcutGroups" :key="group.header" :header="group.header">
+      <SettingsRow :for="row in group.rows" :key="row.id" :label="row.label" :description="row.description" :setting="row.id">
+        <DesktopBadge :theme="theme()" :mono="true" :label="row.keys" />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="interface" title="Interface" keywords="appearance system light dark sidebar icons green monochrome compact tint hints position">
+  <SettingsPane id="interface" title="Interface" keywords="appearance system light dark sidebar toolbar layout icons monochrome compact tint glass hints position">
     <SettingsPaneHeader
       symbol="sidebar.left"
-      tone="blue"
+      tone="indigo"
       title="Interface"
-      description="Customize appearance mode, sidebar icons, vibrancy tinting, density, and shortcut hints."
+      description="Choose how the window looks and where its toolbar sits."
     />
-    <SettingsGroup header="Appearance">
-      <SettingsRow label="Appearance mode" description="Follow macOS or pin ProjectsHQ to Light or Dark mode." symbol="circle.lefthalf.filled" setting="appearance-mode" keywords="system light dark mode">
-        <View class="flex-row gap-[4px] items-center">
-          <Pressable
-            :for="opt in interfaceOptions.appearanceModes"
-            :key="opt.value"
-            :testID="'appearance-' + opt.value"
-            class="items-center justify-center px-[10px] h-[26px] border rounded-[6px]"
-            :style="appearanceMode() === opt.value ? theme().primary : theme().button"
-            @click="appearanceMode.set(selectAppearanceMode(opt.value))"
-          >
-            <Text class="h-[14px] font-medium text-[11px] text-center" :style="appearanceMode() === opt.value ? theme().onPrimary : theme().text" :text="opt.label" />
-          </Pressable>
-        </View>
+    <SettingsGroup header="Window" :footer="appearanceError()">
+      <SettingsRow label="Appearance" description="Follow your Mac, or keep ProjectsHQ light or dark." symbol="circle.lefthalf.filled" setting="appearance-mode" keywords="system light dark mode">
+        <NativeSegmentedControl testID="appearance-mode" accessibilityLabel="Appearance" class="h-[26px] w-[216px] text-[12px]" :items="interfaceOptions.appearanceModes" :value="look().appearanceMode" :disabled="appearanceBusy()" @change="changeAppearance($event.value)" />
       </SettingsRow>
-      <SettingsRow label="Sidebar icons" description="Match the active theme, use Classic Rex Green, or switch to Monochrome." symbol="square.grid.2x2" tone="grey" setting="sidebar-icon-mode" keywords="icons color green monochrome rex theme sidebar">
-        <Picker testID="sidebar-icon-mode" accessibilityLabel="Sidebar icons" class="h-[26px] w-[180px]" :options="iconModeOptions" :value="iconMode()" @change="iconMode.set(selectSidebarIconMode(readEventText($event)))" />
+      <SettingsRow label="Interface style" description="Glass lets the desktop through. Classic is opaque." symbol="square.on.square" setting="interface-style" keywords="glass classic style">
+        <NativeSegmentedControl testID="interface-style" accessibilityLabel="Interface style" class="h-[26px] w-[216px] text-[12px]" :items="DESKTOP_INTERFACE_STYLE_OPTIONS" :value="prefs().style" @change="setInterface({ style: $event.value })" />
       </SettingsRow>
-      <SettingsRow label="Tint window background" description="Harmonize the sidebar and workspace glass with the active Rex palette." symbol="drop.fill" setting="tint-window" keywords="tint vibrancy glass background">
-        <Switch variant="mac" :checked="tintWindow()" @change="tintWindow.set(selectTintWindow($event))" />
+      <SettingsRow label="Pane material" :description="prefs().style === 'classic' ? 'Applies to the Glass interface style.' : 'How much of the window shows through the page.'" symbol="rectangle.inset.filled" setting="pane-material" keywords="pane glass regular material opaque">
+        <Picker testID="pane-material" accessibilityLabel="Pane material" class="h-[26px] w-[180px]" :options="DESKTOP_PANE_MATERIAL_OPTIONS" :value="prefs().paneMaterial" :disabled="prefs().style === 'classic'" @change="setInterface({ paneMaterial: picked(DESKTOP_PANE_MATERIAL_OPTIONS, $event, prefs().paneMaterial) })" />
+      </SettingsRow>
+      <SettingsRow label="Tint with theme" description="Color the window with the active theme." symbol="drop.fill" setting="tint-window" keywords="tint vibrancy glass background">
+        <Switch testID="tint-window" variant="mac" accessibilityLabel="Tint with theme" :checked="look().tintWindow" @change="look.set({ ...look(), tintWindow: selectTintWindow($event) })" />
       </SettingsRow>
     </SettingsGroup>
-    <SettingsGroup header="Sidebar & Shortcuts">
-      <SettingsRow label="Sidebar position" symbol="rectangle.split.2x1" setting="sidebar-position" keywords="left right sidebar position">
-        <View class="flex-row gap-[4px] items-center">
-          <Pressable
-            :for="pos in interfaceOptions.sidebarPositions"
-            :key="pos.value"
-            :testID="'sidebar-pos-' + pos.value"
-            class="items-center justify-center px-[10px] h-[26px] border rounded-[6px]"
-            :style="sidebarPosition() === pos.value ? theme().primary : theme().button"
-            @click="sidebarPosition.set(selectSidebarPosition(pos.value))"
-          >
-            <Text class="h-[14px] font-medium text-[11px] text-center" :style="sidebarPosition() === pos.value ? theme().onPrimary : theme().text" :text="pos.label" />
-          </Pressable>
+    <SettingsGroup header="Toolbar">
+      <SettingsRow label="Position" description="Dock the toolbar to any edge of the window." symbol="rectangle.split.2x1" setting="toolbar-layout" keywords="toolbar sidebar position above top left right below bottom">
+        <NativeSegmentedControl testID="toolbar-layout" accessibilityLabel="Toolbar position" class="h-[26px] w-[246px] text-[12px]" :items="layoutOptions" :value="prefs().layout" @change="setInterface({ layout: $event.value })" />
+      </SettingsRow>
+      <SettingsRow label="Behavior" :description="prefs().behavior === 'hidden' ? 'Press ⌃⌘T to show it.' : prefs().behavior === 'hover' ? 'Move the pointer to its edge to show it.' : 'Press ⌃⌘S to hide it.'" symbol="cursorarrow.motionlines" setting="toolbar-behavior" keywords="toolbar always show hover hidden auto hide">
+        <Picker testID="toolbar-behavior" accessibilityLabel="Toolbar behavior" class="h-[26px] w-[180px]" :options="DESKTOP_TOOLBAR_BEHAVIOR_OPTIONS" :value="prefs().behavior" @change="setInterface({ behavior: picked(DESKTOP_TOOLBAR_BEHAVIOR_OPTIONS, $event, prefs().behavior) })" />
+      </SettingsRow>
+    </SettingsGroup>
+    <SettingsGroup header="Pages in the toolbar">
+      <View class="items-center justify-center m-[6px] py-[8px] rounded-[8px]" :style="{ backgroundColor: theme().sidebarBackground }">
+        <View testID="toolbar-preview" :class="horizontalToolbar() ? 'flex-row gap-[2px] w-[360px]' : 'flex-col gap-[2px] w-[220px]'">
+          <DesktopNavItem :for="item in previewItems()" :key="item.id" :item="item" :theme="theme()" />
         </View>
+      </View>
+      <SettingsRow label="Show icons" symbol="square.grid.2x2" setting="tab-icons" keywords="tab icons show hide">
+        <Switch testID="show-icons" variant="mac" accessibilityLabel="Show icons" :checked="prefs().showIcons" @change="setInterface({ showIcons: $event })" />
       </SettingsRow>
-      <SettingsRow label="Compact sidebar rows" description="Tighter row height for fitting more navigation items." symbol="list.bullet" setting="compact-sidebar" keywords="compact density row height">
-        <Switch variant="mac" :checked="compactSidebar()" @change="compactSidebar.set(selectCompactSidebar($event))" />
+      <SettingsRow label="Icon colors" description="Match the theme, use classic green, or go monochrome." symbol="paintbrush" setting="sidebar-icon-mode" keywords="icons color green monochrome theme sidebar">
+        <Picker testID="sidebar-icon-mode" accessibilityLabel="Icon colors" class="h-[26px] w-[180px]" :options="sidebarIconModeOptions" :value="look().iconMode" :disabled="!prefs().showIcons" @change="look.set({ ...look(), iconMode: selectSidebarIconMode(readEventText($event)) })" />
       </SettingsRow>
-      <SettingsRow label="Show shortcut hints" description="Display ⌘ badges beside sidebar items." symbol="command" setting="shortcut-hints" keywords="shortcut hints command key">
-        <Picker testID="shortcut-hint-mode" accessibilityLabel="Show shortcut hints" class="h-[26px] w-[180px]" :options="interfaceOptions.shortcutHintModes" :value="shortcutHintMode()" @change="shortcutHintMode.set(selectShortcutHintMode(readEventText($event)))" />
+      <SettingsRow label="Use color" symbol="circle.lefthalf.filled.righthalf.striped.horizontal" setting="tab-icon-color" keywords="color tab icons always active never">
+        <Picker testID="tab-icon-color" accessibilityLabel="Use color for icons" class="h-[26px] w-[180px]" :options="DESKTOP_TAB_ICON_COLOR_OPTIONS" :value="prefs().iconColor" :disabled="!prefs().showIcons" @change="setInterface({ iconColor: picked(DESKTOP_TAB_ICON_COLOR_OPTIONS, $event, prefs().iconColor) })" />
+      </SettingsRow>
+      <SettingsRow :if="horizontalToolbar()" label="Fill available space" description="Stretch the tabs across the whole bar." symbol="arrow.left.and.right" setting="tabs-fill" keywords="tabs fill width expand horizontal">
+        <Switch testID="fill-tabs" variant="mac" accessibilityLabel="Fill available space" :checked="prefs().fillTabs" @change="setInterface({ fillTabs: $event })" />
+      </SettingsRow>
+      <SettingsRow :if="!horizontalToolbar()" label="Compact rows" description="Fit more pages and projects in the sidebar." symbol="list.bullet" setting="compact-sidebar" keywords="compact density row height">
+        <Switch testID="compact-sidebar" variant="mac" accessibilityLabel="Compact rows" :checked="look().compactSidebar" @change="look.set({ ...look(), compactSidebar: selectCompactSidebar($event) })" />
+      </SettingsRow>
+      <SettingsRow label="Shortcut hints" description="Show each page's ⌘ shortcut beside its name." symbol="command" setting="shortcut-hints" keywords="shortcut hints command key">
+        <Picker testID="shortcut-hint-mode" accessibilityLabel="Shortcut hints" class="h-[26px] w-[180px]" :options="interfaceOptions.shortcutHintModes" :value="look().shortcutHintMode" @change="look.set({ ...look(), shortcutHintMode: selectShortcutHintMode(readEventText($event)) })" />
       </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="themes" title="Themes" keywords="themes palette colors light dark swatch rex">
-    <SettingsGroup :header="scheme() === 'light' ? 'Light Mode — Active' : 'Light Mode'" footer="Choose any of the 14 Rex light palettes. ProjectsHQ opens with Merino Light.">
-      <View class="flex-col gap-[10px] p-[12px]">
-        <ScrollView horizontal class="pb-[4px]">
-          <View class="flex-row gap-[10px] items-start">
-            <Pressable
-              :for="sw in lightSwatches"
-              :key="sw.id"
-              :testID="'swatch-' + sw.id"
-              class="flex-col items-center gap-[5px] w-[108px]"
-              @click="lightId.set(selectTheme('light', sw.id))"
+  <SettingsPane id="themes" title="Themes" keywords="themes palette colors light dark swatch">
+    <SettingsGroup :for="group in themeGroups()" :key="group.id" :header="group.header" :footer="group.footer">
+      <ScrollView horizontal class="p-[12px]">
+        <View class="flex-row gap-[10px] items-start pb-[4px]">
+          <Pressable
+            :for="sw in group.swatches"
+            :key="sw.id"
+            :testID="'swatch-' + sw.id"
+            accessibilityRole="button"
+            :accessibilityLabel="sw.name"
+            :accessibilityState="{ selected: group.selected === sw.id }"
+            class="flex-col gap-[5px] items-center w-[108px]"
+            @click="look.set({ ...look(), [group.id]: selectTheme(group.id, sw.id) })"
+          >
+            <View
+              class="flex-col justify-between p-[8px] h-[64px] w-[104px] rounded-[11px]"
+              :style="{
+                backgroundColor: sw.backgroundHex,
+                borderColor: group.selected === sw.id ? theme().accentSolid : theme().strokeSubtle,
+                borderWidth: group.selected === sw.id ? 2.5 : 1,
+              }"
             >
-              <View
-                class="flex-col justify-between p-[8px] h-[64px] w-[104px] rounded-[11px]"
-                :style="{
-                  backgroundColor: sw.backgroundHex,
-                  borderColor: lightId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
-                  borderWidth: lightId() === sw.id ? 2.5 : 1,
-                }"
-              >
-                <View class="flex-row items-center justify-between">
-                  <Text class="font-bold text-[15px]" :style="{ color: sw.foregroundHex }" :text="'Aa'" />
-                  <View class="flex-row items-center gap-[4px]">
-                    <View class="px-[5px] py-[2px] rounded-[4px]" :style="{ backgroundColor: sw.selectionHex }">
-                      <Text class="font-semibold text-[9px]" :style="{ color: sw.selectionTextHex }" :text="'~/'" />
-                    </View>
-                    <View class="h-[16px] w-[9px] rounded-[2px]" :style="{ backgroundColor: sw.cursorHex }" />
+              <View class="flex-row items-center justify-between">
+                <Text class="font-bold text-[15px]" :style="{ color: sw.foregroundHex }" text="Aa" />
+                <View class="flex-row gap-[4px] items-center">
+                  <View class="px-[5px] py-[2px] rounded-[4px]" :style="{ backgroundColor: sw.selectionHex }">
+                    <Text class="font-semibold text-[9px]" :style="{ color: sw.selectionTextHex }" text="~/" />
                   </View>
-                </View>
-                <View class="flex-row items-center gap-[2px]">
-                  <View :for="(dot, di) in sw.ansi" :key="di" class="h-[9px] w-[9px] rounded-full" :style="{ backgroundColor: dot }" />
+                  <View class="h-[16px] w-[9px] rounded-[2px]" :style="{ backgroundColor: sw.cursorHex }" />
                 </View>
               </View>
-              <Text
-                class="text-[11px] text-center"
-                :class="lightId() === sw.id ? 'font-semibold' : ''"
-                :style="lightId() === sw.id ? theme().text : theme().secondary"
-                :numberOfLines="1"
-                :text="sw.isDefault ? (sw.name + ' ★') : sw.name"
-              />
-            </Pressable>
-          </View>
-        </ScrollView>
-      </View>
-      <SettingsRow label="Use extended theme palette" description="Apply accent and surface tokens across every panel and chart." setting="extended-palette-light" keywords="extended palette tokens">
-        <Switch variant="mac" :checked="extendedPalette()" @change="extendedPalette.set(selectExtendedPalette($event))" />
-      </SettingsRow>
-    </SettingsGroup>
-
-    <SettingsGroup :header="scheme() === 'dark' ? 'Dark Mode — Active' : 'Dark Mode'" footer="Choose any of the 27 Rex dark palettes. ProjectsHQ opens with Ink Meridian.">
-      <View class="flex-col gap-[10px] p-[12px]">
-        <ScrollView horizontal class="pb-[4px]">
-          <View class="flex-row gap-[10px] items-start">
-            <Pressable
-              :for="sw in darkSwatches"
-              :key="sw.id"
-              :testID="'swatch-' + sw.id"
-              class="flex-col items-center gap-[5px] w-[108px]"
-              @click="darkId.set(selectTheme('dark', sw.id))"
-            >
-              <View
-                class="flex-col justify-between p-[8px] h-[64px] w-[104px] rounded-[11px]"
-                :style="{
-                  backgroundColor: sw.backgroundHex,
-                  borderColor: darkId() === sw.id ? sw.accentSolid : theme().strokeSubtle,
-                  borderWidth: darkId() === sw.id ? 2.5 : 1,
-                }"
-              >
-                <View class="flex-row items-center justify-between">
-                  <Text class="font-bold text-[15px]" :style="{ color: sw.foregroundHex }" :text="'Aa'" />
-                  <View class="flex-row items-center gap-[4px]">
-                    <View class="px-[5px] py-[2px] rounded-[4px]" :style="{ backgroundColor: sw.selectionHex }">
-                      <Text class="font-semibold text-[9px]" :style="{ color: sw.selectionTextHex }" :text="'~/'" />
-                    </View>
-                    <View class="h-[16px] w-[9px] rounded-[2px]" :style="{ backgroundColor: sw.cursorHex }" />
-                  </View>
-                </View>
-                <View class="flex-row items-center gap-[2px]">
-                  <View :for="(dot, di) in sw.ansi" :key="di" class="h-[9px] w-[9px] rounded-full" :style="{ backgroundColor: dot }" />
-                </View>
+              <View class="flex-row gap-[2px] items-center">
+                <View :for="(dot, di) in sw.ansi" :key="di" class="h-[9px] w-[9px] rounded-full" :style="{ backgroundColor: dot }" />
               </View>
-              <Text
-                class="text-[11px] text-center"
-                :class="darkId() === sw.id ? 'font-semibold' : ''"
-                :style="darkId() === sw.id ? theme().text : theme().secondary"
-                :numberOfLines="1"
-                :text="sw.isDefault ? (sw.name + ' ★') : sw.name"
-              />
-            </Pressable>
-          </View>
-        </ScrollView>
-      </View>
-      <SettingsRow label="Use extended theme palette" description="Apply accent and surface tokens across every panel and chart." setting="extended-palette-dark" keywords="extended palette tokens">
-        <Switch variant="mac" :checked="extendedPalette()" @change="extendedPalette.set(selectExtendedPalette($event))" />
-      </SettingsRow>
+            </View>
+            <Text
+              :class="group.selected === sw.id ? 'font-semibold text-[11px] text-center' : 'text-[11px] text-center'"
+              :style="group.selected === sw.id ? theme().text : theme().secondary"
+              :numberOfLines="1"
+              :text="sw.isDefault ? sw.name + ' ★' : sw.name"
+            />
+          </Pressable>
+        </View>
+      </ScrollView>
     </SettingsGroup>
   </SettingsPane>
 </SettingsWindow>
