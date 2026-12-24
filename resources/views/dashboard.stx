@@ -163,7 +163,7 @@ const listQuickAddTitle = state('')
 const listQuickAddBusy = state(false)
 const editingColumnId = state<number | null>(null)
 const editColName = state('')
-const editColColor = state('#5e6ad2')
+const editColColor = state('#4a52d6')
 const editColWip = state('')
 const editColStateCat = state<'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled'>('unstarted')
 const editColGhMap = state<'open' | 'closed' | 'none'>('open')
@@ -374,14 +374,14 @@ const newBoardOpen = state(false)
 const newBoardName = state('')
 const newBoardPrefix = state('')
 const newBoardDesc = state('')
-const newBoardColor = state('#5e6ad2')
+const newBoardColor = state('#4a52d6')
 const newBoardRepo = state('')
 const newBoardBusy = state(false)
 
 // New column inline form
 const newColOpen = state(false)
 const newColName = state('')
-const newColColor = state('#5e6ad2')
+const newColColor = state('#4a52d6')
 const newColWip = state('')
 const newColBusy = state(false)
 
@@ -470,7 +470,7 @@ const teamWorkloadLoading = state(false)
 const projectSettingsOpen = state(false)
 const editBoardName = state('')
 const editBoardDesc = state('')
-const editBoardColor = state('#5e6ad2')
+const editBoardColor = state('#4a52d6')
 const editBoardRepo = state('')
 const editBoardBusy = state(false)
 const archiveBoardConfirm = state(false)
@@ -741,7 +741,7 @@ const overviewPipeline = derived(() => {
     return {
       id: col.id,
       name: col.name,
-      color: col.color || '#5e6ad2',
+      color: col.color || '#4a52d6',
       count,
       pct: count > 0 ? Math.max(8, Math.round((count / maxCount) * 100)) : 0,
       wip,
@@ -776,7 +776,7 @@ function activityIconClass(summary: string): string {
     return 'i-hugeicons-comment-01 text-[#a78bfa]'
   if (s.includes('moved'))
     return 'i-hugeicons-arrow-right-02 text-[#60a5fa]'
-  return 'i-hugeicons-sparkles text-[var(--accent)]'
+  return 'i-hugeicons-sparkles text-[var(--accent-text)]'
 }
 
 const publishTargets = derived(() => github().repos.filter(r => r.sync_enabled && !r.is_archived))
@@ -1545,7 +1545,7 @@ function openProjectSettings(): void {
     return
   editBoardName.set(b.name)
   editBoardDesc.set(b.description || '')
-  editBoardColor.set(b.color || '#5e6ad2')
+  editBoardColor.set(b.color || '#4a52d6')
   editBoardRepo.set(b.github_repo_full_name || '')
   archiveBoardConfirm.set(false)
   projectSettingsOpen.set(true)
@@ -1686,13 +1686,13 @@ function resolveLabelColor(name: string, fallbackIndex = 0): string {
   const catalogMatch = workspaceLabels().find(l => l.name.toLowerCase() === name.toLowerCase())
   if (catalogMatch?.color)
     return catalogMatch.color
-  return PRESET_COLORS[fallbackIndex % PRESET_COLORS.length] || '#5e6ad2'
+  return PRESET_COLORS[fallbackIndex % PRESET_COLORS.length] || '#4a52d6'
 }
 
 const quickPickerLabelChoices = derived(() => {
   const seen = new Map<string, { name: string, color: string }>()
   for (const wl of workspaceLabels())
-    seen.set(wl.name.toLowerCase(), { name: wl.name, color: wl.color || '#5e6ad2' })
+    seen.set(wl.name.toLowerCase(), { name: wl.name, color: wl.color || '#4a52d6' })
   for (const name of availableLabels()) {
     const key = name.toLowerCase()
     if (!seen.has(key))
@@ -2954,7 +2954,7 @@ function openEditColumn(col: PhqColumn): void {
   colMenuId.set(null)
   editingColumnId.set(col.id)
   editColName.set(col.name)
-  editColColor.set(col.color || '#5e6ad2')
+  editColColor.set(col.color || '#4a52d6')
   editColWip.set(col.wip_limit ? String(col.wip_limit) : '')
   editColStateCat.set((col.state_category || 'unstarted') as any)
   editColGhMap.set(col.github_state_mapping || 'open')
@@ -5997,7 +5997,7 @@ onDestroy(() => {
                   <button :for="cand in triageDupResults()" type="button" class="flex gap-2 items-center px-2 py-1 text-left text-xs hover:bg-[var(--hover)] rounded" @click="void triageAction(item, 'duplicate', { duplicate_of_card_id: cand.id })">
                     <span class="text-subtle mono" :text="cand.card_key"></span>
                     <span class="flex-1 text-ink truncate" :text="cand.title"></span>
-                    <span class="text-[10px] text-[var(--accent)]">Mark duplicate</span>
+                    <span class="text-[10px] text-[var(--accent-text)]">Mark duplicate</span>
                   </button>
                 </div>
               </div>
@@ -6102,7 +6102,7 @@ onDestroy(() => {
               <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-ink mono" :text="String(member.open_count)"></div><div class="text-subtle">Open</div></div>
               <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[#f59e0b] mono" :text="String(member.in_progress_count)"></div><div class="text-subtle">WIP</div></div>
               <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[var(--danger)] mono" :text="String(member.urgent_count)"></div><div class="text-subtle">Urgent</div></div>
-              <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[var(--accent)] mono" :text="String(member.done_count)"></div><div class="text-subtle">Done</div></div>
+              <div class="p-2 bg-recessed rounded-md"><div class="font-semibold text-[var(--accent-text)] mono" :text="String(member.done_count)"></div><div class="text-subtle">Done</div></div>
             </div>
             <div class="flex flex-col gap-1">
               <button
@@ -6870,7 +6870,7 @@ onDestroy(() => {
 
                   <div :if="cardsInColumn(col.id).length === 0 && quickAddColumnId() !== col.id" class="flex flex-col gap-1.5 items-center justify-center py-6 text-[11px] text-subtle border border-dashed border-subtle rounded-md">
                     <span :text="activeFilterChips().length > 0 && occupancy(col.id) > 0 ? 'No matching issues' : 'Drop issues here'"></span>
-                    <button :if="activeFilterChips().length > 0 && occupancy(col.id) > 0" type="button" class="text-[var(--accent)] hover:underline" @click="clearFilters()">Clear filters</button>
+                    <button :if="activeFilterChips().length > 0 && occupancy(col.id) > 0" type="button" class="text-[var(--accent-text)] hover:underline" @click="clearFilters()">Clear filters</button>
                   </div>
                 </div>
 
@@ -6971,7 +6971,7 @@ onDestroy(() => {
               class="flex gap-2.5 items-center px-4 h-[38px] bg-surface border-[var(--accent)] border-b"
               @submit="submitListQuickAdd(group, $event)"
             >
-              <i class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-plus-sign"></i>
+              <i class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-plus-sign"></i>
               <input
                 type="text"
                 required
@@ -8065,7 +8065,7 @@ onDestroy(() => {
                 <span class="text-muted" :text="deployment.status"></span>
                 <code class="text-[11px] text-subtle mono" :text="deployment.commit_sha.slice(0, 8)"></code>
                 <time class="text-subtle" :text="formatRelativeDate(deployment.synced_at)"></time>
-                <a :if="deployment.preview_url?.startsWith('https://')" :href="deployment.preview_url || '#'" target="_blank" rel="noopener noreferrer" class="ml-auto text-[var(--accent)] hover:underline">Open preview</a>
+                <a :if="deployment.preview_url?.startsWith('https://')" :href="deployment.preview_url || '#'" target="_blank" rel="noopener noreferrer" class="ml-auto text-[var(--accent-text)] hover:underline">Open preview</a>
               </div>
             </section>
 
@@ -8395,7 +8395,7 @@ onDestroy(() => {
             <div class="flex flex-col gap-2 pt-3 border-subtle border-t">
               <div class="flex items-center justify-between">
                 <span class="font-medium text-[11px] text-subtle">Labels</span>
-                <button type="button" class="text-[11px] text-[var(--accent)] hover:underline" @click="labelsModalOpen.set(true)">Manage</button>
+                <button type="button" class="text-[11px] text-[var(--accent-text)] hover:underline" @click="labelsModalOpen.set(true)">Manage</button>
               </div>
               <div class="flex flex-wrap gap-1.5 items-center">
                 <span :for="lbl in draftLabels()" class="phq-chip">
@@ -8775,7 +8775,7 @@ onDestroy(() => {
         <option value="none">Remove from cycle</option>
         <option :for="sp in openCycles()" :value="String(sp.id)" :text="sp.name"></option>
       </select>
-      <select :if="workspaceLabels().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Add label to selected" @change="const v = readInputVal($event); if (v) { const wl = workspaceLabels().find(x => x.name === v); void runBulkAction({ add_labels: [{ name: v, color: wl?.color || '#5e6ad2' }] }); ($event.target as HTMLSelectElement).value = '' }">
+      <select :if="workspaceLabels().length > 0" class="px-2 h-7 text-xs phq-input" :disabled="bulkBusy()" aria-label="Add label to selected" @change="const v = readInputVal($event); if (v) { const wl = workspaceLabels().find(x => x.name === v); void runBulkAction({ add_labels: [{ name: v, color: wl?.color || '#4a52d6' }] }); ($event.target as HTMLSelectElement).value = '' }">
         <option value="">+ Label...</option>
         <option :for="wl in workspaceLabels()" :value="wl.name" :text="wl.name"></option>
       </select>
@@ -8815,7 +8815,7 @@ onDestroy(() => {
               <span :text="priorityLabel(p)"></span>
             </span>
             <span class="flex gap-1.5 items-center">
-              <i :if="quickPickerCard()?.priority === p" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+              <i :if="quickPickerCard()?.priority === p" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
               <span class="phq-kbd" :text="String(idx + 1)"></span>
             </span>
           </button>
@@ -8835,7 +8835,7 @@ onDestroy(() => {
               <span class="truncate" :text="col.name"></span>
             </span>
             <span class="flex gap-1.5 items-center">
-              <i :if="quickPickerCard()?.column_id === col.id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+              <i :if="quickPickerCard()?.column_id === col.id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
               <span :if="idx < 9" class="phq-kbd" :text="String(idx + 1)"></span>
             </span>
           </button>
@@ -8844,7 +8844,7 @@ onDestroy(() => {
         <div :if="quickPicker()?.kind === 'assignee'" class="flex overflow-y-auto flex-col p-1.5 max-h-64 text-xs phq-scroll">
           <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink rounded-md" :class="quickPickerIndex() === 0 ? 'bg-[var(--selected)] text-ink' : 'hover:bg-[var(--hover)]'" @mouseenter="quickPickerIndex.set(0)" @click="applyQuickAssignee(null, null)">
             <span>Unassigned</span>
-            <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+            <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
           </button>
           <button
             :for="(m, idx) in members()"
@@ -8858,7 +8858,7 @@ onDestroy(() => {
               <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(m.name)" :text="userInitials(m.name)"></span>
               <span class="truncate" :text="m.name"></span>
             </span>
-            <i :if="quickPickerCard()?.assignee_user_id === m.user_id" class="h-3.5 w-3.5 text-[var(--accent)] i-hugeicons-checkmark-circle-02"></i>
+            <i :if="quickPickerCard()?.assignee_user_id === m.user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
           </button>
         </div>
 
@@ -9005,7 +9005,7 @@ onDestroy(() => {
         <div class="flex flex-col gap-2 pt-2 border-subtle border-t">
           <div class="flex items-center justify-between">
             <span class="font-medium text-[11px] text-subtle">Issue Templates</span>
-            <button type="button" class="text-[11px] text-[var(--accent)] hover:underline" @click="projectSettingsOpen.set(false); labelsModalOpen.set(true)">Manage Workspace Labels</button>
+            <button type="button" class="text-[11px] text-[var(--accent-text)] hover:underline" @click="projectSettingsOpen.set(false); labelsModalOpen.set(true)">Manage Workspace Labels</button>
           </div>
           <div :if="boardTemplates().length > 0" class="flex overflow-y-auto flex-col gap-1 max-h-28 phq-scroll">
             <div :for="tpl in boardTemplates()" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/60 border border-subtle rounded">

@@ -99,7 +99,7 @@ describe('web dashboard', () => {
     expect(columnStatusKind({ name: 'In Progress', slug: 'in-progress', github_state_mapping: 'open' })).toBe('in_progress')
     expect(columnStatusKind({ name: 'Done', slug: 'done', github_state_mapping: 'closed' })).toBe('done')
     expect(columnStatusKind({ name: 'Backlog', slug: 'backlog', github_state_mapping: 'open' })).toBe('backlog')
-    expect(statusIconSvg({ name: 'Done', slug: 'done', github_state_mapping: 'closed' })).toContain('#5e6ad2')
+    expect(statusIconSvg({ name: 'Done', slug: 'done', github_state_mapping: 'closed' })).toContain('#4a52d6')
     expect(priorityIconSvg('urgent')).toContain('#e5484d')
     expect(userInitials('Chris Breuer')).toBe('CB')
     expect(formatShortDate('2026-12-20')).toBe('Dec 20')
@@ -138,7 +138,7 @@ describe('web dashboard', () => {
         sprint_id: 100,
         github_issue_number: 42,
         github_repo: 'hqorgs/projectshq',
-        labels: [{ name: 'Auth', color: '#5e6ad2' }],
+        labels: [{ name: 'Auth', color: '#4a52d6' }],
         updated_at: '2026-12-19T12:00:00Z',
         created_at: '2026-12-01T12:00:00Z',
       },

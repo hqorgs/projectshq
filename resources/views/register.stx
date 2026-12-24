@@ -58,7 +58,7 @@ function toggleAuthTheme(): void {
   <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
   <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
 </button>
-<div :if="inviteInfo()" class="fixed left-1/2 top-14 z-20 px-3.5 py-2 max-w-md w-[92vw] text-center text-xs bg-surface border border-[#5e6ad2]/40 rounded-lg shadow-sm -translate-x-1/2">
+<div :if="inviteInfo()" class="fixed left-1/2 top-14 z-20 px-3.5 py-2 max-w-md w-[92vw] text-center text-xs bg-surface border border-[#4a52d6]/40 rounded-lg shadow-sm -translate-x-1/2">
   <span class="font-medium text-ink">You're invited to join <strong :text="inviteInfo()?.team_name"></strong></span>
   <span class="text-muted" :text="' as ' + (inviteInfo()?.role || 'member') + (inviteInfo()?.masked_email ? ' (' + inviteInfo()?.masked_email + ')' : '') + '. Create your account below to accept.'"></span>
 </div>

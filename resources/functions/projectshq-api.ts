@@ -365,7 +365,7 @@ export async function apiJson<T>(url: string, init: RequestInit = {}): Promise<T
 }
 
 export const PRESET_COLORS = [
-  '#5e6ad2',
+  '#4a52d6',
   '#3b82f6',
   '#06b6d4',
   '#10b981',
@@ -437,7 +437,7 @@ export function statusIconSvg(col: Pick<PhqColumn, 'name' | 'slug' | 'github_sta
     return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#f97316" stroke-width="1.35" stroke-dasharray="2.1 2.1"/><circle cx="7" cy="7" r="1.8" fill="#f97316"/></svg>'
   }
   if (kind === 'done') {
-    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="#5e6ad2"/><path d="M4.5 7.2L6.2 8.9L9.6 5.3" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+    return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="#4a52d6"/><path d="M4.5 7.2L6.2 8.9L9.6 5.3" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>'
   }
   if (kind === 'canceled') {
     return '<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#878b99" stroke-width="1.3"/><path d="M5 5L9 9M9 5L5 9" stroke="#878b99" stroke-width="1.3" stroke-linecap="round"/></svg>'
@@ -480,14 +480,14 @@ export function userInitials(name: string | null | undefined): string {
   return `${first[0] || ''}${last[0] || ''}`.toUpperCase()
 }
 
-const AVATAR_SWATCHES = ['#5e6ad2', '#3b82f6', '#0ea5e9', '#10b981', '#d97706', '#e11d48', '#8b5cf6', '#64748b'] as const
+const AVATAR_SWATCHES = ['#4a52d6', '#3b82f6', '#0ea5e9', '#10b981', '#d97706', '#e11d48', '#8b5cf6', '#64748b'] as const
 
 export function avatarColor(name: string | null | undefined): string {
   const input = String(name || '')
   let hash = 0
   for (let i = 0; i < input.length; i++)
     hash = ((hash << 5) - hash + input.charCodeAt(i)) | 0
-  return AVATAR_SWATCHES[Math.abs(hash) % AVATAR_SWATCHES.length] ?? '#5e6ad2'
+  return AVATAR_SWATCHES[Math.abs(hash) % AVATAR_SWATCHES.length] ?? '#4a52d6'
 }
 
 export function formatShortDate(iso: string | null | undefined): string {
