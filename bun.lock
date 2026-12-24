@@ -398,7 +398,7 @@
 
     "clone": ["clone@2.1.2", "https://registry.pantry.dev/npm/clone/-/clone-2.1.2.tgz", {}, "sha512-3Pe/CF1Nn94hyhIYpjtiLhdCoEoz0DqQ+988E9gmeEdQZlojxnOb74wctFyuwWQHzqyf9X7C7MG8juUpqBJT8w=="],
 
-    "craft-native": ["craft-native@0.0.594", "https://registry.pantry.dev/npm/craft-native/-/craft-native-0.0.594.tgz", { "bin": { "craft-sdk": "dist/cli.js" } }, "sha512-ac1D413KIIItEx+p2n8o9dUWhuVDtja2Iqd8IbxyPXvaBJIzWqlyq9zUCSQ6Qxg+4RlKuBIqKRSGbQNZEIxNMQ=="],
+    "craft-native": ["craft-native@0.0.605", "https://registry.pantry.dev/npm/craft-native/-/craft-native-0.0.605.tgz", { "bin": { "craft-sdk": "dist/cli.js" } }, "sha512-M9PNaIzupaPpjjEin6Tk8LJf4yLRhDMMNPGg5KS7DzCZ0AclTTbMlCLgK1da1dVry9SO3sWQ00WaxKQ4iaajBA=="],
 
     "cz-git": ["cz-git@1.14.1", "https://registry.pantry.dev/npm/cz-git/-/cz-git-1.14.1.tgz", {}, "sha512-dc6Bg+CeulQoc9gKRl7KZoZ13ayUBvKkLaAyP5TuY7V/rKsZjz6l3KfpAoTr/drvVfKVLcH9asr/wDjGE1NMBg=="],
 
