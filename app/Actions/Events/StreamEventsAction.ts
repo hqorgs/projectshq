@@ -2,6 +2,9 @@ import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, ensureUserWorkspace, jsonResponse } from '../../Support/access'
 import { acquireUserStreamSlot, getWorkspaceEventsSince, hasStreamEpochGap, registerStreamCloser, releaseUserStreamSlot, subscribeWorkspaceEvents } from '../../Support/events'
 
+// The server closes a connection that says nothing for 10 seconds, so speak up well before that.
+const KEEP_ALIVE_MS = 5_000
+
 export default new Action({
   name: 'StreamEventsAction',
   description: 'GET /events/stream',
@@ -55,7 +58,7 @@ export default new Action({
             send(`id: ${evt.id}\nevent: ${evt.type}\ndata: ${JSON.stringify(evt)}\n\n`)
           })
 
-          const ping = setInterval(() => send(': ping\n\n'), 25_000)
+          const ping = setInterval(() => send(': ping\n\n'), KEEP_ALIVE_MS)
           cleanup = () => {
             clearInterval(ping)
             unsub()
