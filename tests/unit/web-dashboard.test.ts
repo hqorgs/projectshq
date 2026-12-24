@@ -4,6 +4,7 @@ import {
   cardBranchName,
   columnStatusKind,
   dueDateBadge,
+  formatHours,
   formatShortDate,
   priorityIconSvg,
   statusIconSvg,
@@ -91,6 +92,8 @@ describe('web dashboard', () => {
     local.getDate = () => 7
     expect(dueDateBadge('2026-03-07', local)?.label).toBe('Due today')
     expect(dueDateBadge('2026-03-08', local)?.label).toBe('In 1d')
+    expect(dueDateBadge('2026-04-02', local)?.label).toBe('Apr 2')
+    expect([null, 5.4, 60].map(formatHours)).toEqual(['None yet', '5h', '2.5d'])
   })
 
   test('the login redirect stays on the dashboard and carries only the request code', () => {
@@ -208,8 +211,8 @@ describe('web dashboard', () => {
       { date: '2026-12-14', ideal: 10, scope: 10, completed: 8 },
     ], 10)
     expect(svg).not.toBeNull()
-    expect(svg?.startLabel).toBe('12-01')
-    expect(svg?.endLabel).toBe('12-14')
+    expect(svg?.startLabel).toBe('Dec 1')
+    expect(svg?.endLabel).toBe('Dec 14')
     expect(svg?.completedPath).toContain(',')
 
     const quarterAxis = roadmapAxis(sprints, [], new Date('2026-12-07T12:00:00Z'), 'quarter')

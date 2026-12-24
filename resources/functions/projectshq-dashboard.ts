@@ -1,6 +1,7 @@
 import { sprintPercentage } from '../shared/board'
 import type { BulkResult, SprintHistory } from '../shared/contracts'
 import type { PhqBurndownPoint, PhqCard, PhqColumn, PhqSprint } from './projectshq-api'
+import { formatShortDate } from './projectshq-api'
 
 export function localToday(now = new Date()): string {
   const y = now.getFullYear()
@@ -271,8 +272,8 @@ export function buildBurndownSvg(points: PhqBurndownPoint[], totalScope: number)
     idealPath: idealPts,
     completedPath,
     completedArea,
-    startLabel: points[0]?.date.slice(5) || '',
-    endLabel: points[points.length - 1]?.date.slice(5) || '',
+    startLabel: formatShortDate(points[0]?.date),
+    endLabel: formatShortDate(points[points.length - 1]?.date),
   }
 }
 

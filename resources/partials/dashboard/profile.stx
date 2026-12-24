@@ -38,7 +38,7 @@
     <div :if="profileTab() === 'tokens'" class="flex flex-col gap-3 text-xs">
       <p class="text-muted">Personal Access Tokens authenticate native macOS/iOS apps, CLI tools, and API scripts.</p>
       <div :if="lastMintedToken()" class="flex flex-col gap-2 p-2.5 bg-[#10b981]/10 border border-[#10b981]/30 rounded-md">
-        <span class="font-medium text-ink">Token created (copied once — store it securely):</span>
+        <span class="font-medium text-ink">Token created. Copy it now, it is shown only once:</span>
         <div class="flex gap-1.5 items-center">
           <code class="flex-1 text-[11px] text-ink truncate mono" :text="lastMintedToken()"></code>
           <button type="button" class="shrink-0 px-2 h-6 text-[11px] btn-ghost" @click="copyText(lastMintedToken(), 'API token')">Copy</button>

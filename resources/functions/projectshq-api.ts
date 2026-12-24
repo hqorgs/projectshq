@@ -514,6 +514,13 @@ export function formatShortDate(iso: string | null | undefined): string {
   return `${months[date.getUTCMonth()]} ${date.getUTCDate()}`
 }
 
+/** A span of hours as "5h" or "2.5d"; "None yet" before there is anything to average. */
+export function formatHours(hours: number | null | undefined): string {
+  if (hours == null)
+    return 'None yet'
+  return hours >= 24 ? `${Math.round(hours / 24 * 10) / 10}d` : `${Math.round(hours)}h`
+}
+
 export function cardBranchName(card: Pick<PhqCard, 'card_key' | 'title'>): string {
   const key = String(card.card_key || 'issue').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
   const slug = String(card.title || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 42).replace(/-$/, '')
@@ -557,7 +564,7 @@ export function dueDateBadge(dueDate: string | null | undefined, now = new Date(
     return { label: 'Due today', tone: '#f59e0b' }
   if (diffDays <= 3)
     return { label: `In ${diffDays}d`, tone: '#f59e0b' }
-  return { label: dueDate.slice(5, 10), tone: '#64748b' }
+  return { label: formatShortDate(dueDate), tone: 'var(--text-3)' }
 }
 
 export function readInputVal(event: Event): string {
