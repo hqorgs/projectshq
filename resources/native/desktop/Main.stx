@@ -1002,8 +1002,12 @@ const inspectorCollapsed = state(false)
 const inspecting = derived(() => Boolean(selectedCard()) && inspectorSection() === activeSection())
 const compactDetail = derived(() => inspecting() && !inspectorCollapsed() && (!contentWidth() || contentWidth() < 800))
 const stackedBoard = derived(() => compactDetail() && (contentWidth() ? contentWidth() < 560 : narrowWindow()))
-// The split view reports its width only once it changes, so a window that opens small starts from an estimate.
-const boardWidth = derived(() => contentWidth() || (narrowWindow() ? 706 : 1024))
+// The split view reports its width only once it changes, so until then the page is what the window leaves beside the sidebar.
+const boardWidth = derived(() => {
+  const estimate = narrowWindow() ? 706 : 1024
+  const beside = Number(globalThis.innerWidth || 0) - (toolbarDocked() && !horizontal() ? 250 : 10)
+  return contentWidth() || (beside > 400 ? beside : estimate)
+})
 // Use the live split width so a resized inspector never squeezes a card into a sliver.
 const laneWidth = derived(() => boardWidth() / Math.max(1, visibleColumns().length))
 // Use whole columns at rest. The outer document scrolls horizontally, and
