@@ -949,6 +949,8 @@ const toolbarTitle = derived(() => {
   return sectionLabel(sec)
 })
 
+const githubSyncTrouble = derived(() => ['error', 'partial'].includes(githubInfo().last_sync_status ?? ''))
+
 const parentBreadcrumbLabel = derived(() => activeSection() === 'member' ? 'Team' : '')
 
 const syncStatusLabel = derived(() => {
@@ -961,8 +963,6 @@ const syncStatusLabel = derived(() => {
 })
 
 const overviewSubtitle = derived(() => {
-const githubSyncTrouble = derived(() => ['error', 'partial'].includes(githubInfo().last_sync_status ?? ''))
-
   const count = projects().length
   return `${teamName()} · ${count} ${count === 1 ? 'project' : 'projects'}`
 })
@@ -3436,6 +3436,46 @@ interface DesktopListGroup {
   color: string
   colId: number | null
   cards: ProjectsCard[]
+}
+
+/** The group an issue is listed under, for the grouping in use. */
+function listGroupId(card: ProjectsCard, mode = listGroupBy()): string {
+  if (mode === 'none')
+    return 'all'
+  if (mode === 'priority')
+    return `prio-${card.priority}`
+  if (mode === 'assignee')
+    return `assignee-${card.assignee_name || 'Unassigned'}`
+  if (mode === 'sprint')
+    return card.sprint_id == null ? 'sprint-backlog' : `sprint-${card.sprint_id}`
+  return `col-${card.column_id}`
+}
+
+// The rows load a page at a time, so a group's size is counted from every matching issue.
+const listGroupTotals = derived<Map<string, number>>(() => {
+  const mode = listGroupBy()
+  const totals = new Map<string, number>()
+  for (const card of filteredCards()) {
+    const id = listGroupId(card, mode)
+    totals.set(id, (totals.get(id) ?? 0) + 1)
+  }
+  return totals
+})
+
+/** Wide enough for the longest key shown: a key cut short loses its number. */
+function keyColumnWidth(list: Array<{ card_key?: string | null }>): number {
+  const longest = list.reduce((most, item) => Math.max(most, String(item.card_key || '').length), 0)
+  return Math.min(140, Math.max(48, Math.ceil(longest * 7.2) + 6))
+}
+const listKeyWidth = derived(() => keyColumnWidth(visibleListCards()))
+const triageKeyWidth = derived(() => keyColumnWidth(desktopTriageItems()))
+const myIssuesKeyWidth = derived(() => keyColumnWidth(myIssuesCards()))
+const roadmapKeyWidth = derived(() => keyColumnWidth([...roadmapScheduledCards(), ...roadmapUnscheduledCards()]))
+
+/** Keys such as APP#12 already end in the GitHub number. */
+function separateIssueNumber(card: ProjectsCard): string {
+  const number = card.github_issue_number
+  return number && !String(card.card_key || '').endsWith(`#${number}`) ? `#${number}` : ''
 }
 
 const listGroups = derived<DesktopListGroup[]>(() => {
@@ -6532,6 +6572,8 @@ onMount(() => {
       clearTimeout(cmdSearchTimer)
     if (layoutTimer)
       clearTimeout(layoutTimer)
+    if (openingTimer)
+      clearTimeout(openingTimer)
     liveRefresh?.cancel()
     stopSseStream?.()
     stopSseStream = null
@@ -6572,8 +6614,6 @@ onMount(() => {
           <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" testID="auth-name-input" :disabled="authBusy()" :autoFocus="authMode() === 'register'" :accessibilityLabel="authMode() === 'register' ? 'Full name' : 'Account label'" :placeholder="authMode() === 'register' ? 'Your name' : 'e.g. Work or Personal'" :value="authName()" @input="authName.set(readEventText($event))" @submit="focusNativeControl(authMode() === 'register' ? 'auth-email-input' : 'auth-token-input')" />
         </View>
         <View :if="authMode() !== 'token'" class="flex-col gap-[5px]">
-    if (openingTimer)
-      clearTimeout(openingTimer)
           <Text class="font-medium text-[12px]" :style="theme().secondary" text="Email" />
           <TextInput class="h-[36px] text-[13.5px]" controlSize="large" :style="theme().authInput" type="email" testID="auth-email-input" :disabled="authBusy()" :autoFocus="authMode() === 'login'" accessibilityLabel="Email address" placeholder="name@example.com" :value="authEmail()" @input="authEmail.set(readEventText($event))" @submit="focusNativeControl('auth-password-input')" />
         </View>
@@ -7395,9 +7435,9 @@ onMount(() => {
               <Icon symbol="calendar" class="h-[11px] w-[11px]" :style="boardDeadlines().get(card.id)?.tone" />
               <Text class="font-medium text-[10px]" :text="boardDeadlines().get(card.id)?.label" :style="boardDeadlines().get(card.id)?.tone" />
             </View>
-            <View :if="!compactCards() && card.github_issue_number" class="flex-row gap-[3px] items-center">
+            <View :if="!compactCards() && separateIssueNumber(card)" class="flex-row gap-[3px] items-center">
               <Icon symbol="arrow.triangle.branch" class="h-[11px] w-[11px]" :style="theme().metadata" />
-              <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'#' + card.github_issue_number" />
+              <Text class="font-mono text-[10px]" :style="theme().metadata" :text="separateIssueNumber(card)" />
             </View>
             <Text :if="!compactCards() && card.story_points != null" class="text-[10px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
             <View :if="card.checklist_total || card.comment_count" :testID="'card-counts-' + card.id" class="flex-row gap-[6px] items-center">
@@ -7492,7 +7532,7 @@ onMount(() => {
           <Icon :symbol="collapsedListGroupIds().includes(group.id) ? 'chevron.right' : 'chevron.down'" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
           <Icon :symbol="group.symbol" class="h-[13px] w-[13px]" :style="{ color: group.color }" aria-hidden="true" />
           <Text class="font-medium text-[12px]" :text="group.label" />
-          <Text class="text-[11px]" :style="theme().metadata" :text="String(group.cards.length)" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="String(listGroupTotals().get(group.id) ?? group.cards.length)" />
         </Pressable>
         <Button variant="toolbar" iconOnly symbol="plus" :title="'Add issue to ' + group.label" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="openComposer(group.colId ?? undefined)" />
       </View>
@@ -7522,7 +7562,7 @@ onMount(() => {
         >
           <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
         </Pressable>
-        <Text :if="!stackedBoard()" class="w-[66px] font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+        <Text :if="!stackedBoard()" class="font-mono text-[11px]" :style="{ ...theme().metadata, width: listKeyWidth() }" :numberOfLines="1" :text="card.card_key" />
         <Pressable
           :if="!stackedBoard()"
           class="items-center justify-center h-[22px] w-[22px] rounded-[4px]"
@@ -7540,16 +7580,16 @@ onMount(() => {
           @contextmenu="void openCardActionsMenu(card)"
         >
           <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :tooltip="card.title" :text="card.title" />
-          <View :if="showBoardLabels() && !stackedBoard() && !compactDetail() && cardLabels(card)" class="justify-center px-[6px] h-[18px] max-w-[120px] rounded-full" :style="theme().chip">
-            <Text class="text-[10px]" :numberOfLines="1" :style="theme().metadata" :text="cardLabels(card)" />
+          <View :if="showBoardLabels() && !stackedBoard() && !compactDetail() && cardLabels(card)" class="justify-center px-[6px] h-[18px] max-w-[220px] rounded-full" :style="theme().chip">
+            <Text class="text-[10px]" :numberOfLines="1" :style="theme().metadata" :tooltip="cardLabels(card)" :text="cardLabels(card)" />
           </View>
-          <Text :if="!stackedBoard() && card.github_issue_number" class="font-mono text-[11px]" :style="theme().metadata" :text="'#' + card.github_issue_number" />
+          <Text :if="!stackedBoard() && separateIssueNumber(card)" class="font-mono text-[11px]" :style="theme().metadata" :text="separateIssueNumber(card)" />
           <Text :if="!stackedBoard() && card.story_points != null" class="text-[11px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
           <Text :if="showBoardDue() && !stackedBoard() && boardDeadlines().get(card.id)" class="text-[11px]" :style="boardDeadlines().get(card.id)?.tone" :text="boardDeadlines().get(card.id)?.label" />
           <View :if="stackedBoard()" class="flex-row flex-wrap gap-[6px] items-center">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
             <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
-            <Text :if="card.github_issue_number" class="font-mono text-[11px]" :style="theme().metadata" :text="'#' + card.github_issue_number" />
+            <Text :if="separateIssueNumber(card)" class="font-mono text-[11px]" :style="theme().metadata" :text="separateIssueNumber(card)" />
           </View>
         </Pressable>
         <Pressable
@@ -7639,7 +7679,7 @@ onMount(() => {
       <View :for="item in desktopTriageItems()" :key="'tri-' + item.id" class="flex-row gap-[8px] items-center px-[12px] py-[9px] border-b" :style="theme().lineSubtle">
         <Pressable class="flex-1 flex-row gap-[8px] items-center min-w-0" @click="void openLinkedCard(item.id)">
           <Icon :symbol="prioritySymbol(item.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(item.priority)" aria-hidden="true" />
-          <Text class="w-[68px] font-mono text-[11px]" :style="theme().metadata" :text="item.card_key" />
+          <Text class="font-mono text-[11px]" :numberOfLines="1" :style="{ ...theme().metadata, width: triageKeyWidth() }" :text="item.card_key" />
           <Text class="flex-1 font-medium text-[12px]" :numberOfLines="1" :text="item.title" />
           <Text :if="item.board_name" class="text-[11px]" :style="theme().metadata" :text="item.board_name || ''" />
         </Pressable>
@@ -7677,7 +7717,7 @@ onMount(() => {
         @click="void openLinkedCard(card.id)"
       >
         <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
-        <Text class="w-[68px] font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />
+        <Text class="font-mono text-[11px]" :numberOfLines="1" :style="{ ...theme().metadata, width: myIssuesKeyWidth() }" :text="card.card_key" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
         <Text class="shrink-0 w-[150px] text-[11px] text-right" :numberOfLines="1" :style="theme().metadata" :tooltip="boardNames().get(Number(card.board_id))" :text="boardNames().get(Number(card.board_id)) || ''" />
         <Text class="shrink-0 w-[78px] text-[11px] text-right" :numberOfLines="1" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
@@ -7847,7 +7887,7 @@ onMount(() => {
         @contextmenu="void openCardActionsMenu(card)"
       >
         <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
-        <Text class="w-[66px] font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+        <Text class="font-mono text-[11px]" :style="{ ...theme().metadata, width: roadmapKeyWidth() }" :numberOfLines="1" :text="card.card_key" />
         <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
         <Text class="text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
@@ -7871,7 +7911,7 @@ onMount(() => {
         @contextmenu="void openCardActionsMenu(card)"
       >
         <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
-        <Text class="w-[66px] font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+        <Text class="font-mono text-[11px]" :style="{ ...theme().metadata, width: roadmapKeyWidth() }" :numberOfLines="1" :text="card.card_key" />
         <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
       </Pressable>
