@@ -5212,10 +5212,10 @@ async function handleCreateSprint(): Promise<void> {
         sprints: [res.sprint, ...snap.sprints],
       })
     }
-    flashNotice(`Created sprint ${name}.`)
+    flashNotice(`Created cycle ${name}.`)
   }
   catch (err) {
-    setError(err instanceof Error ? err.message : 'Could not create sprint.')
+    setError(err instanceof Error ? err.message : 'Could not create the cycle.')
   }
 }
 
@@ -6929,7 +6929,7 @@ onMount(() => {
           </View>
 
           <View :if="!activeSprint()" class="flex-row items-center justify-between py-[4px]">
-            <Text class="flex-1 text-[12px]" :style="theme().secondary" :text="'Plan a sprint to group the next set of cards.'" />
+            <Text class="flex-1 text-[12px]" :style="theme().secondary" :text="'Plan a cycle to group the next set of cards.'" />
           </View>
         </View>
 
