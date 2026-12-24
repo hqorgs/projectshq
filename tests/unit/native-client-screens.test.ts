@@ -786,3 +786,53 @@ it('opens the desktop command menu, switches cycles, and edits inspector due dat
     screen.unmount()
   }
 }, 30000)
+
+it('says it is offline while the server is out of reach and clears that by itself afterwards', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  let reachable = true
+  const columnsWithDone = [...columns, { id: 9, board_id: 2, name: 'Shipped', slug: 'done', position: 9, state_category: 'completed' }]
+  const shipped = { ...cards[0]!, id: 12, card_key: 'APP-12', title: 'Already shipped', column_id: 9 }
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    viewportWidth: 1280,
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    async api(path) {
+      if (!reachable)
+        throw new Error('The Internet connection appears to be offline.')
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (path.includes('/api/boards/'))
+        return { board, columns: columnsWithDone, cards: [...cards, shipped], sprints: [] }
+      return {}
+    },
+  })
+  try {
+    const status = () => String(screen.byTestID('workspace-status')?.props.text ?? screen.byTestID('workspace-status')?.children.join(''))
+    await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
+    await screen.waitFor(() => status() === 'Synced just now', 'sync time')
+    expect(screen.byTestID('offline-banner')).toBeUndefined()
+
+    reachable = false
+    screen.press(screen.byTestID('toolbar-refresh')!)
+    await screen.waitFor(() => !!screen.byTestID('offline-banner'), 'offline notice')
+    expect(status()).toBe('Offline · synced just now')
+    expect(screen.byTestID('error-banner')).toBeUndefined()
+    expect(screen.texts()).toContain('My board')
+
+    reachable = true
+    screen.press(screen.byTestID('offline-retry')!)
+    await screen.waitFor(() => !screen.byTestID('offline-banner'), 'back online')
+    expect(status()).toBe('Synced just now')
+
+    // Finished work is not waiting in the backlog.
+    screen.press(screen.byTestID('nav-sprints')!)
+    await screen.settle()
+    expect(screen.texts()).not.toContain('Already shipped')
+    expect(screen.mutationErrors).toHaveLength(0)
+  }
+  finally {
+    screen.unmount()
+  }
+}, 30000)

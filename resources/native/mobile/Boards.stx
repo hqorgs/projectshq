@@ -82,6 +82,7 @@ import {
 
 const profile = state<ProjectsProfile | null>(activeProfile())
 const workspace = state<WorkspaceBootstrap | null>(null)
+const syncedAt = state<string | null>(null)
 const boardData = state<BoardSnapshot | null>(null)
 const activeBoardId = state<number | null>(profile()?.activeBoardId ?? null)
 
@@ -508,6 +509,7 @@ async function refresh(): Promise<void> {
     if (signal.aborted)
       return
     workspace.set(ws)
+    syncedAt.set(new Date().toISOString())
     const desired = activeBoardId() ?? current.activeBoardId
     const valid = boards().find(b => b.id === desired)?.id ?? boards()[0]?.id
     if (!valid || activeBoardId() !== valid)
@@ -1361,7 +1363,7 @@ onMount(() => {
             <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.down'" class="h-[12px] w-[12px]" style="color: #8f95a5" aria-hidden="true" />
           @endif
         </a>
-        <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="workspace()?.fetchedAt ? ('Synced ' + workspace()?.fetchedAt) : 'Projects'"></text>
+        <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="workspace() ? ('Synced ' + formatRelativeTime(syncedAt() || workspace()?.fetchedAt)) : 'Projects'"></text>
       </view>
       <view class="flex-row gap-2">
         @if(profile())

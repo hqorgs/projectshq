@@ -741,6 +741,10 @@ let detailAbortController: AbortController | null = null
 let appIsActive = true
 let autoRefreshTimer: ReturnType<typeof setInterval> | null = null
 let lastRefreshAt = 0
+const offline = state(false)
+const lastSyncedAt = state<number | null>(null)
+const clock = state(Date.now())
+let clockTimer: ReturnType<typeof setInterval> | null = null
 
 const resetNotice = useTimeout(() => noticeText.set(''), 3200)
 resetNotice.stop()
@@ -749,6 +753,32 @@ function flashNotice(msg: string): void {
   noticeText.set(msg)
   resetNotice.start()
   announceForAccessibility(msg)
+}
+
+/** The server could not be reached at all, as opposed to answering with an error. */
+function isConnectionError(err: unknown): boolean {
+  if (err instanceof RequestError)
+    return false
+  const failure = err as { code?: unknown, message?: unknown } | null
+  return failure?.code === 'NETWORK_ERROR' || /offline|could not connect|network connection|timed out/i.test(String(failure?.message ?? ''))
+}
+
+function loadFailed(err: unknown, fallback: string): void {
+  if (!isConnectionError(err)) {
+    setError(formatSyncError(err, fallback))
+    return
+  }
+  if (!offline())
+    announceForAccessibility('You are offline.')
+  offline.set(true)
+}
+
+function loadSucceeded(): void {
+  batch(() => {
+    offline.set(false)
+    clock.set(Date.now())
+    lastSyncedAt.set(Date.now())
+  })
 }
 
 function setError(msg: string): void {
@@ -865,8 +895,12 @@ const toolbarTitle = derived(() => {
 const parentBreadcrumbLabel = derived(() => activeSection() === 'member' ? 'Team' : '')
 
 const syncStatusLabel = derived(() => {
-  const fetched = workspace()?.fetchedAt
-  return fetched ? `Synced ${fetched}` : 'ProjectsHQ'
+  clock()
+  const at = lastSyncedAt()
+  const age = formatRelativeTime(at ? new Date(at).toISOString() : workspace()?.fetchedAt)
+  if (offline())
+    return age ? `Offline · synced ${age}` : 'Offline'
+  return age ? `Synced ${age}` : 'ProjectsHQ'
 })
 
 const overviewSubtitle = derived(() => {
@@ -3676,6 +3710,8 @@ function changeAccount(next: ProjectsProfile | null): void {
   clearAllFilters()
   profile.set(next)
   workspace.set(null)
+  offline.set(false)
+  lastSyncedAt.set(null)
   memberBoardData.set(null)
   activeMemberUserId.set(null)
   memberFocusedColumnId.set(null)
@@ -3762,8 +3798,9 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
     if (!signal.aborted) {
       const authOrMissing = err instanceof RequestError && [401, 403, 404].includes(err.status)
       if (!cached || authOrMissing)
+    loadSucceeded()
         resetBoard()
-      setError(formatSyncError(err, cached ? 'Offline. Showing the last saved board.' : 'Unable to load board.'))
+      loadFailed(err, 'Unable to load board.')
     }
   }
   finally {
@@ -3825,8 +3862,9 @@ async function refresh(silent = false): Promise<void> {
         changeWorkspaceData()
         workspace.set(null)
       }
-      setError(formatSyncError(err, 'Could not refresh ProjectsHQ workspace.'))
+      loadFailed(err, 'Could not refresh ProjectsHQ workspace.')
     }
+    loadSucceeded()
   }
   finally {
     if (!signal.aborted) {
@@ -6089,6 +6127,17 @@ onMount(() => {
       _splashOpacity.set(frame.opacity)
       _splashExit.set(frame.exit)
     })
+onMount(() => {
+  // Keeps "Synced 4m ago" true, and tries again by itself while the server is out of reach.
+  clockTimer = setInterval(() => {
+    if (!appIsActive)
+      return
+    clock.set(Date.now())
+    if (offline())
+      void refresh(true)
+  }, 30_000)
+})
+
   })
 })
 onMount(() => {
@@ -6294,6 +6343,8 @@ onMount(() => {
     if (cmdSearchTimer)
       clearTimeout(cmdSearchTimer)
     liveRefresh?.cancel()
+    if (clockTimer)
+      clearInterval(clockTimer)
     stopSseStream?.()
     stopSseStream = null
     boardAbortController?.abort()
@@ -6485,6 +6536,11 @@ onMount(() => {
     </View>
 
     <View :if="activeSection() === 'board' || activeSection() === 'list'" class="flex-col gap-[8px] shrink-0 px-[14px] py-[8px] border-b" :style="theme().bar">
+    <View :if="profile() && offline()" testID="offline-banner" animationType="fade-scale" accessibilityRole="alert" class="flex-row gap-[8px] items-center shrink-0 mt-[6px] mx-[14px] px-[12px] py-[7px] rounded-[8px]" :style="theme().notice">
+      <Icon symbol="wifi.slash" class="h-[13px] w-[13px]" :style="theme().warning" aria-hidden="true" />
+      <Text class="flex-1 text-[12px]" :style="theme().text" :numberOfLines="1" :text="workspace() ? 'You are offline. Showing the last saved version.' : 'ProjectsHQ cannot be reached. Check your connection.'" />
+      <Button testID="offline-retry" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="loading()" :title="loading() ? 'Trying…' : 'Try Again'" @click="void refresh()" />
+    </View>
       <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-row gap-[8px] items-center'">
         <NativeSegmentedControl testID="project-view" accessibilityLabel="Project view" class="h-[26px] w-[128px] text-[12px]" :items="cardViewOptions" :value="activeSection()" @change="chooseNavigation($event.value)" />
         <Text :if="!narrowWindow()" class="text-[11px]" :style="theme().metadata" :text="resultCount()" />
