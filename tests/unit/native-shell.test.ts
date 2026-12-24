@@ -37,7 +37,7 @@ const open: Array<() => void> = []
 afterAll(() => open.forEach(close => close()))
 
 /** Both windows of the app on one preference store, with the messages one sends reaching the other. */
-function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown } = {}) {
+function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string) => unknown } = {}) {
   const host = {
     command: (_id: string) => {},
     message: (_message: Record<string, unknown>) => {},
@@ -68,6 +68,9 @@ function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, s
       },
     },
     api(path) {
+      const own = options.api?.(path)
+      if (own !== undefined)
+        return own
       if (path.includes('/api/workspace'))
         return workspace
       if (path.includes('/api/team/boards'))
@@ -280,4 +283,32 @@ it('keeps the rarely used board tools in one menu, and folds the rest into it wh
   screen.press(node('detail-split')!, 'onResize', { sizes: [1000, 0] })
   await screen.settle()
   expect(node('board-density')).toBeDefined()
+}, 30000)
+
+it('reads the inbox again when leaving its archive, and refreshes the page that is open', async () => {
+  const item = (id: number, archived: boolean) => ({ id, card_id: 10, card_key: `PLT-${id}`, card_title: `Update ${id}`, board_name: 'Platform', actor_name: 'Ada Park', summary: 'moved it', reason: 'activity', unread: true, read_at: null, archived_at: archived ? '2026-01-02T00:00:00Z' : null, created_at: '2026-01-01T00:00:00Z' })
+  const { screen, host, node } = launch('Main', {
+    api: (path) => {
+      if (path.includes('/api/me/inbox') || path.includes('/api/inbox'))
+        return { items: /archived/.test(path) ? [item(1, false), item(2, true), item(3, false)] : [item(1, false)] }
+      if (path.includes('my-issues') || path.includes('/api/me/issues'))
+        return { cards: [], counts: { assigned: 0, created: 0, activity: 0 } }
+      return undefined
+    },
+  })
+  await screen.waitFor(() => !!node('nav-project-1'), 'projects')
+  host.command('nav-inbox')
+  await screen.waitFor(() => screen.texts().includes('Update 1'), 'the inbox')
+  screen.press(node('inbox-filter')!, 'onValueChange', { value: 'archived' })
+  await screen.waitFor(() => screen.texts().includes('Update 2'), 'the archive')
+  screen.press(node('inbox-filter')!, 'onValueChange', { value: 'all' })
+  // Item 3 is snoozed: only the archive's answer holds it.
+  await screen.waitFor(() => screen.texts().includes('Update 1') && !screen.texts().includes('Update 3'), 'the inbox again')
+  host.command('nav-my-issues')
+  await screen.settle()
+  const reads = () => screen.requests.filter(request => request.includes('issues') && request.includes('/me')).length
+  const before = reads()
+  expect(before).toBeGreaterThan(0)
+  screen.press(node('toolbar-refresh')!)
+  await screen.waitFor(() => reads() > before, 'my issues read again')
 }, 30000)

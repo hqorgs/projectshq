@@ -1631,6 +1631,14 @@ async function handleDesktopInboxState(itemId: number, patch: { read?: boolean, 
   const p = profile()
   if (!p)
     return
+/** The archive's answer also holds snoozed items, so going into or out of it reads the list again. */
+function filterInbox(next: ReturnType<typeof inboxFilter>): void {
+  const reload = (next === 'archived') !== (inboxFilter() === 'archived')
+  inboxFilter.set(next)
+  if (reload)
+    void loadInbox()
+}
+
   try {
     const res = await updateInboxItemState(p, itemId, patch)
     if (patch.read === false)
@@ -1924,12 +1932,14 @@ async function loadMyIssues(tab?: MyIssuesTab): Promise<void> {
   if (!p)
     return
   const targetTab = tab ?? myIssuesTab()
-  if (tab)
-    myIssuesTab.set(tab)
+  if (targetTab !== myIssuesTab()) {
+    myIssuesTab.set(targetTab)
+    myIssuesCards.set([])
+  }
   myIssuesLoading.set(true)
   try {
     const data = await fetchMyIssues(p, targetTab, account.signal)
-    if (account.signal.aborted)
+    if (account.signal.aborted || myIssuesTab() !== targetTab)
       return
     myIssuesCards.set(data.cards ?? [])
     if (data.counts)
@@ -1940,7 +1950,8 @@ async function loadMyIssues(tab?: MyIssuesTab): Promise<void> {
       setError(err instanceof Error ? err.message : 'Could not load My Issues.')
   }
   finally {
-    myIssuesLoading.set(false)
+    if (myIssuesTab() === targetTab)
+      myIssuesLoading.set(false)
   }
 }
 
@@ -3991,6 +4002,12 @@ async function refresh(silent = false): Promise<void> {
     if (!signal.aborted) {
       refreshInFlight = false
       loading.set(false)
+    if (activeSection() === 'member' && memberBoardData())
+      void refreshMemberBoard()
+    else if (activeSection() === 'inbox')
+      void loadInbox(true)
+    else if (activeSection() === 'my-issues')
+      void loadMyIssues()
     }
   }
 }
@@ -5519,9 +5536,10 @@ async function loadMemberBoardSnapshot(boardId: number): Promise<void> {
   const controller = new AbortController()
   memberBoardAbortController = controller
 
-  const memCached = loadCachedBoard(profileScope(p), boardId)
-  memberBoardData.set(memCached)
-  memberBoardLoading.set(!memCached)
+  // A refresh keeps the board on screen until the new one arrives.
+  const shown = memberBoardData()?.board.id === boardId ? memberBoardData() : loadCachedBoard(profileScope(p), boardId)
+  memberBoardData.set(shown)
+  memberBoardLoading.set(!shown)
   try {
     const snap = await fetchBoard(p, boardId, controller.signal)
     if (controller.signal.aborted)
@@ -7524,12 +7542,12 @@ onMount(() => {
           class="h-[26px] w-[320px] text-[12px]"
           :items="[{ value: 'all', label: 'All' }, { value: 'unread', label: 'Unread' }, { value: 'mention', label: 'Mentions' }, { value: 'assigned', label: 'Assigned' }, { value: 'archived', label: 'Archived' }]"
           :value="inboxFilter()"
-          @change="inboxFilter.set($event.value); if ($event.value === 'archived') void loadInbox(true)"
+          @change="filterInbox($event.value)"
         />
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Mark all read" :disabled="inboxUnreadCount() === 0" @click="markAllInboxRead()" />
       </View>
     </View>
-    <Text :if="inboxLoading()" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading inbox…" />
+    <Text :if="inboxLoading() && !filteredInboxItems().length" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading inbox…" />
     <View :if="!inboxLoading() && filteredInboxItems().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
       <Icon symbol="tray" class="h-[24px] w-[24px]" :style="theme().metadata" />
       <Text class="font-medium text-[13px]" text="Inbox zero" />
@@ -7566,7 +7584,7 @@ onMount(() => {
       <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="desktopTriageItems().length + ' incoming issue' + (desktopTriageItems().length === 1 ? '' : 's') + ' awaiting review'" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Refresh" @click="void loadDesktopTriage()" />
     </View>
-    <Text :if="desktopTriageLoading()" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading triage queue…" />
+    <Text :if="desktopTriageLoading() && !desktopTriageItems().length" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading triage queue…" />
     <View :if="!desktopTriageLoading() && desktopTriageItems().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
       <Icon symbol="tray.and.arrow.down" class="h-[24px] w-[24px]" :style="theme().metadata" />
       <Text class="font-medium text-[13px]" text="Triage zero" />
@@ -7600,7 +7618,7 @@ onMount(() => {
         @change="void loadMyIssues($event.value)"
       />
     </View>
-    <Text :if="myIssuesLoading()" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading your issues…" />
+    <Text :if="myIssuesLoading() && !myIssuesCards().length" class="py-[12px] text-[12px]" :style="theme().metadata" text="Loading your issues…" />
     <View :if="!myIssuesLoading() && myIssuesCards().length === 0" class="flex-col gap-[6px] items-center py-[32px] border rounded-[10px]" :style="theme().panel">
       <Icon symbol="checkmark.circle" class="h-[24px] w-[24px]" :style="theme().metadata" />
       <Text class="font-medium text-[13px]" text="No matching issues" />
