@@ -71,6 +71,7 @@ import {
 } from '../functions/projectshq-api'
 
 import { loadBoardPages } from '../shared/board'
+import { coalesce, sameList } from '../shared/revalidate'
 import type { BulkResult, Deployment, RepoSync, SyncSummary } from '../shared/contracts'
 import type {
   DashboardGroupBy,
@@ -491,7 +492,6 @@ const deletingSprintId = state<number | null>(null)
 const roadmapZoom = state<RoadmapZoom>('fit')
 const roadmapMode = state<'issues' | 'projects'>('issues')
 let globalSearchTimer: ReturnType<typeof setTimeout> | null = null
-let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let sseSource: EventSource | null = null
 const sseReconnecting = state(false)
 
@@ -1051,7 +1051,7 @@ function openInboxSection(): void {
 }
 
 async function loadTriage(): Promise<void> {
-  triageLoading.set(true)
+  triageLoading.set(triageItems().length === 0)
   try {
     const res = await apiJson<{ items: PhqSearchResult[] }>('/api/triage')
     triageItems.set(res.items ?? [])
@@ -3075,6 +3075,10 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
   requestedBoardId.set(boardId)
   fetchError.set('')
   try {
+    const readBoard = (id: number) => loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal }))
+    // The open board is nearly always still there, so read it beside the workspace.
+    const likelyBoard = includeWorkspace && boardId !== null ? readBoard(boardId) : null
+    likelyBoard?.catch(() => {})
     const data = includeWorkspace ? await apiJson<PhqWorkspacePayload>('/api/workspace', { signal }) : null
     if (!snapshot.current(signal))
       return
@@ -3088,7 +3092,7 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
       ? list.find(b => String(b.id) === urlBoardParam || b.key_prefix.toLowerCase() === urlBoardParam.toLowerCase() || b.slug.toLowerCase() === urlBoardParam.toLowerCase())?.id
       : undefined
     const id = list.some(b => b.id === boardId) ? boardId : (matchedUrlBoard ?? list[0]?.id)
-    const detail = id ? await loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal })) : null
+    const detail = id ? await (id === boardId && likelyBoard ? likelyBoard : readBoard(id)) : null
     if (!snapshot.current(signal))
       return
     batch(() => {
@@ -3097,7 +3101,7 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
         workspace.set(data.workspace)
         team.set(data.team)
         teams.set(data.teams ?? [])
-        boards.set(list)
+        boards.set(sameList(boards(), list))
         activities.set(data.activities)
         stats.set(data.stats)
         priorityBreakdown.set(data.priorityBreakdown)
@@ -5089,26 +5093,24 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
   }
   if (drawerSaving() || moving() || bulkBusy())
     return
-  if (sseRefreshTimer)
-    clearTimeout(sseRefreshTimer)
-  sseRefreshTimer = setTimeout(() => {
-    void loadWorkspace(true)
-    void loadInbox()
-    const sec = activeSection()
-    if (sec === 'triage')
-      void loadTriage()
-    else if (sec === 'my-issues')
-      void loadMyIssues()
-    else if (sec === 'team')
-      void loadTeamWorkload()
-    else if (sec === 'sprints')
-      void loadActiveBurndown()
-    void loadServerSavedViews()
-    const openId = selectedCard()?.id
-    if (openId && (!targetCardId || targetCardId === openId))
-      void refreshOpenDrawerFromSse(openId)
-  }, 450)
+  liveRefresh.push(targetCardId)
 }
+
+// Triage, labels and saved views come along with the workspace.
+const liveRefresh = coalesce<number | null>((cardIds) => {
+  void loadWorkspace(true)
+  void loadInbox()
+  const sec = activeSection()
+  if (sec === 'my-issues')
+    void loadMyIssues()
+  else if (sec === 'team')
+    void loadTeamWorkload()
+  else if (sec === 'sprints')
+    void loadActiveBurndown()
+  const openId = selectedCard()?.id
+  if (openId && cardIds.some(id => !id || id === openId))
+    void refreshOpenDrawerFromSse(openId)
+})
 
 effect(() => {
   if (activeSection() === 'sprints' && activeBoard()?.id)
@@ -5166,7 +5168,6 @@ onMount(() => {
     void describeCli()
     void loadWorkspace(false)
     void loadInbox()
-    void loadTriage()
     if (typeof sessionStorage !== 'undefined') {
       try {
         const pendingInvite = sessionStorage.getItem('projectshq_pending_invite')
@@ -5206,8 +5207,7 @@ onDestroy(() => {
     sseSource.close()
     sseSource = null
   }
-  if (sseRefreshTimer)
-    clearTimeout(sseRefreshTimer)
+  liveRefresh.cancel()
   if (globalSearchTimer)
     clearTimeout(globalSearchTimer)
   if (noticeTimer)

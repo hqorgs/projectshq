@@ -7,6 +7,7 @@ import { destinationCommand, destinationFor, destinationGroups, destinationMenu,
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
+import { coalesce } from '../../shared/revalidate'
 import type {
   BoardSnapshot,
   CardDetailPayload,
@@ -1385,7 +1386,7 @@ const desktopGhDeliveries = state<ProjectsGitHubWebhookDelivery[]>([])
 
 const sseStatus = state<'connecting' | 'connected' | 'disconnected'>('disconnected')
 let stopSseStream: (() => void) | null = null
-let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let liveRefresh: ReturnType<typeof coalesce<ProjectsStreamEvent>> | null = null
 
 // Cross-board remote search inside Desktop Command Menu (⌘K)
 const cmdRemoteResults = state<ProjectsCard[]>([])
@@ -1864,14 +1865,44 @@ async function loadSprintBurndown(): Promise<void> {
 function restartSseStream(p: ProjectsProfile | null): void {
   stopSseStream?.()
   stopSseStream = null
-  if (sseRefreshTimer) {
-    clearTimeout(sseRefreshTimer)
-    sseRefreshTimer = null
-  }
+  liveRefresh?.cancel()
+  liveRefresh = null
   if (!p || !getSseEnabled()) {
     sseStatus.set('disconnected')
     return
   }
+  liveRefresh = coalesce<ProjectsStreamEvent>((events) => {
+    const curProfile = profile()
+    if (!curProfile)
+      return
+    // A refresh already under way may have read the board before these changes.
+    if (refreshInFlight) {
+      for (const ev of events)
+        liveRefresh?.push(ev)
+      return
+    }
+    void refresh(true)
+    void loadInbox(true)
+    if (activeSection() === 'my-issues')
+      void loadMyIssues()
+    else if (activeSection() === 'sprints')
+      void loadSprintBurndown()
+    const openId = selectedCardId()
+    if (openId && !inspectorDirty() && events.some(ev => !ev.cardId || Number(ev.cardId) === Number(openId))) {
+      void inspectCard(curProfile, openId, account.signal)
+        .then((detail) => {
+          if (Number(selectedCardId()) !== Number(openId) || inspectorDirty())
+            return
+          detailBase.set(detail.card)
+          detailChecklists.set(detail.checklists ?? [])
+          detailComments.set(detail.comments ?? [])
+          detailActivities.set(detail.activities ?? [])
+          detailRelations.set(detail.relations ?? [])
+          detailSubIssues.set(detail.sub_issues ?? [])
+        })
+        .catch(() => {})
+    }
+  })
   stopSseStream = subscribeWorkspaceStream(
     p,
     (ev: ProjectsStreamEvent) => {
@@ -1883,37 +1914,7 @@ function restartSseStream(p: ProjectsProfile | null): void {
           body: ev.type === 'comment.created' ? 'New comment posted in your workspace' : 'New issue created in your workspace',
         })
       }
-      if (sseRefreshTimer)
-        clearTimeout(sseRefreshTimer)
-      sseRefreshTimer = setTimeout(() => {
-        sseRefreshTimer = null
-        const curProfile = profile()
-        if (!curProfile)
-          return
-        void refresh(true)
-        void loadInbox(true)
-        if (activeSection() === 'triage')
-          void loadDesktopTriage()
-        else if (activeSection() === 'my-issues')
-          void loadMyIssues()
-        else if (activeSection() === 'sprints')
-          void loadSprintBurndown()
-        const openId = selectedCardId()
-        if (openId && !inspectorDirty() && (!ev.cardId || Number(ev.cardId) === Number(openId))) {
-          void inspectCard(curProfile, openId, account.signal)
-            .then((detail) => {
-              if (Number(selectedCardId()) !== Number(openId) || inspectorDirty())
-                return
-              detailBase.set(detail.card)
-              detailChecklists.set(detail.checklists ?? [])
-              detailComments.set(detail.comments ?? [])
-              detailActivities.set(detail.activities ?? [])
-              detailRelations.set(detail.relations ?? [])
-              detailSubIssues.set(detail.sub_issues ?? [])
-            })
-            .catch(() => {})
-        }
-      }, 450)
+      liveRefresh?.push(ev)
     },
     status => sseStatus.set(status),
     account.signal,
@@ -3784,6 +3785,10 @@ async function refresh(silent = false): Promise<void> {
   if (!silent)
     errorText.set('')
   try {
+    // The open board is nearly always still there, so read it beside the workspace.
+    const likelyId = activeBoardId() ?? p.activeBoardId
+    const likelyBoard = likelyId == null ? null : fetchBoard(p, likelyId, signal)
+    likelyBoard?.catch(() => {})
     const ws = await fetchWorkspace(p, signal)
     if (signal.aborted)
       return
@@ -3796,7 +3801,7 @@ async function refresh(silent = false): Promise<void> {
     syncDockBadge()
     syncTeamAvatarsInBackground(p, ws)
     if (validId != null) {
-      const snap = await fetchBoard(p, validId, signal)
+      const snap = await (validId === likelyId && likelyBoard ? likelyBoard : fetchBoard(p, validId, signal))
       if (signal.aborted)
         return
       applyBoard(p, snap)
@@ -6286,8 +6291,7 @@ onMount(() => {
       clearTimeout(ghSearchDebounceTimer)
     if (cmdSearchTimer)
       clearTimeout(cmdSearchTimer)
-    if (sseRefreshTimer)
-      clearTimeout(sseRefreshTimer)
+    liveRefresh?.cancel()
     stopSseStream?.()
     stopSseStream = null
     boardAbortController?.abort()
