@@ -196,10 +196,11 @@ export function roadmapAxis(
   const totalDays = Math.max(1, Math.round(width / day))
   const stepDays = zoom === 'year' ? 30 : zoom === 'month' ? 3 : totalDays <= 21 ? 3 : totalDays <= 60 ? 7 : totalDays <= 180 ? 14 : 30
   const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  const gridTicks: Array<{ label: string, pct: number }> = []
+  const gridTicks: Array<{ at: number, label: string, pct: number }> = []
   for (let ts = first; ts <= last; ts += stepDays * day) {
     const d = new Date(ts)
     gridTicks.push({
+      at: ts,
       label: zoom === 'year' ? `${months[d.getUTCMonth()]} '${String(d.getUTCFullYear()).slice(2)}` : `${months[d.getUTCMonth()]} ${d.getUTCDate()}`,
       pct: Math.min(98, Math.max(0, pct(ts - first))),
     })
