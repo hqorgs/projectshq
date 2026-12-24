@@ -134,20 +134,24 @@ export function labelDot(color: string, dark: boolean): Record<string, string | 
   return lost ? { backgroundColor: color, borderWidth: 1, borderColor: dark ? '#8b8f9c' : '#8d929e' } : { backgroundColor: color }
 }
 
-const ICON_VIEW_BOX = '8 5 24 24'
+/**
+ * The badges draw at 10 points, so this box is 20 pixels wide on a Retina display and one unit is one pixel.
+ * Straight lines sit on whole units with a stroke of 2, which keeps their edges sharp.
+ */
+const ICON_VIEW_BOX = '0 0 20 20'
 
 const SIDEBAR_ICON_PATHS: Readonly<Record<string, string>> = {
-  'board': 'M11 11h18v12H11z M17 11v12 M23 11v8',
-  'github': 'M14 14a7 7 0 0 1 11.5 1 M26 11v4h-4 M26 20a7 7 0 0 1-11.5-1 M14 23v-4h4',
-  'inbox': 'M11 18l3-7h12l3 7v5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 11 23z M11 18h5l1.5 2.5h5L24 18h5',
-  'list': 'M12 12h.1 M16 12h12 M12 17h.1 M16 17h12 M12 22h.1 M16 22h12',
-  'my-issues': 'M20 10a7 7 0 1 0 0 14 7 7 0 1 0 0-14z M20 15.5a2 2 0 1 0 0-4 2 2 0 1 0 0 4z M15.5 22a5 5 0 0 1 9 0',
-  'overview': 'M12 10h6v5h-6z M22 10h6v5h-6z M12 19h6v5h-6z M22 19h6v5h-6z',
-  'project': 'M11 13a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H13a2 2 0 0 1-2-2z M11 16h18',
-  'roadmap': 'M12 12h16v12H12z M12 16h16 M16 10v3 M24 10v3 M16 20h3',
-  'sprints': 'M14 24V10 M14 11h12l-2.5 3.5L26 18H14',
-  'team': 'M16.5 15.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 1 0 0 5z M11 23a5.5 5.5 0 0 1 11 0 M24.5 16a2 2 0 1 0 0-4 M25 23a4.5 4.5 0 0 0-2-3.7',
-  'triage': 'M11 19h5l1.5 2.5h5L24 19h5v4a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 11 23z M20 9v7 M16.5 13l3.5 3.5 3.5-3.5',
+  'board': 'M3 3h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M7 3v14 M13 3v14',
+  'github': 'M17 8A7.5 7.5 0 0 0 4 5L2 7 M2 2v5h5 M3 12a7.5 7.5 0 0 0 13 3l2-2 M18 18v-5h-5',
+  'inbox': 'M1 11l3-8h12l3 8v4a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2z M1 11h5l2 3h4l2-3h5',
+  'list': 'M2 4h.1 M7 4h11 M2 10h.1 M7 10h11 M2 16h.1 M7 16h11',
+  'my-issues': 'M10 2a4 4 0 1 0 0 8 4 4 0 1 0 0-8z M2 18c0-3 3-4 8-4s8 1 8 4',
+  'overview': 'M2 2h6v6H2z M12 2h6v6h-6z M2 12h6v6H2z M12 12h6v6h-6z',
+  'project': 'M1 5a2 2 0 0 1 2-2h4l3 3h7a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2z',
+  'roadmap': 'M4 4h12a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M2 9h16 M6 1v3 M14 1v3',
+  'sprints': 'M4 19V2 M4 3h13l-3 4 3 4H4',
+  'team': 'M7 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6z M1 17c0-3 2-4 6-4s6 1 6 4 M14 3a3 3 0 0 1 0 6 M16 13c2 .5 3 2 3 4',
+  'triage': 'M10 1v9 M6 6l4 4 4-4 M2 12v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
 }
 
 /** A page's badge, in the brand's indigo on the default themes. */
