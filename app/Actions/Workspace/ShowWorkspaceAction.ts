@@ -6,6 +6,37 @@ import { currentUser, ensureUserWorkspace, jsonResponse, resolveUserTeamContext 
 import { decryptSecret, maskSecret } from '../../Support/crypto'
 import { publicRepo, safeJsonArray } from '../../Support/presenters'
 
+interface CountRow {
+  board_id: number
+  priority: string
+  total: number
+  open: number
+  started: number
+  synced: number
+}
+
+function summarizeCards(countRows: CountRow[]) {
+  const boards = new Map<number, { total: number, open: number }>()
+  const priorities = new Map<string, number>()
+  let total = 0
+  let open = 0
+  let started = 0
+  let synced = 0
+  for (const row of countRows) {
+    const board = boards.get(Number(row.board_id)) ?? { total: 0, open: 0 }
+    board.total += Number(row.total)
+    board.open += Number(row.open)
+    boards.set(Number(row.board_id), board)
+    if (Number(row.open))
+      priorities.set(row.priority, (priorities.get(row.priority) ?? 0) + Number(row.open))
+    total += Number(row.total)
+    open += Number(row.open)
+    started += Number(row.started)
+    synced += Number(row.synced)
+  }
+  return { boards, priorities, total, open, started, synced }
+}
+
 export default new Action({
   name: 'ShowWorkspaceAction',
   description: 'GET /workspace',
@@ -23,16 +54,9 @@ export default new Action({
     const closedSql = `(col.state_category IN ('completed', 'canceled') OR (col.state_category IS NULL AND col.github_state_mapping = 'closed'))`
     const openSql = `NOT ${closedSql}`
     const startedSql = `(col.state_category = 'started' OR (col.state_category IS NULL AND col.slug = 'in-progress'))`
-    const [boards, activities, conn, statsRows, priorityRows] = await Promise.all([
+    const [boardRows, activities, conn, countRows] = await Promise.all([
       db.unsafe(
-        `SELECT b.*,
-                (SELECT COUNT(*) FROM cards c WHERE c.board_id = b.id AND c.is_archived = 0) AS card_count,
-                (SELECT COUNT(*) FROM cards c
-                   JOIN board_columns col ON col.id = c.column_id
-                  WHERE c.board_id = b.id AND c.is_archived = 0 AND ${openSql}) AS open_count
-           FROM boards b
-          WHERE b.workspace_id = ? AND b.is_archived = 0
-          ORDER BY b.position ASC, b.id ASC`,
+        'SELECT * FROM boards WHERE workspace_id = ? AND is_archived = 0 ORDER BY position ASC, id ASC',
         [workspace.id],
       ) as unknown as Promise<any[]>,
       db.unsafe(
@@ -40,29 +64,28 @@ export default new Action({
         [workspace.id],
       ) as unknown as Promise<any[]>,
       getWorkspaceConnection(workspace.id),
+      // One pass over the cards answers the board counts, the totals and the priorities.
       db.unsafe(
-        `SELECT
-           COUNT(*) AS total_cards,
-           SUM(CASE WHEN ${closedSql} THEN 1 ELSE 0 END) AS done_cards,
-           SUM(CASE WHEN ${startedSql} AND ${openSql} THEN 1 ELSE 0 END) AS in_progress_cards,
-           SUM(CASE WHEN c.priority = 'urgent' AND ${openSql} THEN 1 ELSE 0 END) AS urgent_open,
-           SUM(CASE WHEN c.github_issue_number IS NOT NULL THEN 1 ELSE 0 END) AS github_synced_cards
-         FROM cards c
-         JOIN boards b ON b.id = c.board_id
-         JOIN board_columns col ON col.id = c.column_id
-        WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0`,
-        [workspace.id],
-      ) as unknown as Promise<any[]>,
-      db.unsafe(
-        `SELECT c.priority, COUNT(*) AS count
+        `SELECT c.board_id, c.priority,
+                COUNT(*) AS total,
+                SUM(CASE WHEN ${openSql} THEN 1 ELSE 0 END) AS open,
+                SUM(CASE WHEN ${startedSql} AND ${openSql} THEN 1 ELSE 0 END) AS started,
+                SUM(CASE WHEN c.github_issue_number IS NOT NULL THEN 1 ELSE 0 END) AS synced
            FROM cards c
            JOIN boards b ON b.id = c.board_id
            JOIN board_columns col ON col.id = c.column_id
-          WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND ${openSql}
-          GROUP BY c.priority`,
+          WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0
+          GROUP BY c.board_id, c.priority`,
         [workspace.id],
-      ) as unknown as Promise<Array<{ priority: string, count: number }>>,
+      ) as unknown as Promise<CountRow[]>,
     ])
+
+    const counts = summarizeCards(countRows ?? [])
+    const boards = (boardRows ?? []).map(board => ({
+      ...board,
+      card_count: counts.boards.get(Number(board.id))?.total ?? 0,
+      open_count: counts.boards.get(Number(board.id))?.open ?? 0,
+    }))
 
     const repos = conn
       ? (((await db.unsafe(
@@ -70,8 +93,6 @@ export default new Action({
           [conn.id],
         )) as unknown as any[]) ?? [])
       : []
-
-    const statsRow = (statsRows ?? [])[0] ?? {}
 
     return jsonResponse({
       user: {
@@ -84,16 +105,16 @@ export default new Action({
       boards,
       activities,
       stats: {
-        totalCards: Number(statsRow.total_cards || 0),
-        doneCards: Number(statsRow.done_cards || 0),
-        openCards: Math.max(0, Number(statsRow.total_cards || 0) - Number(statsRow.done_cards || 0)),
-        inProgressCards: Number(statsRow.in_progress_cards || 0),
-        urgentOpen: Number(statsRow.urgent_open || 0),
-        githubSyncedCards: Number(statsRow.github_synced_cards || 0),
+        totalCards: counts.total,
+        doneCards: counts.total - counts.open,
+        openCards: counts.open,
+        inProgressCards: counts.started,
+        urgentOpen: counts.priorities.get('urgent') ?? 0,
+        githubSyncedCards: counts.synced,
         syncedReposCount: repos.filter(r => Boolean(r.sync_enabled)).length,
         totalReposCount: repos.length,
       },
-      priorityBreakdown: priorityRows,
+      priorityBreakdown: [...counts.priorities].sort().map(([priority, count]) => ({ priority, count })),
       github: conn
         ? {
             connected: true,
