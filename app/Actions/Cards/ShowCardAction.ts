@@ -1,0 +1,42 @@
+import { Action } from '@stacksjs/actions/runtime'
+import { db } from '@stacksjs/database'
+import { currentUser, findOwnedCard, jsonResponse } from '../../Support/access'
+import { hydrateCardRelations, hydrateCommentReactions } from '../../Support/board-data'
+import { deployments, rows } from '../../Support/cards'
+import { formatCard, publicComment } from '../../Support/presenters'
+
+export default new Action({
+  name: 'ShowCardAction',
+  description: 'GET /cards/:cardId',
+  method: 'GET',
+
+  async handle(request) {
+    const user = await currentUser(request)
+    if (!user)
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+
+    const card = await findOwnedCard(user, Number(request.params?.cardId))
+    if (!card)
+      return jsonResponse({ error: 'Card not found' }, 404)
+
+    const checklists = ((await db.unsafe('SELECT * FROM card_checklists WHERE card_id = ? ORDER BY position ASC, id ASC', [card.id])) as unknown as any[]) ?? []
+    const comments = ((await db.unsafe('SELECT * FROM card_comments WHERE card_id = ? ORDER BY id ASC', [card.id])) as unknown as any[]) ?? []
+    const activities = ((await db.unsafe('SELECT * FROM activity_logs WHERE card_id = ? ORDER BY id DESC LIMIT 20', [card.id])) as unknown as any[]) ?? []
+    const reactionMap = await hydrateCommentReactions(comments.map(c => Number(c.id)), user.id)
+    const relations = await hydrateCardRelations(card.id)
+    const subIssues = await rows(
+      'SELECT id, board_id, column_id, card_key, title, priority, assignee_name, is_archived FROM cards WHERE parent_card_id = ? AND is_archived = 0 ORDER BY position ASC, id ASC',
+      [card.id],
+    )
+
+    return jsonResponse({
+      card: formatCard(card, { total: checklists.length, done: checklists.filter(i => Boolean(i.is_completed)).length }, comments.length),
+      checklists: checklists.map(i => ({ ...i, is_completed: Boolean(i.is_completed) })),
+      comments: comments.map(c => publicComment(c, reactionMap.get(Number(c.id)) ?? [])),
+      activities,
+      relations,
+      sub_issues: subIssues,
+      deployments: await deployments(card.id),
+    })
+  },
+})

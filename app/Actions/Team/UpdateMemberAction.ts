@@ -1,0 +1,54 @@
+import { Action } from '@stacksjs/actions/runtime'
+import { db } from '@stacksjs/database'
+import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from '../../Support/access'
+import { first, invalid } from '../../Support/cards'
+
+export default new Action({
+  name: 'UpdateMemberAction',
+  description: 'PATCH /team/members/:userId',
+  method: 'PATCH',
+
+  async handle(request) {
+    const user = await currentUser(request)
+    if (!user)
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+
+    const teamContext = await resolveUserTeamContext(user.id, request)
+    if (!teamContext.activeTeam)
+      return jsonResponse({ error: 'No active team workspace.' }, 400)
+
+    const workspace = await ensureUserWorkspace(user, request, teamContext)
+    if (!await canManageWorkspace(user.id, workspace.id, teamContext.activeTeam.id))
+      return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+
+    const targetUserId = Number(request.params?.userId)
+    const member = await first(
+      'SELECT * FROM team_members WHERE team_id = ? AND user_id = ? AND status = \'active\' LIMIT 1',
+      [teamContext.activeTeam.id, targetUserId],
+    )
+    if (!member)
+      return jsonResponse({ error: 'Team member not found' }, 404)
+
+    const body = await readJsonBody(request)
+    const role = String(body.role || '').trim().toLowerCase()
+    if (!['owner', 'admin', 'member'].includes(role))
+      return invalid('role', 'Role must be owner, admin, or member.')
+
+    const callerRole = teamContext.activeTeam.role
+    if ((role === 'owner' || member.role === 'owner') && callerRole !== 'owner')
+      return jsonResponse({ error: 'Only a workspace owner can assign or modify the owner role.' }, 403)
+
+    if (member.role === 'owner' && role !== 'owner') {
+      const owners = await first<{ n: number }>(
+        'SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND role = \'owner\' AND status = \'active\'',
+        [teamContext.activeTeam.id],
+      )
+      if (Number(owners?.n ?? 0) <= 1)
+        return jsonResponse({ error: 'Cannot demote the last workspace owner.' }, 409)
+    }
+
+    const now = new Date().toISOString()
+    await db.unsafe('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ?', [role, now, member.id])
+    return jsonResponse({ ok: true, member: { id: member.id, team_id: member.team_id, user_id: member.user_id, role } })
+  },
+})

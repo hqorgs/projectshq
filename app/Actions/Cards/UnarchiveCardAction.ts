@@ -1,0 +1,42 @@
+import { Action } from '@stacksjs/actions/runtime'
+import { db } from '@stacksjs/database'
+import { currentUser, findOwnedCard, jsonResponse, recordActivity } from '../../Support/access'
+import { compactLane, first } from '../../Support/cards'
+import { publishWorkspaceEvent } from '../../Support/events'
+import { formatUpdatedCard } from '../../Support/presenters'
+
+export default new Action({
+  name: 'UnarchiveCardAction',
+  description: 'POST /cards/:cardId/unarchive',
+  method: 'POST',
+
+  async handle(request) {
+    const user = await currentUser(request)
+    if (!user)
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+
+    const card = await findOwnedCard(user, Number(request.params?.cardId))
+    if (!card)
+      return jsonResponse({ error: 'Card not found' }, 404)
+    if (!card.is_archived)
+      return jsonResponse({ ok: true, card: await formatUpdatedCard(card) })
+
+    const updated = await db.transaction(async () => {
+      const posRow = await first<{ pos: number }>(
+        'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0',
+        [card.column_id],
+      )
+      const row = await first(
+        'UPDATE cards SET is_archived = 0, position = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
+        [Number(posRow?.pos ?? 0), new Date().toISOString(), card.id],
+      )
+      await compactLane(card.column_id)
+      await recordActivity({ workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id,
+        actorUserId: user.id, actorName: user.name, action: 'card.unarchived', summary: `Restored ${card.card_key} from archive.` })
+      return row
+    })
+
+    publishWorkspaceEvent({ type: 'card.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
+    return jsonResponse({ ok: true, card: await formatUpdatedCard(updated) })
+  },
+})

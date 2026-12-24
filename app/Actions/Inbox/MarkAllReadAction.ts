@@ -1,0 +1,42 @@
+import { Action } from '@stacksjs/actions/runtime'
+import { db } from '@stacksjs/database'
+import { currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
+import { rows } from '../../Support/cards'
+
+export default new Action({
+  name: 'MarkAllReadAction',
+  description: 'POST /inbox/read-all',
+  method: 'POST',
+
+  async handle(request) {
+    const user = await currentUser(request)
+    if (!user)
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+
+    const workspace = await ensureUserWorkspace(user, request)
+    const body = await readJsonBody(request)
+    const rawIds = Array.isArray(body.ids)
+      ? body.ids.map(Number).filter(n => Number.isSafeInteger(n) && n > 0).slice(0, 200)
+      : null
+    const ids = rawIds
+      ? (rawIds.length
+          ? (await rows<{ id: number }>(
+              'SELECT id FROM activity_logs WHERE workspace_id = ? AND id IN (SELECT value FROM json_each(?))',
+              [workspace.id, JSON.stringify(rawIds)],
+            )).map(r => Number(r.id))
+          : [])
+      : (await rows<{ id: number }>('SELECT id FROM activity_logs WHERE workspace_id = ? ORDER BY id DESC LIMIT 100', [workspace.id])).map(r => Number(r.id))
+    const now = new Date().toISOString()
+    await db.transaction(async () => {
+      for (const id of ids) {
+        await db.unsafe(
+          `INSERT INTO inbox_item_states (user_id, workspace_id, activity_log_id, read_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(user_id, activity_log_id) DO UPDATE SET read_at = COALESCE(inbox_item_states.read_at, excluded.read_at), updated_at = excluded.updated_at`,
+          [user.id, workspace.id, id, now, now, now],
+        )
+      }
+    })
+    return jsonResponse({ ok: true, marked: ids.length })
+  },
+})

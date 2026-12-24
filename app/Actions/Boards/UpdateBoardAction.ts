@@ -1,0 +1,43 @@
+import { Action } from '@stacksjs/actions/runtime'
+import { db } from '@stacksjs/database'
+import { canManageWorkspace, currentUser, findOwnedBoard, jsonResponse, readJsonBody } from '../../Support/access'
+import { publishWorkspaceEvent } from '../../Support/events'
+
+export default new Action({
+  name: 'UpdateBoardAction',
+  description: 'PATCH /boards/:boardId',
+  method: 'PATCH',
+
+  async handle(request) {
+    const user = await currentUser(request)
+    if (!user)
+      return jsonResponse({ error: 'Unauthorized' }, 401)
+
+    const boardId = Number(request.params?.boardId)
+    const board = await findOwnedBoard(user, boardId)
+    if (!board)
+      return jsonResponse({ error: 'Board not found' }, 404)
+
+    const body = await readJsonBody(request)
+    const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : board.name
+    const description = typeof body.description === 'string' ? body.description.trim().slice(0, 500) : board.description
+    const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : board.color
+    const icon = typeof body.icon === 'string' && body.icon.trim().startsWith('i-') ? body.icon.trim().slice(0, 80) : board.icon
+    const defaultView = ['board', 'list', 'sprints', 'roadmap'].includes(String(body.default_view)) ? String(body.default_view) : (board.default_view || 'board')
+    if (body.github_repo_full_name !== undefined && !await canManageWorkspace(user.id, board.workspace_id))
+      return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+
+    const githubRepo = body.github_repo_full_name !== undefined
+      ? (body.github_repo_full_name ? String(body.github_repo_full_name).trim().slice(0, 255) : null)
+      : board.github_repo_full_name
+    const now = new Date().toISOString()
+
+    await db.unsafe(
+      'UPDATE boards SET name = ?, description = ?, color = ?, icon = ?, default_view = ?, github_repo_full_name = ?, updated_at = ? WHERE id = ?',
+      [name, description, color, icon, defaultView, githubRepo, now, board.id],
+    )
+    const updated = ((await db.unsafe('SELECT * FROM boards WHERE id = ? LIMIT 1', [board.id])) as unknown as any[])[0]
+    publishWorkspaceEvent({ type: 'board.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
+    return jsonResponse({ board: updated })
+  },
+})
