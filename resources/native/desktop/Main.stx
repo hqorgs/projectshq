@@ -3007,6 +3007,7 @@ const repoSortOptions = [
   { label: 'Open issues', value: 'issues' },
   { label: 'Recent sync', value: 'synced' },
   { label: 'Name', value: 'name' },
+const repoBoardOptions = [{ label: 'Shared board', value: 'shared' }, { label: 'Own board', value: 'own' }]
 ]
 
 // Team Board roster & computed lanes
@@ -8205,15 +8206,15 @@ onMount(() => {
 
     <!-- Connected GitHub Status + Repo List -->
     <View :if="githubInfo().connected" class="flex-col gap-[12px]">
-      <View class="flex-col gap-[10px] p-[16px] border rounded-[10px]" :style="theme().panel">
-        <View class="flex-col gap-[3px]">
-          <Text accessibilityRole="header" class="font-semibold text-[17px]" :text="'GitHub @' + (githubInfo().account_login || 'connected')" />
-          <Text class="text-[12px]" :style="theme().secondary" :text="githubInfo().last_sync_summary || (stats().syncedReposCount + ' synced repositories ready')" />
+      <View :class="narrowWindow() || compactDetail() ? 'flex-col gap-[10px] p-[16px] border rounded-[10px]' : 'flex-row gap-[12px] items-center p-[16px] border rounded-[10px]'" :style="theme().panel">
+        <View :class="narrowWindow() || compactDetail() ? 'flex-col gap-[3px]' : 'flex-1 flex-col gap-[3px] min-w-0'">
+          <Text accessibilityRole="header" class="font-semibold text-[17px]" :numberOfLines="1" :text="'GitHub @' + (githubInfo().account_login || 'connected')" />
+          <Text class="text-[12px]" :style="theme().secondary" :text="githubInfo().last_sync_summary || (stats().syncedReposCount ? 'Syncing ' + stats().syncedReposCount + (stats().syncedReposCount === 1 ? ' repository' : ' repositories') : 'No repositories are syncing yet')" />
         </View>
         <View class="flex-row flex-wrap gap-[8px] items-center">
-          <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing…' : 'Sync Enabled Repos'" @click="handleSyncAllGitHub(false)" />
-          <Button variant="secondary" :style="theme().text" class="h-[26px] text-[12px]" :disabled="syncingGithub()" title="Enable & Sync All" @click="handleSyncAllGitHub(true)" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="syncingGithub()" title="Discover Repos" @click="handleDiscoverRepos()" />
+          <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing…' : 'Sync Now'" @click="handleSyncAllGitHub(false)" />
+          <Button variant="secondary" :style="theme().text" class="h-[26px] text-[12px]" :disabled="syncingGithub()" title="Turn On All" tooltip="Turn on sync for every repository, then sync" @click="handleSyncAllGitHub(true)" />
+          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="syncingGithub()" title="Find Repositories" @click="handleDiscoverRepos()" />
           <Button variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Disconnect" @click="handleDisconnectGitHub()" />
         </View>
       </View>
@@ -8251,7 +8252,7 @@ onMount(() => {
         <Icon :symbol="ghRepoCounts().total ? 'magnifyingglass' : 'tray'" class="h-[24px] w-[24px]" :style="theme().metadata" />
         <Text class="font-semibold text-[15px]" :text="ghRepoCounts().total ? 'No matching repositories' : 'No repositories found'" />
         <Button :if="ghRepoCounts().total" testID="reset-repositories" variant="secondary" title="Show All Repositories" class="h-[26px] text-[12px]" @click="setGhRepoSearchInput(''); ghRepoFilter.set('all')" />
-        <Text :if="!ghRepoCounts().total" class="text-[13px]" :style="theme().metadata" text="Use Discover Repos to look for repositories you can access." />
+        <Text :if="!ghRepoCounts().total" class="text-[13px]" :style="theme().metadata" text="Use Find Repositories to look for repositories you can access." />
       </View>
       <View :if="filteredGitHubRepos().length" class="flex-col gap-[6px]" accessibilityRole="list" accessibilityLabel="GitHub repositories">
         <View
@@ -8273,12 +8274,13 @@ onMount(() => {
               :disabled="ghBusyRepoId() === row.repo.id"
               @change="handleToggleRepoSync(row.repo)"
             />
-            <Button variant="secondary" class="h-[26px] w-[94px] text-[12px]" :style="theme().text"
-              :tooltip="row.ownBoard ? 'Switch to the shared board' : 'Use a separate board for this repository'"
-              :title="row.ownBoard ? 'Own Board' : 'Unified'"
-              :accessibilityLabel="'Toggle board mode for ' + row.repo.full_name"
+            <Picker class="h-[26px] w-[122px] text-[12px]"
+              tooltip="Where this repository's issues go"
+              :accessibilityLabel="'Board for ' + row.repo.full_name"
+              :options="repoBoardOptions"
+              :value="row.ownBoard ? 'own' : 'shared'"
               :disabled="ghBusyRepoId() === row.repo.id"
-              @click="handleToggleRepoBoardMode(row.repo)"
+              @change="if (($event.value === 'own') !== row.ownBoard) void handleToggleRepoBoardMode(row.repo)"
             />
             <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
               :title="ghBusyRepoId() === row.repo.id ? 'Syncing…' : 'Sync'"
