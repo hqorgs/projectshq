@@ -23,11 +23,11 @@ export function approvalUrl(code: string) {
   return url.toString()
 }
 
-export function authorizedOrigin(request: Request) {
+export function authorizedOrigin(request: Pick<Request, 'headers'>) {
   return /^Bearer /i.test(request.headers.get('authorization') || '') || sameOrigin(request, { allowMissingOrigin: false })
 }
 
-export async function credential(request: Request, write = false) {
+export async function credential(request: Pick<Request, 'headers'>, write = false) {
   const value = request.headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1]
   if (!value)
     return null
