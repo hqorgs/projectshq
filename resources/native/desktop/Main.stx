@@ -997,6 +997,15 @@ const selectedCard = derived<ProjectsCard | null>(() => {
 })
 
 const contentWidth = state(0)
+// The width the columns were last laid out for. Scrolling to one before then measures its old place.
+const laidOutWidth = state(0)
+let layoutTimer: ReturnType<typeof setTimeout> | null = null
+function resizeContent(width: number): void {
+  contentWidth.set(width)
+  if (layoutTimer)
+    clearTimeout(layoutTimer)
+  layoutTimer = setTimeout(() => laidOutWidth.set(Math.round(width)), 80)
+}
 const inspectorSection = state<Section>('board')
 const inspectorCollapsed = state(false)
 const inspecting = derived(() => Boolean(selectedCard()) && inspectorSection() === activeSection())
@@ -1137,7 +1146,7 @@ const selectedScrollTarget = derived(() => {
   if (!inspecting() || (activeSection() !== 'board' && activeSection() !== 'list'))
     return null
   const id = activeSection() === 'board' ? 'board-lane-' + selectedCard()?.column_id : 'list-card-' + selectedCardId()
-  return { id, margin: 12, key: String(selectedCardId()) + '-' + boardMinWidth() }
+  return { id, margin: 12, key: selectedCardId() + '-' + laidOutWidth() }
 })
 const laneScrollTarget = derived(() => {
   const card = selectedCard()
@@ -6507,6 +6516,8 @@ onMount(() => {
       clearTimeout(ghSearchDebounceTimer)
     if (cmdSearchTimer)
       clearTimeout(cmdSearchTimer)
+    if (layoutTimer)
+      clearTimeout(layoutTimer)
     liveRefresh?.cancel()
     stopSseStream?.()
     stopSseStream = null
@@ -6908,7 +6919,7 @@ onMount(() => {
     </View>
   </View>
   <div data-native="SplitView" testID="detail-split" dividerStyle="thin" autosaveName="projectshq-inspector" class="flex-1 min-h-0"
-    @resize="contentWidth.set($event.sizes[0])"
+    @resize="resizeContent($event.sizes[0])"
     @collapse-change="if (inspecting()) inspectorCollapsed.set($event.collapsed)">
   <View minSize="310" class="flex-col min-w-0">
   <ScrollView :if="profile()" testID="workspace-scroll" class="flex-1"
