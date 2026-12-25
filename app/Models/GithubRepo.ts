@@ -21,6 +21,9 @@ export default defineModel({
 
   attributes: {
     comments_pending: { default: 0, validation: { rule: schema.number() } },
+    // Everything on GitHub up to these moments is saved here, so a sync reads only what came after.
+    issues_since: { nullable: true, validation: { rule: schema.string().max(64).optional() } },
+    comments_since: { nullable: true, validation: { rule: schema.string().max(64).optional() } },
     sync_lock: { nullable: true, validation: { rule: schema.string().optional() } },
     sync_lock_at: { nullable: true, validation: { rule: schema.string().optional() } },
     connection_id: {

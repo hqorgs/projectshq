@@ -98,7 +98,8 @@ async function reconcile(conn: GithubConnectionRow, discovery: Discovery, autoEn
   }
   return rows<GithubRepoRow>(
     `SELECT id, connection_id, board_id, github_repo_id, full_name, owner, name, description, html_url, is_private, is_archived,
-     default_branch, open_issues_count, sync_enabled, auto_create_board, etag, comments_pending, last_synced_at
+     default_branch, open_issues_count, sync_enabled, auto_create_board, etag, comments_pending,
+     issues_since, comments_since, last_synced_at
      FROM github_repos WHERE connection_id = ? ORDER BY sync_enabled DESC, open_issues_count DESC, full_name`,
     [conn.id],
   )

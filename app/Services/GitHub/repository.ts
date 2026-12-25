@@ -37,6 +37,8 @@ export interface GithubRepoRow {
   sync_enabled: number
   auto_create_board: number
   comments_pending: number
+  issues_since: string | null
+  comments_since: string | null
   etag: string | null
   last_synced_at: string | null
 }

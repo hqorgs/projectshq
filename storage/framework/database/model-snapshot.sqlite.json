@@ -1624,6 +1624,24 @@
             "isUnique": false,
             "isNullable": true,
             "hasDefault": false
+          },
+          {
+            "name": "issues_since",
+            "type": "string",
+            "isPrimaryKey": false,
+            "isUnique": false,
+            "isNullable": true,
+            "hasDefault": false,
+            "maxLength": 64
+          },
+          {
+            "name": "comments_since",
+            "type": "string",
+            "isPrimaryKey": false,
+            "isUnique": false,
+            "isNullable": true,
+            "hasDefault": false,
+            "maxLength": 64
           }
         ],
         "indexes": [
@@ -4049,7 +4067,7 @@
       }
     ]
   },
-  "hash": "33c91a2e4be0386de56478b54ddd0943df96431ddd4e964931b06f14c4009114",
+  "hash": "84fc26475853acd0cd7e237104ac5cc4e89d455f05548808d185073987177d33",
   "dialect": "sqlite",
-  "updatedAt": "2026-12-24T18:20:03.163Z"
+  "updatedAt": "2026-12-25T00:13:04.148Z"
 }
