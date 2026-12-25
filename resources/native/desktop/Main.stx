@@ -1048,6 +1048,9 @@ function resizeContent(width: number): void {
 }
 const inspectorSection = state<Section>('board')
 const inspectorCollapsed = state(false)
+// The split view restores the pane as it was at quit, and then only follows a change. Quitting with an
+// issue open would leave an empty pane at the next launch, so its state is first given after that.
+const splitRestored = state(false)
 const inspecting = derived(() => Boolean(selectedCard()) && inspectorSection() === activeSection())
 const compactDetail = derived(() => inspecting() && !inspectorCollapsed() && (!contentWidth() || contentWidth() < 800))
 const stackedBoard = derived(() => compactDetail() && (contentWidth() ? contentWidth() < 560 : narrowWindow()))
@@ -6372,7 +6375,12 @@ const splash = derived(() => computeLaunchSplashVisuals({
 }))
 const dashboardShellStyle = derived(() => splash().dashboardStyle(theme().canvas))
 onMount(() => {
-  // Keeps "Synced 4m ago" true, and tries again by itself while the server is out of reach.
+  const timer = setTimeout(() => splitRestored.set(true), 400)
+  return () => clearTimeout(timer)
+})
+
+onMount(() => {
+  // Keeps "Updated 4m ago" true, and tries again by itself while the server is out of reach.
   clockTimer = setInterval(() => {
     if (!appIsActive)
       return
@@ -8442,7 +8450,7 @@ onMount(() => {
   </View>
   </View>
 
-  <View testID="detail-pane" initialSize="392" minSize="366" maxSize="568" collapsible :collapsed="!inspecting() || inspectorCollapsed()" class="flex-col w-[392px]">
+  <View testID="detail-pane" initialSize="392" minSize="366" maxSize="568" collapsible :collapsed="splitRestored() ? !inspecting() || inspectorCollapsed() : undefined" class="flex-col w-[392px]">
   <View :if="!inspecting()" class="flex-1 flex-col gap-[8px] items-center justify-center">
     <Icon symbol="sidebar.right" class="h-[24px] w-[24px]" :style="theme().secondary" aria-hidden="true" />
     <Text :style="theme().secondary" text="Select an issue to inspect it." />
