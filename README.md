@@ -41,11 +41,10 @@ Generate a key only for a new installation. Preserve the existing `APP_KEY` on u
 
 ## Building the macOS app
 
-The AppKit controls, split view and appearance support use changes newer than the packages in the lockfile. To reproduce the tested build on macOS, use [stx at 757216b6ed0](https://github.com/stacksjs/stx/commit/757216b6ed06b6d256d56091d23ca5951d8e3360) and [Craft at 270a5aa74](https://github.com/craft-native/craft/commit/270a5aa741dae44d75ee509bbe710e6220c07116). Install dependencies in each checkout. With both repos next to ProjectsHQ, run these commands from the ProjectsHQ root.
+The installed packages contain everything the app needs. On a Mac with Xcode, run these commands from the ProjectsHQ root.
 
 ```sh
-STX_NATIVE_SRC="$PWD/../stx/packages/stx/src/native/index.ts" \
-CRAFT_MACOS_SRC="$PWD/../craft/packages/macos/src/index.ts" \
+bun install
 ./buddy build:desktop
 codesign --verify --deep --strict storage/framework/desktop/macos/ProjectsHQ.app
 ```
