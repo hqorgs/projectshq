@@ -56,6 +56,8 @@ export interface GitHubIssue {
 
 export interface GitHubComment {
   id: number
+  /** Names the issue, on a list of a whole repository's comments. */
+  issue_url?: string
   body: string
   html_url: string
   user: { login: string, avatar_url?: string } | null
@@ -94,7 +96,8 @@ async function githubRequest<T>(
     throw new Error('Reconnect GitHub or verify APP_KEY. The stored token could not be read.')
 
   for (let attempt = 0; ; attempt++) {
-    const retry = method === 'GET' && attempt < 2
+    // The GraphQL requests here only read, so they are as safe to repeat as a GET.
+    const retry = (method === 'GET' || path === '/graphql') && attempt < 2
     const delay = 150 * 2 ** attempt
     let res: Response
     let text: string
@@ -145,18 +148,22 @@ interface PageOptions {
   maxPages?: number
   fetcher?: FetchLike
   etag?: string | null
+  /** For a newest-first list: stop at rows last updated before this moment. */
+  until?: string | null
 }
 
 // Follow GitHub's next link by page number, never by an arbitrary URL with our
 // credentials attached. A page limit or malformed response is a partial read.
-async function pages<T extends { id: number }>(
+async function pages<T extends { id: number, updated_at?: string }>(
   token: string,
   path: string,
   options: PageOptions,
   size = 100,
-): Promise<{ rows: T[], etag: string | null, notModified: boolean }> {
+): Promise<{ rows: T[], etag: string | null, notModified: boolean, readAt: number }> {
   const rows = new Map<number, T>()
+  const until = options.until ? Date.parse(options.until) : Number.NaN
   let etag: string | null = null
+  let readAt = Date.now()
   for (let page = 1; ; page++) {
     if (options.maxPages !== undefined && page > options.maxPages)
       throw new Error(`Incomplete GitHub import for ${path}. More pages are available.`)
@@ -169,21 +176,29 @@ async function pages<T extends { id: number }>(
       },
     )
     if (page === 1 && res.status === 304 && options.etag)
-      return { rows: [], etag: options.etag, notModified: true }
+      return { rows: [], etag: options.etag, notModified: true, readAt }
     if (!Array.isArray(res.data))
       throw new Error(`Invalid GitHub page for ${path}`)
-    if (page === 1)
+    if (page === 1) {
       etag = res.headers.get('etag')
+      // GitHub's own clock, which is the one the rows are dated by.
+      readAt = Date.parse(res.headers.get('date') ?? '') || readAt
+    }
     const count = rows.size
+    let reachedKnown = false
     for (const row of res.data) {
       if (!row?.id)
         throw new Error(`Missing GitHub ID for ${path}`)
+      if (Date.parse(row.updated_at ?? '') < until) {
+        reachedKnown = true
+        continue
+      }
       if (!rows.has(row.id))
         rows.set(row.id, row)
     }
     const link = res.headers.get('link')
-    if (link ? !link.includes('rel="next"') : res.data.length < size)
-      return { rows: [...rows.values()], etag, notModified: false }
+    if (reachedKnown || (link ? !link.includes('rel="next"') : res.data.length < size))
+      return { rows: [...rows.values()], etag, notModified: false, readAt }
     if (count === rows.size)
       throw new Error(`GitHub returned a repeated page for ${path}`)
   }
@@ -219,12 +234,90 @@ export async function listRepoIssues(
   token: string,
   fullName: string,
   options: PageOptions & { state?: 'open' | 'closed' | 'all', since?: string | null } = {},
-): Promise<{ notModified: boolean, etag: string | null, issues: GitHubIssue[] }> {
+): Promise<{ notModified: boolean, etag: string | null, issues: GitHubIssue[], readAt: number }> {
   const qs = new URLSearchParams({ state: options.state ?? 'all', sort: 'updated', direction: 'desc' })
   if (options.since)
     qs.set('since', options.since)
-  const { rows, etag, notModified } = await pages<GitHubIssue>(token, `/repos/${fullName}/issues?${qs}`, options)
-  return { issues: rows, etag, notModified }
+  const { rows, etag, notModified, readAt } = await pages<GitHubIssue>(token, `/repos/${fullName}/issues?${qs}`, options)
+  return { issues: rows, etag, notModified, readAt }
+}
+
+/**
+ * Every comment in a repository updated since a moment, oldest first, a page at a time, so a
+ * caller can save its place. Each page starts from the last comment read, because GitHub
+ * refuses page numbers deep into a long list.
+ */
+export async function* repositoryComments(
+  token: string,
+  fullName: string,
+  since: string | null,
+  fetcher?: FetchLike,
+): AsyncGenerator<GitHubComment[]> {
+  let from = since
+  let previous = 0
+  for (let page = 1; ;) {
+    const qs = new URLSearchParams({ sort: 'updated', direction: 'asc', per_page: '100', page: String(page) })
+    if (from)
+      qs.set('since', from)
+    const path = `/repos/${fullName}/issues/comments?${qs}`
+    const { data } = await githubRequest<GitHubComment[]>(path, token, { fetcher })
+    if (!Array.isArray(data))
+      throw new Error(`Invalid GitHub page for ${path}`)
+    if (data.length)
+      yield data
+    if (data.length < 100)
+      return
+    const { id, updated_at: last } = data[data.length - 1]!
+    if (id === previous)
+      throw new Error(`GitHub returned a repeated page for ${path}`)
+    previous = id
+    if (last && last !== from) {
+      from = last
+      page = 1
+    }
+    else {
+      page++
+    }
+  }
+}
+
+const CHANGES_PER_REQUEST = 50
+
+/**
+ * When each repository's issues (and pull requests, if asked) last changed, as milliseconds, with
+ * 0 for none. This is one GraphQL request for every 50 repositories, counted apart from the hourly
+ * REST limit. A repository GitHub does not answer for is left out.
+ */
+export async function lastIssueChanges(
+  token: string,
+  repos: Array<{ id: number, owner: string, name: string }>,
+  pullRequests: boolean,
+  fetcher?: FetchLike,
+): Promise<Map<number, number>> {
+  type Latest = { nodes?: Array<{ updatedAt?: string } | null> }
+  const latest = '(first: 1, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { updatedAt } }'
+  const changes = new Map<number, number>()
+  for (let start = 0; start < repos.length; start += CHANGES_PER_REQUEST) {
+    const batch = repos.slice(start, start + CHANGES_PER_REQUEST)
+    const names = batch.map((_, i) => `$o${i}: String!, $n${i}: String!`).join(', ')
+    const fields = batch.map((_, i) =>
+      `r${i}: repository(owner: $o${i}, name: $n${i}) { issues${latest}${pullRequests ? ` pullRequests${latest}` : ''} }`)
+    const { data } = await githubRequest<{ data?: Record<string, { issues?: Latest, pullRequests?: Latest } | null> | null }>('/graphql', token, {
+      method: 'POST',
+      body: {
+        query: `query(${names}) { ${fields.join(' ')} }`,
+        variables: Object.fromEntries(batch.flatMap((repo, i) => [[`o${i}`, repo.owner], [`n${i}`, repo.name]])),
+      },
+      fetcher,
+    })
+    for (const [i, repo] of batch.entries()) {
+      const answer = data?.data?.[`r${i}`]
+      const lists = pullRequests ? [answer?.issues, answer?.pullRequests] : [answer?.issues]
+      if (lists.every(list => Array.isArray(list?.nodes)))
+        changes.set(repo.id, Math.max(...lists.map(list => Date.parse(list?.nodes?.[0]?.updatedAt ?? '') || 0)))
+    }
+  }
+  return changes
 }
 
 export async function listIssueComments(
