@@ -346,8 +346,13 @@ const focusedColumnId = state<number | null>(null)
 const mainScrollResetKey = state(1)
 const workspacePosition = state({ key: 1, x: 0, y: 0 })
 const leftmostColumn = state(0)
-const columnCardLimit = state(40)
-const listCardLimit = state(80)
+// Drawing an issue costs far more than knowing about it. Columns and the list draw about a
+// window's worth, and grow as they are scrolled.
+const LIST_ROWS = 36
+const BACKLOG_ROWS = 24
+const columnLimits = state<Record<number, number>>({})
+const listCardLimit = state(LIST_ROWS)
+const swimlaneCellLimit = state(12)
 
 let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
 function setSearchQueryInput(next: string): void {
@@ -383,16 +388,39 @@ function resetMainScroll(): void {
   mainScrollResetKey.set(mainScrollResetKey() + 1)
   leftmostColumn.set(0)
   workspacePosition.set({ key: workspacePosition().key + 1, x: 0, y: 0 })
+  columnLimits.set({})
+  listCardLimit.set(LIST_ROWS)
+  backlogLimit.set(BACKLOG_ROWS)
+  swimlaneCellLimit.set(12)
+  grownAt.clear()
 }
 
-// A page opens with the issues that fit on screen, then draws the rest of its first batch.
-const openingPage = state(false)
-let openingTimer: ReturnType<typeof setTimeout> | null = null
-function openWithFirstRows(): void {
-  openingPage.set(true)
-  if (openingTimer)
-    clearTimeout(openingTimer)
-  openingTimer = setTimeout(() => openingPage.set(false), 160)
+interface ScrollPoint { x?: number, y?: number }
+interface ScrollSize { width?: number, height?: number }
+interface ScrollReport { contentOffset?: ScrollPoint, contentSize?: ScrollSize, layoutMeasurement?: ScrollSize }
+type ScrollEvent = ScrollReport & { nativeEvent?: ScrollReport }
+
+// The content height each list last grew at. Scrolling reports again before the new rows are laid out.
+const grownAt = new Map<string, number>()
+function nearsEnd(key: string, event: ScrollEvent): boolean {
+  const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent ?? event
+  const height = contentSize?.height ?? 0
+  const left = height - (contentOffset?.y ?? 0) - (layoutMeasurement?.height ?? 0)
+  if (!height || left > 700 || grownAt.get(key) === height)
+    return false
+  grownAt.set(key, height)
+  return true
+}
+
+function columnRows(): number {
+  return compactCards() ? 26 : 16
+}
+function columnLimit(colId: number): number {
+  return columnLimits()[colId] ?? columnRows()
+}
+function growColumn(colId: number): void {
+  if (remainingCardsInColumn(colId) > 0)
+    columnLimits.set({ ...columnLimits(), [colId]: columnLimit(colId) + columnRows() })
 }
 
 function selectSection(next: Section): void {
@@ -400,8 +428,6 @@ function selectSection(next: Section): void {
   if (activeSection() !== next) {
     if (inspecting() && ['board', 'list'].includes(next) && ['board', 'list'].includes(activeSection()))
       inspectorSection.set(next)
-    if (next === 'board' || next === 'list')
-      openWithFirstRows()
     activeSection.set(next)
     resetMainScroll()
     if (next === 'team')
@@ -982,12 +1008,12 @@ function cardsInColumn(columnId: number): ProjectsCard[] {
 
 function visibleCardsInColumn(colId: number): ProjectsCard[] {
   const list = cardsInColumn(colId)
-  const limit = openingPage() ? Math.min(compactCards() ? 24 : 14, columnCardLimit()) : columnCardLimit()
+  const limit = columnLimit(colId)
   return list.length <= limit ? list : list.slice(0, limit)
 }
 
 function remainingCardsInColumn(colId: number): number {
-  return Math.max(0, cardsInColumn(colId).length - columnCardLimit())
+  return Math.max(0, cardsInColumn(colId).length - columnLimit(colId))
 }
 
 const visibleListCards = derived<ProjectsCard[]>(() => {
@@ -1060,7 +1086,11 @@ const columnRange = derived(() => {
   return (first === last ? 'Column ' + first : 'Columns ' + first + ' to ' + last) + ' of ' + visibleColumns().length
 })
 
-function trackBoardScroll(event: { nativeEvent?: { contentOffset?: { x?: number } }, contentOffset?: { x?: number } }): void {
+function trackBoardScroll(event: ScrollEvent): void {
+  if (activeSection() === 'list' && remainingListCards() > 0 && nearsEnd('list', event))
+    listCardLimit.set(listCardLimit() + LIST_ROWS)
+  if (activeSection() === 'sprints' && nearsEnd('backlog', event))
+    backlogLimit.set(backlogLimit() + BACKLOG_ROWS)
   if (!boardMinWidth())
     return
   const offset = event.nativeEvent?.contentOffset?.x ?? event.contentOffset?.x ?? 0
@@ -2911,7 +2941,7 @@ const backlogCards = derived<ProjectsCard[]>(() => {
   return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id && !isColumnClosed(columnByIdMap().get(Number(c.column_id)))), 'priority')
 })
 
-const backlogLimit = state(60)
+const backlogLimit = state(BACKLOG_ROWS)
 /** What needs a look in the cycle, leaving out every count that is zero. */
 const cycleFacts = derived(() => {
   const [insights, velocity] = [desktopCycleInsights(), desktopCycleVelocity()]
@@ -3479,7 +3509,7 @@ function separateIssueNumber(card: ProjectsCard): string {
 }
 
 const listGroups = derived<DesktopListGroup[]>(() => {
-  const visible = openingPage() ? visibleListCards().slice(0, 36) : visibleListCards()
+  const visible = visibleListCards()
   const mode = listGroupBy()
   if (mode === 'none') {
     return [{ id: 'all', label: 'All Issues', symbol: 'list.bullet', color: theme().metadata.color, colId: columns()[0]?.id ?? null, cards: visible }]
@@ -3900,9 +3930,7 @@ function resetBoard(): void {
   newSprintName.set('')
   newSprintGoal.set('')
   unassignedLimit.set(20)
-  backlogLimit.set(60)
-  columnCardLimit.set(40)
-  listCardLimit.set(80)
+  backlogLimit.set(BACKLOG_ROWS)
   resetMainScroll()
 }
 
@@ -6168,11 +6196,11 @@ function stepSelectedCard(delta: -1 | 1): void {
     return
   if (activeSection() === 'board') {
     const index = cardsInColumn(next.column_id).findIndex(card => card.id === next.id)
-    if (index >= columnCardLimit())
-      columnCardLimit.set(index + 40)
+    if (index >= columnLimit(next.column_id))
+      columnLimits.set({ ...columnLimits(), [next.column_id]: index + columnRows() })
   }
   else if (activeSection() === 'list' && nextIdx >= listCardLimit()) {
-    listCardLimit.set(nextIdx + 80)
+    listCardLimit.set(nextIdx + LIST_ROWS)
   }
   else if (activeSection() === 'sprints' && nextIdx >= activeSprintCards().length + backlogLimit()) {
     backlogLimit.set(nextIdx - activeSprintCards().length + 60)
@@ -6572,8 +6600,6 @@ onMount(() => {
       clearTimeout(cmdSearchTimer)
     if (layoutTimer)
       clearTimeout(layoutTimer)
-    if (openingTimer)
-      clearTimeout(openingTimer)
     liveRefresh?.cancel()
     stopSseStream?.()
     stopSseStream = null
@@ -7367,7 +7393,8 @@ onMount(() => {
 
       <ScrollView :if="!collapsedBoardColIds().includes(col.id)" :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
         :scrollTarget="selectedCard()?.column_id === col.id ? laneScrollTarget() : null"
-        :scrollPosition="{ key: mainScrollResetKey(), y: 0 }">
+        :scrollPosition="{ key: mainScrollResetKey(), y: 0 }"
+        @scroll="if (nearsEnd('lane-' + col.id, $event)) growColumn(col.id)">
       <View :class="compactCards() ? 'flex-col gap-[5px] pb-[14px] pt-[3px] px-[7px]' : 'flex-col gap-[7px] pb-[14px] pt-[3px] px-[7px]'" accessibilityRole="list" :accessibilityLabel="col.name + ' issues'">
         <Pressable
           :for="card in visibleCardsInColumn(col.id)"
@@ -7458,8 +7485,8 @@ onMount(() => {
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text"
           :if="remainingCardsInColumn(col.id) > 0"
           :title="'Show more (' + remainingCardsInColumn(col.id) + ' more)'"
-          :accessibilityLabel="'Show 40 more issues in ' + col.name"
-          @click="columnCardLimit.set(columnCardLimit() + 40)"
+          :accessibilityLabel="'Show more issues in ' + col.name"
+          @click="growColumn(col.id)"
         />
 
         <View :if="cardsInColumn(col.id).length === 0" class="gap-[4px] items-center justify-center px-[8px] py-[14px] border rounded-[7px]" :style="Number(dragOverColId()) === Number(col.id) ? theme().dropColumn : theme().row">
@@ -7500,7 +7527,7 @@ onMount(() => {
             <Text class="text-[10px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).filter(lane.filter).length)" />
           </View>
           <Pressable
-            :for="card in cardsInColumn(col.id).filter(lane.filter)"
+            :for="card in cardsInColumn(col.id).filter(lane.filter).slice(0, swimlaneCellLimit())"
             :key="'sw-' + card.id"
             draggable
             :drag-data="String(card.id)"
@@ -7518,6 +7545,12 @@ onMount(() => {
             </View>
             <Text class="font-medium text-[12px]" :numberOfLines="2" :text="card.title" />
           </Pressable>
+          <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text"
+            :if="cardsInColumn(col.id).filter(lane.filter).length > swimlaneCellLimit()"
+            :title="'Show more (' + (cardsInColumn(col.id).filter(lane.filter).length - swimlaneCellLimit()) + ' more)'"
+            :accessibilityLabel="'Show more issues in ' + col.name"
+            @click="swimlaneCellLimit.set(swimlaneCellLimit() + 24)"
+          />
         </View>
       </View>
     </View>
@@ -7609,7 +7642,7 @@ onMount(() => {
     <Button variant="secondary" class="self-center my-[10px] h-[26px] text-[12px]" :style="theme().text"
       :if="remainingListCards() > 0"
       :title="'Show more (' + remainingListCards() + ' remaining)'"
-      @click="listCardLimit.set(listCardLimit() + 80)"
+      @click="listCardLimit.set(listCardLimit() + LIST_ROWS)"
     />
     <View :if="filteredCards().length === 0" class="flex-col gap-[10px] items-center justify-center py-[36px]">
       <Text class="font-medium text-[14px]" text="No issues yet" />
@@ -7840,7 +7873,7 @@ onMount(() => {
             @click="setCardField(card, { sprint_id: group.id === 'scope' ? null : activeSprint()?.id ?? null })" />
         </View>
         <Text :if="!group.count" class="py-[12px] text-[13px]" :style="theme().metadata" :text="group.id === 'backlog' ? 'No issues in the backlog.' : activeSprint() ? 'Use + to add issues from the backlog.' : 'Create a cycle to start planning.'" />
-        <Button :if="group.id === 'backlog' && group.count > backlogLimit()" testID="more-backlog" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - backlogLimit()) + ' remaining)'" @click="backlogLimit.set(backlogLimit() + 60)" />
+        <Button :if="group.id === 'backlog' && group.count > backlogLimit()" testID="more-backlog" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - backlogLimit()) + ' remaining)'" @click="backlogLimit.set(backlogLimit() + BACKLOG_ROWS)" />
       </View>
     </View>
   </View>

@@ -708,9 +708,13 @@ it('keeps the whole sprint backlog reachable and separates cards in scope', asyn
     screen.press(screen.byTestID('nav-sprints')!)
     await screen.waitFor(() => !!screen.byTestID('more-backlog'), 'backlog pagination')
     expect(screen.byTestID('sprint-card-10')).toBeDefined()
-    expect(backlog.filter(card => screen.byTestID(`sprint-card-${card.id}`))).toHaveLength(60)
-    screen.press(screen.byTestID('more-backlog')!)
-    await screen.settle()
+    expect(backlog.filter(card => screen.byTestID(`sprint-card-${card.id}`))).toHaveLength(24)
+    while (screen.byTestID('more-backlog')) {
+      const shown = backlog.filter(card => screen.byTestID(`sprint-card-${card.id}`)).length
+      screen.press(screen.byTestID('more-backlog')!)
+      await screen.settle()
+      expect(backlog.filter(card => screen.byTestID(`sprint-card-${card.id}`)).length).toBeGreaterThan(shown)
+    }
     expect(backlog.every(card => screen.byTestID(`sprint-card-${card.id}`))).toBe(true)
     expect(screen.byTestID('more-backlog')).toBeUndefined()
   }
@@ -845,7 +849,7 @@ it('says it is offline while the server is out of reach and clears that by itsel
   }
 }, 30000)
 
-it('opens a long list with its first rows, then the rest, and counts every issue in a group', async () => {
+it('draws a long list and column as they are scrolled, and counts every issue in a group', async () => {
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const many = Array.from({ length: 120 }, (_, i) => ({ ...cards[0], id: i + 1, position: i, card_key: `LONG-KEY#${i + 1}`, github_issue_number: i + 1 }))
   const screen = mountNativeScreen(bundle.code, 'Main', {
@@ -866,10 +870,20 @@ it('opens a long list with its first rows, then the rest, and counts every issue
     const rows = () => screen.texts().filter(text => text.startsWith('LONG-KEY#')).length
     screen.press(screen.byTestID('nav-list')!)
     await screen.waitFor(() => rows() > 0, 'first rows')
-    expect(rows()).toBeLessThanOrEqual(80)
-    await screen.waitFor(() => rows() === 80, 'the rest of the first batch')
+    expect(rows()).toBe(36)
+    const scroll = (y: number, height: number) => screen.press(screen.byTestID('workspace-scroll')!, 'onScroll', { nativeEvent: { contentOffset: { x: 0, y }, contentSize: { width: 900, height }, layoutMeasurement: { width: 900, height: 700 } } })
+    scroll(0, 1500)
+    await screen.settle()
+    expect(rows()).toBe(36)
+    scroll(500, 1500)
+    scroll(520, 1500)
+    await screen.waitFor(() => rows() === 72, 'more rows near the end')
     expect(screen.texts()).toContain('120')
     expect(screen.texts()).not.toContain('#1')
+    screen.press(screen.byTestID('nav-board')!)
+    await screen.waitFor(() => rows() === 16, 'first cards')
+    screen.press(screen.byTestID('lane-scroll-1')!, 'onScroll', { nativeEvent: { contentOffset: { x: 0, y: 900 }, contentSize: { width: 230, height: 1600 }, layoutMeasurement: { width: 230, height: 600 } } })
+    await screen.waitFor(() => rows() === 32, 'more cards near the end')
   }
   finally {
     screen.unmount()
