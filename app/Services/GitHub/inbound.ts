@@ -9,7 +9,8 @@ import { boardColumns, ensureBoardForRepo, inferCardTypeFromLabels, inferPriorit
 import { rows, withRepository } from './repository'
 
 type Destination = Awaited<ReturnType<typeof ensureBoardForRepo>>
-type IssueOutcome = { id: number, change: 'created' | 'updated' | 'skipped' }
+/** `held` is an issue left alone because an edit made here has not reached GitHub yet. */
+type IssueOutcome = { id: number, change: 'created' | 'updated' | 'skipped', held?: boolean }
 
 // GitHub has no create idempotency key. A hidden operation marker lets us
 // reconcile a lost response without ever issuing a second, ambiguous POST.
@@ -49,9 +50,10 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
   const current = await findCard(job, issue.number)
   if (current?.github_issue_id && current.github_issue_id !== String(issue.id))
     throw new Error('The remote issue no longer matches its saved ID')
-  if (current && (current.github_sync_status === 'pending_push' || current.github_sync_status === 'error'
-    || (current.github_updated_at && Date.parse(current.github_updated_at) >= Date.parse(issue.updated_at))))
+  if (current?.github_updated_at && Date.parse(current.github_updated_at) >= Date.parse(issue.updated_at))
     return { id: current.id, change: 'skipped' }
+  if (current && (current.github_sync_status === 'pending_push' || current.github_sync_status === 'error'))
+    return { id: current.id, change: 'skipped', held: true }
 
   const body = issue.body ?? ''
   const op = operationId(body)

@@ -96,7 +96,7 @@ it('retries missing comments even when the issue list has not changed', async ()
       attempts++
       return attempts <= 3
         ? Response.json({ message: 'Unavailable' }, { status: 503 })
-        : Response.json([{ id: 51, body: 'Retried', html_url: issue.html_url }])
+        : Response.json([{ id: 51, body: 'Retried', html_url: issue.html_url, issue_url: 'https://api.example.test/repos/org/demo/issues/7' }])
     }
     if (new Headers(options?.headers).has('If-None-Match'))
       return new Response(null, { status: 304 })
@@ -426,4 +426,125 @@ it('does not call a refused repository a request limit', async () => {
   await syncAllEnabledRepos(1, { fetcher: async () => Response.json({}, { status: 403, headers: { 'x-ratelimit-remaining': '4999' } }) })
   const [conn] = await db.unsafe('SELECT last_sync_summary FROM github_connections') as Array<{ last_sync_summary: string }>
   expect(conn?.last_sync_summary).toBe('Synced 0 of 1 repository. 1 problem, starting with org/demo: GitHub API 403 on GET /repos/org/demo/issues?state=all&sort=updated&direction=desc&per_page=100&page=1')
+})
+
+/** A small GitHub: issues and comments that can change, with every request written down. */
+function github(count: number) {
+  const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString()
+  const state = {
+    issues: Array.from({ length: count }, (_, i) => ({ ...issue, id: 1000 + i, number: i + 1, title: `Issue ${i + 1}`, comments: 0, updated_at: at(600 + i) })),
+    comments: [] as Array<{ id: number, body: string, issue_url: string, html_url: string, created_at: string, updated_at: string }>,
+    requests: [] as string[],
+    failCommentPage: 0,
+    graphql: true,
+  }
+  const newest = (list: Array<{ updated_at: string }>) => [...list].sort((a, b) => b.updated_at.localeCompare(a.updated_at))
+  const fetcher: FetchLike = async (input, init) => {
+    const url = new URL(String(input))
+    state.requests.push(url.pathname.split('/').pop()!)
+    if (url.pathname === '/graphql') {
+      if (!state.graphql)
+        return Response.json({ message: 'Forbidden' }, { status: 403 })
+      const { variables } = JSON.parse(String(init?.body)) as { variables: Record<string, string> }
+      const latest = newest(state.issues)[0]
+      return Response.json({ data: Object.fromEntries(Object.keys(variables).filter(key => key.startsWith('n')).map(key => [
+        key.replace('n', 'r'), { issues: { nodes: latest ? [{ updatedAt: latest.updated_at }] : [] } },
+      ])) })
+    }
+    const page = Number(url.searchParams.get('page'))
+    const size = Number(url.searchParams.get('per_page'))
+    const slice = <T>(list: T[]) => list.slice((page - 1) * size, page * size)
+    if (url.pathname.endsWith('/comments')) {
+      if (state.failCommentPage && --state.failCommentPage === 0)
+        return Response.json({}, { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
+      const since = url.searchParams.get('since') ?? ''
+      return Response.json(slice(newest(state.comments).reverse().filter(comment => comment.updated_at >= since)))
+    }
+    // Never answers 304, as GitHub was seen to do.
+    return Response.json(slice(newest(state.issues)), { headers: { etag: `"${state.requests.length}"` } })
+  }
+  const comment = (number: number, id: number, minutesAgo: number) => {
+    state.comments.push({ id, body: `Comment ${id}`, issue_url: `https://api.example.test/repos/org/demo/issues/${number}`, html_url: issue.html_url, created_at: at(minutesAgo), updated_at: at(minutesAgo) })
+    Object.assign(state.issues.find(item => item.number === number)!, { comments: 1, updated_at: at(minutesAgo) })
+  }
+  const asked = () => state.requests.splice(0)
+  return { at, state, fetcher, comment, asked }
+}
+
+it('asks once for every repository together, and reads none of those that have not changed', async () => {
+  await fixture(1)
+  const { fetcher, asked } = github(250)
+  expect((await syncAllEnabledRepos(1, { fetcher })).created).toBe(250)
+  expect(asked()).toEqual(['issues', 'issues', 'issues'])
+  await db.unsafe('UPDATE github_repos SET last_synced_at = NULL')
+  const again = await syncAllEnabledRepos(1, { fetcher })
+  expect(asked()).toEqual(['graphql'])
+  expect(again).toMatchObject({ reposSynced: 1, checked: 0, failed: 0 })
+  const [saved] = await db.unsafe('SELECT r.last_synced_at, c.last_sync_summary FROM github_repos r JOIN github_connections c ON c.id = r.connection_id') as Array<{ last_synced_at: string | null, last_sync_summary: string }>
+  expect(saved?.last_synced_at).not.toBeNull()
+  expect(saved?.last_sync_summary).toBe('Synced 1 repository. Nothing new.')
+})
+
+it('reads only the issues and comments that changed', async () => {
+  await fixture(1)
+  const { at, state, fetcher, comment, asked } = github(250)
+  await syncAllEnabledRepos(1, { fetcher })
+  asked()
+  Object.assign(state.issues[200]!, { title: 'Renamed', updated_at: at(0) })
+  state.issues.push({ ...issue, id: 5000, number: 900, title: 'Brand new', comments: 0, updated_at: at(0) })
+  comment(3, 71, 0)
+  const total = await syncAllEnabledRepos(1, { fetcher })
+  expect(asked()).toEqual(['graphql', 'issues', 'comments'])
+  expect(total).toMatchObject({ checked: 3, created: 1, updated: 1, commentsSynced: 1, failed: 0 })
+  expect(await db.unsafe("SELECT github_issue_number AS n FROM cards WHERE title IN ('Renamed', 'Brand new') ORDER BY n")).toEqual([{ n: 201 }, { n: 900 }])
+  expect(await db.unsafe('SELECT k.body, c.github_issue_number AS n FROM card_comments k JOIN cards c ON c.id = k.card_id')).toEqual([{ body: 'Comment 71', n: 3 }])
+})
+
+it('carries on through a long list of comments from where the request limit stopped it', async () => {
+  await fixture(1)
+  const { state, fetcher, comment, asked } = github(5)
+  for (let i = 0; i < 350; i++)
+    comment(1 + i % 5, 100 + i, 5000 - i)
+  state.failCommentPage = 3
+  const first = await syncAllEnabledRepos(1, { fetcher })
+  expect(first.failed).toBe(1)
+  const saved = (await db.unsafe('SELECT COUNT(*) AS n FROM card_comments') as Array<{ n: number }>)[0]!.n
+  expect(saved).toBeGreaterThan(190)
+  asked()
+  const second = await syncAllEnabledRepos(1, { fetcher })
+  expect(second.failed).toBe(0)
+  expect(saved + second.commentsSynced).toBe(350)
+  expect(asked().filter(name => name === 'comments').length).toBeLessThanOrEqual(2)
+  expect(await db.unsafe('SELECT COUNT(*) AS n FROM card_comments')).toEqual([{ n: 350 }])
+  await syncAllEnabledRepos(1, { fetcher })
+  expect(asked()).toEqual(['graphql'])
+})
+
+it('comes back for an issue whose own edit had not reached GitHub', async () => {
+  await fixture(1)
+  const { at, state, fetcher } = github(3)
+  await syncAllEnabledRepos(1, { fetcher })
+  await db.unsafe("UPDATE cards SET github_sync_status = 'error' WHERE github_issue_number = 2")
+  await db.unsafe('UPDATE github_repos SET issues_since = ?', [at(30)])
+  Object.assign(state.issues[1]!, { title: 'Changed on GitHub', updated_at: at(10) })
+  await syncAllEnabledRepos(1, { fetcher })
+  expect(await db.unsafe('SELECT title FROM cards WHERE github_issue_number = 2')).toEqual([{ title: 'Issue 2' }])
+  await db.unsafe("UPDATE cards SET github_sync_status = 'synced' WHERE github_issue_number = 2")
+  await syncAllEnabledRepos(1, { fetcher })
+  expect(await db.unsafe('SELECT title FROM cards WHERE github_issue_number = 2')).toEqual([{ title: 'Changed on GitHub' }])
+})
+
+it('reads everything again when forced or when the saved marker is cleared, and copes without GraphQL', async () => {
+  await fixture(1)
+  const { state, fetcher, asked } = github(120)
+  await syncAllEnabledRepos(1, { fetcher })
+  asked()
+  expect((await syncAllEnabledRepos(1, { fetcher, forceFull: true })).checked).toBe(120)
+  expect(asked()).toEqual(['issues', 'issues'])
+  await db.unsafe('UPDATE github_repos SET etag = NULL')
+  expect((await syncAllEnabledRepos(1, { fetcher })).checked).toBe(120)
+  asked()
+  state.graphql = false
+  expect(await syncAllEnabledRepos(1, { fetcher })).toMatchObject({ reposSynced: 1, checked: 0, failed: 0 })
+  expect(asked()).toEqual(['graphql', 'issues'])
 })

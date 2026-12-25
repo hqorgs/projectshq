@@ -115,10 +115,11 @@ describe('GitHub bidirectional sync engine', () => {
           },
         ])
       }
-      if (url.includes('/repos/hqorgs/bughq/issues/101/comments') && method === 'GET') {
+      if (url.includes('/repos/hqorgs/bughq/issues/comments?') && method === 'GET') {
         return jsonRes([
           {
             id: 9001,
+            issue_url: 'https://api.github.com/repos/hqorgs/bughq/issues/101',
             body: 'Reproduced on Safari 18.',
             html_url: 'https://github.com/hqorgs/bughq/issues/101#issuecomment-9001',
             user: { login: 'chrisbbreuer', avatar_url: '' },

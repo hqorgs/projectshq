@@ -5,9 +5,9 @@ import { recordActivity } from '../../Support/access'
 import { publishWorkspaceEvent } from '../../Support/events'
 import { decryptSecret } from '../../Support/crypto'
 import { ensureBoardForRepo } from './boards'
-import { type FetchLike, GitHubRequestError, listIssueComments, listRepoIssues } from './client'
+import { type FetchLike, GitHubRequestError, lastIssueChanges, listRepoIssues, repositoryComments } from './client'
 import { importComment, importIssue } from './inbound'
-import { concurrently, connection, type GithubRepoRow, message, rows, withRepository } from './repository'
+import { concurrently, connection, type GithubConnectionRow, type GithubRepoRow, message, rows, withRepository } from './repository'
 
 export type { RepoSync as SyncRepoResult } from '../../../resources/shared/contracts'
 export { type CardLabel, ensureBoardForRepo, inferCardTypeFromLabels, inferPriorityFromLabels, pickColumnForIssue, remapRepository } from './boards'
@@ -21,12 +21,22 @@ interface SyncOptions {
   forceFull?: boolean
 }
 
+// A list can lag a moment behind an edit. Reading back this far each time costs nothing extra.
+const LAG_MS = 60_000
+
+function earlier(a: string, b: string): string {
+  return Date.parse(a) <= Date.parse(b) ? a : b
+}
+
 export async function syncSingleRepo(connectionId: number, repoId: number, options: SyncOptions = {}): Promise<RepoSync> {
   return withRepository(connectionId, repoId, async (job) => {
     const { conn, repo, lease } = job
     const token = decryptSecret(conn.access_token)
+    // A cleared ETag asks for everything again: after a remap, a rename or a new pull request setting.
+    const full = Boolean(options.forceFull || !repo.etag || !repo.issues_since)
     const remote = await listRepoIssues(token, repo.full_name, {
       etag: options.forceFull ? null : repo.etag,
+      until: full ? null : repo.issues_since,
       fetcher: options.fetcher,
     })
 
@@ -45,7 +55,9 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
       errors: [],
     }
 
-    const threads = new Map<number, number>()
+    const readThrough = new Date(remote.readAt - LAG_MS).toISOString()
+    let issuesSince = remote.notModified ? repo.issues_since : readThrough
+    let discussed = false
     for (let start = 0; start < remote.issues.length; start += 50) {
       const batch = remote.issues.slice(start, start + 50)
       const outcomes = await lease.commit(async () => {
@@ -57,52 +69,57 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
         return imported
       })
       result.skipped += batch.length - outcomes.length
-      for (const { id, change, issue } of outcomes) {
+      for (const { change, held, issue } of outcomes) {
         result[change]++
-        if (issue.comments > 0)
-          threads.set(issue.number, id)
+        discussed ||= issue.comments > 0
+        // Come back for this one once its own edit has been published.
+        if (held && issuesSince)
+          issuesSince = earlier(issuesSince, issue.updated_at)
       }
     }
     result.changed = result.created + result.updated
 
-    // An ETag describes the issues endpoint only. Keep incomplete thread work
+    // An ETag describes the issues endpoint only. Keep incomplete comment work
     // independently, including after a crash between the pull and final commit.
-    if (repo.comments_pending) {
-      const retry = await rows<{ id: number, github_issue_number: number }>(
-        `SELECT id, github_issue_number FROM cards WHERE github_workspace_id = ? AND github_repo_id = ?
-         AND github_issue_number IS NOT NULL AND (github_is_pr = 0 OR ? = 1)`,
-        [conn.workspace_id, repo.github_repo_id, conn.sync_prs],
-      )
-      for (const card of retry)
-        threads.set(card.github_issue_number, card.id)
-    }
-    if (threads.size) {
+    let commentsSince = full && !remote.notModified ? null : repo.comments_since
+    if (discussed || repo.comments_pending) {
       await lease.commit(async () => {
         await db.unsafe('UPDATE github_repos SET comments_pending = 1 WHERE id = ?', [repo.id])
       })
-      let limited = false
-      await concurrently([...threads], 3, async ([number, cardId]) => {
-        // The threads left over stay pending, and the next sync reads them.
-        if (limited)
-          return
-        try {
-          const comments = await listIssueComments(token, repo.full_name, number, options.fetcher)
-          const changed = await lease.commit(async () => {
+      try {
+        const cards = new Map((await rows<{ id: number, github_issue_number: number }>(
+          `SELECT id, github_issue_number FROM cards WHERE github_workspace_id = ? AND github_repo_id = ?
+           AND github_issue_number IS NOT NULL AND (github_is_pr = 0 OR ? = 1)`,
+          [conn.workspace_id, repo.github_repo_id, conn.sync_prs],
+        )).map(card => [Number(card.github_issue_number), card.id]))
+        for await (const comments of repositoryComments(token, repo.full_name, commentsSince, options.fetcher)) {
+          const last = comments[comments.length - 1]!.updated_at
+          // Never past the issues just read: a newer comment can belong to an issue not saved yet.
+          const place = last ? earlier(last, readThrough) : commentsSince
+          result.commentsSynced += await lease.commit(async () => {
             let count = 0
             for (const comment of comments) {
-              if (await importComment(cardId, comment))
+              const cardId = cards.get(Number(comment.issue_url?.split('/').pop()))
+              if (cardId && await importComment(cardId, comment))
                 count++
             }
+            // Saved with the page, so an interrupted read carries on from here.
+            await db.unsafe('UPDATE github_repos SET comments_since = ? WHERE id = ?', [place, repo.id])
             return count
           })
-          result.commentsSynced += changed
+          commentsSince = place
         }
-        catch (err) {
-          limited ||= isLimited(err)
-          result.failed++
-          result.errors.push(`${repo.full_name}#${number} comments: ${message(err)}`)
-        }
-      })
+        commentsSince = readThrough
+      }
+      catch (err) {
+        result.failed++
+        result.errors.push(`${repo.full_name} comments: ${message(err)}`)
+      }
+    }
+
+    else if (full && !remote.notModified) {
+      // Everything was read and nobody has commented, so only later comments are left to find.
+      commentsSince = readThrough
     }
 
     await lease.commit(async () => {
@@ -110,11 +127,30 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
       // A concurrent change to the PR filter requires an unfiltered read next time.
       await db.unsafe(`UPDATE github_repos SET etag = CASE WHEN
         (SELECT sync_prs FROM github_connections WHERE id = ?) IS ? THEN ? ELSE NULL END,
-        comments_pending = ?, last_synced_at = ?, updated_at = ? WHERE id = ?`,
-      [conn.id, conn.sync_prs, remote.etag, result.failed ? 1 : 0, now, now, repo.id])
+        issues_since = ?, comments_since = ?, comments_pending = ?, last_synced_at = ?, updated_at = ? WHERE id = ?`,
+      [conn.id, conn.sync_prs, remote.etag, issuesSince, commentsSince, result.failed ? 1 : 0, now, now, repo.id])
     })
     return result
   })
+}
+
+/** The repositories GitHub says have not changed since they were last read. */
+async function unchangedRepos(conn: GithubConnectionRow, repos: GithubRepoRow[], fetcher?: FetchLike): Promise<Set<number>> {
+  const known = repos.filter(repo => repo.etag && repo.issues_since && !repo.comments_pending)
+  if (!known.length)
+    return new Set()
+  try {
+    const changes = await lastIssueChanges(decryptSecret(conn.access_token), known, Boolean(conn.sync_prs), fetcher)
+    return new Set(known.filter((repo) => {
+      const changed = changes.get(repo.id)
+      return changed !== undefined && changed < Date.parse(repo.issues_since!)
+    }).map(repo => repo.id))
+  }
+  catch (err) {
+    // Only a shortcut: without it every repository is asked for its own changes.
+    log.warn(`[ProjectsHQ] GitHub connection ${conn.id} could not check for changes at once: ${message(err)}`)
+    return new Set()
+  }
 }
 
 function isLimited(error: unknown): boolean {
@@ -159,9 +195,16 @@ export async function syncAllEnabledRepos(
     changed: 0, skipped: 0, failed: 0, errors: [], results: [],
   }
 
+  const unchanged = options.forceFull ? new Set<number>() : await unchangedRepos(conn, repos, options.fetcher)
+  if (unchanged.size) {
+    await db.unsafe(`UPDATE github_repos SET last_synced_at = ? WHERE id IN (SELECT value FROM json_each(?))`,
+      [new Date().toISOString(), JSON.stringify([...unchanged])])
+    total.reposSynced += unchanged.size
+  }
+
   // Once GitHub refuses requests it refuses them all, and asking again only prolongs it.
   let limited = false
-  await concurrently(repos, 3, async (repo) => {
+  await concurrently(repos.filter(repo => !unchanged.has(repo.id)), 3, async (repo) => {
     if (limited)
       return
     try {
@@ -181,7 +224,7 @@ export async function syncAllEnabledRepos(
   })
   const now = new Date().toISOString()
   const summary = describeSync(total, repos.length, limited)
-  const status = total.failed ? total.results.length ? 'partial' : 'error' : 'ok'
+  const status = total.failed ? total.reposSynced || total.results.length ? 'partial' : 'error' : 'ok'
   await db.unsafe(
     `UPDATE github_connections SET last_synced_at = ?, last_sync_status = ?, last_sync_summary = ?, updated_at = ?
      WHERE id = ? AND access_token = ?`,
