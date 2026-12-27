@@ -134,13 +134,20 @@ export async function remapRepository(connectionId: number, repoId: number, boar
       [conn.workspace_id, repo.github_repo_id, board.id],
     )
     const now = new Date().toISOString()
+    const maxRows = await rows<{ column_id: number, pos: number }>(
+      'SELECT column_id, COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? GROUP BY column_id',
+      [board.id],
+    )
+    const nextPosByCol = new Map<number, number>(maxRows.map(r => [Number(r.column_id), Number(r.pos ?? 0)]))
+    const colBySlug = new Map(columns.map(c => [c.slug, c]))
     for (const card of cards) {
-      const col = columns.find(c => c.slug === card.slug)
+      const col = colBySlug.get(card.slug)
         ?? pickColumnForIssue(columns, card.github_state, normalizeLabels(JSON.parse(card.labels_json || '[]')))
+      const pos = nextPosByCol.get(Number(col.id)) ?? 0
+      nextPosByCol.set(Number(col.id), pos + 1)
       await db.unsafe(
-        `UPDATE cards SET board_id = ?, column_id = ?, sprint_id = NULL, revision = revision + 1, updated_at = ?,
-          position = (SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?) WHERE id = ?`,
-        [board.id, col.id, now, col.id, card.id],
+        'UPDATE cards SET board_id = ?, column_id = ?, sprint_id = NULL, revision = revision + 1, updated_at = ?, position = ? WHERE id = ?',
+        [board.id, col.id, now, pos, card.id],
       )
     }
     await db.unsafe('UPDATE github_repos SET board_id = ?, auto_create_board = ?, etag = NULL, updated_at = ? WHERE id = ?',

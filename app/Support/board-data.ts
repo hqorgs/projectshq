@@ -14,11 +14,12 @@ export function pageOptions(request: any) {
   const params = new URL(request.url, 'http://localhost').searchParams
   const compact = ['true', '1'].includes(params.get('compact') || '')
   const archived = ['true', '1'].includes(params.get('archived') || '')
+  const includeMeta = params.get('meta') !== '0'
   const rawLimit = Number(params.get('limit'))
-  const limit = params.has('limit') ? Math.max(1, Math.min(250, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50)) : -1
+  const limit = params.has('limit') ? Math.max(1, Math.min(2000, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50)) : -1
   const rawOffset = Number(params.get('offset'))
   const offset = Math.max(0, Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0)
-  return { compact, archived, limit, offset }
+  return { compact, archived, includeMeta, limit, offset }
 }
 
 export async function hydrateCommentReactions(commentIds: number[], userId: number): Promise<Map<number, Array<{ emoji: string, count: number, reacted: boolean }>>> {
@@ -49,22 +50,24 @@ export async function hydrateCommentReactions(commentIds: number[], userId: numb
 }
 
 export async function hydrateCardRelations(cardId: number) {
-  const outgoing = await rows<any>(
-    `SELECT r.id, r.relation_type, c.id AS card_id, c.board_id, c.card_key, c.title, c.priority, c.column_id
-     FROM card_relations r
-     JOIN cards c ON c.id = r.target_card_id AND c.is_archived = 0
-     WHERE r.source_card_id = ?
-     ORDER BY r.id ASC`,
-    [cardId],
-  )
-  const incoming = await rows<any>(
-    `SELECT r.id, r.relation_type, c.id AS card_id, c.board_id, c.card_key, c.title, c.priority, c.column_id
-     FROM card_relations r
-     JOIN cards c ON c.id = r.source_card_id AND c.is_archived = 0
-     WHERE r.target_card_id = ?
-     ORDER BY r.id ASC`,
-    [cardId],
-  )
+  const [outgoing, incoming] = await Promise.all([
+    rows<any>(
+      `SELECT r.id, r.relation_type, c.id AS card_id, c.board_id, c.card_key, c.title, c.priority, c.column_id
+       FROM card_relations r
+       JOIN cards c ON c.id = r.target_card_id AND c.is_archived = 0
+       WHERE r.source_card_id = ?
+       ORDER BY r.id ASC`,
+      [cardId],
+    ),
+    rows<any>(
+      `SELECT r.id, r.relation_type, c.id AS card_id, c.board_id, c.card_key, c.title, c.priority, c.column_id
+       FROM card_relations r
+       JOIN cards c ON c.id = r.source_card_id AND c.is_archived = 0
+       WHERE r.target_card_id = ?
+       ORDER BY r.id ASC`,
+      [cardId],
+    ),
+  ])
   return [
     ...outgoing.map(r => ({ ...r, direction: 'outgoing' as const })),
     ...incoming.map(r => ({ ...r, relation_type: RELATION_INVERSE[r.relation_type] ?? r.relation_type, direction: 'incoming' as const })),
@@ -117,10 +120,12 @@ export async function hydrateCardCounts(cardIds: number[]) {
 export async function hydrateBoardData(boardId: number, options: ReturnType<typeof pageOptions>) {
   const archivedFlag = options.archived ? 1 : 0
   const [rawColumns, rawCards, sprints, totals] = await Promise.all([
-    db.unsafe(
-      'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
-      [boardId],
-    ) as unknown as Promise<any[]>,
+    options.includeMeta
+      ? (db.unsafe(
+          'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
+          [boardId],
+        ) as unknown as Promise<any[]>)
+      : Promise.resolve([]),
     db.unsafe(
       options.compact
         ? `SELECT id, board_id, column_id, sprint_id, parent_card_id, card_key, title, substr(description,1,240) AS description,
@@ -132,20 +137,22 @@ export async function hydrateBoardData(boardId: number, options: ReturnType<type
         : 'SELECT * FROM cards WHERE board_id = ? AND is_archived = ? ORDER BY position, id DESC LIMIT ? OFFSET ?',
       [boardId, archivedFlag, options.limit < 0 ? -1 : options.limit + 1, options.offset],
     ) as unknown as Promise<any[]>,
-    db.unsafe(
-      'SELECT * FROM sprints WHERE board_id = ? ORDER BY CASE status WHEN \'active\' THEN 0 WHEN \'planned\' THEN 1 ELSE 2 END, id DESC',
-      [boardId],
-    ) as unknown as Promise<any[]>,
+    options.includeMeta
+      ? (db.unsafe(
+          'SELECT * FROM sprints WHERE board_id = ? ORDER BY CASE status WHEN \'active\' THEN 0 WHEN \'planned\' THEN 1 ELSE 2 END, id DESC',
+          [boardId],
+        ) as unknown as Promise<any[]>)
+      : Promise.resolve([]),
     // The first page says how many cards there are, so the rest can be read side by side.
     options.limit > 0 && options.offset === 0
       ? rows<{ n: number }>('SELECT COUNT(*) AS n FROM cards WHERE board_id = ? AND is_archived = ?', [boardId, archivedFlag])
       : null,
   ])
-  const { checklistMap, commentMap, subIssueMap, blockedByMap } = await hydrateCardCounts(rawCards.map(c => Number(c.id)))
 
   const hasMore = options.limit > 0 && rawCards.length > options.limit
   if (hasMore)
     rawCards.pop()
+  const { checklistMap, commentMap, subIssueMap, blockedByMap } = await hydrateCardCounts(rawCards.map(c => Number(c.id)))
   const columns = (rawColumns ?? []).map(col => ({
     ...col,
     state_category: inferStateCategory(col.name, col.github_state_mapping, col.state_category),

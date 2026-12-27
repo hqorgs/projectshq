@@ -57,7 +57,7 @@ export async function transitionSprint(request: any, operation: 'start' | 'compl
     if (operation === 'delete') {
       if (sprint.status !== 'planned')
         return { response: conflict('Only planned sprints can be deleted.'), event: null }
-      await db.unsafe('UPDATE cards SET sprint_id = NULL, revision = revision + 1 WHERE sprint_id = ?', [sprint.id])
+      await db.unsafe('UPDATE cards SET sprint_id = NULL, revision = revision + 1 WHERE board_id = ? AND sprint_id = ?', [sprint.board_id, sprint.id])
       await db.unsafe('DELETE FROM sprints WHERE id = ?', [sprint.id])
       return {
         response: jsonResponse({ ok: true }),

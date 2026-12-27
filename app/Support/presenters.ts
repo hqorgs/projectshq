@@ -3,6 +3,8 @@ import { cardStats } from './cards'
 
 // What a stored row looks like in an API response. Sync bookkeeping stays private.
 export function safeJsonArray(value: unknown): any[] {
+  if (!value || value === '[]')
+    return []
   if (Array.isArray(value))
     return value
   if (typeof value !== 'string')
@@ -26,7 +28,10 @@ export function publicRepo(row: object) {
 export function publicComment(row: object, reactions?: Array<{ emoji: string, count: number, reacted: boolean }>) {
   const comment: Record<string, unknown> = { ...row }
   delete comment.github_push_id
-  return { ...comment, posted_to_github: Boolean(comment.posted_to_github), ...(reactions ? { reactions } : {}) }
+  comment.posted_to_github = Boolean(comment.posted_to_github)
+  if (reactions)
+    comment.reactions = reactions
+  return comment
 }
 
 export function formatCard(
@@ -35,25 +40,30 @@ export function formatCard(
   commentCount = 0,
   options: { compact?: boolean, subIssues?: { total: number, done: number }, blockedByCount?: number } = {},
 ) {
-  const labels = safeJsonArray(row.labels_json)
   const card: CardIdentity & Record<string, any> = { ...row }
-  delete card.github_push_id
-  delete card.github_push_started_at
-  delete card.labels_json
-  if (options.compact)
-    card.description = String(card.description ?? '').slice(0, 240)
-  return {
-    ...card,
-    labels,
-    is_archived: Boolean(row.is_archived),
-    github_is_pr: Boolean(row.github_is_pr),
-    checklist_total: checklistStats?.total ?? 0,
-    checklist_done: checklistStats?.done ?? 0,
-    comment_count: commentCount,
-    sub_issue_total: options.subIssues?.total ?? 0,
-    sub_issue_done: options.subIssues?.done ?? 0,
-    blocked_by_count: options.blockedByCount ?? 0,
+  if ('github_push_id' in card)
+    delete card.github_push_id
+  if ('github_push_started_at' in card)
+    delete card.github_push_started_at
+  const rawLabels = card.labels_json
+  if ('labels_json' in card)
+    delete card.labels_json
+  if (options.compact) {
+    const desc = card.description
+    card.description = typeof desc === 'string'
+      ? (desc.length <= 240 ? desc : desc.slice(0, 240))
+      : String(desc ?? '').slice(0, 240)
   }
+  card.labels = safeJsonArray(rawLabels)
+  card.is_archived = Boolean(row.is_archived)
+  card.github_is_pr = Boolean(row.github_is_pr)
+  card.checklist_total = checklistStats?.total ?? 0
+  card.checklist_done = checklistStats?.done ?? 0
+  card.comment_count = commentCount
+  card.sub_issue_total = options.subIssues?.total ?? 0
+  card.sub_issue_done = options.subIssues?.done ?? 0
+  card.blocked_by_count = options.blockedByCount ?? 0
+  return card
 }
 
 export async function formatUpdatedCard(card: CardIdentity) {

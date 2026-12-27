@@ -29,13 +29,6 @@ export async function teamBoards(request: any, provision: boolean) {
   const closedExpr = `(col.state_category IN ('completed', 'canceled') OR (col.state_category IS NULL AND col.github_state_mapping = 'closed'))`
   const openExpr = `NOT ${closedExpr}`
   const startedExpr = `(col.state_category = 'started' OR (col.state_category IS NULL AND col.slug = 'in-progress'))`
-  const boards = await rows(`SELECT b.*, COUNT(c.id) AS card_count,
-    COUNT(CASE WHEN ${openExpr} THEN 1 END) AS open_count
-    FROM boards b LEFT JOIN cards c ON c.board_id = b.id AND c.is_archived = 0
-    LEFT JOIN board_columns col ON col.id = c.column_id
-    WHERE b.workspace_id = ? AND b.is_archived = 0 AND b.member_user_id IS NOT NULL
-    GROUP BY b.id`, [workspace.id])
-
   // UNION removes the duplicate when an assigned card is on its assignee's own board.
   const assignments = `WITH assigned AS (
     SELECT c.id, b.member_user_id AS member FROM cards c JOIN boards b ON b.id = c.board_id
@@ -44,33 +37,54 @@ export async function teamBoards(request: any, provision: boolean) {
     SELECT c.id, c.assignee_user_id FROM cards c JOIN boards b ON b.id = c.board_id
       WHERE b.workspace_id = ? AND c.assignee_user_id IS NOT NULL AND b.is_archived = 0 AND c.is_archived = 0
   )`
-  const totals = await rows(assignments + `
-    SELECT a.member, SUM(${openExpr}) AS open_count,
-      SUM(${closedExpr}) AS done_count,
-      SUM(${openExpr} AND ${startedExpr}) AS in_progress_count,
-      SUM(${openExpr} AND c.priority = 'urgent') AS urgent_count
-    FROM assigned a JOIN cards c ON a.id = c.id JOIN board_columns col ON col.id = c.column_id GROUP BY a.member`, [workspace.id, workspace.id])
-  const page = await rows(assignments + `, ranked AS (
-    SELECT a.member, c.id, row_number() OVER (PARTITION BY a.member ORDER BY c.updated_at DESC, c.id DESC) AS rank
-    FROM assigned a JOIN cards c ON c.id = a.id JOIN board_columns col ON col.id = c.column_id
-    WHERE ${openExpr}
-  ) SELECT c.id, c.board_id, c.column_id, c.sprint_id, c.parent_card_id, c.title, c.card_key, c.priority, c.card_type, c.position, c.revision,
-      c.assignee_name, c.assignee_user_id, c.github_assignee, c.story_points, c.due_date, c.completed_at, c.github_repo, c.github_url,
-      c.github_issue_number, c.github_pr_number, c.github_pr_url, c.github_pr_state, c.github_branch, c.updated_at,
-      col.slug AS column_slug, col.name AS column_name, col.state_category AS column_state_category, b.name AS board_name, ranked.member
-    FROM ranked JOIN cards c ON c.id = ranked.id JOIN board_columns col ON col.id = c.column_id
-    JOIN boards b ON b.id = c.board_id WHERE rank > ? AND rank <= ? ORDER BY ranked.member, rank`,
-  [workspace.id, workspace.id, offset, offset + 40])
+  const [boards, totals, page] = await Promise.all([
+    rows(`SELECT b.*, COUNT(c.id) AS card_count,
+      COUNT(CASE WHEN ${openExpr} THEN 1 END) AS open_count
+      FROM boards b LEFT JOIN cards c ON c.board_id = b.id AND c.is_archived = 0
+      LEFT JOIN board_columns col ON col.id = c.column_id
+      WHERE b.workspace_id = ? AND b.is_archived = 0 AND b.member_user_id IS NOT NULL
+      GROUP BY b.id`, [workspace.id]),
+    rows(assignments + `
+      SELECT a.member, SUM(${openExpr}) AS open_count,
+        SUM(${closedExpr}) AS done_count,
+        SUM(${openExpr} AND ${startedExpr}) AS in_progress_count,
+        SUM(${openExpr} AND c.priority = 'urgent') AS urgent_count
+      FROM assigned a JOIN cards c ON a.id = c.id JOIN board_columns col ON col.id = c.column_id GROUP BY a.member`, [workspace.id, workspace.id]),
+    rows(assignments + `, ranked AS (
+      SELECT a.member, c.id, row_number() OVER (PARTITION BY a.member ORDER BY c.updated_at DESC, c.id DESC) AS rank
+      FROM assigned a JOIN cards c ON c.id = a.id JOIN board_columns col ON col.id = c.column_id
+      WHERE ${openExpr}
+    ) SELECT c.id, c.board_id, c.column_id, c.sprint_id, c.parent_card_id, c.title, c.card_key, c.priority, c.card_type, c.position, c.revision,
+        c.assignee_name, c.assignee_user_id, c.github_assignee, c.story_points, c.due_date, c.completed_at, c.github_repo, c.github_url,
+        c.github_issue_number, c.github_pr_number, c.github_pr_url, c.github_pr_state, c.github_branch, c.updated_at,
+        col.slug AS column_slug, col.name AS column_name, col.state_category AS column_state_category, b.name AS board_name, ranked.member
+      FROM ranked JOIN cards c ON c.id = ranked.id JOIN board_columns col ON col.id = c.column_id
+      JOIN boards b ON b.id = c.board_id WHERE rank > ? AND rank <= ? ORDER BY ranked.member, rank`,
+    [workspace.id, workspace.id, offset, offset + 40]),
+  ])
+  const totalsByMember = new Map<number, any>(totals.map(t => [Number(t.member), t]))
+  const boardByMember = new Map<number, any>(boards.map(b => [Number(b.member_user_id), b]))
+  const cardsByMember = new Map<number, any[]>()
+  for (const c of page) {
+    const mid = Number(c.member)
+    let list = cardsByMember.get(mid)
+    if (!list) {
+      list = []
+      cardsByMember.set(mid, list)
+    }
+    list.push(c)
+  }
   const members = roster.map((m) => {
-    const count = totals.find(t => t.member === m.user_id)
+    const mid = Number(m.user_id)
+    const count = totalsByMember.get(mid)
     return {
       ...m,
-      board: boards.find(b => b.member_user_id === m.user_id) ?? null,
+      board: boardByMember.get(mid) ?? null,
       open_count: count?.open_count ?? 0,
       in_progress_count: count?.in_progress_count ?? 0,
       urgent_count: count?.urgent_count ?? 0,
       done_count: count?.done_count ?? 0,
-      cards: page.filter(c => c.member === m.user_id),
+      cards: cardsByMember.get(mid) ?? [],
       nextOffset: count?.open_count > offset + 40 ? offset + 40 : null,
     }
   })

@@ -1,4 +1,4 @@
-import { Auth, findToken, selectActiveTeam } from '@stacksjs/auth'
+import { Auth, selectActiveTeam } from '@stacksjs/auth'
 import { authCookieToken } from '@stacksjs/auth/cookie'
 import { db } from '@stacksjs/database'
 import { teamProjects, type TeamProject } from '../../config/projects'
@@ -116,15 +116,14 @@ export function deriveKeyPrefix(name: string): string {
   return clean || 'PRJ'
 }
 
+const requestUserCache = new WeakMap<object, Promise<SessionUser | null>>()
+
 /** Resolve the authenticated user from a session token string. */
 export async function sessionUser(token: string | null | undefined): Promise<SessionUser | null> {
   const raw = String(token ?? '').trim()
   if (!raw)
     return null
   try {
-    const access = await findToken(raw)
-    if (!access)
-      return null
     const user = await Auth.getUserFromToken(raw)
     if (!user)
       return null
@@ -161,17 +160,27 @@ function requestedTeam(request: any): number | undefined {
 
 /** Extract bearer or HttpOnly auth-token cookie from a Request or Stacks EnhancedRequest. */
 export async function currentUser(request: any): Promise<SessionUser | null> {
-  const user = await authenticatedUser(request)
-  const selectedTeamId = requestedTeam(request)
-  if (!user || selectedTeamId === undefined)
-    return user
-  // An explicit scope must never fall back to the first team after removal.
-  if (!selectedTeamId)
-    return null
-  const membership = await db.unsafe(`SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id
-    WHERE tm.user_id = ? AND t.id = ? AND tm.status = 'active' AND t.status = 'active'`,
-  [user.id, selectedTeamId]) as unknown as unknown[]
-  return membership.length ? { ...user, selectedTeamId } : null
+  if (request && typeof request === 'object') {
+    const cached = requestUserCache.get(request)
+    if (cached)
+      return cached
+  }
+  const resolve = (async (): Promise<SessionUser | null> => {
+    const user = await authenticatedUser(request)
+    const selectedTeamId = requestedTeam(request)
+    if (!user || selectedTeamId === undefined)
+      return user
+    // An explicit scope must never fall back to the first team after removal.
+    if (!selectedTeamId)
+      return null
+    const membership = await db.unsafe(`SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id
+      WHERE tm.user_id = ? AND t.id = ? AND tm.status = 'active' AND t.status = 'active'`,
+    [user.id, selectedTeamId]) as unknown as unknown[]
+    return membership.length ? { ...user, selectedTeamId } : null
+  })()
+  if (request && typeof request === 'object')
+    requestUserCache.set(request, resolve)
+  return resolve
 }
 
 async function authenticatedUser(request: any): Promise<SessionUser | null> {
@@ -225,17 +234,15 @@ export async function createDefaultColumns(boardId: number): Promise<ColumnRow[]
   ]
 
   const now = new Date().toISOString()
-  for (const col of defs) {
-    await db.unsafe(
-      `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, state_category, github_state_mapping, github_label_mapping, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [boardId, col.name, col.slug, col.color, col.position, col.wip_limit, col.state_category, col.github_state_mapping, col.github_label_mapping, now, now],
-    )
-  }
+  const placeholders = defs.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(', ')
+  const values: unknown[] = []
+  for (const col of defs)
+    values.push(boardId, col.name, col.slug, col.color, col.position, col.wip_limit, col.state_category, col.github_state_mapping, col.github_label_mapping, now, now)
 
   return ((await db.unsafe(
-    'SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC',
-    [boardId],
+    `INSERT INTO board_columns (board_id, name, slug, color, position, wip_limit, state_category, github_state_mapping, github_label_mapping, created_at, updated_at)
+     VALUES ${placeholders} RETURNING *`,
+    values,
   )) as unknown as ColumnRow[]) ?? []
 }
 
@@ -264,64 +271,86 @@ function readActiveTeamCookie(request?: any): number | null {
   return null
 }
 
+const requestTeamContextCache = new WeakMap<object, Map<number, Promise<{
+  activeTeam: (TeamSummary & { members: TeamMemberSummary[] }) | null
+  teams: TeamSummary[]
+}>>>()
+
 /** Resolve all active Stacks teams for a user and the active team context. */
 export async function resolveUserTeamContext(userId: number, request?: any): Promise<{
   activeTeam: (TeamSummary & { members: TeamMemberSummary[] }) | null
   teams: TeamSummary[]
 }> {
-  const rows = ((await db.unsafe(
-    `SELECT tm.team_id, tm.role, t.name, t.description, t.member_count
-       FROM team_members tm
-       JOIN teams t ON t.id = tm.team_id
-      WHERE tm.user_id = ? AND tm.status = 'active' AND t.status = 'active'
-      ORDER BY t.id ASC`,
-    [userId],
-  )) as unknown as Array<{ team_id: number, role: string, name: string, description: string | null, member_count: number }>) ?? []
-
-  const selected = requestedTeam(request)
-  if (selected !== undefined && !rows.some(row => Number(row.team_id) === selected))
-    throw new Error('Selected team is no longer available.')
-  if (rows.length === 0)
-    return { activeTeam: null, teams: [] }
-
-  const picked = selectActiveTeam({
-    memberships: rows.map(r => ({ team_id: Number(r.team_id), role: r.role || 'member' })),
-    activeTeamId: selected ?? readActiveTeamCookie(request),
-  })
-
-  const teams: TeamSummary[] = rows.map(r => ({
-    id: Number(r.team_id),
-    name: String(r.name),
-    description: r.description ?? null,
-    role: String(r.role || 'member'),
-    current: Number(r.team_id) === picked.teamId,
-    memberCount: Number(r.member_count || 0),
-  }))
-
-  const current = teams.find(t => t.current) ?? teams[0] ?? null
-  if (!current)
-    return { activeTeam: null, teams }
-
-  const members = ((await db.unsafe(
-      `SELECT tm.id, tm.user_id, u.name, u.email,
-              COALESCE(NULLIF(u.avatar, ''), (
-                SELECT gc.account_avatar
-                  FROM github_connections gc JOIN workspaces gw ON gw.id = gc.workspace_id
-                 WHERE gw.team_id = tm.team_id AND gc.user_id = u.id AND gc.account_avatar IS NOT NULL AND gc.account_avatar != ''
-                 ORDER BY gc.id DESC
-                 LIMIT 1
-              )) AS avatar,
-              tm.role, tm.status
-         FROM team_members tm
-         JOIN users u ON u.id = tm.user_id
-        WHERE tm.team_id = ? AND tm.status = 'active'
-        ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name ASC`,
-      [current.id],
-  )) as unknown as TeamMemberSummary[]) ?? []
-  return {
-    activeTeam: { ...current, memberCount: members.length || current.memberCount, members },
-    teams,
+  if (request && typeof request === 'object') {
+    const byUser = requestTeamContextCache.get(request)
+    const cached = byUser?.get(userId)
+    if (cached)
+      return cached
   }
+  const run = (async () => {
+    const rows = ((await db.unsafe(
+      `SELECT tm.team_id, tm.role, t.name, t.description, t.member_count
+         FROM team_members tm
+         JOIN teams t ON t.id = tm.team_id
+        WHERE tm.user_id = ? AND tm.status = 'active' AND t.status = 'active'
+        ORDER BY t.id ASC`,
+      [userId],
+    )) as unknown as Array<{ team_id: number, role: string, name: string, description: string | null, member_count: number }>) ?? []
+
+    const selected = requestedTeam(request)
+    if (selected !== undefined && !rows.some(row => Number(row.team_id) === selected))
+      throw new Error('Selected team is no longer available.')
+    if (rows.length === 0)
+      return { activeTeam: null, teams: [] }
+
+    const picked = selectActiveTeam({
+      memberships: rows.map(r => ({ team_id: Number(r.team_id), role: r.role || 'member' })),
+      activeTeamId: selected ?? readActiveTeamCookie(request),
+    })
+
+    const teams: TeamSummary[] = rows.map(r => ({
+      id: Number(r.team_id),
+      name: String(r.name),
+      description: r.description ?? null,
+      role: String(r.role || 'member'),
+      current: Number(r.team_id) === picked.teamId,
+      memberCount: Number(r.member_count || 0),
+    }))
+
+    const current = teams.find(t => t.current) ?? teams[0] ?? null
+    if (!current)
+      return { activeTeam: null, teams }
+
+    const members = ((await db.unsafe(
+        `SELECT tm.id, tm.user_id, u.name, u.email,
+                COALESCE(NULLIF(u.avatar, ''), (
+                  SELECT gc.account_avatar
+                    FROM github_connections gc JOIN workspaces gw ON gw.id = gc.workspace_id
+                   WHERE gw.team_id = tm.team_id AND gc.user_id = u.id AND gc.account_avatar IS NOT NULL AND gc.account_avatar != ''
+                   ORDER BY gc.id DESC
+                   LIMIT 1
+                )) AS avatar,
+                tm.role, tm.status
+           FROM team_members tm
+           JOIN users u ON u.id = tm.user_id
+          WHERE tm.team_id = ? AND tm.status = 'active'
+          ORDER BY CASE tm.role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1 ELSE 2 END, u.name ASC`,
+        [current.id],
+    )) as unknown as TeamMemberSummary[]) ?? []
+    return {
+      activeTeam: { ...current, memberCount: members.length || current.memberCount, members },
+      teams,
+    }
+  })()
+  if (request && typeof request === 'object') {
+    let byUser = requestTeamContextCache.get(request)
+    if (!byUser) {
+      byUser = new Map()
+      requestTeamContextCache.set(request, byUser)
+    }
+    byUser.set(userId, run)
+  }
+  return run
 }
 
 export type TeamContext = Awaited<ReturnType<typeof resolveUserTeamContext>>
@@ -364,7 +393,7 @@ async function addProjects(workspaceId: number, projects: TeamProject[]) {
       VALUES (?, ?, ?, ?, ?, 'i-hugeicons-kanban', ?, 'board', 1, 0,
         (SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE workspace_id = ?), CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
       ON CONFLICT(workspace_id, slug) DO NOTHING RETURNING id`,
-    [workspaceId, project.name.trim(), project.slug, project.keyPrefix, project.description ?? null, project.color ?? '#2563eb', workspaceId]) as unknown as { id: number }[]
+    [workspaceId, project.name.trim(), project.slug, project.keyPrefix, project.description ?? null, project.color ?? '#4a52d6', workspaceId]) as unknown as { id: number }[]
     if (inserted[0])
       await createDefaultColumns(inserted[0].id)
   }

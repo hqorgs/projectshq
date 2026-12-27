@@ -77,7 +77,7 @@ export function getWorkspaceEventsSince(workspaceId: number, lastEventId: number
   if (!Number.isFinite(lastEventId) || lastEventId <= 0)
     return []
   const ring = recentEventsByWorkspace.get(workspaceId)
-  if (!ring || ring.length === 0)
+  if (!ring || ring.length === 0 || ring[ring.length - 1]!.id <= lastEventId)
     return []
   return ring.filter(ev => ev.id > lastEventId)
 }

@@ -231,23 +231,65 @@ export async function deliverWebhookOnce(
   return { ok, status }
 }
 
+interface CachedHook {
+  id: number
+  workspace_id: number
+  url: string
+  secret_encrypted: string
+  subscribed: Set<string>
+}
+
+const WEBHOOK_CACHE_TTL_MS = 15_000
+const webhookCache = new Map<number, { hooks: CachedHook[], expiresAt: number }>()
+
+export function invalidateWorkspaceWebhookCache(workspaceId?: number): void {
+  if (workspaceId == null)
+    webhookCache.clear()
+  else
+    webhookCache.delete(workspaceId)
+}
+
+async function getEnabledWorkspaceHooks(workspaceId: number): Promise<CachedHook[]> {
+  const now = Date.now()
+  const cached = webhookCache.get(workspaceId)
+  if (cached && cached.expiresAt > now)
+    return cached.hooks
+  const raw = ((await db.unsafe(
+    'SELECT id, workspace_id, url, secret_encrypted, events_json FROM workspace_webhooks WHERE workspace_id = ? AND is_enabled = 1 LIMIT ?',
+    [workspaceId, MAX_WORKSPACE_WEBHOOKS],
+  )) as unknown as Array<{ id: number, workspace_id: number, url: string, secret_encrypted: string, events_json: string }>) ?? []
+  const hooks: CachedHook[] = raw.map((hook) => {
+    const subscribed = new Set<string>()
+    try {
+      const parsed = JSON.parse(hook.events_json || '[]')
+      if (Array.isArray(parsed)) {
+        for (const ev of parsed)
+          subscribed.add(String(ev))
+      }
+    }
+    catch {}
+    return {
+      id: hook.id,
+      workspace_id: hook.workspace_id,
+      url: hook.url,
+      secret_encrypted: hook.secret_encrypted,
+      subscribed,
+    }
+  })
+  webhookCache.set(workspaceId, { hooks, expiresAt: now + WEBHOOK_CACHE_TTL_MS })
+  return hooks
+}
+
 export function dispatchWorkspaceWebhooks(event: WorkspaceRealtimeEvent): void {
+  const cached = webhookCache.get(event.workspaceId)
+  if (cached && cached.expiresAt > Date.now() && cached.hooks.length === 0)
+    return
   const job = (async () => {
     try {
-      const hooks = ((await db.unsafe(
-        'SELECT id, workspace_id, url, secret_encrypted, events_json FROM workspace_webhooks WHERE workspace_id = ? AND is_enabled = 1 LIMIT ?',
-        [event.workspaceId, MAX_WORKSPACE_WEBHOOKS],
-      )) as unknown as Array<{ id: number, workspace_id: number, url: string, secret_encrypted: string, events_json: string }>) ?? []
-      const matching = hooks.filter((hook) => {
-        let subscribed: string[] = []
-        try {
-          const parsed = JSON.parse(hook.events_json || '[]')
-          if (Array.isArray(parsed))
-            subscribed = parsed.map(String)
-        }
-        catch {}
-        return subscribed.length === 0 || subscribed.includes('*') || subscribed.includes(event.type)
-      })
+      const hooks = await getEnabledWorkspaceHooks(event.workspaceId)
+      if (!hooks.length)
+        return
+      const matching = hooks.filter(hook => hook.subscribed.size === 0 || hook.subscribed.has('*') || hook.subscribed.has(event.type))
       if (!matching.length)
         return
       const data = {

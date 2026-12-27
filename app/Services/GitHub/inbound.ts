@@ -144,8 +144,8 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
       ],
     )
     if (changed.length && Number(current.column_id) !== Number(column.id)) {
-      await compactLane(current.column_id)
-      await compactLane(column.id)
+      await compactLane(current.column_id, column.board_id)
+      await compactLane(column.id, column.board_id)
     }
     return { id: current.id, change: changed.length ? 'updated' : 'skipped' }
   }
@@ -157,14 +157,14 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
       board_id, sprint_id, card_key, github_workspace_id, github_repo_id, github_repo, github_issue_number, github_issue_id,
       github_is_pr, created_at, github_sync_status, position)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'synced',
-      (SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE column_id = ?)) RETURNING id`,
+      (SELECT COALESCE(MAX(position), -1) + 1 FROM cards WHERE board_id = ? AND column_id = ?)) RETURNING id`,
     [
       content[0], content[1], content[2], content[3], content[4], content[5],
       matchedUser?.id ?? null, matchedUser?.name ?? content[6], content[7],
       content[8], initialCompletedAt, content[9], content[10], issue.updated_at, now, now,
       column.board_id, matchedSprintId, `${repo.name.slice(0, 8).toUpperCase()}#${issue.number}`,
       conn.workspace_id, repo.github_repo_id, repo.full_name, issue.number, String(issue.id),
-      issue.pull_request ? 1 : 0, issue.created_at || now, column.id,
+      issue.pull_request ? 1 : 0, issue.created_at || now, column.board_id, column.id,
     ],
   )
   if (!inserted)

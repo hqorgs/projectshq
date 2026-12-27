@@ -55,19 +55,24 @@ export async function editCard(request: any, move: boolean) {
         nextParentId = pid
       }
     }
-    const updated = await first(`UPDATE cards SET title = ?, description = ?, priority = ?, card_type = ?, sprint_id = ?,
-      story_points = ?, due_date = ?, assignee_name = ?, assignee_user_id = ?, labels_json = ?, parent_card_id = ?, completed_at = ?, updated_at = ?,
-      github_sync_status = ?, revision = revision + 1 WHERE id = ? AND revision = ? RETURNING *`, [
-      typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 255) : card.title,
-      body.description === undefined ? card.description : String(body.description ?? '').slice(0, MAX_TEXT_FIELD),
-      ['urgent', 'high', 'medium', 'low'].includes(body.priority) ? body.priority : card.priority,
-      body.card_type ?? card.card_type,
-      body.sprint_id === undefined ? card.sprint_id : body.sprint_id || null,
-      body.story_points === undefined ? card.story_points : body.story_points === '' ? null : body.story_points,
-      body.due_date === undefined ? card.due_date : body.due_date || null,
-      assignee, assigneeId, body.labels === undefined ? card.labels_json : JSON.stringify(body.labels),
-      nextParentId, nextCompletedAt, now, push ? 'pending_push' : card.github_sync_status, card.id, card.revision,
-    ])
+    const updated = move
+      ? await first(`UPDATE cards SET completed_at = ?, updated_at = ?,
+          github_sync_status = ?, revision = revision + 1 WHERE id = ? AND revision = ? RETURNING *`, [
+          nextCompletedAt, now, push ? 'pending_push' : card.github_sync_status, card.id, card.revision,
+        ])
+      : await first(`UPDATE cards SET title = ?, description = ?, priority = ?, card_type = ?, sprint_id = ?,
+          story_points = ?, due_date = ?, assignee_name = ?, assignee_user_id = ?, labels_json = ?, parent_card_id = ?, completed_at = ?, updated_at = ?,
+          github_sync_status = ?, revision = revision + 1 WHERE id = ? AND revision = ? RETURNING *`, [
+          typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 255) : card.title,
+          body.description === undefined ? card.description : String(body.description ?? '').slice(0, MAX_TEXT_FIELD),
+          ['urgent', 'high', 'medium', 'low'].includes(body.priority) ? body.priority : card.priority,
+          body.card_type ?? card.card_type,
+          body.sprint_id === undefined ? card.sprint_id : body.sprint_id || null,
+          body.story_points === undefined ? card.story_points : body.story_points === '' ? null : body.story_points,
+          body.due_date === undefined ? card.due_date : body.due_date || null,
+          assignee, assigneeId, body.labels === undefined ? card.labels_json : JSON.stringify(body.labels),
+          nextParentId, nextCompletedAt, now, push ? 'pending_push' : card.github_sync_status, card.id, card.revision,
+        ])
     if (!updated)
       throw new Error('Concurrent card update')
     if (changedLane) {

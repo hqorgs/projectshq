@@ -97,22 +97,63 @@ export async function allocateCardKey(board: BoardSummary): Promise<string> {
   return board.key_prefix + '-' + next.number
 }
 
-// Call inside the same transaction as the card write. Only the affected lanes are renumbered.
-export async function placeCard(card: CardIdentity, target: number, requested: number): Promise<void> {
-  const source = card.column_id
-  const ids = await rows<{ id: number }>(`SELECT id FROM cards WHERE board_id = ? AND column_id = ?
-    AND is_archived = 0 AND id != ? ORDER BY position, id DESC`, [card.board_id, target, card.id])
-  ids.splice(Math.max(0, Math.min(requested, ids.length)), 0, { id: card.id })
-  await db.unsafe(`UPDATE cards SET position = p.key, column_id = ?
-    FROM json_each(?) p WHERE cards.id = p.value AND cards.board_id = ?`,
-  [target, JSON.stringify(ids.map(row => row.id)), card.board_id])
-  if (source !== target)
-    await compactLane(source)
+export async function allocateCardKeys(board: BoardSummary, count: number): Promise<string[]> {
+  if (count <= 0)
+    return []
+  const next = await first<{ start: number }>(`UPDATE boards SET next_card_number = COALESCE(next_card_number, 1) + ?,
+    updated_at = ? WHERE id = ? RETURNING next_card_number - ? AS start`, [count, new Date().toISOString(), board.id, count])
+  if (!next)
+    throw new Error('Board no longer exists')
+  const keys: string[] = []
+  const start = Number(next.start)
+  for (let i = 0; i < count; i++)
+    keys.push(`${board.key_prefix}-${start + i}`)
+  return keys
 }
 
-export async function compactLane(columnId: number) {
+// Call inside the same transaction as the card write. Only changed rows are updated via PK lookup.
+export async function placeCard(card: CardIdentity & { position?: number }, target: number, requested: number): Promise<void> {
+  const source = card.column_id
+  const existing = await rows<{ id: number, position: number }>(`SELECT id, position FROM cards WHERE board_id = ? AND column_id = ?
+    AND is_archived = 0 AND id != ? ORDER BY position, id DESC`, [card.board_id, target, card.id])
+  const list = existing.map(r => ({ id: Number(r.id), position: Number(r.position) }))
+  const insertAt = Math.max(0, Math.min(requested, list.length))
+  const curPos = typeof card.position === 'number' ? card.position : -1
+  list.splice(insertAt, 0, { id: Number(card.id), position: source === target ? curPos : -1 })
+
+  const changed: Array<[number, number]> = []
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i]!
+    if (item.position !== i || (item.id === Number(card.id) && source !== target))
+      changed.push([item.id, i])
+  }
+
+  if (changed.length === 1) {
+    const [id, pos] = changed[0]!
+    await db.unsafe('UPDATE cards SET position = ?, column_id = ? WHERE id = ?', [pos, target, id])
+  }
+  else if (changed.length > 1) {
+    // Avoid `AND cards.board_id = ?` so SQLite drives from `json_each` into `cards` PRIMARY KEY
+    // instead of scanning all cards on the board × json_each (quadratic).
+    await db.unsafe(`UPDATE cards SET position = CAST(json_extract(p.value, '$[1]') AS INTEGER), column_id = ?
+      FROM json_each(?) p WHERE cards.id = CAST(json_extract(p.value, '$[0]') AS INTEGER)`,
+    [target, JSON.stringify(changed)])
+  }
+
+  if (source !== target)
+    await compactLane(source, card.board_id)
+}
+
+export async function compactLane(columnId: number, boardId?: number) {
+  let resolvedBoardId = boardId
+  if (resolvedBoardId == null) {
+    const col = await first<{ board_id: number }>('SELECT board_id FROM board_columns WHERE id = ?', [columnId])
+    if (!col)
+      return
+    resolvedBoardId = Number(col.board_id)
+  }
   await db.unsafe(`WITH ranked AS MATERIALIZED (
     SELECT id, ROW_NUMBER() OVER (ORDER BY position, id DESC) - 1 AS pos
-    FROM cards WHERE column_id = ? AND is_archived = 0
-  ) UPDATE cards SET position = ranked.pos FROM ranked WHERE cards.id = ranked.id`, [columnId])
+    FROM cards WHERE board_id = ? AND column_id = ? AND is_archived = 0
+  ) UPDATE cards SET position = ranked.pos FROM ranked WHERE cards.id = ranked.id AND cards.position != ranked.pos`, [resolvedBoardId, columnId])
 }
