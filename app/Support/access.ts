@@ -206,8 +206,14 @@ async function authenticatedUser(request: any): Promise<SessionUser | null> {
       : (headers?.cookie || '')
     if (typeof cookieHeader === 'string') {
       const match = cookieHeader.match(/(?:^|;\s*)auth-token=([^;]+)/)
-      if (match?.[1])
-        cookieToken = decodeURIComponent(match[1])
+      if (match?.[1]) {
+        try {
+          cookieToken = decodeURIComponent(match[1])
+        }
+        catch {
+          // A malformed cookie is no session, not a server error.
+        }
+      }
     }
   }
 
