@@ -548,3 +548,77 @@ it('reads everything again when forced or when the saved marker is cleared, and 
   expect(await syncAllEnabledRepos(1, { fetcher })).toMatchObject({ reposSynced: 1, checked: 0, failed: 0 })
   expect(asked()).toEqual(['graphql', 'issues'])
 })
+
+const card = async () => (await db.unsafe('SELECT * FROM cards ORDER BY id') as unknown as any[])[0]
+const later = (month: number, change: Record<string, unknown> = {}) =>
+  ({ repository, issue: { ...issue, updated_at: `2026-0${month}-01T00:00:00Z`, ...change } })
+
+it('keeps the column, priority and type chosen here until the labels or state change on GitHub', async () => {
+  await fixture(1)
+  await processGitHubWebhook('issues', later(1, { labels: ['bug'] }))
+  await db.unsafe("INSERT INTO board_columns (id, board_id, name, slug, position, state_category, github_state_mapping) VALUES (90, 1, 'Blocked', 'blocked', 9, 'started', 'open')")
+  await db.unsafe("UPDATE cards SET column_id = 90, priority = 'urgent', card_type = 'epic'")
+  await processGitHubWebhook('issues', later(2, { labels: ['bug'], title: 'New title' }))
+  expect(await card()).toMatchObject({ title: 'New title', column_id: 90, priority: 'urgent', card_type: 'epic' })
+  await processGitHubWebhook('issues', later(3, { labels: ['bug', 'in-progress', 'P1'], title: 'New title' }))
+  expect(await card()).toMatchObject({ column_id: 3, priority: 'high', card_type: 'epic' })
+  await processGitHubWebhook('issues', later(4, { labels: ['bug', 'in-progress', 'P1'], state: 'closed' }))
+  expect(await card()).toMatchObject({ column_id: 5, github_state: 'closed' })
+})
+
+it('adds a card that GitHub moved to the end of its new lane', async () => {
+  await fixture(1)
+  for (const number of [1, 2, 3])
+    await processGitHubWebhook('issues', { repository, issue: { ...issue, id: number, number, state: number === 1 ? 'open' : 'closed' } })
+  await processGitHubWebhook('issues', { repository, issue: { ...issue, id: 1, number: 1, state: 'closed', updated_at: '2026-02-01T00:00:00Z' } })
+  const lane = await db.unsafe('SELECT github_issue_number AS number, position FROM cards WHERE column_id = 5 ORDER BY position') as unknown as any[]
+  expect(lane).toEqual([{ number: 2, position: 0 }, { number: 3, position: 1 }, { number: 1, position: 2 }])
+})
+
+it('finds the card in a lower case branch name and keeps reviews and checks to their own repository', async () => {
+  await fixture(1)
+  await unpublishedLocalCard()
+  const pr = { number: 12, title: 'Sign in', body: '', html_url: 'https://github.com/org/demo/pull/12', head: { ref: 'feature/test-1_sign-in' }, user: { login: 'sam' } }
+  await processGitHubWebhook('pull_request', { action: 'opened', repository, pull_request: pr })
+  expect(await card()).toMatchObject({ github_pr_number: 12, github_pr_state: 'open' })
+
+  const review = (state: string, action = 'submitted', html_url = pr.html_url) =>
+    processGitHubWebhook('pull_request_review', { action, repository, review: { state, user: { login: 'sam' } }, pull_request: { ...pr, html_url } })
+  await review('changes_requested', 'submitted', 'https://github.com/org/other/pull/12')
+  expect((await card()).github_pr_review_state).toBeNull()
+  await review('approved')
+  await review('commented')
+  expect((await card()).github_pr_review_state).toBe('approved')
+  await review('approved', 'dismissed')
+  expect((await card()).github_pr_review_state).toBeNull()
+
+  const check = { status: 'completed', conclusion: 'failure', head_branch: pr.head.ref, pull_requests: [{ number: 12 }] }
+  await db.unsafe("UPDATE cards SET github_pr_url = 'https://github.com/org/other/pull/12'")
+  await processGitHubWebhook('check_suite', { action: 'completed', repository, check_suite: check })
+  expect((await card()).github_ci_status).toBeNull()
+  await db.unsafe('UPDATE cards SET github_pr_url = ?', [pr.html_url])
+  await processGitHubWebhook('check_suite', { action: 'completed', repository, check_suite: check })
+  expect((await card()).github_ci_status).toBe('failure')
+})
+
+async function unpublishedLocalCard() {
+  await remapRepository(1, 1, null, true)
+  await db.unsafe("INSERT INTO cards (board_id, column_id, card_key, title) VALUES (1, 2, 'TEST-1', 'Sign in')")
+}
+
+it('clears the assignee on GitHub once nobody is assigned here', async () => {
+  await fixture(1)
+  await processGitHubWebhook('issues', later(1, { assignee: { login: 'sam' } }))
+  const sent: any[] = []
+  const fetcher: FetchLike = async (_input, init) => {
+    sent.push(JSON.parse(String(init?.body)))
+    return Response.json({ ...issue, assignee: null, updated_at: '2026-02-01T00:00:00Z' })
+  }
+  await db.unsafe("UPDATE cards SET assignee_name = 'Someone else'")
+  await pushCardToGitHub(1, { fetcher })
+  expect(sent[0]).not.toHaveProperty('assignees')
+  await db.unsafe('UPDATE cards SET assignee_name = NULL')
+  await pushCardToGitHub(1, { fetcher })
+  expect(sent[1].assignees).toEqual([])
+  expect(await card()).toMatchObject({ github_assignee: null, assignee_name: null })
+})

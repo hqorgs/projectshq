@@ -5,6 +5,7 @@ import { db } from '@stacksjs/database/runtime'
 import { resolveCompletedAt } from '../../Support/access'
 import { compactLane } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
+import { safeJsonArray } from '../../Support/presenters'
 import { boardColumns, ensureBoardForRepo, inferCardTypeFromLabels, inferPriorityFromLabels, normalizeLabels, pickColumnForIssue } from './boards'
 import { rows, withRepository } from './repository'
 
@@ -32,8 +33,13 @@ async function findCard(job: RepositoryJob, number: number) {
     github_issue_id: string | null
     github_updated_at: string | null
     github_sync_status: string
+    github_state: string | null
+    labels_json: string | null
+    priority: string
+    card_type: string
   }>(
-    `SELECT c.id, c.board_id, c.column_id, c.completed_at, c.github_issue_id, c.github_updated_at, c.github_sync_status, b.workspace_id FROM cards c JOIN boards b ON b.id = c.board_id
+    `SELECT c.id, c.board_id, c.column_id, c.completed_at, c.github_issue_id, c.github_updated_at, c.github_sync_status,
+            c.github_state, c.labels_json, c.priority, c.card_type, b.workspace_id FROM cards c JOIN boards b ON b.id = c.board_id
      WHERE c.github_workspace_id = ? AND c.github_repo_id = ? AND c.github_issue_number = ?`,
     [job.conn.workspace_id, job.repo.github_repo_id, number],
   )
@@ -72,7 +78,18 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
     ? await boardColumns(current.board_id)
     : destination.columns
   const labels = normalizeLabels(issue.labels)
-  const column = pickColumnForIssue(columns, issue.state, labels)
+  // A comment or a new title on GitHub says nothing about the column, priority or type chosen here.
+  // Those change only when the state or labels behind them changed on GitHub.
+  const known = current?.github_state ? normalizeLabels(safeJsonArray(current.labels_json) as GitHubIssue['labels']) : null
+  const remoteColumn = pickColumnForIssue(columns, issue.state, labels)
+  const localColumn = columns.find(col => Number(col.id) === Number(current?.column_id))
+  const column = known && localColumn && pickColumnForIssue(columns, current!.github_state!, known).id === remoteColumn.id
+    ? localColumn
+    : remoteColumn
+  const inferredPriority = inferPriorityFromLabels(labels)
+  const inferredType = inferCardTypeFromLabels(labels)
+  const priority = known && inferPriorityFromLabels(known) === inferredPriority ? current!.priority : inferredPriority
+  const cardType = known && inferCardTypeFromLabels(known) === inferredType ? current!.card_type : inferredType
   const assignee = issue.assignee ?? issue.assignees?.[0]
   const login = assignee?.login ?? null
   let matchedUser: { id: number, name: string } | null = null
@@ -104,7 +121,7 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
   const now = new Date().toISOString()
   const content = [
     issue.title.slice(0, 255), op ? body.slice(0, -marker(op).length).trimEnd() : body,
-    inferPriorityFromLabels(labels), inferCardTypeFromLabels(labels), JSON.stringify(labels),
+    priority, cardType, JSON.stringify(labels),
     login, login, assignee?.avatar_url || null, column.id,
     issue.state, issue.html_url,
   ] as const
@@ -130,6 +147,7 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
        assignee_user_id = CASE WHEN assignee_user_id IS NULL AND ? IS NOT NULL THEN ? ELSE assignee_user_id END,
        assignee_name = CASE WHEN assignee_user_id IS NULL THEN COALESCE(?, ?) ELSE assignee_name END,
        assignee_avatar = CASE WHEN assignee_user_id IS NULL THEN ? ELSE assignee_avatar END,
+       position = CASE WHEN column_id = ? THEN position ELSE (SELECT COALESCE(MAX(position), -1) + 1 FROM cards lane WHERE lane.board_id = ? AND lane.column_id = ?) END,
        column_id = ?, completed_at = ?, github_state = ?, github_url = ?, github_updated_at = ?, github_synced_at = ?, updated_at = ?,
        sprint_id = CASE WHEN ? IS NOT NULL THEN ? ELSE sprint_id END,
        github_sync_status = 'synced', github_sync_error = NULL, revision = revision + 1
@@ -138,7 +156,7 @@ export async function importIssue(job: RepositoryJob, destination: Destination, 
       [
         content[0], content[1], content[2], content[3], content[4], content[5],
         matchedUser?.id ?? null, matchedUser?.id ?? null,
-        matchedUser?.name ?? null, content[6], content[7], content[8], nextCompletedAt, content[9], content[10],
+        matchedUser?.name ?? null, content[6], content[7], column.id, column.board_id, column.id, content[8], nextCompletedAt, content[9], content[10],
         issue.updated_at, now, now,
         matchedSprintId, matchedSprintId, current.id, column.board_id, issue.updated_at,
       ],
@@ -264,7 +282,7 @@ async function handlePullRequestWebhook(
       `UPDATE cards SET position = CASE WHEN column_id = ? THEN position ELSE (SELECT COALESCE(MAX(position), -1) + 1 FROM cards lane WHERE lane.column_id = ?) END,
        column_id = ?, github_pr_number = ?, github_pr_url = ?, github_pr_state = ?, github_branch = ?,
        completed_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
-      [nextColId, prNumber, prUrl, prState, prBranch, nextCompletedAt, now, card.id],
+      [nextColId, nextColId, nextColId, prNumber, prUrl, prState, prBranch, nextCompletedAt, now, card.id],
     )
     if (moving && target) {
       await compactLane(card.column_id)
@@ -470,6 +488,7 @@ export async function processGitHubWebhook(
             "UPDATE cards SET is_archived = 1, github_state = 'closed', github_sync_status = 'local', revision = revision + 1, updated_at = ? WHERE id = ?",
             [now, card.id],
           )
+          await compactLane(card.column_id, card.board_id)
           await db.unsafe(
             'INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
             [job.conn.workspace_id, card.board_id, card.id, String(payload.sender?.login || 'github'), 'github.issue_deleted', `Archived after GitHub issue #${issue.number} was deleted`, now],
