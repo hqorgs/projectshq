@@ -94,6 +94,7 @@ export default new Action({
         )) as unknown as any[]) ?? [])
       : []
 
+
     return jsonResponse({
       user: {
         ...user,

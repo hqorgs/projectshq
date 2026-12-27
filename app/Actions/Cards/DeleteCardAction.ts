@@ -32,7 +32,7 @@ export default new Action({
         summary: `Deleted ${card.card_key}: ${card.title}`,
       })
       await deleteCardInTx(card.id)
-      await compactLane(card.column_id)
+      await compactLane(card.column_id, card.board_id)
       return jsonResponse({ ok: true })
     })
 

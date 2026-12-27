@@ -27,16 +27,18 @@ export default new Action({
           : [])
       : (await rows<{ id: number }>('SELECT id FROM activity_logs WHERE workspace_id = ? ORDER BY id DESC LIMIT 100', [workspace.id])).map(r => Number(r.id))
     const now = new Date().toISOString()
-    await db.transaction(async () => {
-      for (const id of ids) {
-        await db.unsafe(
-          `INSERT INTO inbox_item_states (user_id, workspace_id, activity_log_id, read_at, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT(user_id, activity_log_id) DO UPDATE SET read_at = COALESCE(inbox_item_states.read_at, excluded.read_at), updated_at = excluded.updated_at`,
-          [user.id, workspace.id, id, now, now, now],
-        )
-      }
-    })
+    if (ids.length > 0) {
+      await db.unsafe(
+        `INSERT INTO inbox_item_states (user_id, workspace_id, activity_log_id, read_at, created_at, updated_at)
+         SELECT ?, ?, CAST(je.value AS INTEGER), ?, ?, ?
+           FROM json_each(?) je
+          WHERE true
+         ON CONFLICT(user_id, activity_log_id) DO UPDATE
+           SET read_at = COALESCE(inbox_item_states.read_at, excluded.read_at),
+               updated_at = excluded.updated_at`,
+        [user.id, workspace.id, now, now, now, JSON.stringify(ids)],
+      )
+    }
     return jsonResponse({ ok: true, marked: ids.length })
   },
 })

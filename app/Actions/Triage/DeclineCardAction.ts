@@ -32,7 +32,7 @@ export default new Action({
       }
       else {
         row = await first('UPDATE cards SET is_archived = 1, snoozed_until = NULL, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *', [now, card.id])
-        await compactLane(card.column_id)
+        await compactLane(card.column_id, card.board_id)
       }
 
       await recordActivity({ workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name, action: 'triage.declined', summary: `Declined ${card.card_key}` })

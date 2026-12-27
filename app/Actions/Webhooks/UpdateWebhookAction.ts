@@ -3,7 +3,7 @@ import { canManageWorkspace, currentUser, jsonResponse, readJsonBody } from '../
 import { first, invalid } from '../../Support/cards'
 import { encryptSecret, maskSecret } from '../../Support/crypto'
 import { safeJsonArray } from '../../Support/presenters'
-import { sanitizeWebhookEvents, validateWebhookUrl } from '../../Support/webhooks'
+import { invalidateWorkspaceWebhookCache, sanitizeWebhookEvents, validateWebhookUrl } from '../../Support/webhooks'
 
 export default new Action({
   name: 'UpdateWebhookAction',
@@ -50,6 +50,7 @@ export default new Action({
         WHERE id = ? RETURNING id, workspace_id, name, url, events_json, is_enabled, last_delivery_status, last_delivered_at, created_at, updated_at`,
       [name, url, secretEnc, eventsJson, isEnabled, new Date().toISOString(), hook.id],
     )
+    invalidateWorkspaceWebhookCache(Number(hook.workspace_id))
     return new Response(
       JSON.stringify({
         webhook: {

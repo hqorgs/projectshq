@@ -54,31 +54,33 @@ export default new Action({
           ? [user.id, workspace.id, user.id, user.name || '', user.id, mentionA, mentionB, limit]
           : [user.id, workspace.id, user.id, user.name || '', now, user.id, mentionA, mentionB, limit],
       )) as unknown as any[]) ?? []
-      const unreadCandidates = await rows<{ summary: string | null, action: string | null, card_assignee_user_id: number | null }>(
-        `SELECT a.summary, a.action, c.assignee_user_id AS card_assignee_user_id
-         FROM activity_logs a
-         LEFT JOIN cards c ON c.id = a.card_id
-         LEFT JOIN inbox_item_states s ON s.activity_log_id = a.id AND s.user_id = ?
-         WHERE a.workspace_id = ?
-           AND ((a.actor_user_id IS NOT NULL AND a.actor_user_id != ?) OR (a.actor_user_id IS NULL AND LOWER(COALESCE(a.actor_name, '')) != LOWER(?)))
-           AND s.read_at IS NULL AND s.archived_at IS NULL AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?)
-           AND (
-             c.assignee_user_id = ?
-             OR LOWER(a.summary) LIKE ? ESCAPE '\\'
-             OR LOWER(a.summary) LIKE ? ESCAPE '\\'
-             OR a.action = 'github.pr_linked'
-           )
-         ORDER BY a.id DESC
-         LIMIT 500`,
-        [user.id, workspace.id, user.id, user.name || '', now, user.id, mentionA, mentionB],
-      )
-      trueUnreadCount = unreadCandidates.filter((row) => {
-        if (Number(row.card_assignee_user_id) === Number(user.id) || row.action === 'github.pr_linked')
-          return true
+      if (includeArchived || rawItems.length >= limit) {
+        const unreadCandidates = await rows<{ summary: string | null, action: string | null, card_assignee_user_id: number | null }>(
+          `SELECT a.summary, a.action, c.assignee_user_id AS card_assignee_user_id
+           FROM activity_logs a
+           LEFT JOIN cards c ON c.id = a.card_id
+           LEFT JOIN inbox_item_states s ON s.activity_log_id = a.id AND s.user_id = ?
+           WHERE a.workspace_id = ?
+             AND ((a.actor_user_id IS NOT NULL AND a.actor_user_id != ?) OR (a.actor_user_id IS NULL AND LOWER(COALESCE(a.actor_name, '')) != LOWER(?)))
+             AND s.read_at IS NULL AND s.archived_at IS NULL AND (s.snoozed_until IS NULL OR s.snoozed_until <= ?)
+             AND (
+               c.assignee_user_id = ?
+               OR LOWER(a.summary) LIKE ? ESCAPE '\\'
+               OR LOWER(a.summary) LIKE ? ESCAPE '\\'
+               OR a.action = 'github.pr_linked'
+             )
+           ORDER BY a.id DESC
+           LIMIT 500`,
+          [user.id, workspace.id, user.id, user.name || '', now, user.id, mentionA, mentionB],
+        )
+        trueUnreadCount = unreadCandidates.filter((row) => {
+          if (Number(row.card_assignee_user_id) === Number(user.id) || row.action === 'github.pr_linked')
+            return true
 
-        const text = String(row.summary || '')
-        return Boolean((mentionRxA && mentionRxA.test(text)) || (mentionRxB && mentionRxB.test(text)))
-      }).length
+          const text = String(row.summary || '')
+          return Boolean((mentionRxA && mentionRxA.test(text)) || (mentionRxB && mentionRxB.test(text)))
+        }).length
+      }
     }
     catch {
       rawItems = ((await db.unsafe(

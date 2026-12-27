@@ -26,28 +26,37 @@ export default new Action({
     ])
     const colName = new Map<number, string>(cols.map(c => [Number(c.id), String(c.name)]))
     const sprintName = new Map<number, string>(sprintRows.map(s => [Number(s.id), String(s.name)]))
-    const formatted = cardRows.map(c => ({
-      card_key: c.card_key,
-      title: c.title,
-      description: c.description || '',
-      status: colName.get(Number(c.column_id)) || '',
-      priority: c.priority,
-      type: c.card_type,
-      assignee: c.assignee_name || '',
-      cycle: c.sprint_id ? (sprintName.get(Number(c.sprint_id)) || '') : '',
-      points: c.story_points ?? '',
-      due_date: c.due_date || '',
-      labels: safeJsonArray(c.labels_json).map((l: any) => l?.name || l).filter(Boolean).join('; '),
-      github_issue: c.github_issue_number ? `#${c.github_issue_number}` : '',
-      created_at: c.created_at || '',
-    }))
-    if (format === 'json')
-      return jsonResponse({ board: { id: board.id, name: board.name, key_prefix: board.key_prefix }, issues: formatted })
+    const formatLabels = (raw: unknown): string => {
+      if (!raw || raw === '[]')
+        return ''
+      return safeJsonArray(raw).map((l: any) => l?.name || l).filter(Boolean).join('; ')
+    }
+
+    if (format === 'json') {
+      const issues = cardRows.map(c => ({
+        card_key: c.card_key,
+        title: c.title,
+        description: c.description || '',
+        status: colName.get(Number(c.column_id)) || '',
+        priority: c.priority,
+        type: c.card_type,
+        assignee: c.assignee_name || '',
+        cycle: c.sprint_id ? (sprintName.get(Number(c.sprint_id)) || '') : '',
+        points: c.story_points ?? '',
+        due_date: c.due_date || '',
+        labels: formatLabels(c.labels_json),
+        github_issue: c.github_issue_number ? `#${c.github_issue_number}` : '',
+        created_at: c.created_at || '',
+      }))
+      return jsonResponse({ board: { id: board.id, name: board.name, key_prefix: board.key_prefix }, issues })
+    }
 
     if (format === 'md' || format === 'markdown') {
       const lines = [`# ${board.name} (${board.key_prefix})`, '']
-      for (const item of formatted)
-        lines.push(`- **${item.card_key}** [${item.status}] (${item.priority}) ${item.title}${item.assignee ? ` — @${item.assignee}` : ''}`)
+      for (const c of cardRows) {
+        const status = colName.get(Number(c.column_id)) || ''
+        lines.push(`- **${c.card_key}** [${status}] (${c.priority}) ${c.title}${c.assignee_name ? ` — @${c.assignee_name}` : ''}`)
+      }
       return new Response(`${lines.join('\n')}\n`, {
         headers: {
           'Content-Type': 'text/markdown; charset=utf-8',
@@ -56,11 +65,17 @@ export default new Action({
       })
     }
 
-    const headers = ['ID', 'Title', 'Description', 'Status', 'Priority', 'Type', 'Assignee', 'Cycle', 'Estimate', 'Due Date', 'Labels', 'GitHub', 'Created']
-    const csvLines = [
-      headers.join(','),
-      ...formatted.map(i => [i.card_key, i.title, i.description, i.status, i.priority, i.type, i.assignee, i.cycle, i.points, i.due_date, i.labels, i.github_issue, i.created_at].map(csvCell).join(',')),
-    ]
+    const csvLines: string[] = ['ID,Title,Description,Status,Priority,Type,Assignee,Cycle,Estimate,Due Date,Labels,GitHub,Created']
+    for (const c of cardRows) {
+      const status = colName.get(Number(c.column_id)) || ''
+      const cycle = c.sprint_id ? (sprintName.get(Number(c.sprint_id)) || '') : ''
+      const gh = c.github_issue_number ? `#${c.github_issue_number}` : ''
+      csvLines.push([
+        c.card_key, c.title, c.description || '', status, c.priority, c.card_type,
+        c.assignee_name || '', cycle, c.story_points ?? '', c.due_date || '',
+        formatLabels(c.labels_json), gh, c.created_at || '',
+      ].map(csvCell).join(','))
+    }
     return new Response(`${csvLines.join('\n')}\n`, {
       headers: {
         'Content-Type': 'text/csv; charset=utf-8',

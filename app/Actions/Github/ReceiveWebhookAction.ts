@@ -50,14 +50,12 @@ export default new Action({
 
     if (deliveryId) {
       try {
-        const existing = await first('SELECT id FROM github_webhook_deliveries WHERE delivery_id = ? LIMIT 1', [deliveryId])
-        if (existing)
-          return jsonResponse({ ok: true, duplicate: true, delivery_id: deliveryId })
-
-        await db.unsafe(
-          'INSERT INTO github_webhook_deliveries (connection_id, delivery_id, event_type, repo_full_name, status, received_at) VALUES (?, ?, ?, ?, ?, ?)',
+        const inserted = await first<{ id: number }>(
+          'INSERT OR IGNORE INTO github_webhook_deliveries (connection_id, delivery_id, event_type, repo_full_name, status, received_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
           [ids[0] ?? null, deliveryId, eventName || 'unknown', fullName || null, 'received', now],
         )
+        if (!inserted)
+          return jsonResponse({ ok: true, duplicate: true, delivery_id: deliveryId })
       }
       catch {}
     }

@@ -54,7 +54,7 @@ export default new Action({
         return invalidFields
 
       const cardKey = await allocateCardKey(board)
-      const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ?', [columnId])) as unknown as Array<{ pos: number }>)[0]
+      const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ?', [board.id, columnId])) as unknown as Array<{ pos: number }>)[0]
       const priority = ['urgent', 'high', 'medium', 'low'].includes(String(body.priority))
         ? String(body.priority)
         : (tpl && ['urgent', 'high', 'medium', 'low'].includes(String(tpl.default_priority)) ? String(tpl.default_priority) : 'medium')

@@ -44,7 +44,7 @@ export default new Action({
     const now = new Date().toISOString()
     await db.transaction(async () => {
       for (let i = 0; i < ordered.length; i++)
-        await db.unsafe('UPDATE boards SET position = ?, updated_at = ? WHERE id = ? AND workspace_id = ?', [i, now, ordered[i], workspace.id])
+        await db.unsafe('UPDATE boards SET position = ?, updated_at = ? WHERE id = ? AND workspace_id = ? AND position != ?', [i, now, ordered[i], workspace.id, i])
     })
     publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ ok: true, board_ids: ordered })

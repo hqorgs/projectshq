@@ -31,7 +31,7 @@ export default new Action({
     const cloned = await db.transaction(async () => {
       const now = new Date().toISOString()
       const cardKey = await allocateCardKey(board)
-      const maxRow = await first<{ pos: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0', [source.column_id])
+      const maxRow = await first<{ pos: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ? AND is_archived = 0', [source.board_id, source.column_id])
       const pos = Number(maxRow?.pos ?? 0)
       const inserted = await first(
         `INSERT INTO cards (

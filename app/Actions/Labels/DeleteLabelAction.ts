@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { currentUser, ensureUserWorkspace, jsonResponse } from '../../Support/access'
 import { first } from '../../Support/cards'
+import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
   name: 'DeleteLabelAction',
@@ -19,6 +20,7 @@ export default new Action({
       return jsonResponse({ error: 'Label not found' }, 404)
 
     await db.unsafe('DELETE FROM workspace_labels WHERE id = ?', [existing.id])
+    publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ ok: true, id: existing.id })
   },
 })

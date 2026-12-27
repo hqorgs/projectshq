@@ -2,7 +2,7 @@ import { Action } from '@stacksjs/actions/runtime'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
 import { first, invalid } from '../../Support/cards'
 import { encryptSecret, maskSecret } from '../../Support/crypto'
-import { MAX_WORKSPACE_WEBHOOKS, sanitizeWebhookEvents, validateWebhookUrl } from '../../Support/webhooks'
+import { invalidateWorkspaceWebhookCache, MAX_WORKSPACE_WEBHOOKS, sanitizeWebhookEvents, validateWebhookUrl } from '../../Support/webhooks'
 
 export default new Action({
   name: 'CreateWebhookAction',
@@ -39,6 +39,7 @@ export default new Action({
        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?) RETURNING id, workspace_id, name, url, events_json, is_enabled, last_delivery_status, last_delivered_at, created_at, updated_at`,
       [workspace.id, name, checked.url, encryptSecret(rawSecret), JSON.stringify(events), user.id, now, now],
     )
+    invalidateWorkspaceWebhookCache(workspace.id)
     return new Response(
       JSON.stringify({ webhook: { ...hook, is_enabled: Boolean(hook.is_enabled), events, secret: rawSecret, secret_preview: maskSecret(rawSecret) } }),
       { status: 201, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } },

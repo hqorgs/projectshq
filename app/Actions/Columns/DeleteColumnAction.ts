@@ -30,13 +30,13 @@ export default new Action({
       const destCompleted = Boolean(resolveCompletedAt(fallbackSibling, null, now))
 
       if (destCompleted) {
-        await db.unsafe('UPDATE cards SET column_id = ?, completed_at = COALESCE(completed_at, ?), revision = revision + 1, updated_at = ? WHERE column_id = ?', [fallbackSibling.id, now, now, col.id])
+        await db.unsafe('UPDATE cards SET column_id = ?, completed_at = COALESCE(completed_at, ?), revision = revision + 1, updated_at = ? WHERE board_id = ? AND column_id = ?', [fallbackSibling.id, now, now, col.board_id, col.id])
       }
       else {
-        await db.unsafe('UPDATE cards SET column_id = ?, completed_at = NULL, revision = revision + 1, updated_at = ? WHERE column_id = ?', [fallbackSibling.id, now, col.id])
+        await db.unsafe('UPDATE cards SET column_id = ?, completed_at = NULL, revision = revision + 1, updated_at = ? WHERE board_id = ? AND column_id = ?', [fallbackSibling.id, now, col.board_id, col.id])
       }
 
-      await compactLane(fallbackSibling.id)
+      await compactLane(fallbackSibling.id, col.board_id)
       await db.unsafe('DELETE FROM board_columns WHERE id = ?', [col.id])
       return jsonResponse({ ok: true })
     })

@@ -58,17 +58,26 @@ export default new Action({
         params,
       ) as unknown as Promise<any[]>,
       first<{ assigned: number, created: number, activity: number, completed: number, unassigned: number }>(
-        `SELECT
+        `WITH user_activity AS (
+           SELECT card_id, MAX(CASE WHEN action = 'card.created' THEN 1 ELSE 0 END) AS is_created
+           FROM activity_logs
+           WHERE workspace_id = ?
+             AND card_id IS NOT NULL
+             AND (actor_user_id = ? OR (actor_user_id IS NULL AND LOWER(actor_name) = LOWER(?)))
+           GROUP BY card_id
+         )
+         SELECT
            SUM(CASE WHEN c.assignee_user_id = ? AND ${openSql} THEN 1 ELSE 0 END) AS assigned,
            SUM(CASE WHEN c.assignee_user_id = ? AND ${closedSql} THEN 1 ELSE 0 END) AS completed,
            SUM(CASE WHEN c.assignee_user_id IS NULL AND ${openSql} THEN 1 ELSE 0 END) AS unassigned,
-           SUM(CASE WHEN EXISTS (SELECT 1 FROM activity_logs al WHERE al.card_id = c.id AND al.action = 'card.created' AND (al.actor_user_id = ? OR (al.actor_user_id IS NULL AND LOWER(al.actor_name) = LOWER(?)))) THEN 1 ELSE 0 END) AS created,
-           SUM(CASE WHEN c.assignee_user_id = ? OR EXISTS (SELECT 1 FROM activity_logs al WHERE al.card_id = c.id AND (al.actor_user_id = ? OR (al.actor_user_id IS NULL AND LOWER(al.actor_name) = LOWER(?)))) THEN 1 ELSE 0 END) AS activity
+           SUM(CASE WHEN ua.is_created = 1 THEN 1 ELSE 0 END) AS created,
+           SUM(CASE WHEN c.assignee_user_id = ? OR ua.card_id IS NOT NULL THEN 1 ELSE 0 END) AS activity
          FROM cards c
          JOIN boards b ON b.id = c.board_id
          LEFT JOIN board_columns col ON col.id = c.column_id
+         LEFT JOIN user_activity ua ON ua.card_id = c.id
          WHERE b.workspace_id = ? AND b.is_archived = 0 AND c.is_archived = 0 AND b.member_user_id IS NULL`,
-        [user.id, user.id, user.id, user.name || '', user.id, user.id, user.name || '', workspace.id],
+        [workspace.id, user.id, user.name || '', user.id, user.id, user.id, workspace.id],
       ),
     ])
     const { checklistMap, commentMap } = await hydrateCardCounts((found ?? []).map(r => Number(r.id)))

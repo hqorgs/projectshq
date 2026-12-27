@@ -20,7 +20,7 @@ export default new Action({
 
     if (deep) {
       try {
-        await db.unsafe('SELECT COUNT(*) AS n FROM cards_fts')
+        await db.unsafe('SELECT rowid FROM cards_fts LIMIT 1')
       }
       catch {
         return new Response(JSON.stringify({ ok: false, error: 'fts_unavailable' }), { status: 503, headers })

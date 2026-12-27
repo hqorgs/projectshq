@@ -33,18 +33,18 @@ export default new Action({
           'UPDATE cards SET is_archived = 1, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
           [now, card.id],
         )
-        await compactLane(card.column_id)
+        await compactLane(card.column_id, card.board_id)
       }
       else {
         const posRow = await first<{ pos: number }>(
-          'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0',
-          [card.column_id],
+          'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ? AND is_archived = 0',
+          [card.board_id, card.column_id],
         )
         row = await first(
           'UPDATE cards SET is_archived = 0, position = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
           [Number(posRow?.pos ?? 0), now, card.id],
         )
-        await compactLane(card.column_id)
+        await compactLane(card.column_id, card.board_id)
       }
 
       await recordActivity({

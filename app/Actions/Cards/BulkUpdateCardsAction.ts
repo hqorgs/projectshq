@@ -52,6 +52,8 @@ export default new Action({
       )
       const cardById = new Map<number, any>(prefetched.map(c => [Number(c.id), c]))
       const batch = []
+      const validatedKeys = new Set<string>()
+      const hasSprintChange = body.sprint_id != null && body.sprint_id !== ''
 
       for (const id of ids) {
         const card = cardById.get(id)
@@ -61,20 +63,25 @@ export default new Action({
           continue
         }
 
-        const error = await validateCardFields(card.board_id, body, card.sprint_id)
-        if (error)
-          return error
+        const valKey = hasSprintChange ? `${card.board_id}:${card.sprint_id ?? ''}` : String(card.board_id)
+        if (!validatedKeys.has(valKey)) {
+          const error = await validateCardFields(card.board_id, body, card.sprint_id)
+          if (error)
+            return error
+          validatedKeys.add(valKey)
+        }
 
         batch.push(card)
       }
 
       const now = new Date().toISOString()
-      const lanes = new Set<number>()
+      const lanes = new Map<number, number>()
       const nextLanePos = new Map<number, number>()
       const addLabels = sanitizeLabelList(body.add_labels)
       const removeLabelSet = new Set<string>(
         Array.isArray(body.remove_labels) ? body.remove_labels.map((s: any) => String(s || '').trim().toLowerCase()).filter(Boolean) : [],
       )
+      const labelsTouched = addLabels.length > 0 || removeLabelSet.size > 0
       const destColCache = new Map<number, any>()
 
       for (const card of batch) {
@@ -84,7 +91,7 @@ export default new Action({
             continue
           }
 
-          lanes.add(card.column_id)
+          lanes.set(card.column_id, card.board_id)
           await deleteCardInTx(card.id)
           touchedWorkspaces.set(card.workspace_id, card.board_id)
           changedIds.push(card.id)
@@ -101,18 +108,18 @@ export default new Action({
 
         if (moved) {
           if (!nextLanePos.has(col)) {
-            const maxRow = await first<{ pos: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0', [col])
+            const maxRow = await first<{ pos: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ? AND is_archived = 0', [card.board_id, col])
             nextLanePos.set(col, Number(maxRow?.pos ?? 0))
           }
 
           nextPos = nextLanePos.get(col)!
           nextLanePos.set(col, nextPos + 1)
-          lanes.add(card.column_id)
-          lanes.add(col)
+          lanes.set(card.column_id, card.board_id)
+          lanes.set(col, card.board_id)
         }
 
         if (archive)
-          lanes.add(card.column_id)
+          lanes.set(card.column_id, card.board_id)
         if (!destColCache.has(col))
           destColCache.set(col, await first('SELECT state_category, github_state_mapping FROM board_columns WHERE id = ?', [col]))
         const destCol = destColCache.get(col)
@@ -138,14 +145,28 @@ export default new Action({
         }
 
         const nextDueDate = body.due_date === undefined ? card.due_date : (body.due_date || null)
-        await db.unsafe(`UPDATE cards SET column_id = ?, position = ?, is_archived = ?, priority = ?, sprint_id = ?, assignee_user_id = ?, assignee_name = ?,
-          due_date = ?, labels_json = ?, completed_at = ?, github_sync_status = ?,
-          revision = revision + 1, updated_at = ? WHERE id = ?`, [
-          col, nextPos, archive ? 1 : 0, ['urgent', 'high', 'medium', 'low'].includes(body.priority) ? body.priority : card.priority,
-          body.sprint_id === undefined ? card.sprint_id : body.sprint_id || null,
-          nextAssigneeId, nextAssigneeName, nextDueDate, nextLabelsJson, nextCompletedAt,
-          push ? 'pending_push' : card.github_sync_status, now, card.id,
-        ])
+        const nextPriority = ['urgent', 'high', 'medium', 'low'].includes(body.priority) ? body.priority : card.priority
+        const nextSprintId = body.sprint_id === undefined ? card.sprint_id : body.sprint_id || null
+        const nextSyncStatus = push ? 'pending_push' : card.github_sync_status
+        if (labelsTouched) {
+          await db.unsafe(`UPDATE cards SET column_id = ?, position = ?, is_archived = ?, priority = ?, sprint_id = ?, assignee_user_id = ?, assignee_name = ?,
+            due_date = ?, labels_json = ?, completed_at = ?, github_sync_status = ?,
+            revision = revision + 1, updated_at = ? WHERE id = ?`, [
+            col, nextPos, archive ? 1 : 0, nextPriority, nextSprintId,
+            nextAssigneeId, nextAssigneeName, nextDueDate, nextLabelsJson, nextCompletedAt,
+            nextSyncStatus, now, card.id,
+          ])
+        }
+        else {
+          // Omit `labels_json` when untouched so SQLite skips the `cards_fts_au` FTS5 trigger.
+          await db.unsafe(`UPDATE cards SET column_id = ?, position = ?, is_archived = ?, priority = ?, sprint_id = ?, assignee_user_id = ?, assignee_name = ?,
+            due_date = ?, completed_at = ?, github_sync_status = ?,
+            revision = revision + 1, updated_at = ? WHERE id = ?`, [
+            col, nextPos, archive ? 1 : 0, nextPriority, nextSprintId,
+            nextAssigneeId, nextAssigneeName, nextDueDate, nextCompletedAt,
+            nextSyncStatus, now, card.id,
+          ])
+        }
         if (push)
           pushes.push({ id: card.id, revision: card.revision + 1 })
 
@@ -165,8 +186,8 @@ export default new Action({
         changedIds.push(card.id)
       }
 
-      for (const lane of lanes)
-        await compactLane(lane)
+      for (const [lane, laneBoardId] of lanes)
+        await compactLane(lane, laneBoardId)
 
       if (changedIds.length > 0) {
         for (const [workspaceId, boardId] of touchedWorkspaces) {

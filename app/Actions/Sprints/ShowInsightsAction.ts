@@ -16,14 +16,26 @@ export default new Action({
     if (!sprint || !await findOwnedBoard(user, sprint.board_id))
       return jsonResponse({ error: 'Sprint not found' }, 404)
 
-    const sprintCards = await rows<any>(
-      `SELECT c.id, c.story_points, c.assignee_user_id, c.created_at, c.completed_at,
-              col.state_category, col.github_state_mapping
-         FROM cards c
-         JOIN board_columns col ON col.id = c.column_id
-        WHERE c.board_id = ? AND c.sprint_id = ? AND c.is_archived = 0`,
-      [sprint.board_id, sprint.id],
-    )
+    const [sprintCards, blockedRow] = await Promise.all([
+      rows<any>(
+        `SELECT c.id, c.story_points, c.assignee_user_id, c.created_at, c.completed_at,
+                col.state_category, col.github_state_mapping
+           FROM cards c
+           JOIN board_columns col ON col.id = c.column_id
+          WHERE c.board_id = ? AND c.sprint_id = ? AND c.is_archived = 0`,
+        [sprint.board_id, sprint.id],
+      ),
+      first<{ n: number }>(
+        `SELECT COUNT(DISTINCT r.target_card_id) AS n
+           FROM card_relations r
+           JOIN cards target ON target.id = r.target_card_id AND target.board_id = ? AND target.sprint_id = ? AND target.is_archived = 0
+           JOIN cards src ON src.id = r.source_card_id AND src.is_archived = 0
+           JOIN board_columns scol ON scol.id = src.column_id
+          WHERE r.relation_type = 'blocks'
+            AND NOT (scol.state_category IN ('completed', 'canceled') OR (scol.state_category IS NULL AND scol.github_state_mapping = 'closed'))`,
+        [sprint.board_id, sprint.id],
+      ),
+    ])
     let totalPoints = 0
     let donePoints = 0
     let doneCards = 0
@@ -48,17 +60,6 @@ export default new Action({
         }
       }
     }
-
-    const blockedRow = await first<{ n: number }>(
-      `SELECT COUNT(DISTINCT r.target_card_id) AS n
-         FROM card_relations r
-         JOIN cards target ON target.id = r.target_card_id AND target.sprint_id = ? AND target.is_archived = 0
-         JOIN cards src ON src.id = r.source_card_id AND src.is_archived = 0
-         JOIN board_columns scol ON scol.id = src.column_id
-        WHERE r.relation_type = 'blocks'
-          AND NOT (scol.state_category IN ('completed', 'canceled') OR (scol.state_category IS NULL AND scol.github_state_mapping = 'closed'))`,
-      [sprint.id],
-    )
     const avgCycleTimeHours = cycleTimesHours.length
       ? Math.round((cycleTimesHours.reduce((a, b) => a + b, 0) / cycleTimesHours.length) * 10) / 10
       : null

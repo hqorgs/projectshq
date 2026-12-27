@@ -23,14 +23,14 @@ export default new Action({
 
     const updated = await db.transaction(async () => {
       const posRow = await first<{ pos: number }>(
-        'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE column_id = ? AND is_archived = 0',
-        [card.column_id],
+        'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ? AND is_archived = 0',
+        [card.board_id, card.column_id],
       )
       const row = await first(
         'UPDATE cards SET is_archived = 0, position = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *',
         [Number(posRow?.pos ?? 0), new Date().toISOString(), card.id],
       )
-      await compactLane(card.column_id)
+      await compactLane(card.column_id, card.board_id)
       await recordActivity({ workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id,
         actorUserId: user.id, actorName: user.name, action: 'card.unarchived', summary: `Restored ${card.card_key} from archive.` })
       return row

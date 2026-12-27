@@ -35,7 +35,7 @@ export default new Action({
       ]
 
       for (let i = 0; i < ordered.length; i++) {
-        await db.unsafe('UPDATE board_columns SET position = ?, updated_at = ? WHERE id = ? AND board_id = ?', [i, now, ordered[i], board.id])
+        await db.unsafe('UPDATE board_columns SET position = ?, updated_at = ? WHERE id = ? AND board_id = ? AND position != ?', [i, now, ordered[i], board.id, i])
       }
     })
     const columns = await rows('SELECT * FROM board_columns WHERE board_id = ? ORDER BY position ASC, id ASC', [board.id])

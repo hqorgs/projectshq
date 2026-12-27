@@ -32,32 +32,36 @@ export default new Action({
     }
 
     const now = new Date().toISOString()
+    const needsCardRewrite = nextName !== existing.name || nextColor !== existing.color
     const label = await db.transaction(async () => {
       const updated = await first(
         'UPDATE workspace_labels SET name = ?, color = ?, description = ?, updated_at = ? WHERE id = ? RETURNING *',
         [nextName, nextColor, nextDesc, now, existing.id],
       )
-      const oldLower = String(existing.name).toLowerCase()
-      const affected = await rows<{ id: number, labels_json: string }>(
-        `SELECT c.id, c.labels_json FROM cards c JOIN boards b ON b.id = c.board_id
-          WHERE b.workspace_id = ?
-            AND EXISTS (SELECT 1 FROM json_each(c.labels_json) WHERE LOWER(json_extract(value, '$.name')) = ?)`,
-        [workspace.id, oldLower],
-      )
+      if (needsCardRewrite) {
+        const oldLower = String(existing.name).toLowerCase()
+        const affected = await rows<{ id: number, labels_json: string }>(
+          `SELECT c.id, c.labels_json FROM cards c JOIN boards b ON b.id = c.board_id
+            WHERE b.workspace_id = ?
+              AND c.labels_json IS NOT NULL AND c.labels_json != '[]'
+              AND EXISTS (SELECT 1 FROM json_each(c.labels_json) WHERE LOWER(json_extract(value, '$.name')) = ?)`,
+          [workspace.id, oldLower],
+        )
 
-      for (const c of affected) {
-        const parsed = safeJsonArray(c.labels_json)
-        let changed = false
-        const rewritten = parsed.map((l: any) => {
-          if (String(l?.name || '').toLowerCase() === oldLower) {
-            changed = true
-            return { name: nextName, color: nextColor }
-          }
+        for (const c of affected) {
+          const parsed = safeJsonArray(c.labels_json)
+          let changed = false
+          const rewritten = parsed.map((l: any) => {
+            if (String(l?.name || '').toLowerCase() === oldLower) {
+              changed = true
+              return { name: nextName, color: nextColor }
+            }
 
-          return l
-        })
-        if (changed)
-          await db.unsafe('UPDATE cards SET labels_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?', [JSON.stringify(rewritten), now, c.id])
+            return l
+          })
+          if (changed)
+            await db.unsafe('UPDATE cards SET labels_json = ?, revision = revision + 1, updated_at = ? WHERE id = ?', [JSON.stringify(rewritten), now, c.id])
+        }
       }
 
       return updated

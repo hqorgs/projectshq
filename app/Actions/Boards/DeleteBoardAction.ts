@@ -17,7 +17,7 @@ export default new Action({
     const board = await findOwnedBoard(user, boardId)
     if (!board)
       return jsonResponse({ error: 'Board not found' }, 404)
-    if (!await canManageWorkspace(user.id, board.workspace_id))
+    if (!await canManageWorkspace(user.id, board.workspace_id, user.selectedTeamId))
       return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
 
     const now = new Date().toISOString()
