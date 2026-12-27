@@ -279,12 +279,12 @@ async function handlePullRequestWebhook(
           String(pr.user?.login || 'github'),
           'github.pr_linked',
           merged
-            ? `PR #${pr.number} merged — moved ${card.card_key} to ${target.name}.`
+            ? `PR #${pr.number} merged, moved ${card.card_key} to ${target.name}.`
             : (isDraftOpen || convertedToDraft)
-                ? `Draft PR #${pr.number} linked — moved ${card.card_key} to ${target.name}.`
+                ? `Draft PR #${pr.number} linked, moved ${card.card_key} to ${target.name}.`
                 : action === 'ready_for_review'
-                  ? `PR #${pr.number} ready for review — moved ${card.card_key} to ${target.name}.`
-                  : `PR #${pr.number} opened — moved ${card.card_key} to ${target.name}.`,
+                  ? `PR #${pr.number} ready for review, moved ${card.card_key} to ${target.name}.`
+                  : `PR #${pr.number} opened, moved ${card.card_key} to ${target.name}.`,
           JSON.stringify({ pr_number: prNumber, pr_url: prUrl, pr_state: prState, branch: prBranch, merged }),
           now,
         ],
