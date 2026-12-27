@@ -73,7 +73,7 @@ export default new Action({
           unregisterCloser = registerStreamCloser(() => {
             cleanup?.()
             try { controller.close() } catch {}
-          })
+          }, workspace.id, user.id)
 
           if (request?.signal) {
             request.signal.addEventListener('abort', () => {

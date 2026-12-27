@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, resolveUserTeamContext } from '../../Support/access'
 import { first } from '../../Support/cards'
+import { closeUserStreams, publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
   name: 'DeleteMemberAction',
@@ -46,6 +47,8 @@ export default new Action({
       const countRow = await first<{ n: number }>('SELECT COUNT(*) AS n FROM team_members WHERE team_id = ? AND status = \'active\'', [teamContext.activeTeam!.id])
       await db.unsafe('UPDATE teams SET member_count = ?, updated_at = ? WHERE id = ?', [Number(countRow?.n ?? 0), now, teamContext.activeTeam!.id])
     })
+    closeUserStreams(workspace.id, targetUserId)
+    publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ ok: true, user_id: targetUserId })
   },
 })

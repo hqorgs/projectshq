@@ -27,7 +27,7 @@ type Listener = (event: WorkspaceRealtimeEvent) => void
 const listenersByWorkspace = new Map<number, Set<Listener>>()
 const recentEventsByWorkspace = new Map<number, WorkspaceRealtimeEvent[]>()
 const activeStreamsByUser = new Map<number, number>()
-const activeStreamClosers = new Set<() => void>()
+const activeStreamClosers = new Map<() => void, { workspaceId: number, userId: number }>()
 const MAX_RECENT_EVENTS = 200
 // Starting from the clock keeps every ID from before a restart below the first one after it.
 const firstEventId = Date.now() * 1000
@@ -36,21 +36,29 @@ let nextEventId = firstEventId
 const forgottenThrough = new Map<number, number>()
 let webhookFanout: ((event: WorkspaceRealtimeEvent) => void) | null = null
 
-export function registerStreamCloser(closer: () => void): () => void {
-  activeStreamClosers.add(closer)
+export function registerStreamCloser(closer: () => void, workspaceId: number, userId: number): () => void {
+  activeStreamClosers.set(closer, { workspaceId, userId })
   return () => {
     activeStreamClosers.delete(closer)
   }
 }
 
 export function drainWorkspaceStreams(): void {
-  for (const close of [...activeStreamClosers]) {
+  for (const close of [...activeStreamClosers.keys()]) {
     try {
       close()
     }
     catch {}
   }
   activeStreamClosers.clear()
+}
+
+/** Someone who left a workspace stops hearing about it at once, not when their connection next drops. */
+export function closeUserStreams(workspaceId: number, userId: number): void {
+  for (const [close, owner] of [...activeStreamClosers]) {
+    if (owner.workspaceId === workspaceId && owner.userId === userId)
+      close()
+  }
 }
 
 /** Whether events after this one can no longer be replayed: the server restarted, or too many have passed. */
