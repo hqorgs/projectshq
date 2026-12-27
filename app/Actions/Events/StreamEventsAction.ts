@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, ensureUserWorkspace, jsonResponse } from '../../Support/access'
-import { acquireUserStreamSlot, getWorkspaceEventsSince, hasStreamEpochGap, registerStreamCloser, releaseUserStreamSlot, subscribeWorkspaceEvents } from '../../Support/events'
+import { acquireUserStreamSlot, getWorkspaceEventsSince, hasStreamGap, latestEventId, registerStreamCloser, releaseUserStreamSlot, subscribeWorkspaceEvents } from '../../Support/events'
 
 // The server closes a connection that says nothing for 10 seconds, so speak up well before that.
 const KEEP_ALIVE_MS = 5_000
@@ -44,12 +44,16 @@ export default new Action({
               cleanup?.()
             }
           }
-          send(`retry: 3000\nevent: connected\ndata: ${JSON.stringify({ workspaceId: workspace.id, userId: user.id })}\n\n`)
+          // A new stream says where it starts, so a client that reconnects before any event still notices what it missed.
+          const resuming = Number.isFinite(lastEventId) && lastEventId > 0
+          send(`retry: 3000\n${resuming ? '' : `id: ${latestEventId()}\n`}event: connected\ndata: ${JSON.stringify({ workspaceId: workspace.id, userId: user.id })}\n\n`)
 
-          if (hasStreamEpochGap(lastEventId)) {
-            send(`event: reset\ndata: ${JSON.stringify({ reason: 'epoch_changed', workspaceId: workspace.id })}\n\n`)
+          if (hasStreamGap(workspace.id, lastEventId)) {
+            // Naming no board or card makes every client load what it shows again, older apps included.
+            const id = latestEventId()
+            send(`id: ${id}\nevent: board.updated\ndata: ${JSON.stringify({ id, type: 'board.updated', workspaceId: workspace.id, at: new Date().toISOString() })}\n\n`)
           }
-          else if (Number.isFinite(lastEventId) && lastEventId > 0) {
+          else if (resuming) {
             for (const missed of getWorkspaceEventsSince(workspace.id, lastEventId))
               send(`id: ${missed.id}\nevent: ${missed.type}\ndata: ${JSON.stringify(missed)}\n\n`)
           }

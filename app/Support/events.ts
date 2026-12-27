@@ -29,7 +29,11 @@ const recentEventsByWorkspace = new Map<number, WorkspaceRealtimeEvent[]>()
 const activeStreamsByUser = new Map<number, number>()
 const activeStreamClosers = new Set<() => void>()
 const MAX_RECENT_EVENTS = 200
-let nextEventId = 1
+// Starting from the clock keeps every ID from before a restart below the first one after it.
+const firstEventId = Date.now() * 1000
+let nextEventId = firstEventId
+// The newest event each workspace no longer keeps.
+const forgottenThrough = new Map<number, number>()
 let webhookFanout: ((event: WorkspaceRealtimeEvent) => void) | null = null
 
 export function registerStreamCloser(closer: () => void): () => void {
@@ -49,8 +53,16 @@ export function drainWorkspaceStreams(): void {
   activeStreamClosers.clear()
 }
 
-export function hasStreamEpochGap(lastEventId: number): boolean {
-  return Number.isFinite(lastEventId) && lastEventId > 0 && lastEventId >= nextEventId
+/** Whether events after this one can no longer be replayed: the server restarted, or too many have passed. */
+export function hasStreamGap(workspaceId: number, lastEventId: number): boolean {
+  if (!Number.isFinite(lastEventId) || lastEventId <= 0)
+    return false
+  return lastEventId < firstEventId - 1 || lastEventId >= nextEventId || lastEventId < (forgottenThrough.get(workspaceId) ?? 0)
+}
+
+/** Where a stream that opens now starts from. */
+export function latestEventId(): number {
+  return nextEventId - 1
 }
 
 export function setWorkspaceWebhookFanout(fn: ((event: WorkspaceRealtimeEvent) => void) | null): void {
@@ -110,7 +122,7 @@ export function publishWorkspaceEvent(event: Omit<WorkspaceRealtimeEvent, 'id' |
   }
   ring.push(full)
   if (ring.length > MAX_RECENT_EVENTS)
-    ring.splice(0, ring.length - MAX_RECENT_EVENTS)
+    forgottenThrough.set(event.workspaceId, ring.splice(0, ring.length - MAX_RECENT_EVENTS).at(-1)!.id)
 
   if (webhookFanout) {
     try {

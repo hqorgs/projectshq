@@ -373,7 +373,7 @@ describe('Layer 1: 1.0 RC Full HTTP API Lifecycle & Security E2E', () => {
     expect(createdTab.issues.some((c: any) => c.id === cA.id)).toBe(true)
   })
 
-  it('streams SSE connected event and sends reset on restart epoch gap', async () => {
+  it('streams SSE connected event and tells clients to load again after a restart', async () => {
     const controller = new AbortController()
     const res = await route.handleRequest(new Request(new URL('/api/events/stream?lastEventId=999999', origin), {
       headers: { authorization: `Bearer ${ownerToken}`, accept: 'text/event-stream' },
@@ -387,12 +387,13 @@ describe('Layer 1: 1.0 RC Full HTTP API Lifecycle & Security E2E', () => {
       const { value, done } = await reader.read()
       if (value)
         text += decoder.decode(value)
-      if (done || text.includes('event: reset'))
+      if (done || text.includes('event: board.updated'))
         break
     }
     controller.abort()
     await reader.cancel().catch(() => {})
     expect(text).toContain('event: connected')
-    expect(text).toContain('event: reset')
+    expect(text).toContain('event: board.updated')
+    expect(text).toMatch(/id: \d{16}\n/)
   })
 })
