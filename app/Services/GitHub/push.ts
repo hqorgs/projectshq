@@ -24,6 +24,9 @@ interface Card extends CardIdentity {
   github_push_started_at?: string | null
   github_sync_status: string
   github_state: string | null
+  github_assignee?: string | null
+  assignee_name?: string | null
+  assignee_user_id?: number | null
   sprint_id?: number | null
   sprint_milestone_number?: number | null
   assignee_github_login?: string | null
@@ -123,7 +126,9 @@ export async function pushCardToGitHub(
     if (card.github_label_mapping)
       labels.push({ name: card.github_label_mapping, color: card.column_color || '#64748b' })
     const milestone = card.sprint_milestone_number != null ? Number(card.sprint_milestone_number) : undefined
-    const assignees = card.assignee_github_login ? [String(card.assignee_github_login).trim()] : undefined
+    // Clear the assignee on GitHub only when nobody is assigned here. Someone without a GitHub login is not nobody.
+    const unassigned = !card.assignee_user_id && !card.assignee_name && Boolean(card.github_assignee)
+    const assignees = card.assignee_github_login ? [String(card.assignee_github_login).trim()] : unassigned ? [] : undefined
     const payload = {
       title: card.title,
       body: card.description || '',
@@ -182,8 +187,10 @@ export async function pushCardToGitHub(
           `UPDATE cards SET github_state = ?, github_url = ?, github_updated_at = ?, github_synced_at = ?,
            labels_json = CASE WHEN revision = ? THEN ? ELSE labels_json END,
            github_sync_status = CASE WHEN revision = ? THEN 'synced' ELSE 'pending_push' END,
+           github_assignee = CASE WHEN ? = 1 THEN ? ELSE github_assignee END,
            github_sync_error = NULL, github_push_id = NULL, github_push_started_at = NULL, updated_at = ? WHERE id = ?`,
-          [remote.state, remote.html_url, remote.updated_at || now, now, card.revision, JSON.stringify(labels), card.revision, now, card.id],
+          [remote.state, remote.html_url, remote.updated_at || now, now, card.revision, JSON.stringify(labels), card.revision,
+            assignees ? 1 : 0, remote.assignee?.login ?? assignees?.[0] ?? null, now, card.id],
         )
         if (creating) {
           await recordActivity({
