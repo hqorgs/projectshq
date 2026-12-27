@@ -29,12 +29,13 @@ export default new Action({
       const now = new Date().toISOString()
       const destCompleted = Boolean(resolveCompletedAt(fallbackSibling, null, now))
 
-      if (destCompleted) {
-        await db.unsafe('UPDATE cards SET column_id = ?, completed_at = COALESCE(completed_at, ?), revision = revision + 1, updated_at = ? WHERE board_id = ? AND column_id = ?', [fallbackSibling.id, now, now, col.board_id, col.id])
-      }
-      else {
-        await db.unsafe('UPDATE cards SET column_id = ?, completed_at = NULL, revision = revision + 1, updated_at = ? WHERE board_id = ? AND column_id = ?', [fallbackSibling.id, now, col.board_id, col.id])
-      }
+      // The cards join the end of the other lane, in the order they had here.
+      const end = await first<{ pos: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ? AND is_archived = 0', [col.board_id, fallbackSibling.id])
+      await db.unsafe(
+        `UPDATE cards SET column_id = ?, position = position + ?, completed_at = CASE WHEN ? = 1 THEN COALESCE(completed_at, ?) END,
+           revision = revision + 1, updated_at = ? WHERE board_id = ? AND column_id = ?`,
+        [fallbackSibling.id, Number(end?.pos ?? 0), destCompleted ? 1 : 0, now, now, col.board_id, col.id],
+      )
 
       await compactLane(fallbackSibling.id, col.board_id)
       await db.unsafe('DELETE FROM board_columns WHERE id = ?', [col.id])

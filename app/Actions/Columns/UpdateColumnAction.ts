@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
-import { currentUser, findOwnedColumn, inferStateCategory, jsonResponse, readJsonBody, slugify, STATE_CATEGORIES } from '../../Support/access'
+import { currentUser, findOwnedColumn, inferStateCategory, isCompletedColumn, jsonResponse, readJsonBody, slugify, STATE_CATEGORIES } from '../../Support/access'
 import { first, invalid, validCount } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
@@ -39,6 +39,14 @@ export default new Action({
       [name, slugify(name), color, wipLimit, stateCategory, ghState, ghLabel, new Date().toISOString(), col.id],
     )
     const updated = ((await db.unsafe('SELECT * FROM board_columns WHERE id = ? LIMIT 1', [col.id])) as unknown as any[])[0]
+    // Cards already here finish, or stop being finished, along with their column.
+    const completed = isCompletedColumn(updated)
+    if (completed !== isCompletedColumn(col)) {
+      await db.unsafe(
+        'UPDATE cards SET completed_at = CASE WHEN ? = 1 THEN COALESCE(completed_at, ?) END, revision = revision + 1 WHERE column_id = ?',
+        [completed ? 1 : 0, updated.updated_at, col.id],
+      )
+    }
     const board = await first('SELECT workspace_id FROM boards WHERE id = ?', [col.board_id])
     if (board)
       publishWorkspaceEvent({ type: 'column.updated', workspaceId: board.workspace_id, boardId: col.board_id, actorUserId: user.id, actorName: user.name })
