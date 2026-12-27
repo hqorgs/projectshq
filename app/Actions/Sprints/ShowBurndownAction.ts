@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
-import { currentUser, findOwnedBoard, jsonResponse } from '../../Support/access'
+import { currentUser, findOwnedBoard, isCompletedColumn, jsonResponse } from '../../Support/access'
 import { first } from '../../Support/cards'
 
 export default new Action({
@@ -18,8 +18,11 @@ export default new Action({
       return jsonResponse({ error: 'Sprint not found' }, 404)
 
     const cols = ((await db.unsafe('SELECT id, state_category, github_state_mapping FROM board_columns WHERE board_id = ?', [sprint.board_id])) as unknown as any[]) ?? []
-    const closedColIds = new Set(cols.filter(c => c.state_category === 'completed' || c.github_state_mapping === 'closed').map(c => Number(c.id)))
-    const sprintCards = ((await db.unsafe('SELECT id, column_id, story_points, completed_at, created_at, updated_at FROM cards WHERE board_id = ? AND sprint_id = ? AND is_archived = 0', [sprint.board_id, sprint.id])) as unknown as any[]) ?? []
+    const closedColIds = new Set(cols.filter(isCompletedColumn).map(c => Number(c.id)))
+    const canceledColIds = new Set(cols.filter(c => c.state_category === 'canceled').map(c => Number(c.id)))
+    const found = ((await db.unsafe('SELECT id, column_id, story_points, completed_at, created_at, updated_at FROM cards WHERE board_id = ? AND sprint_id = ? AND is_archived = 0', [sprint.board_id, sprint.id])) as unknown as any[]) ?? []
+    // Canceled work is neither delivered nor left to do, the same way a completed cycle counts it.
+    const sprintCards = found.filter(c => !canceledColIds.has(Number(c.column_id)))
     const fallbackStart = new Date().toISOString().slice(0, 10)
     const rawStartStr = String(sprint.start_date || sprint.created_at || fallbackStart).slice(0, 10)
     const parsedStart = Date.parse(`${rawStartStr}T00:00:00Z`)
