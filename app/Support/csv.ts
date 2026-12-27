@@ -1,5 +1,7 @@
 // Reading and writing the CSV files a board is imported from and exported to.
-export function parseCsvRows(text: string): string[][] {
+export function parseCsvRows(source: string): string[][] {
+  // Excel starts a UTF-8 file with a byte order mark, which would hide the quote after it.
+  const text = source.replace(/^\uFEFF/, '')
   const result: string[][] = []
   let row: string[] = []
   let field = ''
@@ -18,7 +20,9 @@ export function parseCsvRows(text: string): string[][] {
         field += ch
       }
     }
-    else if (ch === '"') {
+    // A quote opens a quoted field only at its start: 5" pipe is ordinary text.
+    else if (ch === '"' && field.trim() === '') {
+      field = ''
       inQuotes = true
     }
     else if (ch === ',') {

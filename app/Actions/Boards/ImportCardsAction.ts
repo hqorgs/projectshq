@@ -1,10 +1,11 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { currentUser, findOwnedBoard, jsonResponse, readJsonBody, resolveCompletedAt } from '../../Support/access'
-import { allocateCardKeys, first, invalid, rows, validDate } from '../../Support/cards'
+import { allocateCardKeys, first, invalid, rows } from '../../Support/cards'
 import { parseCsvRows } from '../../Support/csv'
 import { publishWorkspaceEvent } from '../../Support/events'
-import { MAX_TEXT_FIELD, sanitizeLabelList } from '../../Support/input'
+import { importedCard, MAX_IMPORTED_CARDS } from '../../Support/import'
+import { MAX_TEXT_FIELD } from '../../Support/input'
 import { formatCard } from '../../Support/presenters'
 
 export default new Action({
@@ -33,21 +34,7 @@ export default new Action({
         return invalid('csv', 'CSV must include a header row and at least one issue row.')
 
       const header = parsed[0]!.map(h => h.trim().toLowerCase())
-
-      for (const r of parsed.slice(1, 251)) {
-        const obj: Record<string, string> = {}
-        header.forEach((h, idx) => { obj[h] = (r[idx] ?? '').trim() })
-        incoming.push({
-          title: obj.title || obj.summary || obj.name || '',
-          description: obj.description || obj.body || '',
-          status: obj.status || obj.state || obj.column || '',
-          priority: obj.priority || 'medium',
-          card_type: obj.type || obj.card_type || 'task',
-          due_date: obj['due date'] || obj.due_date || '',
-          labels: (obj.labels || '').split(/[;,]/).map(s => s.trim()).filter(Boolean),
-          story_points: obj.estimate || obj.points || obj.story_points || '',
-        })
-      }
+      incoming = parsed.slice(1).map(row => Object.fromEntries(header.map((name, index) => [name, (row[index] ?? '').trim()])))
     }
     else {
       return invalid('issues', 'Provide either an issues array or a csv string.')
@@ -67,10 +54,11 @@ export default new Action({
       colLookup.set(String(c.slug).toLowerCase(), id)
     }
 
-    const prepared = incoming
-      .slice(0, 250)
-      .map(item => ({ item, title: String(item.title || '').trim().slice(0, 255) }))
-      .filter(entry => Boolean(entry.title))
+    const titled = incoming
+      .filter(item => item && typeof item === 'object')
+      .map(importedCard)
+      .filter(item => Boolean(item.title))
+    const prepared = titled.slice(0, MAX_IMPORTED_CARDS)
 
     const created: any[] = []
     const now = new Date().toISOString()
@@ -86,15 +74,8 @@ export default new Action({
         const nextPosByCol = new Map<number, number>(maxRows.map(r => [Number(r.column_id), Number(r.pos ?? 0)]))
 
         for (let i = 0; i < prepared.length; i++) {
-          const { item, title } = prepared[i]!
-          const statusLower = String(item.status || '').trim().toLowerCase()
-          const colId = colLookup.get(statusLower) ?? Number(cols[0].id)
-          const prioLower = String(item.priority || 'medium').toLowerCase()
-          const priority = prioLower.includes('urg') ? 'urgent' : prioLower.includes('hi') ? 'high' : prioLower.includes('lo') ? 'low' : 'medium'
-          const cardType = ['task', 'bug', 'feature', 'epic', 'issue'].includes(String(item.card_type)) ? String(item.card_type) : 'task'
-          const labels = sanitizeLabelList(item.labels)
-          const pts = item.story_points !== '' && item.story_points != null && Number.isFinite(Number(item.story_points)) ? Math.max(0, Number(item.story_points)) : null
-          const dueDate = typeof item.due_date === 'string' && validDate(item.due_date.slice(0, 10)) ? item.due_date.slice(0, 10) : null
+          const item = prepared[i]!
+          const colId = colLookup.get(item.status.toLowerCase()) ?? Number(cols[0].id)
           const cardKey = keys[i]!
           const destCol = colById.get(colId)
           const initialCompletedAt = resolveCompletedAt(destCol, null, now)
@@ -103,7 +84,7 @@ export default new Action({
           const card = await first(
             `INSERT INTO cards (board_id, column_id, card_key, title, description, priority, card_type, position, story_points, due_date, labels_json, completed_at, is_archived, github_is_pr, github_sync_status, created_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'local', ?, ?) RETURNING *`,
-            [board.id, colId, cardKey, title, String(item.description || '').slice(0, MAX_TEXT_FIELD), priority, cardType, pos, pts, dueDate, JSON.stringify(labels), initialCompletedAt, now, now],
+            [board.id, colId, cardKey, item.title, item.description.slice(0, MAX_TEXT_FIELD), item.priority, item.cardType, pos, item.storyPoints, item.dueDate, JSON.stringify(item.labels), initialCompletedAt, now, now],
           )
           created.push(formatCard(card))
         }
@@ -111,6 +92,6 @@ export default new Action({
     }
     if (created.length > 0)
       publishWorkspaceEvent({ type: 'board.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
-    return jsonResponse({ ok: true, imported: created.length, cards: created }, 201)
+    return jsonResponse({ ok: true, imported: created.length, skipped: titled.length - created.length, cards: created }, 201)
   },
 })

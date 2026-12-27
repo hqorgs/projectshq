@@ -55,7 +55,7 @@ export default new Action({
       const lines = [`# ${board.name} (${board.key_prefix})`, '']
       for (const c of cardRows) {
         const status = colName.get(Number(c.column_id)) || ''
-        lines.push(`- **${c.card_key}** [${status}] (${c.priority}) ${c.title}${c.assignee_name ? ` — @${c.assignee_name}` : ''}`)
+        lines.push(`- **${c.card_key}** [${status}] (${c.priority}) ${c.title}${c.assignee_name ? ` - @${c.assignee_name}` : ''}`)
       }
       return new Response(`${lines.join('\n')}\n`, {
         headers: {
