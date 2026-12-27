@@ -135,6 +135,7 @@ import {
   reorderBoardColumns,
   resolveMemberAvatar,
   resolveMissingTeamAvatars,
+  saveCachedBoard,
   searchWorkspaceCards,
   selectTeam,
   sortCards,
@@ -156,6 +157,7 @@ import {
   updateSprint,
 } from '../projectshq-client'
 import {
+  type DockBadgeSource,
   announceForAccessibility,
   confirmNativeAction,
   copyToClipboard,
@@ -616,10 +618,20 @@ const desktopRelationTypeOptions = [
   { value: 'duplicate_of', label: 'Duplicate of' },
 ]
 
-const desktopRelationCardOptions = derived(() => [
-  { value: '', label: 'Link issue…' },
-  ...cards().filter(c => c.id !== selectedCardId()).slice(0, 40).map(c => ({ value: String(c.id), label: `${c.card_key} · ${c.title.slice(0, 28)}` })),
-])
+const desktopRelationCardOptions = derived(() => {
+  const selId = selectedCardId()
+  if (selId == null)
+    return [{ value: '', label: 'Link issue…' }]
+  const opts = [{ value: '', label: 'Link issue…' }]
+  for (const c of cards()) {
+    if (c.id === selId)
+      continue
+    opts.push({ value: String(c.id), label: `${c.card_key} · ${c.title.slice(0, 28)}` })
+    if (opts.length >= 41)
+      break
+  }
+  return opts
+})
 
 function hasDesktopReaction(cm: ProjectsComment, emoji: string): boolean {
   return (cm.reactions || []).some(r => r.emoji === emoji)
@@ -700,14 +712,58 @@ const inspectorTab = state<InspectorTab>('details')
 const expandedDescription = state(false)
 const addedStepId = state<number | null>(null)
 const completedChecklistCount = derived(() => detailChecklists().filter(i => i.is_completed).length)
-const roadmapScheduledCards = derived(() =>
-  cards()
-    .filter(c => Boolean(c.due_date) && !c.is_archived && !isColumnClosed(columnByIdMap().get(Number(c.column_id))))
-    .sort((a, b) => String(a.due_date || '').localeCompare(String(b.due_date || ''))),
-)
+const roadmapScheduledLimit = state(40)
+const roadmapScheduledCards = derived(() => {
+  if (activeSection() !== 'roadmap')
+    return EMPTY_CARDS
+  const cols = columnByIdMap()
+  return cards()
+    .filter(c => Boolean(c.due_date) && !c.is_archived && !isColumnClosed(cols.get(Number(c.column_id))))
+    .sort((a, b) => {
+      const da = a.due_date || ''
+      const db = b.due_date || ''
+      return da < db ? -1 : da > db ? 1 : 0
+    })
+})
+const visibleRoadmapScheduledCards = derived(() => {
+  const list = roadmapScheduledCards()
+  const limit = roadmapScheduledLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
+const sprintProgressById = derived(() => {
+  const map = new Map<number, ReturnType<typeof computeSprintProgress>>()
+  if (activeSection() !== 'roadmap')
+    return map
+  const allCards = cards()
+  const cols = columns()
+  const bySprint = new Map<number, ProjectsCard[]>()
+  for (const c of allCards) {
+    if (c.is_archived || c.sprint_id == null)
+      continue
+    const sid = Number(c.sprint_id)
+    let bucket = bySprint.get(sid)
+    if (!bucket) {
+      bucket = []
+      bySprint.set(sid, bucket)
+    }
+    bucket.push(c)
+  }
+  for (const sp of sprints())
+    map.set(Number(sp.id), computeSprintProgress(sp, bySprint.get(Number(sp.id)) ?? [], cols))
+  return map
+})
 const roadmapUnscheduledLimit = state(20)
-const roadmapAllUnscheduledCards = derived(() => cards().filter(c => !c.is_archived && !c.due_date && !isColumnClosed(columnByIdMap().get(Number(c.column_id)))))
-const roadmapUnscheduledCards = derived(() => roadmapAllUnscheduledCards().slice(0, roadmapUnscheduledLimit()))
+const roadmapAllUnscheduledCards = derived(() => {
+  if (activeSection() !== 'roadmap')
+    return EMPTY_CARDS
+  const cols = columnByIdMap()
+  return cards().filter(c => !c.is_archived && !c.due_date && !isColumnClosed(cols.get(Number(c.column_id))))
+})
+const roadmapUnscheduledCards = derived(() => {
+  const list = roadmapAllUnscheduledCards()
+  const limit = roadmapUnscheduledLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
 const inspectorTabs = derived(() => [
   { label: 'Details', value: 'details' },
   { label: 'Checklist ' + completedChecklistCount() + '/' + detailChecklists().length, value: 'checklist' },
@@ -1023,6 +1079,24 @@ const visibleListCards = derived<ProjectsCard[]>(() => {
 })
 const remainingListCards = derived<number>(() => Math.max(0, filteredCards().length - listCardLimit()))
 
+const cardByIdMap = derived(() => {
+  const map = new Map<number, ProjectsCard>()
+  for (const c of cards())
+    map.set(Number(c.id), c)
+  return map
+})
+
+function findCardInTeamLanes(id: number): ProjectsCard | null {
+  const target = Number(id)
+  for (const lane of teamLanes()) {
+    for (const c of lane.cards) {
+      if (Number(c.id) === target)
+        return c
+    }
+  }
+  return null
+}
+
 const selectedCard = derived<ProjectsCard | null>(() => {
   const id = selectedCardId()
   if (id == null)
@@ -1030,9 +1104,10 @@ const selectedCard = derived<ProjectsCard | null>(() => {
   const detail = detailBase()
   if (detail && detail.id === id)
     return detail
-  return cards().find(c => Number(c.id) === Number(id))
-    ?? (memberBoardData()?.cards ?? []).find(c => Number(c.id) === Number(id))
-    ?? teamLanes().flatMap(l => l.cards).find(c => Number(c.id) === Number(id))
+  const numId = Number(id)
+  return cardByIdMap().get(numId)
+    ?? (memberBoardData()?.cards ?? []).find(c => Number(c.id) === numId)
+    ?? findCardInTeamLanes(numId)
     ?? null
 })
 
@@ -1118,8 +1193,10 @@ const nearbyCards = derived(() => {
   let items = cards()
   if (activeSection() === 'overview')
     items = overviewAttentionCards()
-  else if (activeSection() === 'sprints')
-    items = [...activeSprintCards(), ...backlogCards()]
+  else if (activeSection() === 'sprints') {
+    const b = sprintBuckets()
+    items = [...b.scope, ...b.backlog]
+  }
   else if (activeSection() === 'team')
     items = [...visibleTeamLanes().flatMap(lane => lane.cards), ...(focusedTeamMemberId() === null ? unassignedActiveCards() : [])]
   else if (activeSection() === 'member')
@@ -1166,13 +1243,17 @@ const composerTemplateOptions = derived(() => [
 ])
 const parentCardOptions = derived(() => {
   const curId = selectedCard()?.id
-  return [
-    { label: 'No parent', value: '' },
-    ...cards()
-      .filter(c => Number(c.id) !== Number(curId))
-      .slice(0, 60)
-      .map(c => ({ label: `${c.card_key} · ${c.title.slice(0, 38)}`, value: String(c.id) })),
-  ]
+  if (curId == null)
+    return [{ label: 'No parent', value: '' }]
+  const opts = [{ label: 'No parent', value: '' }]
+  for (const c of cards()) {
+    if (Number(c.id) === Number(curId))
+      continue
+    opts.push({ label: `${c.card_key} · ${c.title.slice(0, 38)}`, value: String(c.id) })
+    if (opts.length >= 61)
+      break
+  }
+  return opts
 })
 const bulkLabelOptions = derived(() => [
   { label: '+ Label…', value: '' },
@@ -1223,8 +1304,12 @@ function openComposer(columnId?: number): void {
   setTimeout(() => focusNativeControl('composer-title-input'), 30)
 }
 
+let hapticsEnabledCache: boolean | null = null
+
 function fireHaptic(kind: 'selection' | 'success' | 'warning' = 'selection'): void {
-  if (readCraftStorage('projectshq.desktop.haptics') === '0')
+  if (hapticsEnabledCache === null)
+    hapticsEnabledCache = readCraftStorage('projectshq.desktop.haptics') !== '0'
+  if (!hapticsEnabledCache)
     return
   try {
     triggerHaptic(kind)
@@ -1232,15 +1317,58 @@ function fireHaptic(kind: 'selection' | 'success' | 'warning' = 'selection'): vo
   catch {}
 }
 
+const memberAvatarIndex = derived(() => {
+  const roster = teamRoster()
+  const ws = workspace()
+  const allCards = cards()
+  const cache = resolvedAvatars()
+  const colorById = new Map<number, string>()
+  const colorByName = new Map<string, string>()
+  const urlById = new Map<number, string>()
+  const urlByName = new Map<string, string>()
+  for (let i = 0; i < roster.length; i++) {
+    const m = roster[i]!
+    const color = memberAvatarGradient(i).from
+    const url = resolveMemberAvatar(m, ws, allCards, cache)
+    colorById.set(Number(m.user_id), color)
+    if (m.name)
+      colorByName.set(m.name, color)
+    if (url) {
+      urlById.set(Number(m.user_id), url)
+      if (m.name)
+        urlByName.set(m.name, url)
+    }
+  }
+  return { colorById, colorByName, urlById, urlByName }
+})
+
 function cardAvatar(card: ProjectsCard): string {
-  const index = teamRoster().findIndex(member => member.user_id === card.assignee_user_id || member.name === card.assignee_name)
-  return memberAvatarGradient(index < 0 ? 0 : index).from
+  const idx = memberAvatarIndex()
+  if (card.assignee_user_id != null) {
+    const c = idx.colorById.get(Number(card.assignee_user_id))
+    if (c)
+      return c
+  }
+  if (card.assignee_name) {
+    const c = idx.colorByName.get(card.assignee_name)
+    if (c)
+      return c
+  }
+  return memberAvatarGradient(0).from
 }
 
 function cardAvatarUrl(card: ProjectsCard): string {
-  const member = teamRoster().find(m => m.user_id === card.assignee_user_id || (card.assignee_name && m.name === card.assignee_name))
-  if (member)
-    return resolveMemberAvatar(member, workspace(), cards(), resolvedAvatars())
+  const idx = memberAvatarIndex()
+  if (card.assignee_user_id != null) {
+    const u = idx.urlById.get(Number(card.assignee_user_id))
+    if (u)
+      return u
+  }
+  if (card.assignee_name) {
+    const u = idx.urlByName.get(card.assignee_name)
+    if (u)
+      return u
+  }
   return card.assignee_avatar ? String(card.assignee_avatar) : ''
 }
 
@@ -1263,6 +1391,9 @@ function setDuePreset(daysFromToday: number | null): void {
 }
 
 const boardLabelSuggestions = derived(() => {
+  const sel = selectedCard()
+  if (!sel)
+    return []
   const seen = new Map<string, { name: string, color: string }>()
   for (const wl of workspaceLabels()) {
     const k = wl.name.toLowerCase()
@@ -1276,8 +1407,16 @@ const boardLabelSuggestions = derived(() => {
         seen.set(k, lbl)
     }
   }
-  const cur = new Set(normalizedCardLabels(selectedCard()).map(l => l.name.toLowerCase()))
-  return [...seen.values()].filter(l => !cur.has(l.name.toLowerCase())).slice(0, 10)
+  const cur = new Set(normalizedCardLabels(sel).map(l => l.name.toLowerCase()))
+  const out: Array<{ name: string, color: string }> = []
+  for (const lbl of seen.values()) {
+    if (!cur.has(lbl.name.toLowerCase())) {
+      out.push(lbl)
+      if (out.length >= 10)
+        break
+    }
+  }
+  return out
 })
 
 async function quickAddBoardLabel(lbl: { name: string, color: string }): Promise<void> {
@@ -1302,8 +1441,50 @@ function cardKind(type?: string) {
   }
 }
 
+const cardLabelsTextCache = new WeakMap<ProjectsCard, string>()
+
 function cardLabels(card: ProjectsCard): string {
-  return (card.labels ?? []).map((label: string | { name?: string }) => typeof label === 'string' ? label : label?.name).filter(Boolean).join(' · ')
+  const cached = cardLabelsTextCache.get(card)
+  if (cached !== undefined)
+    return cached
+  const text = normalizedCardLabels(card).map(l => l.name).join(' · ')
+  cardLabelsTextCache.set(card, text)
+  return text
+}
+
+const shortDateFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
+const shortDateYearFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+const fullDateFmt = new Intl.DateTimeFormat()
+const dueDateMetaCache = new Map<string, { label: string, dateStr: string, overdue: boolean, dueToday: boolean } | null>()
+
+function todayMidnightInfo(): { key: string, time: number, year: number } {
+  const now = new Date()
+  now.setHours(0, 0, 0, 0)
+  return { key: `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`, time: now.getTime(), year: now.getFullYear() }
+}
+
+function resolveDueDateMeta(raw: string, today: { key: string, time: number, year: number }) {
+  const cacheKey = `${today.key}|${raw}`
+  const hit = dueDateMetaCache.get(cacheKey)
+  if (hit !== undefined)
+    return hit
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(raw) ? raw + 'T00:00:00' : raw)
+  if (!Number.isFinite(date.getTime())) {
+    dueDateMetaCache.set(cacheKey, null)
+    return null
+  }
+  date.setHours(0, 0, 0, 0)
+  const ts = date.getTime()
+  const dueToday = ts === today.time
+  const overdue = ts < today.time
+  const label = dueToday
+    ? 'Today'
+    : (date.getFullYear() !== today.year ? shortDateYearFmt.format(date) : shortDateFmt.format(date))
+  const meta = { label, dateStr: fullDateFmt.format(date), overdue, dueToday }
+  if (dueDateMetaCache.size > 512)
+    dueDateMetaCache.clear()
+  dueDateMetaCache.set(cacheKey, meta)
+  return meta
 }
 
 // Date-only deadlines are local calendar days, not midnight UTC timestamps.
@@ -1344,7 +1525,7 @@ function readCycleDates(startText: string, endText: string): { start_date: strin
 
 /** `Dec 20`, with the year only when it is not this one. */
 function dayLabel(date: Date): string {
-  return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: date.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined })
+  return date.getFullYear() !== new Date().getFullYear() ? shortDateYearFmt.format(date) : shortDateFmt.format(date)
 }
 
 function cycleDates(cycle: ProjectsSprint): string {
@@ -1367,21 +1548,49 @@ function counted(count: number, noun: string): string {
   return count + ' ' + noun + (count === 1 ? '' : 's')
 }
 
-function cardDeadline(card: ProjectsCard) {
-  const date = calendarDay(card.due_date)
-  if (!date)
+function cardDeadline(card: ProjectsCard, today?: { key: string, time: number, year: number }) {
+  const raw = card.due_date
+  if (!raw)
     return null
-  const today = new Date()
-  today.setHours(0, 0, 0, 0)
-  const open = !isColumnClosed(columnByIdMap().get(card.column_id))
-  const overdue = open && date < today
-  const dueToday = open && date.getTime() === today.getTime()
-  const label = dueToday ? 'Today' : dayLabel(date)
-  return { label, hint: (overdue ? 'Overdue' : 'Due') + ' ' + date.toLocaleDateString(), tone: overdue ? theme().danger : dueToday ? theme().warning : theme().metadata }
+  const meta = resolveDueDateMeta(raw, today ?? todayMidnightInfo())
+  if (!meta)
+    return null
+  const open = !isColumnClosed(columnByIdMap().get(Number(card.column_id)))
+  const overdue = open && meta.overdue
+  const dueToday = open && meta.dueToday
+  const palette = theme()
+  return {
+    label: meta.label,
+    hint: (overdue ? 'Overdue ' : 'Due ') + meta.dateStr,
+    tone: overdue ? palette.danger : dueToday ? palette.warning : palette.metadata,
+  }
 }
 
 // Formatting the same date at every template binding is costly on large boards.
-const boardDeadlines = derived(() => new Map(cards().filter(card => card.due_date).map(card => [card.id, cardDeadline(card)] as const)))
+const boardDeadlines = derived(() => {
+  const map = new Map<number, ReturnType<typeof cardDeadline>>()
+  const all = cards()
+  const today = todayMidnightInfo()
+  const cols = columnByIdMap()
+  const palette = theme()
+  for (const card of all) {
+    const raw = card.due_date
+    if (!raw)
+      continue
+    const meta = resolveDueDateMeta(raw, today)
+    if (!meta)
+      continue
+    const open = !isColumnClosed(cols.get(Number(card.column_id)))
+    const overdue = open && meta.overdue
+    const dueToday = open && meta.dueToday
+    map.set(card.id, {
+      label: meta.label,
+      hint: (overdue ? 'Overdue ' : 'Due ') + meta.dateStr,
+      tone: overdue ? palette.danger : dueToday ? palette.warning : palette.metadata,
+    })
+  }
+  return map
+})
 
 function columnSymbol(col?: ProjectsColumn): string {
   if (!col)
@@ -1500,6 +1709,7 @@ const commandMenuIndex = state(0)
 const displayOptionsOpen = state(false)
 const listGroupBy = state<DisplayChoices['group']>(keptDisplay.group)
 const collapsedListGroupIds = state<string[]>([])
+const collapsedListGroupSet = derived(() => new Set(collapsedListGroupIds()))
 const collapsedBoardColIds = state<number[]>(keptDisplay.collapsed)
 const showBoardLabels = state(keptDisplay.labels)
 const showBoardDue = state(keptDisplay.due)
@@ -2067,14 +2277,61 @@ function restartSseStream(p: ProjectsProfile | null): void {
         liveRefresh?.push(ev)
       return
     }
-    void refresh(true)
+    const curBoardId = activeBoardId()
+    const eventTypes = new Set<string>()
+    const boardIds = new Set<number>()
+    const cardIds = new Set<number>()
+    for (const ev of events) {
+      eventTypes.add(ev.type || 'board.updated')
+      if (ev.boardId != null)
+        boardIds.add(Number(ev.boardId))
+      if (ev.cardId != null)
+        cardIds.add(Number(ev.cardId))
+    }
+    const touchesActiveBoard = curBoardId != null && (boardIds.size === 0 || boardIds.has(curBoardId))
+    const singleCardOnly = cardIds.size === 1
+      && [...eventTypes].every(t => t === 'card.updated' || t === 'card.moved' || t === 'comment.created' || t === 'comment.updated' || t === 'comment.deleted' || t === 'checklist.updated')
+    const singleCardId = singleCardOnly ? [...cardIds][0]! : null
+
+    if (singleCardId != null && touchesActiveBoard && cardByIdMap().has(singleCardId)) {
+      // Surgical single-card refresh (~2ms) instead of re-downloading 1,500+ cards!
+      void inspectCard(curProfile, singleCardId, account.signal)
+        .then((detail) => {
+          const snap = boardData()
+          if (snap && Number(snap.board.id) === Number(detail.card.board_id)) {
+            const idx = snap.cards.findIndex(c => Number(c.id) === Number(detail.card.id))
+            if (idx !== -1) {
+              const nextCards = snap.cards.slice()
+              nextCards[idx] = { ...snap.cards[idx]!, ...detail.card }
+              const updatedSnap: BoardSnapshot = { ...snap, cards: nextCards }
+              boardData.set(updatedSnap)
+              saveCachedBoard(profileScope(curProfile), snap.board.id, updatedSnap)
+            }
+          }
+          if (Number(selectedCardId()) === Number(singleCardId) && !inspectorDirty()) {
+            detailBase.set(detail.card)
+            detailChecklists.set(detail.checklists ?? [])
+            detailComments.set(detail.comments ?? [])
+            detailActivities.set(detail.activities ?? [])
+            detailRelations.set(detail.relations ?? [])
+            detailSubIssues.set(detail.sub_issues ?? [])
+          }
+        })
+        .catch(() => { void refresh(true) })
+    }
+    else if (touchesActiveBoard || eventTypes.has('board.updated') || eventTypes.has('github.synced')) {
+      void refresh(true)
+    }
+
     void loadInbox(true)
-    if (activeSection() === 'my-issues')
+    if (activeSection() === 'triage')
+      void loadDesktopTriage()
+    else if (activeSection() === 'my-issues')
       void loadMyIssues()
     else if (activeSection() === 'sprints')
       void loadSprintBurndown()
     const openId = selectedCardId()
-    if (openId && !inspectorDirty() && events.some(ev => !ev.cardId || Number(ev.cardId) === Number(openId))) {
+    if (openId && !inspectorDirty() && openId !== singleCardId && (cardIds.size === 0 || cardIds.has(Number(openId)))) {
       void inspectCard(curProfile, openId, account.signal)
         .then((detail) => {
           if (Number(selectedCardId()) !== Number(openId) || inspectorDirty())
@@ -2180,28 +2437,77 @@ function deleteSavedView(viewId: string): void {
   writeCraftStorage(SAVED_VIEWS_KEY, JSON.stringify(next))
 }
 
-const boardSwimlanes = derived(() => {
+interface DesktopSwimlane {
+  id: string
+  label: string
+  totalCount: number
+  byColumn: Map<number, ProjectsCard[]>
+}
+
+function swimlaneCellCards(lane: DesktopSwimlane, colId: number): ProjectsCard[] {
+  return lane.byColumn.get(Number(colId)) ?? EMPTY_CARDS
+}
+
+function visibleSwimlaneCellCards(lane: DesktopSwimlane, colId: number): ProjectsCard[] {
+  const list = swimlaneCellCards(lane, colId)
+  const limit = swimlaneCellLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+}
+
+const boardSwimlanes = derived<DesktopSwimlane[]>(() => {
   const mode = boardSwimlane()
-  if (mode === 'none')
-    return [{ id: 'all', label: '', filter: (_c: ProjectsCard) => true }]
+  if (mode === 'none' || activeSection() !== 'board')
+    return []
+  const filtered = filteredCards()
+  const addCard = (bucket: Map<number, ProjectsCard[]>, card: ProjectsCard) => {
+    const cid = Number(card.column_id)
+    let list = bucket.get(cid)
+    if (!list) {
+      list = []
+      bucket.set(cid, list)
+    }
+    list.push(card)
+  }
   if (mode === 'priority') {
-    return (['urgent', 'high', 'medium', 'low'] as const).map(p => ({
+    const order: readonly CardPriority[] = ['urgent', 'high', 'medium', 'low']
+    const lanes = new Map<string, DesktopSwimlane>(order.map(p => [p, {
       id: 'prio-' + p,
       label: priorityTone(p).label + ' Priority',
-      filter: (c: ProjectsCard) => String(c.priority || 'medium') === p,
-    }))
+      totalCount: 0,
+      byColumn: new Map<number, ProjectsCard[]>(),
+    }]))
+    for (const card of filtered) {
+      const key = String(card.priority || 'medium')
+      const lane = lanes.get(key) ?? lanes.get('medium')!
+      lane.totalCount++
+      addCard(lane.byColumn, card)
+    }
+    return [...lanes.values()].filter(l => l.totalCount > 0)
   }
-  const lanes: Array<{ id: string, label: string, filter: (c: ProjectsCard) => boolean }> = []
-  const seen = new Set<string>()
+  const byAssignee = new Map<string, DesktopSwimlane>()
   for (const m of teamRoster()) {
     const key = String(m.user_id)
-    if (!seen.has(key)) {
-      seen.add(key)
-      lanes.push({ id: 'asg-' + key, label: m.name, filter: (c: ProjectsCard) => Number(c.assignee_user_id) === Number(m.user_id) })
+    if (!byAssignee.has(key)) {
+      byAssignee.set(key, {
+        id: 'asg-' + key,
+        label: m.name,
+        totalCount: 0,
+        byColumn: new Map<number, ProjectsCard[]>(),
+      })
     }
   }
-  lanes.push({ id: 'asg-none', label: 'Unassigned', filter: (c: ProjectsCard) => !c.assignee_user_id })
-  return lanes.filter(lane => filteredCards().some(lane.filter))
+  const unassigned: DesktopSwimlane = { id: 'asg-none', label: 'Unassigned', totalCount: 0, byColumn: new Map() }
+  for (const card of filtered) {
+    const lane = card.assignee_user_id != null
+      ? (byAssignee.get(String(card.assignee_user_id)) ?? unassigned)
+      : unassigned
+    lane.totalCount++
+    addCard(lane.byColumn, card)
+  }
+  const result = [...byAssignee.values()].filter(l => l.totalCount > 0)
+  if (unassigned.totalCount > 0)
+    result.push(unassigned)
+  return result
 })
 
 function handleBoardCardClick(card: ProjectsCard, event?: unknown): void {
@@ -2732,6 +3038,8 @@ function toggleCollapsedListGroup(groupId: string): void {
 }
 
 const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
+  if (!commandMenuOpen())
+    return []
   const q = commandMenuQuery().trim().toLowerCase()
   const items: DesktopCommandEntry[] = []
   const current = selectedCard()
@@ -2873,23 +3181,32 @@ async function duplicateDesktopCard(card: ProjectsCard): Promise<void> {
       story_points: card.story_points ?? undefined,
       post_to_github: false,
     })
+    appendCreatedCardLocally(res.card)
     flashNotice(`Duplicated as ${res.card.card_key}.`)
-    void refresh(true)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'Could not duplicate issue.')
   }
 }
 
+const normalizedLabelsCache = new WeakMap<ProjectsCard, Array<{ name: string, color: string }>>()
+
 function normalizedCardLabels(card: ProjectsCard | null): Array<{ name: string, color: string }> {
-  const raw = card?.labels
-  if (!Array.isArray(raw))
+  if (!card)
     return []
-  return raw.map((item) => {
-    if (typeof item === 'string')
-      return { name: item, color: '#636bff' }
-    return { name: String(item?.name || ''), color: String(item?.color || '#636bff') }
-  }).filter(item => item.name.length > 0)
+  const cached = normalizedLabelsCache.get(card)
+  if (cached)
+    return cached
+  const raw = card.labels
+  const out = Array.isArray(raw) && raw.length > 0
+    ? raw.map((item) => {
+        if (typeof item === 'string')
+          return { name: item, color: '#636bff' }
+        return { name: String(item?.name || ''), color: String(item?.color || '#636bff') }
+      }).filter(item => item.name.length > 0)
+    : []
+  normalizedLabelsCache.set(card, out)
+  return out
 }
 
 async function handleInspectorDueDateSave(): Promise<void> {
@@ -2933,17 +3250,32 @@ const sprintCompletion = derived(() => {
   return `${doneCards} of ${totalCards} ${totalCards === 1 ? 'issue' : 'issues'}`
 })
 
-const activeSprintCards = derived<ProjectsCard[]>(() => {
+const sprintBuckets = derived(() => {
+  if (activeSection() !== 'sprints')
+    return { scope: EMPTY_CARDS, backlog: EMPTY_CARDS }
   const sp = activeSprint()
-  if (!sp)
-    return []
-  return sortCards(cards().filter(c => !c.is_archived && Number(c.sprint_id) === Number(sp.id)), 'priority')
+  const spId = sp ? Number(sp.id) : null
+  const cols = columnByIdMap()
+  const scope: ProjectsCard[] = []
+  const backlog: ProjectsCard[] = []
+  for (const c of cards()) {
+    if (c.is_archived)
+      continue
+    if (c.sprint_id == null) {
+      if (!isColumnClosed(cols.get(Number(c.column_id))))
+        backlog.push(c)
+    }
+    else if (spId !== null && Number(c.sprint_id) === spId) {
+      scope.push(c)
+    }
+  }
+  return {
+    scope: sortCards(scope, 'priority'),
+    backlog: sortCards(backlog, 'priority'),
+  }
 })
 
-const backlogCards = derived<ProjectsCard[]>(() => {
-  return sortCards(cards().filter(c => !c.is_archived && !c.sprint_id && !isColumnClosed(columnByIdMap().get(Number(c.column_id)))), 'priority')
-})
-
+const sprintScopeLimit = state(60)
 const backlogLimit = state(BACKLOG_ROWS)
 /** What needs a look in the cycle, leaving out every count that is zero. */
 const cycleFacts = derived(() => {
@@ -2957,10 +3289,15 @@ const cycleFacts = derived(() => {
   ].filter(Boolean).join(' · ')
 })
 
-const sprintGroups = derived(() => [
-  { id: 'scope', label: 'Cycle Scope', cards: activeSprintCards(), count: activeSprintCards().length },
-  { id: 'backlog', label: 'Backlog', cards: backlogCards().slice(0, backlogLimit()), count: backlogCards().length },
-])
+const sprintGroups = derived(() => {
+  const { scope, backlog } = sprintBuckets()
+  const sLim = sprintScopeLimit()
+  const bLim = backlogLimit()
+  return [
+    { id: 'scope', label: 'Cycle Scope', cards: scope.length <= sLim ? scope : scope.slice(0, sLim), count: scope.length },
+    { id: 'backlog', label: 'Backlog', cards: backlog.length <= bLim ? backlog : backlog.slice(0, bLim), count: backlog.length },
+  ]
+})
 
 const wipOverages = derived(() => {
   let count = 0
@@ -3109,32 +3446,46 @@ interface TeamLaneView {
   doneCount: number
 }
 
+const teamLaneCardLimit = state(15)
+
 const teamLanes = derived<TeamLaneView[]>(() => {
   const ws = workspace()
   const roster = teamRoster()
   const allBoards = boards()
-  const activeCards = cards().filter(c => !c.is_archived)
+  const avatarIdx = memberAvatarIndex()
   const avatarCache = resolvedAvatars()
   const doneIds = doneColumnIdSet()
   const serverMap = new Map<number, TeamMemberBoardEntry>()
   for (const entry of teamServerMembers() ?? [])
     serverMap.set(Number(entry.user_id), entry)
 
+  let activeCardsCache: ProjectsCard[] | null = null
+  const getActiveCards = () => {
+    if (!activeCardsCache)
+      activeCardsCache = cards().filter(c => !c.is_archived)
+    return activeCardsCache
+  }
+
   return roster.map((member, index) => {
     const serverEntry = serverMap.get(Number(member.user_id))
     const personalBoard = serverEntry?.board ?? matchMemberPersonalBoard(member, allBoards)
-    const localAssigned = activeCards.filter(c => cardBelongsToMember(c, member, personalBoard?.id))
-    const mergedCards = serverEntry?.cards ?? localAssigned
-    const openHere = mergedCards.filter(c => !doneIds.has(Number(c.column_id)))
-    const openCount = serverEntry ? serverEntry.open_count : Math.max(Number(personalBoard?.open_count ?? 0), openHere.length)
-    const urgentCount = serverEntry ? serverEntry.urgent_count : openHere.filter(c => String(c.priority || '').toLowerCase() === 'urgent').length
+    const mergedCards = serverEntry?.cards ?? getActiveCards().filter(c => cardBelongsToMember(c, member, personalBoard?.id))
+    let openHereCount = 0
+    let urgentHereCount = 0
+    if (!serverEntry) {
+      for (const c of mergedCards) {
+        if (!doneIds.has(Number(c.column_id))) {
+          openHereCount += 1
+          if (String(c.priority || '').toLowerCase() === 'urgent')
+            urgentHereCount += 1
+        }
+      }
+    }
+    const openCount = serverEntry ? serverEntry.open_count : Math.max(Number(personalBoard?.open_count ?? 0), openHereCount)
+    const urgentCount = serverEntry ? serverEntry.urgent_count : urgentHereCount
     const doneCount = serverEntry ? serverEntry.done_count : 0
-    const avatar = resolveMemberAvatar(
-      { ...member, avatar: member.avatar ?? serverEntry?.avatar ?? null },
-      ws,
-      mergedCards.length > 0 ? mergedCards : activeCards,
-      avatarCache,
-    )
+    const avatar = avatarIdx.urlById.get(Number(member.user_id))
+      || (serverEntry?.avatar ? resolveMemberAvatar({ ...member, avatar: serverEntry.avatar }, ws, EMPTY_CARDS, avatarCache) : '')
 
     return {
       member,
@@ -3184,11 +3535,18 @@ function focusTeamMember(value: string): void {
 
 const unassignedLimit = state(20)
 const unassignedActiveCards = derived<ProjectsCard[]>(() => {
-  const roster = teamRoster()
-  return sortCards(
-    cards().filter(c => !c.is_archived && !roster.some(m => cardBelongsToMember(c, m, null))),
-    'priority',
-  )
+  if (activeSection() !== 'team')
+    return EMPTY_CARDS
+  const rosterIds = new Set(teamRoster().map(m => Number(m.user_id)))
+  const unassigned: ProjectsCard[] = []
+  for (const c of cards()) {
+    if (c.is_archived)
+      continue
+    if (c.assignee_user_id != null && rosterIds.has(Number(c.assignee_user_id)))
+      continue
+    unassigned.push(c)
+  }
+  return sortCards(unassigned, 'priority')
 })
 
 const missingPersonalBoardsCount = derived<number>(() => teamLanes().filter(l => !l.board).length)
@@ -3239,9 +3597,24 @@ const memberGroupedCardsMap = derived<Map<number, ProjectsCard[]>>(() => {
   return map
 })
 
+const memberColumnCardLimit = state(40)
+const memberListCardLimit = state(80)
+
 function memberCardsInColumn(colId: number): ProjectsCard[] {
   return memberGroupedCardsMap().get(Number(colId)) ?? EMPTY_CARDS
 }
+
+function visibleMemberCardsInColumn(colId: number): ProjectsCard[] {
+  const list = memberCardsInColumn(colId)
+  const limit = memberColumnCardLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+}
+
+const visibleMemberListCards = derived<ProjectsCard[]>(() => {
+  const list = memberFilteredCards()
+  const limit = memberListCardLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
 
 const memberStats = derived(() => {
   const all = (memberBoardData()?.cards ?? []).filter(c => !c.is_archived)
@@ -3331,6 +3704,8 @@ interface OverviewPipelineRow {
 }
 
 const overviewColumnPipeline = derived<OverviewPipelineRow[]>(() => {
+  if (activeSection() !== 'overview')
+    return []
   const cols = columns()
   const counts = columnRawCountMap()
   const maxCount = Math.max(1, ...cols.map(c => counts.get(Number(c.id)) ?? 0))
@@ -3360,6 +3735,8 @@ interface OverviewPriorityChip {
 }
 
 const overviewPriorityMix = derived<OverviewPriorityChip[]>(() => {
+  if (activeSection() !== 'overview')
+    return []
   const doneIds = doneColumnIdSet()
   const counts: Record<CardPriority, number> = { urgent: 0, high: 0, medium: 0, low: 0 }
   for (const c of cards()) {
@@ -3380,9 +3757,33 @@ const overviewPriorityMix = derived<OverviewPriorityChip[]>(() => {
 const priorityRows = derived(() => layoutRows(overviewPriorityMix(), narrowWindow() ? 2 : 4))
 
 const overviewAttentionCards = derived<ProjectsCard[]>(() => {
+  if (activeSection() !== 'overview')
+    return EMPTY_CARDS
   const doneIds = doneColumnIdSet()
-  const openList = cards().filter(c => !c.is_archived && !doneIds.has(Number(c.column_id)))
-  return sortCards(openList, 'priority').slice(0, 4)
+  const urgent: ProjectsCard[] = []
+  const high: ProjectsCard[] = []
+  const medium: ProjectsCard[] = []
+  const low: ProjectsCard[] = []
+  for (const c of cards()) {
+    if (c.is_archived || doneIds.has(Number(c.column_id)))
+      continue
+    const p = String(c.priority || 'medium').toLowerCase()
+    if (p === 'urgent') {
+      urgent.push(c)
+      if (urgent.length >= 4)
+        return urgent
+    }
+    else if (p === 'high' && high.length < 4) {
+      high.push(c)
+    }
+    else if (p === 'medium' && medium.length < 4) {
+      medium.push(c)
+    }
+    else if (low.length < 4) {
+      low.push(c)
+    }
+  }
+  return [...urgent, ...high, ...medium, ...low].slice(0, 4)
 })
 
 interface OverviewBoardRow {
@@ -3396,6 +3797,8 @@ interface OverviewBoardRow {
 }
 
 const overviewBoardRows = derived<OverviewBoardRow[]>(() => {
+  if (activeSection() !== 'overview')
+    return []
   const activeId = activeBoard()?.id
   return projects().map((b) => {
     const openCount = Number(b.open_count ?? 0)
@@ -3512,6 +3915,8 @@ function separateIssueNumber(card: ProjectsCard): string {
 }
 
 const listGroups = derived<DesktopListGroup[]>(() => {
+  if (activeSection() !== 'list')
+    return []
   const visible = visibleListCards()
   const mode = listGroupBy()
   if (mode === 'none') {
@@ -3524,6 +3929,13 @@ const listGroups = derived<DesktopListGroup[]>(() => {
       { key: 'medium', label: 'Medium' },
       { key: 'low', label: 'Low' },
     ]
+    const byPrio = new Map<string, ProjectsCard[]>()
+    for (const c of visible) {
+      const k = String(c.priority || 'medium')
+      const bucket = byPrio.get(k)
+      if (bucket) bucket.push(c)
+      else byPrio.set(k, [c])
+    }
     return order
       .map(p => ({
         id: `prio-${p.key}`,
@@ -3531,7 +3943,7 @@ const listGroups = derived<DesktopListGroup[]>(() => {
         symbol: prioritySymbol(p.key),
         color: prioritySymbolStyle(p.key).color,
         colId: null,
-        cards: visible.filter(c => c.priority === p.key),
+        cards: byPrio.get(p.key) ?? EMPTY_CARDS,
       }))
       .filter(g => g.cards.length > 0)
   }
@@ -3555,13 +3967,20 @@ const listGroups = derived<DesktopListGroup[]>(() => {
       }))
   }
   if (mode === 'sprint') {
+    const bySprint = new Map<number | null, ProjectsCard[]>()
+    for (const c of visible) {
+      const sid = c.sprint_id == null ? null : Number(c.sprint_id)
+      const bucket = bySprint.get(sid)
+      if (bucket) bucket.push(c)
+      else bySprint.set(sid, [c])
+    }
     const groups: DesktopListGroup[] = sprints().map(sp => ({
       id: `sprint-${sp.id}`,
       label: sp.name,
       symbol: 'flag.checkered',
       color: theme().accent.color,
       colId: null,
-      cards: visible.filter(c => Number(c.sprint_id) === Number(sp.id)),
+      cards: bySprint.get(Number(sp.id)) ?? EMPTY_CARDS,
     }))
     groups.push({
       id: 'sprint-backlog',
@@ -3569,7 +3988,7 @@ const listGroups = derived<DesktopListGroup[]>(() => {
       symbol: 'tray',
       color: theme().metadata.color,
       colId: null,
-      cards: visible.filter(c => c.sprint_id == null),
+      cards: bySprint.get(null) ?? EMPTY_CARDS,
     })
     return groups.filter(g => g.cards.length > 0)
   }
@@ -3665,7 +4084,7 @@ async function openInlinePriorityMenu(card: ProjectsCard): Promise<void> {
     const prev = card.priority
     await setCardField(card, { priority: choice as CardPriority })
     pushDesktopUndo(`priority on ${card.card_key}`, async () => {
-      const fresh = cards().find(c => c.id === card.id) ?? card
+      const fresh = cardByIdMap().get(Number(card.id)) ?? card
       await setCardField(fresh, { priority: prev })
     })
   }
@@ -3685,7 +4104,7 @@ async function openInlineStatusMenu(card: ProjectsCard): Promise<void> {
       const prevCol = card.column_id
       await moveCardToColumn(card, targetId)
       pushDesktopUndo(`move ${card.card_key}`, async () => {
-        const fresh = cards().find(c => c.id === card.id) ?? card
+        const fresh = cardByIdMap().get(Number(card.id)) ?? card
         await moveCardToColumn(fresh, prevCol)
       })
     }
@@ -3788,17 +4207,24 @@ async function openInlineAssigneeMenu(card: ProjectsCard): Promise<void> {
       await setCardField(card, { assignee_user_id: member.user_id, assignee_name: member.name })
   }
   pushDesktopUndo(`assignee on ${card.card_key}`, async () => {
-    const fresh = cards().find(c => c.id === card.id) ?? card
+    const fresh = cardByIdMap().get(Number(card.id)) ?? card
     await setCardField(fresh, { assignee_user_id: prevId, assignee_name: prevName })
   })
 }
 
+let dockBadgeEnabledCache: boolean | null = null
+let dockBadgeSourceCache: DockBadgeSource | null = null
+
 function syncDockBadge(): void {
-  if (!profile() || !getDockBadgeEnabled()) {
+  if (dockBadgeEnabledCache === null)
+    dockBadgeEnabledCache = getDockBadgeEnabled()
+  if (!profile() || !dockBadgeEnabledCache) {
     setNativeDockBadge(0)
     return
   }
-  const source = getDockBadgeSource()
+  if (dockBadgeSourceCache === null)
+    dockBadgeSourceCache = getDockBadgeSource()
+  const source = dockBadgeSourceCache
   if (source === 'inbox') {
     setNativeDockBadge(inboxUnreadCount())
     return
@@ -3815,23 +4241,31 @@ function syncDockBadge(): void {
 }
 
 function patchCardLocally(cardId: number, patch: Partial<ProjectsCard>): void {
+  const targetId = Number(cardId)
   const base = detailBase()
   if (base?.id === cardId && (patch.revision == null || patch.revision === base.revision || patch.revision === Number(base.revision) + 1))
     detailBase.set({ ...base, ...patch })
   const snap = boardData()
-  if (snap && snap.cards.some(c => Number(c.id) === Number(cardId))) {
-    boardData.set({
-      ...snap,
-      cards: snap.cards.map(c => Number(c.id) === Number(cardId) ? { ...c, ...patch } : c),
-    })
+  if (snap) {
+    const idx = snap.cards.findIndex(c => Number(c.id) === targetId)
+    if (idx !== -1) {
+      const nextCards = snap.cards.slice()
+      nextCards[idx] = { ...snap.cards[idx]!, ...patch }
+      const nextSnap: BoardSnapshot = { ...snap, cards: nextCards }
+      boardData.set(nextSnap)
+      const p = profile()
+      if (p)
+        saveCachedBoard(profileScope(p), snap.board.id, nextSnap)
+    }
   }
   const mSnap = memberBoardData()
-  if (mSnap && mSnap.cards.some(c => Number(c.id) === Number(cardId))) {
-    const nextMemberSnap = {
-      ...mSnap,
-      cards: mSnap.cards.map(c => Number(c.id) === Number(cardId) ? { ...c, ...patch } : c),
+  if (mSnap) {
+    const mIdx = mSnap.cards.findIndex(c => Number(c.id) === targetId)
+    if (mIdx !== -1) {
+      const nextMemberCards = mSnap.cards.slice()
+      nextMemberCards[mIdx] = { ...mSnap.cards[mIdx]!, ...patch }
+      memberBoardData.set({ ...mSnap, cards: nextMemberCards })
     }
-    memberBoardData.set(nextMemberSnap)
   }
 }
 
@@ -3934,6 +4368,12 @@ function resetBoard(): void {
   newSprintGoal.set('')
   unassignedLimit.set(20)
   backlogLimit.set(BACKLOG_ROWS)
+  sprintScopeLimit.set(60)
+  roadmapScheduledLimit.set(40)
+  roadmapUnscheduledLimit.set(20)
+  teamLaneCardLimit.set(15)
+  memberColumnCardLimit.set(40)
+  memberListCardLimit.set(80)
   resetMainScroll()
 }
 
@@ -4021,11 +4461,15 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
     deepLinkLoad?.abort()
   const signal = beginBoardLoad()
   refreshInFlight = false
-  loading.set(true)
-  resetBoard()
   const cached = loadCachedBoard(profileScope(p), boardId)
-  if (cached)
+  if (cached) {
+    // 0ms instant SWR switch from in-memory/local cache without blanking the board first.
     applyBoard(p, cached)
+  }
+  else {
+    loading.set(true)
+    resetBoard()
+  }
   try {
     const snap = await fetchBoard(p, boardId, signal)
     if (signal.aborted)
@@ -4616,7 +5060,7 @@ async function moveCardToColumn(card: ProjectsCard | null, targetColId: number):
     const targetName = columnNameById(targetColId)
     const prevColName = columnNameById(prevColumnId)
     pushDesktopUndo(`move ${card.card_key} to ${targetName}`, async () => {
-      const latest = cards().find(c => c.id === card.id) ?? res.card
+      const latest = cardByIdMap().get(Number(card.id)) ?? res.card
       await moveCardToColumn(latest, prevColumnId)
     })
     reportCardSave(res, `Moved ${card.card_key} to ${targetName} (was ${prevColName}).`)
@@ -4653,7 +5097,7 @@ function handleCardDropOnColumn(targetColId: number, event?: unknown): void {
   dragOverSwimlaneCell.set(null)
   if (cardId == null)
     return
-  const card = cards().find(c => Number(c.id) === Number(cardId))
+  const card = cardByIdMap().get(Number(cardId))
     ?? (memberBoardData()?.cards ?? []).find(c => Number(c.id) === Number(cardId))
   if (!card)
     return
@@ -4667,7 +5111,7 @@ async function handleCardDropOnSwimlane(lane: { id: string, label: string }, tar
   dragOverSwimlaneCell.set(null)
   if (cardId == null)
     return
-  const card = cards().find(c => Number(c.id) === Number(cardId))
+  const card = cardByIdMap().get(Number(cardId))
   if (!card)
     return
   const patch: CardFieldPatch = {}
@@ -4701,7 +5145,7 @@ async function handleCardDropOnSwimlane(lane: { id: string, label: string }, tar
     const p = profile()
     if (p) {
       pushDesktopUndo(`Move ${card.card_key} to ${lane.label}`, async () => {
-        const latest = cards().find(c => c.id === card.id) ?? card
+        const latest = cardByIdMap().get(Number(card.id)) ?? card
         if (Object.keys(prevPatch).length > 0)
           await setCardField(latest, prevPatch)
         if (Number(prevColId) !== Number(targetColId))
@@ -4794,7 +5238,7 @@ async function openCardActionsMenu(card: ProjectsCard | null, fromInspector = fa
     if (p) {
       try {
         const res = await cloneCard(p, card.id, { include_checklists: true })
-        await refresh(true)
+        appendCreatedCardLocally(res.card)
         flashNotice(`Cloned ${card.card_key} → ${res.card.card_key}.`)
       }
       catch {
@@ -4900,7 +5344,7 @@ async function setCardField(card: ProjectsCard | null, patch: CardFieldPatch): P
     patchCardLocally(card.id, res.card)
     if (Object.keys(prevPatch).length > 0) {
       pushDesktopUndo(`update ${card.card_key}`, async () => {
-        const latest = cards().find(c => c.id === card.id) ?? res.card
+        const latest = cardByIdMap().get(Number(card.id)) ?? res.card
         const reverted = await updateCard(p, card.id, { ...prevPatch, revision: cardRevision(latest) })
         patchCardLocally(card.id, reverted.card)
       })
@@ -5349,7 +5793,16 @@ async function handleBulkDueDate(): Promise<void> {
   try {
     const res = await bulkUpdateCards(p, { card_ids: ids, due_date: due })
     bulkDueDateDraft.set('')
-    await refresh(true)
+    const changed = new Set(res.changedIds)
+    const snap = boardData()
+    if (snap && changed.size > 0) {
+      const nextSnap: BoardSnapshot = {
+        ...snap,
+        cards: snap.cards.map(c => changed.has(Number(c.id)) ? { ...c, due_date: due } : c),
+      }
+      boardData.set(nextSnap)
+      saveCachedBoard(profileScope(p), snap.board.id, nextSnap)
+    }
     selectedBulkIds.set(res.skippedIds)
     flashNotice(`Updated due date on ${counted(res.updated, 'issue')}.`)
   }
@@ -5378,7 +5831,18 @@ async function handleBulkDelete(): Promise<void> {
   bulkBusy.set(true)
   try {
     const res = await bulkUpdateCards(p, { card_ids: ids, delete: true })
-    await refresh(true)
+    const deletedSet = new Set(res.changedIds)
+    const snap = boardData()
+    if (snap && deletedSet.size > 0) {
+      const nextSnap: BoardSnapshot = {
+        ...snap,
+        cards: snap.cards.filter(c => !deletedSet.has(Number(c.id))),
+      }
+      boardData.set(nextSnap)
+      saveCachedBoard(profileScope(p), snap.board.id, nextSnap)
+    }
+    if (selectedCardId() != null && deletedSet.has(Number(selectedCardId())))
+      closeCardInspector()
     selectedBulkIds.set(res.skippedIds)
     flashNotice(`Deleted ${counted(res.updated, 'issue')}.`)
   }
@@ -5883,8 +6347,8 @@ function handleCardDropOnMember(member: TeamMemberInfo | null, event: unknown): 
   draggingCardId.set(null)
   if (cardId == null)
     return
-  const card = cards().find(c => Number(c.id) === Number(cardId))
-    ?? teamLanes().flatMap(l => l.cards).find(c => Number(c.id) === Number(cardId))
+  const card = cardByIdMap().get(Number(cardId))
+    ?? findCardInTeamLanes(Number(cardId))
     ?? null
   if (!card)
     return
@@ -6205,8 +6669,8 @@ function stepSelectedCard(delta: -1 | 1): void {
   else if (activeSection() === 'list' && nextIdx >= listCardLimit()) {
     listCardLimit.set(nextIdx + LIST_ROWS)
   }
-  else if (activeSection() === 'sprints' && nextIdx >= activeSprintCards().length + backlogLimit()) {
-    backlogLimit.set(nextIdx - activeSprintCards().length + 60)
+  else if (activeSection() === 'sprints' && nextIdx >= sprintBuckets().scope.length + backlogLimit()) {
+    backlogLimit.set(nextIdx - sprintBuckets().scope.length + 60)
   }
   void openCardInspector(next, false, inspecting() ? inspectorTab() : 'details')
 }
@@ -6275,7 +6739,7 @@ async function openLinkedCard(cardId: number): Promise<void> {
     setError('Sign in to open this issue.')
     return
   }
-  const existing = cards().find(c => Number(c.id) === Number(cardId))
+  const existing = cardByIdMap().get(Number(cardId))
   if (existing && Number(existing.board_id) === Number(activeBoardId())) {
     if (activeSection() !== 'board' && activeSection() !== 'list')
       selectSection('board')
@@ -6294,7 +6758,7 @@ async function openLinkedCard(cardId: number): Promise<void> {
       await loadBoardById(card.board_id, true)
     if (controller.signal.aborted || activeBoardId() !== card.board_id)
       return
-    const target = cards().find(c => c.id === card.id)
+    const target = cardByIdMap().get(Number(card.id))
     if (target)
       await openCardInspector(target)
     else
@@ -6550,15 +7014,37 @@ onMount(() => {
       return
     }
     if (msg.type === 'projectshq:sync') {
-      if (msg.reason === 'priority-default') {
+      const reason = typeof msg.reason === 'string' ? msg.reason : ''
+      if (reason === 'haptics') {
+        hapticsEnabledCache = msg.enabled !== false && readCraftStorage('projectshq.desktop.haptics') !== '0'
+        return
+      }
+      if (reason === 'dock-badge') {
+        dockBadgeEnabledCache = getDockBadgeEnabled()
+        dockBadgeSourceCache = getDockBadgeSource()
+        syncDockBadge()
+        return
+      }
+      if (reason === 'priority-default') {
         const priority = getDefaultCardPriority()
         composerPriority.set(priority)
         quickCapturePriority.set(priority)
+        return
       }
-      if (msg.reason === 'github-default')
+      if (reason === 'github-default') {
         composerPostGitHub.set(getDefaultPostToGitHub())
-      if (msg.reason === 'sse-enabled')
+        return
+      }
+      if (reason === 'refresh-interval') {
+        scheduleAutoRefresh()
+        return
+      }
+      if (reason === 'sse-enabled') {
         restartSseStream(profile())
+        return
+      }
+      if (reason === 'notifications' || reason === 'default-section')
+        return
       scheduleAutoRefresh()
       const next = activeProfile()
       const previous = profile()
@@ -7496,7 +7982,7 @@ onMount(() => {
     <View :for="lane in boardSwimlanes()" :key="lane.id" class="flex-col gap-[8px] p-[10px] border rounded-[8px]" :style="theme().panel">
       <View class="flex-row gap-[8px] items-center">
         <Text class="font-semibold text-[12px]" :text="lane.label" />
-        <Text class="text-[11px]" :style="theme().metadata" :text="String(filteredCards().filter(lane.filter).length)" />
+        <Text class="text-[11px]" :style="theme().metadata" :text="String(lane.totalCount)" />
       </View>
       <View class="flex-row gap-[8px] items-stretch">
         <View
@@ -7512,15 +7998,15 @@ onMount(() => {
           <View class="flex-row gap-[5px] items-center px-[4px]">
             <Icon :symbol="columnSymbol(col)" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
             <Text class="flex-1 font-medium text-[11px]" :numberOfLines="1" :text="col.name" />
-            <Text class="text-[10px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).filter(lane.filter).length)" />
+            <Text class="text-[10px]" :style="theme().metadata" :text="String(swimlaneCellCards(lane, col.id).length)" />
           </View>
           <Pressable
-            :for="card in cardsInColumn(col.id).filter(lane.filter).slice(0, swimlaneCellLimit())"
+            :for="card in visibleSwimlaneCellCards(lane, col.id)"
             :key="'sw-' + card.id"
             draggable
             :drag-data="String(card.id)"
             class="flex-col gap-[4px] p-[8px] rounded-[6px]"
-            :style="selectedBulkIds().includes(card.id) ? theme().selected : kanbanCardStyle(card.id)"
+            :style="isBulkSelected(card.id) ? theme().selected : kanbanCardStyle(card.id)"
             @click="handleBoardCardClick(card, $event)"
             @contextmenu="void openCardActionsMenu(card)"
             @dragstart="draggingCardId.set(card.id)"
@@ -7534,8 +8020,8 @@ onMount(() => {
             <Text class="font-medium text-[12px]" :numberOfLines="2" :text="card.title" />
           </Pressable>
           <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text"
-            :if="cardsInColumn(col.id).filter(lane.filter).length > swimlaneCellLimit()"
-            :title="'Show more (' + (cardsInColumn(col.id).filter(lane.filter).length - swimlaneCellLimit()) + ' more)'"
+            :if="swimlaneCellCards(lane, col.id).length > swimlaneCellLimit()"
+            :title="'Show more (' + (swimlaneCellCards(lane, col.id).length - swimlaneCellLimit()) + ' more)'"
             :accessibilityLabel="'Show more issues in ' + col.name"
             @click="swimlaneCellLimit.set(swimlaneCellLimit() + 24)"
           />
@@ -7550,7 +8036,7 @@ onMount(() => {
       <!-- Slim Collapsible Group Header -->
       <View class="flex-row gap-[8px] items-center px-[12px] h-[30px] border-b" :style="{ ...theme().column, ...theme().lineSubtle }">
         <Pressable class="flex-1 flex-row gap-[7px] items-center" @click="toggleCollapsedListGroup(group.id)">
-          <Icon :symbol="collapsedListGroupIds().includes(group.id) ? 'chevron.right' : 'chevron.down'" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
+          <Icon :symbol="collapsedListGroupSet().has(group.id) ? 'chevron.right' : 'chevron.down'" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
           <Icon :symbol="group.symbol" class="h-[13px] w-[13px]" :style="{ color: group.color }" aria-hidden="true" />
           <Text class="font-medium text-[12px]" :text="group.label" />
           <Text class="text-[11px]" :style="theme().metadata" :text="String(listGroupTotals().get(group.id) ?? group.cards.length)" />
@@ -7560,7 +8046,7 @@ onMount(() => {
 
       <!-- Single-Line 36px Hairline-Separated Issue Rows (with Inline Pickers) -->
       <View
-        :for="card in (collapsedListGroupIds().includes(group.id) ? [] : group.cards)"
+        :for="card in (collapsedListGroupSet().has(group.id) ? [] : group.cards)"
         :key="'lst-' + card.id"
         :testID="'list-card-' + card.id"
         class="flex-row gap-[8px] items-center px-[12px] py-[7px] border-b"
@@ -7861,6 +8347,7 @@ onMount(() => {
             @click="setCardField(card, { sprint_id: group.id === 'scope' ? null : activeSprint()?.id ?? null })" />
         </View>
         <Text :if="!group.count" class="py-[12px] text-[13px]" :style="theme().metadata" :text="group.id === 'backlog' ? 'No issues in the backlog.' : activeSprint() ? 'Use + to add issues from the backlog.' : 'Create a cycle to start planning.'" />
+        <Button :if="group.id === 'scope' && group.count > sprintScopeLimit()" testID="more-scope" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - sprintScopeLimit()) + ' remaining)'" @click="sprintScopeLimit.set(sprintScopeLimit() + 60)" />
         <Button :if="group.id === 'backlog' && group.count > backlogLimit()" testID="more-backlog" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - backlogLimit()) + ' remaining)'" @click="backlogLimit.set(backlogLimit() + BACKLOG_ROWS)" />
       </View>
     </View>
@@ -7885,9 +8372,9 @@ onMount(() => {
         </View>
         <View class="flex-row gap-[10px] items-center">
           <View class="overflow-hidden flex-1 h-[5px] rounded-full" :style="theme().track">
-            <View class="h-[5px] rounded-full" :style="'background-color: ' + theme().accent.color + '; width: ' + computeSprintProgress(sp, cards(), columns()).pct + '%'" />
+            <View class="h-[5px] rounded-full" :style="'background-color: ' + theme().accent.color + '; width: ' + (sprintProgressById().get(Number(sp.id))?.pct ?? 0) + '%'" />
           </View>
-          <Text class="text-[11px]" :style="theme().metadata" :text="computeSprintProgress(sp, cards(), columns()).pct + '%'" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="(sprintProgressById().get(Number(sp.id))?.pct ?? 0) + '%'" />
         </View>
       </View>
     </View>
@@ -7898,7 +8385,7 @@ onMount(() => {
         <Text class="text-[11px]" :style="theme().metadata" :text="String(roadmapScheduledCards().length)" />
       </View>
       <Pressable
-        :for="card in roadmapScheduledCards()"
+        :for="card in visibleRoadmapScheduledCards()"
         :key="'rm-due-' + card.id"
         accessibilityRole="button"
         :accessibilityLabel="card.card_key + ' ' + card.title + ' due ' + (card.due_date || '')"
@@ -7913,6 +8400,7 @@ onMount(() => {
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
         <Text class="text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
       </Pressable>
+      <Button :if="roadmapScheduledCards().length > roadmapScheduledLimit()" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (roadmapScheduledCards().length - roadmapScheduledLimit()) + ' remaining)'" @click="roadmapScheduledLimit.set(roadmapScheduledLimit() + 40)" />
       <Text :if="roadmapScheduledCards().length === 0" class="py-[10px] text-[12px]" :style="theme().metadata" text="No open issues have a due date. Open one to set it." />
     </View>
 
@@ -8018,7 +8506,7 @@ onMount(() => {
         <!-- Member's Assigned & Personal Board Cards -->
         <View class="flex-col gap-[6px]" accessibilityRole="list" :accessibilityLabel="lane.member.name + ' issues'">
           <Pressable
-            :for="card in lane.cards"
+            :for="card in lane.cards.slice(0, teamLaneCardLimit())"
             :key="'tm-c-' + lane.member.user_id + '-' + card.id"
             draggable
             drop-inside
@@ -8048,6 +8536,7 @@ onMount(() => {
               <Text :if="card.story_points != null" class="text-[11px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
             </View>
           </Pressable>
+          <Button :if="lane.cards.length > teamLaneCardLimit()" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :title="'Show more (' + (lane.cards.length - teamLaneCardLimit()) + ' remaining)'" @click="teamLaneCardLimit.set(teamLaneCardLimit() + 20)" />
 
           <View :if="lane.cards.length === 0" class="items-center justify-center px-[10px] py-[18px] border rounded-[8px]" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? theme().selected : theme().row">
             <Text class="text-[11px] text-center" :style="dragOverMemberKey() === 'member-' + lane.member.user_id ? theme().text : theme().secondary" :text="dragOverMemberKey() === 'member-' + lane.member.user_id ? ('Drop to assign to ' + lane.member.name) : ('Drop an issue here or use Assign Issue above')" />
@@ -8183,7 +8672,7 @@ onMount(() => {
 
         <View class="flex-col gap-[6px]" accessibilityRole="list" :accessibilityLabel="col.name + ' issues'">
           <Pressable
-            :for="card in memberCardsInColumn(col.id)"
+            :for="card in visibleMemberCardsInColumn(col.id)"
             :key="'mcard-' + card.id"
             draggable
             drop-inside
@@ -8213,6 +8702,7 @@ onMount(() => {
               <Text :if="card.story_points != null" class="text-[11px]" :style="theme().secondary" :text="pointsLabel(card.story_points)" />
             </View>
           </Pressable>
+          <Button :if="memberCardsInColumn(col.id).length > memberColumnCardLimit()" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :title="'Show more (' + (memberCardsInColumn(col.id).length - memberColumnCardLimit()) + ' remaining)'" @click="memberColumnCardLimit.set(memberColumnCardLimit() + 40)" />
 
           <View :if="memberCardsInColumn(col.id).length === 0" class="items-center justify-center px-[8px] py-[18px] border rounded-[8px]" :style="Number(dragOverColId()) === Number(col.id) ? theme().selected : theme().row">
             <Text class="text-[11px] text-center" :style="Number(dragOverColId()) === Number(col.id) ? theme().text : theme().secondary" :text="Number(dragOverColId()) === Number(col.id) ? ('Drop into ' + col.name) : ('Drop issues here or add above')" />
@@ -8224,7 +8714,7 @@ onMount(() => {
     <!-- Member Personal List View -->
     <View :if="memberBoardView() === 'list'" class="overflow-hidden flex-col border rounded-[8px]" :style="theme().panel" accessibilityRole="list" accessibilityLabel="Member board issues">
       <Pressable
-        :for="card in memberFilteredCards()"
+        :for="card in visibleMemberListCards()"
         :key="'mlst-' + card.id"
         accessibilityRole="button"
         :accessibilityLabel="card.card_key + ', ' + card.title"
@@ -8237,6 +8727,7 @@ onMount(() => {
         <Text :class="stackedBoard() ? 'font-medium text-[13px]' : 'flex-1 font-medium text-[13px]'" :numberOfLines="stackedBoard() ? 2 : 1" :text="card.title" />
         <DesktopBadge :theme="theme()" :label="columnNameById(card.column_id)" aria-hidden="true" />
       </Pressable>
+      <Button :if="memberFilteredCards().length > memberListCardLimit()" variant="secondary" class="m-[8px] h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (memberFilteredCards().length - memberListCardLimit()) + ' remaining)'" @click="memberListCardLimit.set(memberListCardLimit() + 80)" />
       <View :if="memberFilteredCards().length === 0" class="items-center justify-center py-[24px]">
         <Text class="text-[12px]" :style="theme().secondary" :text="'No issues on ' + (activeMemberLane()?.member.name || 'this') + ' board yet. Use the bar above to add one.'" />
       </View>

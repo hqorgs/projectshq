@@ -54,6 +54,19 @@ export function writeCraftStorage(key: string, value: string): void {
   catch {}
 }
 
+/** Prefer non-blocking async storage write for large cache snapshots so the macOS UI thread never stalls on NSUserDefaults plist serialization. */
+export function writeCraftStorageAsync(key: string, value: string): void {
+  try {
+    const craft = craftHandle()
+    if (typeof craft?.storage?.set === 'function') {
+      void craft.storage.set(key, value)
+      return
+    }
+    writeCraftStorage(key, value)
+  }
+  catch {}
+}
+
 export function removeCraftStorage(key: string): void {
   try {
     const craft = craftHandle()
@@ -586,10 +599,17 @@ export function focusNativeControl(identifier: string): void {
   catch {}
 }
 
+let lastDockBadgeCraft: unknown = null
+let lastDockBadgeCount: number | null = null
+
 export function setNativeDockBadge(count: number): void {
   try {
     const clean = Number.isFinite(count) ? Math.max(0, Math.round(count)) : 0
     const craft = craftHandle()
+    if (craft === lastDockBadgeCraft && clean === lastDockBadgeCount)
+      return
+    lastDockBadgeCraft = craft
+    lastDockBadgeCount = clean
     if (typeof craft?.desktop?.setBadge === 'function') {
       void craft.desktop.setBadge(clean)
       return

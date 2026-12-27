@@ -161,8 +161,11 @@ function picked<T extends string>(options: readonly { value: T }[], event: unkno
   return options.find(option => option.value === readEventText(event))?.value ?? current
 }
 
-const profile = state<ProjectsProfile | null>(activeProfile())
-const profiles = state<ProjectsProfile[]>(loadProfiles().profiles)
+const initialProfileStore = loadProfiles()
+const profile = state<ProjectsProfile | null>(
+  initialProfileStore.profiles.find(p => p.id === initialProfileStore.activeId) ?? initialProfileStore.profiles[0] ?? null,
+)
+const profiles = state<ProjectsProfile[]>(initialProfileStore.profiles)
 
 const statusNotice = state('')
 const pingBusy = state(false)
@@ -557,19 +560,34 @@ onMount(() => {
     if (interfaceChange)
       prefs.set(interfaceChange)
     if (msg.type === 'projectshq:sync') {
-      profiles.set(loadProfiles().profiles)
-      const nextProf = activeProfile()
-      profile.set(nextProf)
-      hydrateProfileFields(nextProf)
-      refreshIntervalSec.set(getRefreshIntervalSec())
-      defaultPostGitHub.set(getDefaultPostToGitHub())
-      defaultPriority.set(getDefaultCardPriority())
-      dockBadgeEnabled.set(getDockBadgeEnabled())
-      dockBadgeSource.set(getDockBadgeSource())
-      sseEnabled.set(getSseEnabled())
-      notificationsEnabled.set(getDesktopNotificationsEnabled())
-      defaultLanding.set(getDefaultLandingSection())
-      hapticsEnabled.set(readCraftStorage('projectshq.desktop.haptics') !== '0')
+      const reason = typeof msg.reason === 'string' ? msg.reason : ''
+      if (!reason || reason === 'profiles' || reason === 'profile') {
+        const store = loadProfiles()
+        profiles.set(store.profiles)
+        const nextProf = store.profiles.find(p => p.id === store.activeId) ?? store.profiles[0] ?? null
+        const prevId = profile()?.id
+        profile.set(nextProf)
+        if (reason === 'profile' || nextProf?.id !== prevId)
+          hydrateProfileFields(nextProf)
+      }
+      if (!reason || reason === 'refresh-interval')
+        refreshIntervalSec.set(getRefreshIntervalSec())
+      if (!reason || reason === 'github-default')
+        defaultPostGitHub.set(getDefaultPostToGitHub())
+      if (!reason || reason === 'priority-default')
+        defaultPriority.set(getDefaultCardPriority())
+      if (!reason || reason === 'dock-badge') {
+        dockBadgeEnabled.set(getDockBadgeEnabled())
+        dockBadgeSource.set(getDockBadgeSource())
+      }
+      if (!reason || reason === 'sse-enabled')
+        sseEnabled.set(getSseEnabled())
+      if (!reason || reason === 'notifications')
+        notificationsEnabled.set(getDesktopNotificationsEnabled())
+      if (!reason || reason === 'default-section')
+        defaultLanding.set(getDefaultLandingSection())
+      if (!reason || reason === 'haptics')
+        hapticsEnabled.set(readCraftStorage('projectshq.desktop.haptics') !== '0')
     }
   })
   return () => {

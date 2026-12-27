@@ -15,6 +15,7 @@ import {
   removeSecureSecret,
   triggerHaptic,
   writeCraftStorage,
+  writeCraftStorageAsync,
   writeSecureSecret,
 } from './desktop-sync'
 
@@ -930,6 +931,20 @@ export function cardTypeLabel(type: string | null | undefined): string {
   }
 }
 
+const cardHaystackCache = new WeakMap<ProjectsCard, string>()
+
+function cardSearchHaystack(card: ProjectsCard): string {
+  const cached = cardHaystackCache.get(card)
+  if (cached !== undefined)
+    return cached
+  const labelsText = Array.isArray(card.labels) && card.labels.length > 0
+    ? card.labels.map(l => typeof l === 'string' ? l : String((l as any)?.name || '')).join(' ')
+    : ''
+  const hay = `${card.card_key} ${card.title} ${card.description || ''} ${card.github_repo || ''} ${card.github_issue_number ? `#${card.github_issue_number}` : ''} ${card.assignee_name || ''} ${labelsText}`.toLowerCase()
+  cardHaystackCache.set(card, hay)
+  return hay
+}
+
 export function filterCards(cards: readonly ProjectsCard[], opts: CardFilterOptions): ProjectsCard[] {
   const rawQuery = String(opts.query || '').trim().toLowerCase()
   const tokens = rawQuery ? rawQuery.split(/\s+/).filter(Boolean) : []
@@ -982,11 +997,7 @@ export function filterCards(cards: readonly ProjectsCard[], opts: CardFilterOpti
       continue
 
     if (hasTextTokens) {
-      const labelsText = Array.isArray(card.labels)
-        ? card.labels.map(l => typeof l === 'string' ? l : String((l as any)?.name || '')).join(' ')
-        : ''
-      const hay = `${card.card_key} ${card.title} ${card.description || ''} ${card.github_repo || ''} ${card.github_issue_number ? `#${card.github_issue_number}` : ''} ${card.assignee_name || ''} ${labelsText}`.toLowerCase()
-
+      const hay = cardSearchHaystack(card)
       let matched = true
       for (let t = 0; t < textTokens.length; t++) {
         if (!hay.includes(textTokens[t]!)) {
@@ -1004,27 +1015,35 @@ export function filterCards(cards: readonly ProjectsCard[], opts: CardFilterOpti
   return result
 }
 
+function cmpIso(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 export function sortCards(cards: readonly ProjectsCard[], mode: CardSortMode = 'position'): ProjectsCard[] {
   const list = [...cards]
-  list.sort((a, b) => {
-    if (mode === 'priority') {
+  if (mode === 'priority') {
+    list.sort((a, b) => {
       const diff = priorityRank(a.priority) - priorityRank(b.priority)
       return diff !== 0 ? diff : (Number(a.position || 0) - Number(b.position || 0))
-    }
-    if (mode === 'points') {
+    })
+    return list
+  }
+  if (mode === 'points') {
+    list.sort((a, b) => {
       const diff = Number(b.story_points || 0) - Number(a.story_points || 0)
       return diff !== 0 ? diff : priorityRank(a.priority) - priorityRank(b.priority)
-    }
-    if (mode === 'due') {
-      const ta = a.due_date ? Date.parse(a.due_date) : Number.MAX_SAFE_INTEGER
-      const tb = b.due_date ? Date.parse(b.due_date) : Number.MAX_SAFE_INTEGER
-      return ta - tb
-    }
-    if (mode === 'updated') {
-      const ta = Date.parse(a.updated_at || a.created_at || '') || 0
-      const tb = Date.parse(b.updated_at || b.created_at || '') || 0
-      return tb - ta
-    }
+    })
+    return list
+  }
+  if (mode === 'due') {
+    list.sort((a, b) => cmpIso(a.due_date || '9999-12-31', b.due_date || '9999-12-31'))
+    return list
+  }
+  if (mode === 'updated') {
+    list.sort((a, b) => cmpIso(b.updated_at || b.created_at || '', a.updated_at || a.created_at || ''))
+    return list
+  }
+  list.sort((a, b) => {
     const posDiff = Number(a.position || 0) - Number(b.position || 0)
     return posDiff !== 0 ? posDiff : Number(b.id) - Number(a.id)
   })
@@ -1162,6 +1181,30 @@ export function buildCardAiPrompt(input: {
 type Credentials = Pick<ProjectsProfile, 'token' | 'refreshToken'>
 const sessionSecrets = new Map<string, Credentials>()
 const profileListeners = new Set<() => void>()
+// Cache decrypted Keychain secrets per secureStorage handle (each secretRef is immutable once written),
+// eliminating repeated synchronous macOS Keychain IPC on loadProfiles() / activeProfile() / updateProfileBoardId().
+const keychainSecretCaches = new WeakMap<object, Map<string, Credentials>>()
+let cachedProfilesRaw: string | null = null
+let cachedProfilesCraft: unknown = null
+let cachedProfilesStore: ProfileStore | null = null
+
+function getKeychainCache(): Map<string, Credentials> | null {
+  const sec = (globalThis as Record<string, any>).craft?.secureStorage
+  if (!sec || typeof sec !== 'object')
+    return null
+  let map = keychainSecretCaches.get(sec)
+  if (!map) {
+    map = new Map<string, Credentials>()
+    keychainSecretCaches.set(sec, map)
+  }
+  return map
+}
+
+function invalidateProfilesCache(): void {
+  cachedProfilesRaw = null
+  cachedProfilesCraft = null
+  cachedProfilesStore = null
+}
 
 // Credentials belong to the account. Snapshots and outstanding work also
 // belong to a team and must never be reused during a team change.
@@ -1202,7 +1245,11 @@ function persistMetadata(store: ProfileStore, notify = true): void {
     delete metadata.refreshToken
     return metadata
   })
-  writeCraftStorage(PROFILES_KEY, JSON.stringify({ activeId: store.activeId, profiles }))
+  const serialized = JSON.stringify({ activeId: store.activeId, profiles })
+  writeCraftStorage(PROFILES_KEY, serialized)
+  cachedProfilesRaw = serialized
+  cachedProfilesCraft = (globalThis as Record<string, any>).craft ?? null
+  cachedProfilesStore = store
   if (notify) {
     notifyOtherWindows({ type: 'projectshq:sync', reason: 'profiles', activeId: store.activeId })
     for (const listener of profileListeners)
@@ -1215,12 +1262,19 @@ function readProfile(p: ProjectsProfile): ProjectsProfile | null {
   if (p.secretRef) {
     if (!p.secretRef.startsWith(`${KEYCHAIN_NAMESPACE}${scope}.`))
       return null
+    const kc = getKeychainCache()
+    const cachedCreds = kc?.get(p.secretRef)
+    if (cachedCreds)
+      return { ...p, token: cachedCreds.token, refreshToken: cachedCreds.refreshToken }
     const raw = readSecureSecret(p.secretRef)
     if (!raw)
       return null
     try {
       const credentials = JSON.parse(raw) as Credentials
-      return credentials.token ? { ...p, token: credentials.token, refreshToken: credentials.refreshToken } : null
+      if (!credentials.token)
+        return null
+      kc?.set(p.secretRef, credentials)
+      return { ...p, token: credentials.token, refreshToken: credentials.refreshToken }
     }
     catch {
       return null
@@ -1240,7 +1294,11 @@ function readProfile(p: ProjectsProfile): ProjectsProfile | null {
 
 export function loadProfiles(): ProfileStore {
   try {
-    const parsed = JSON.parse(readCraftStorage(PROFILES_KEY) || '{}') as Partial<ProfileStore>
+    const raw = readCraftStorage(PROFILES_KEY) || '{}'
+    const craftRef = (globalThis as Record<string, any>).craft ?? null
+    if (cachedProfilesStore && raw === cachedProfilesRaw && craftRef === cachedProfilesCraft)
+      return cachedProfilesStore
+    const parsed = JSON.parse(raw) as Partial<ProfileStore>
     const stored = Array.isArray(parsed.profiles) ? parsed.profiles : []
     const profiles = stored.filter(p => p?.id).map(readProfile).filter((p): p is ProjectsProfile => !!p)
     const activeId = profiles.find(p => p.id === parsed.activeId)?.id ?? profiles[0]?.id ?? ''
@@ -1250,6 +1308,11 @@ export function loadProfiles(): ProfileStore {
       persistMetadata(store, false)
       for (const profile of legacy)
         void migrateLegacySession(profile)
+    }
+    else {
+      cachedProfilesRaw = raw
+      cachedProfilesCraft = craftRef
+      cachedProfilesStore = store
     }
     return store
   }
@@ -1262,8 +1325,10 @@ async function secureProfile(profile: ProjectsProfile): Promise<ProjectsProfile>
   const scope = credentialScope(profile)
   const key = `${KEYCHAIN_NAMESPACE}${scope}.${Date.now()}.${Math.random().toString(36).slice(2)}`
   const credentials = { token: profile.token, refreshToken: profile.refreshToken }
-  if (await writeSecureSecret(key, JSON.stringify(credentials)))
+  if (await writeSecureSecret(key, JSON.stringify(credentials))) {
+    getKeychainCache()?.set(key, credentials)
     return { ...profile, secretRef: key, sessionOnly: false }
+  }
   await removeSecureSecret(key)
   return { ...profile, secretRef: undefined, sessionOnly: true }
 }
@@ -1274,8 +1339,10 @@ function commitProfile(profile: ProjectsProfile, previous?: ProjectsProfile): vo
     sessionSecrets.set(scope, { token: profile.token, refreshToken: profile.refreshToken })
   else
     sessionSecrets.delete(scope)
-  if (previous?.secretRef && previous.secretRef !== profile.secretRef)
+  if (previous?.secretRef && previous.secretRef !== profile.secretRef) {
+    getKeychainCache()?.delete(previous.secretRef)
     void removeSecureSecret(previous.secretRef)
+  }
 }
 
 async function migrateLegacySession(profile: ProjectsProfile): Promise<void> {
@@ -1361,9 +1428,12 @@ export function removeProfile(id: string): ProfileStore {
   const previous = store.profiles.find(p => p.id === id)
   if (previous) {
     sessionSecrets.delete(credentialScope(previous))
-    if (previous.secretRef)
+    if (previous.secretRef) {
+      getKeychainCache()?.delete(previous.secretRef)
       void removeSecureSecret(previous.secretRef)
+    }
   }
+  invalidateProfilesCache()
   void removeSecureSecret(`${KEYCHAIN_NAMESPACE}${id}`)
   void clearProfileCaches(id)
   persistMetadata(updated)
@@ -1374,21 +1444,36 @@ export function openProjectsSettings(pane?: string): boolean {
   return openNativeSettingsWindow('ProjectsHQ', pane)
 }
 
+let cachedBoardIndexCraft: unknown = null
+let cachedBoardIndex: string[] | null = null
+
 function readCacheIndex(): string[] {
+  const craftRef = (globalThis as Record<string, any>).craft ?? null
+  if (cachedBoardIndex && craftRef === cachedBoardIndexCraft)
+    return cachedBoardIndex
   const raw = readCraftStorage(CACHE_INDEX_KEY)
-  if (!raw)
-    return []
+  if (!raw) {
+    cachedBoardIndexCraft = craftRef
+    cachedBoardIndex = []
+    return cachedBoardIndex
+  }
   try {
     const parsed = JSON.parse(raw)
-    return Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : []
+    cachedBoardIndexCraft = craftRef
+    cachedBoardIndex = Array.isArray(parsed) ? parsed.filter((k): k is string => typeof k === 'string') : []
+    return cachedBoardIndex
   }
   catch {
-    return []
+    cachedBoardIndexCraft = craftRef
+    cachedBoardIndex = []
+    return cachedBoardIndex
   }
 }
 
 function writeCacheIndex(keys: string[]): void {
-  writeCraftStorage(CACHE_INDEX_KEY, JSON.stringify(keys))
+  cachedBoardIndexCraft = (globalThis as Record<string, any>).craft ?? null
+  cachedBoardIndex = keys
+  writeCraftStorageAsync(CACHE_INDEX_KEY, JSON.stringify(keys))
 }
 
 /**
@@ -1461,16 +1546,26 @@ export function compactWorkspaceForCache(data: WorkspaceBootstrap): WorkspaceBoo
   }
 }
 
+const memoryWorkspaceCache = new Map<string, WorkspaceBootstrap>()
+const memoryBoardCache = new Map<string, BoardSnapshot>()
+
 export function saveCachedWorkspace(profileId: string, data: WorkspaceBootstrap): void {
-  writeCraftStorage(`${CACHE_PREFIX}ws.${profileId}`, JSON.stringify(compactWorkspaceForCache(data)))
+  const compact = compactWorkspaceForCache(data)
+  memoryWorkspaceCache.set(profileId, compact)
+  writeCraftStorageAsync(`${CACHE_PREFIX}ws.${profileId}`, JSON.stringify(compact))
 }
 
 export function loadCachedWorkspace(profileId: string): WorkspaceBootstrap | null {
+  const inMem = memoryWorkspaceCache.get(profileId)
+  if (inMem)
+    return inMem
   const raw = readCraftStorage(`${CACHE_PREFIX}ws.${profileId}`)
   if (!raw)
     return null
   try {
-    return JSON.parse(raw) as WorkspaceBootstrap
+    const parsed = JSON.parse(raw) as WorkspaceBootstrap
+    memoryWorkspaceCache.set(profileId, parsed)
+    return parsed
   }
   catch {
     return null
@@ -1479,23 +1574,40 @@ export function loadCachedWorkspace(profileId: string): WorkspaceBootstrap | nul
 
 export function saveCachedBoard(profileId: string, boardId: number, data: BoardSnapshot): void {
   const key = `${CACHE_PREFIX}board.${profileId}.${boardId}`
-  writeCraftStorage(key, JSON.stringify(compactBoardForCache(data)))
-  const index = readCacheIndex().filter(k => k !== key)
-  index.unshift(key)
-  while (index.length > MAX_CACHED_BOARDS) {
-    const evicted = index.pop()
-    if (evicted)
-      removeCraftStorage(evicted)
+  // Keep the full snapshot in memory for 0ms board switching without losing >250 cards,
+  // while persisting the compacted snapshot asynchronously off the main thread.
+  memoryBoardCache.set(key, data)
+  if (memoryBoardCache.size > 12) {
+    const oldest = memoryBoardCache.keys().next().value
+    if (oldest)
+      memoryBoardCache.delete(oldest)
   }
-  writeCacheIndex(index)
+  writeCraftStorageAsync(key, JSON.stringify(compactBoardForCache(data)))
+  const currentIndex = readCacheIndex()
+  if (currentIndex[0] !== key) {
+    const index = currentIndex.filter(k => k !== key)
+    index.unshift(key)
+    while (index.length > MAX_CACHED_BOARDS) {
+      const evicted = index.pop()
+      if (evicted)
+        removeCraftStorage(evicted)
+    }
+    writeCacheIndex(index)
+  }
 }
 
 export function loadCachedBoard(profileId: string, boardId: number): BoardSnapshot | null {
-  const raw = readCraftStorage(`${CACHE_PREFIX}board.${profileId}.${boardId}`)
+  const key = `${CACHE_PREFIX}board.${profileId}.${boardId}`
+  const inMem = memoryBoardCache.get(key)
+  if (inMem)
+    return inMem
+  const raw = readCraftStorage(key)
   if (!raw)
     return null
   try {
-    return JSON.parse(raw) as BoardSnapshot
+    const parsed = JSON.parse(raw) as BoardSnapshot
+    memoryBoardCache.set(key, parsed)
+    return parsed
   }
   catch {
     return null
@@ -1503,6 +1615,17 @@ export function loadCachedBoard(profileId: string, boardId: number): BoardSnapsh
 }
 
 export async function clearProfileCaches(profileId?: string): Promise<number> {
+  if (!profileId) {
+    memoryWorkspaceCache.clear()
+    memoryBoardCache.clear()
+  }
+  else {
+    memoryWorkspaceCache.delete(profileId)
+    for (const k of [...memoryBoardCache.keys()]) {
+      if (k.startsWith(`${CACHE_PREFIX}board.${profileId}.`))
+        memoryBoardCache.delete(k)
+    }
+  }
   purgeLegacyLocalStorageDuplicates()
   keptAnswers.forget(profileId ? `${profileId} ` : '')
   const keys = await listCraftStorageKeys()
@@ -1516,6 +1639,7 @@ export async function clearProfileCaches(profileId?: string): Promise<number> {
     }
   }
   if (!profileId) {
+    cachedBoardIndex = null
     removeCraftStorage(CACHE_INDEX_KEY)
   }
   else {
@@ -1955,7 +2079,7 @@ export async function fetchWorkspace(profile: ProjectsProfile, signal?: AbortSig
 }
 
 export async function fetchBoard(profile: ProjectsProfile, boardId: number, signal?: AbortSignal): Promise<BoardSnapshot> {
-  const data = await loadBoardPages(boardId, url => apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, url, { signal }))
+  const data = await loadBoardPages(boardId, url => apiRequest<Omit<BoardSnapshot, 'fetchedAt'>>(profile, url, { signal }), { limit: 1500 })
   return snapshotOf(data, () => {
     const snapshot: BoardSnapshot = { ...data, fetchedAt: new Date().toISOString() }
     saveCachedBoard(profileScope(profile), boardId, snapshot)

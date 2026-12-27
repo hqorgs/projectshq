@@ -63,8 +63,9 @@ export type WindowDress = Pick<DesktopInterfacePrefs, 'style' | 'paneMaterial'> 
 
 const PLAIN_DRESS: WindowDress = { style: 'glass', paneMaterial: 'glass', tint: true }
 
-/** ProjectsHQ's board, card and priority surfaces, derived from the chosen theme. */
-export function desktopAppearance(dark: boolean, id?: string | null, dress: WindowDress = PLAIN_DRESS) {
+const appearanceCache = new Map<string, ReturnType<typeof buildDesktopAppearance>>()
+
+function buildDesktopAppearance(dark: boolean, id?: string | null, dress: WindowDress = PLAIN_DRESS) {
   const scheme: Scheme = dark ? 'dark' : 'light'
   const rex = dressDesktopTheme(appearance.desktopTheme(scheme, id ?? appearance.selectedTheme(scheme)), scheme, dress)
   const wash = (surface: { backgroundColor: string }) => ({ backgroundColor: surface.backgroundColor, borderColor: 'transparent' })
@@ -121,6 +122,21 @@ export function desktopAppearance(dark: boolean, id?: string | null, dress: Wind
       low: { label: 'Low', bg: rex.controlHover, fg: rex.contentSecondary, icon: 'minus' },
     },
   }
+}
+
+/** ProjectsHQ's board, card and priority surfaces, derived from the chosen theme (memoized). */
+export function desktopAppearance(dark: boolean, id?: string | null, dress: WindowDress = PLAIN_DRESS) {
+  const scheme: Scheme = dark ? 'dark' : 'light'
+  const resolvedId = id ?? appearance.selectedTheme(scheme)
+  const key = `${scheme}:${resolvedId}:${dress.style}:${dress.paneMaterial}:${dress.tint ? 1 : 0}`
+  const cached = appearanceCache.get(key)
+  if (cached)
+    return cached
+  const built = buildDesktopAppearance(dark, resolvedId, dress)
+  if (appearanceCache.size > 48)
+    appearanceCache.clear()
+  appearanceCache.set(key, built)
+  return built
 }
 
 /** A label's dot, outlined when its color would disappear into the chip behind it. */
