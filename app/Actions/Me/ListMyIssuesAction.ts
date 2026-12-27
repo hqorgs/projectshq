@@ -80,9 +80,13 @@ export default new Action({
         [workspace.id, user.id, user.name || '', user.id, user.id, user.id, workspace.id],
       ),
     ])
-    const { checklistMap, commentMap } = await hydrateCardCounts((found ?? []).map(r => Number(r.id)))
+    const { checklistMap, commentMap, subIssueMap, blockedByMap } = await hydrateCardCounts((found ?? []).map(r => Number(r.id)))
     const hydrated = (found ?? []).map(r => ({
-      ...formatCard(r, checklistMap.get(Number(r.id)), commentMap.get(Number(r.id)) ?? 0, { compact: true }),
+      ...formatCard(r, checklistMap.get(Number(r.id)), commentMap.get(Number(r.id)) ?? 0, {
+        compact: true,
+        subIssues: subIssueMap.get(Number(r.id)),
+        blockedByCount: blockedByMap.get(Number(r.id)) ?? 0,
+      }),
       board_name: r.board_name,
       board_key_prefix: r.board_key_prefix,
       column_name: r.column_name,
