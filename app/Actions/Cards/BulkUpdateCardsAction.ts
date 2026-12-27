@@ -29,7 +29,8 @@ export default new Action({
     const skippedIds: number[] = []
     const errors: string[] = []
     const pushes: { id: number, revision: number }[] = []
-    const touchedWorkspaces = new Map<number, number>()
+    // Every board that changed, with its workspace: a selection can span several.
+    const touchedBoards = new Map<number, number>()
     const connCache = new Map<number, Awaited<ReturnType<typeof getWorkspaceConnection>>>()
     const failure = await db.transaction(async () => {
       const selectedTeam = user.selectedTeamId ?? null
@@ -93,7 +94,7 @@ export default new Action({
 
           lanes.set(card.column_id, card.board_id)
           await deleteCardInTx(card.id)
-          touchedWorkspaces.set(card.workspace_id, card.board_id)
+          touchedBoards.set(card.board_id, card.workspace_id)
           changedIds.push(card.id)
           continue
         }
@@ -104,9 +105,11 @@ export default new Action({
         if (!connCache.has(card.workspace_id))
           connCache.set(card.workspace_id, await getWorkspaceConnection(card.workspace_id))
         const push = moved && card.github_issue_number && connCache.get(card.workspace_id)?.auto_push_enabled
+        // A restored card joins the end of its lane, as it does when restored on its own.
+        const placed = moved || (!archive && Boolean(card.is_archived))
         let nextPos = card.position
 
-        if (moved) {
+        if (placed) {
           if (!nextLanePos.has(col)) {
             const maxRow = await first<{ pos: number }>('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ? AND is_archived = 0', [card.board_id, col])
             nextLanePos.set(col, Number(maxRow?.pos ?? 0))
@@ -182,7 +185,7 @@ export default new Action({
           })
         }
 
-        touchedWorkspaces.set(card.workspace_id, card.board_id)
+        touchedBoards.set(card.board_id, card.workspace_id)
         changedIds.push(card.id)
       }
 
@@ -190,10 +193,12 @@ export default new Action({
         await compactLane(lane, laneBoardId)
 
       if (changedIds.length > 0) {
-        for (const [workspaceId, boardId] of touchedWorkspaces) {
+        const boardByWorkspace = new Map([...touchedBoards].map(([boardId, workspaceId]) => [workspaceId, boardId]))
+
+        for (const [workspaceId, boardId] of boardByWorkspace) {
           await recordActivity({
             workspaceId,
-            boardId,
+            boardId: touchedBoards.size > boardByWorkspace.size ? null : boardId,
             actorUserId: user.id,
             actorName: user.name,
             action: 'card.bulk_updated',
@@ -214,7 +219,7 @@ export default new Action({
       }
     }
 
-    for (const [workspaceId, boardId] of touchedWorkspaces)
+    for (const [boardId, workspaceId] of touchedBoards)
       publishWorkspaceEvent({ type: 'card.bulk', workspaceId, boardId, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ ok: true, updated: changedIds.length, changedIds, skippedIds, errors } satisfies BulkResult)
   },
