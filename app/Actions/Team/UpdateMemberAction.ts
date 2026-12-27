@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from '../../Support/access'
 import { first, invalid } from '../../Support/cards'
+import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
   name: 'UpdateMemberAction',
@@ -49,6 +50,7 @@ export default new Action({
 
     const now = new Date().toISOString()
     await db.unsafe('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ?', [role, now, member.id])
+    publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ ok: true, member: { id: member.id, team_id: member.team_id, user_id: member.user_id, role } })
   },
 })

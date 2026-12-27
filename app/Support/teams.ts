@@ -1,6 +1,7 @@
 import { db } from '@stacksjs/database'
 import { canManageWorkspace, currentUser, ensureTeamMemberBoard, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from './access'
 import { first, rows } from './cards'
+import { publishWorkspaceEvent } from './events'
 
 export async function teamBoards(request: any, provision: boolean) {
   const user = await currentUser(request)
@@ -101,7 +102,7 @@ export async function transferBoard(request: any, move: boolean) {
     return jsonResponse({ error: 'Only team administrators can accept a transfer.' }, 403)
   const target = await ensureUserWorkspace(user, request, context)
   const body = move ? await readJsonBody(request) : {}
-  return db.transaction(async () => {
+  const transferred = await db.transaction(async () => {
     if (!await canManageWorkspace(user.id, target.id))
       return jsonResponse({ error: 'Team membership changed.' }, 403)
     const candidates = await rows(`SELECT b.id, b.name, COUNT(c.id) AS card_count,
@@ -136,6 +137,10 @@ export async function transferBoard(request: any, move: boolean) {
     )
     await db.unsafe('UPDATE activity_logs SET workspace_id = ? WHERE board_id = ?', [target.id, board.id])
     await db.unsafe('UPDATE cards SET revision = revision + 1 WHERE board_id = ?', [board.id])
-    return jsonResponse({ ok: true })
+    return Number(board.id)
   })
+  if (transferred instanceof Response)
+    return transferred
+  publishWorkspaceEvent({ type: 'board.updated', workspaceId: target.id, boardId: transferred, actorUserId: user.id, actorName: user.name })
+  return jsonResponse({ ok: true })
 }

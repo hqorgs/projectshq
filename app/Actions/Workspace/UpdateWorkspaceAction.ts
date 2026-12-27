@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
+import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
   name: 'UpdateWorkspaceAction',
@@ -29,6 +30,7 @@ export default new Action({
       [name, description, accent, now, workspace.id],
     )
     const updated = ((await db.unsafe('SELECT * FROM workspaces WHERE id = ? LIMIT 1', [workspace.id])) as unknown as any[])[0]
+    publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ workspace: updated })
   },
 })

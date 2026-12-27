@@ -1,5 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, ensureTeamMemberBoard, ensureUserWorkspace, jsonResponse, recordActivity, resolveUserTeamContext } from '../../Support/access'
+import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
   name: 'CreateMemberBoardAction',
@@ -41,6 +42,7 @@ export default new Action({
         action: 'board.created',
         summary: `Created personal team board for ${member.name}.`,
       })
+      publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, boardId: ensured.board.id, actorUserId: user.id, actorName: user.name })
     }
 
     return jsonResponse(ensured, ensured.created ? 201 : 200)

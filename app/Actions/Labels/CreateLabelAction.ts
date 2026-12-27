@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
 import { first, invalid } from '../../Support/cards'
+import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
   name: 'CreateLabelAction',
@@ -28,6 +29,7 @@ export default new Action({
        RETURNING *`,
       [workspace.id, name, color, description, now, now],
     )
+    publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ label }, 201)
   },
 })
