@@ -1,5 +1,5 @@
 import { Action } from '@stacksjs/actions/runtime'
-import { currentUser, findOwnedBoard, jsonResponse } from '../../Support/access'
+import { currentUser, findOwnedBoard, isCompletedColumn, jsonResponse } from '../../Support/access'
 import { first, rows } from '../../Support/cards'
 
 export default new Action({
@@ -16,7 +16,7 @@ export default new Action({
     if (!sprint || !await findOwnedBoard(user, sprint.board_id))
       return jsonResponse({ error: 'Sprint not found' }, 404)
 
-    const [sprintCards, blockedRow] = await Promise.all([
+    const [found, blockedRow] = await Promise.all([
       rows<any>(
         `SELECT c.id, c.story_points, c.assignee_user_id, c.created_at, c.completed_at,
                 col.state_category, col.github_state_mapping
@@ -36,6 +36,8 @@ export default new Action({
         [sprint.board_id, sprint.id],
       ),
     ])
+    // Canceled work is neither delivered nor left to do, as in the burndown and a completed cycle.
+    const sprintCards = found.filter(c => c.state_category !== 'canceled')
     let totalPoints = 0
     let donePoints = 0
     let doneCards = 0
@@ -47,9 +49,7 @@ export default new Action({
       totalPoints += pts
       if (!c.assignee_user_id)
         unassignedCards++
-      const isClosed = c.state_category === 'completed' || c.state_category === 'canceled' || (!c.state_category && c.github_state_mapping === 'closed')
-
-      if (isClosed) {
+      if (isCompletedColumn(c)) {
         doneCards++
         donePoints += pts
 
