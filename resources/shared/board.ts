@@ -18,11 +18,16 @@ const assembled = new WeakMap<object, { pages: unknown[], result: unknown }>()
 
 // Keep counts, WIP indicators and filters complete while paging only summaries.
 // Do not install a partial snapshot after cancellation or a malformed response.
-export async function loadBoardPages<T extends BoardPage>(boardId: number, read: (url: string) => Promise<T>): Promise<T> {
+export async function loadBoardPages<T extends BoardPage>(
+  boardId: number,
+  read: (url: string) => Promise<T>,
+  options?: { limit?: number },
+): Promise<T> {
+  const pageLimit = Math.max(1, Math.min(2000, Math.trunc(options?.limit ?? PAGE_SIZE)))
   const ids = new Set<number>()
   const pages: T[] = []
   const ahead = new Map<number, Promise<T>>()
-  const readPage = (from: number) => read(`/api/boards/${boardId}?compact=1&limit=${PAGE_SIZE}&offset=${from}`)
+  const readPage = (from: number) => read(`/api/boards/${boardId}?compact=1&limit=${pageLimit}&offset=${from}${from > 0 ? '&meta=0' : ''}`)
   let result: T | undefined
   let total = 0
   let offset = 0
@@ -55,7 +60,7 @@ export async function loadBoardPages<T extends BoardPage>(boardId: number, read:
     if (page.nextOffset !== ids.size || page.nextOffset <= offset)
       throw new Error('Invalid board page offset')
     offset = page.nextOffset
-    for (let i = 0, next = offset; i < PAGES_AHEAD && next < total; i++, next += PAGE_SIZE) {
+    for (let i = 0, next = offset; i < PAGES_AHEAD && next < total; i++, next += pageLimit) {
       if (ahead.has(next))
         continue
       const pending = readPage(next)

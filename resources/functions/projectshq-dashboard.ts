@@ -85,9 +85,12 @@ interface SprintTotals {
 export function groupByColumn<T extends { column_id: number }>(cards: T[]) {
   const columns = new Map<number, T[]>()
   for (const card of cards) {
-    const list = columns.get(card.column_id) ?? []
+    let list = columns.get(card.column_id)
+    if (!list) {
+      list = []
+      columns.set(card.column_id, list)
+    }
     list.push(card)
-    columns.set(card.column_id, list)
   }
   return columns
 }
@@ -110,25 +113,40 @@ export function laneWindow<T extends { id: number }>(cards: T[], limit: number, 
 }
 
 export function indexBoard<T extends Pick<PhqCard, 'column_id' | 'sprint_id' | 'story_points'>>(cards: T[], closed: Set<number>) {
+  const columns = new Map<number, T[]>()
   const totals = new Map<number, SprintTotals>()
   const sprints = new Map<number | null, T[]>()
   for (const card of cards) {
+    let colList = columns.get(card.column_id)
+    if (!colList) {
+      colList = []
+      columns.set(card.column_id, colList)
+    }
+    colList.push(card)
+
     const id = card.sprint_id
-    const list = sprints.get(id) ?? []
-    list.push(card)
-    sprints.set(id, list)
+    let sprintList = sprints.get(id)
+    if (!sprintList) {
+      sprintList = []
+      sprints.set(id, sprintList)
+    }
+    sprintList.push(card)
     if (id === null)
       continue
-    const value = totals.get(id) ?? { total: 0, done: 0, pointsDone: 0, pointsTotal: 0 }
+    let value = totals.get(id)
+    if (!value) {
+      value = { total: 0, done: 0, pointsDone: 0, pointsTotal: 0 }
+      totals.set(id, value)
+    }
     value.total++
-    value.pointsTotal += Number(card.story_points || 0)
+    const pts = Number(card.story_points || 0)
+    value.pointsTotal += pts
     if (closed.has(card.column_id)) {
       value.done++
-      value.pointsDone += Number(card.story_points || 0)
+      value.pointsDone += pts
     }
-    totals.set(id, value)
   }
-  return { columns: groupByColumn(cards), totals, sprints }
+  return { columns, totals, sprints }
 }
 
 export function sprintTotals(sprint: SprintHistory & { status: string }, live?: SprintTotals) {
@@ -183,21 +201,34 @@ export function roadmapAxis(
   now = new Date(),
   zoom: RoadmapZoom = 'fit',
 ) {
-  const ranges = sprints.flatMap((sprint) => {
+  const ranges: Array<{ sprint: { id: number, name: string, start_date: string | null, end_date: string | null }, start: number, end: number }> = []
+  let rawFirst = Infinity
+  let rawLast = -Infinity
+  for (const sprint of sprints) {
     const start = Date.parse(sprint.start_date || '')
     const end = Date.parse(sprint.end_date || '')
-    return Number.isFinite(start) && end >= start ? [{ sprint, start, end }] : []
-  })
-  const milestones = cards.flatMap((card) => {
-    const day = Date.parse(card.due_date || '')
-    return Number.isFinite(day) ? [{ card, day }] : []
-  })
-  const dates = [...ranges.flatMap(range => [range.start, range.end]), ...milestones.map(m => m.day)]
-  if (!dates.length)
+    if (Number.isFinite(start) && end >= start) {
+      ranges.push({ sprint, start, end })
+      if (start < rawFirst)
+        rawFirst = start
+      if (end > rawLast)
+        rawLast = end
+    }
+  }
+  const milestones: Array<{ card: PhqCard, day: number }> = []
+  for (const card of cards) {
+    const dayTs = Date.parse(card.due_date || '')
+    if (Number.isFinite(dayTs)) {
+      milestones.push({ card, day: dayTs })
+      if (dayTs < rawFirst)
+        rawFirst = dayTs
+      if (dayTs > rawLast)
+        rawLast = dayTs
+    }
+  }
+  if (!Number.isFinite(rawFirst))
     return { ticks: [], gridTicks: [], todayPct: null, ranges: [], milestones: [] }
   const day = 86400000
-  const rawFirst = dates.reduce((a, b) => Math.min(a, b))
-  const rawLast = dates.reduce((a, b) => Math.max(a, b))
   const minSpanDays = zoom === 'year' ? 365 : zoom === 'quarter' ? 90 : zoom === 'month' ? 30 : 0
   let first = rawFirst
   let last = rawLast
@@ -344,10 +375,20 @@ export function wrapMarkdownSelection(text: string, start: number, end: number, 
   return { value: next, start: selStart, end: selStart + selected.length }
 }
 
+const markdownCache = new Map<string, string>()
+const MAX_MARKDOWN_CACHE = 256
+
 export function renderMarkdownSafe(markdown: string | null | undefined): string {
   const raw = String(markdown || '').replace(/\r\n?/g, '\n').trim()
   if (!raw)
     return ''
+  const cached = markdownCache.get(raw)
+  if (cached !== undefined) {
+    // Refresh LRU order
+    markdownCache.delete(raw)
+    markdownCache.set(raw, cached)
+    return cached
+  }
   const lines = raw.split('\n')
   const out: string[] = []
   let inCode = false
@@ -479,7 +520,14 @@ export function renderMarkdownSafe(markdown: string | null | undefined): string 
   if (inCode)
     flushCode()
   closeLists()
-  return out.join('')
+  const html = out.join('')
+  if (markdownCache.size >= MAX_MARKDOWN_CACHE) {
+    const oldest = markdownCache.keys().next().value
+    if (oldest !== undefined)
+      markdownCache.delete(oldest)
+  }
+  markdownCache.set(raw, html)
+  return html
 }
 
 export type DashboardOrder = 'manual' | 'priority' | 'due' | 'created' | 'updated' | 'estimate' | 'title'
@@ -499,16 +547,20 @@ export interface DashboardSwimlane {
   key: string
   label: string
   cards: PhqCard[]
+  byColumn: Map<number, PhqCard[]>
 }
 
 const PRIORITY_SORT_RANK: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
 
-export function matchesSmartSearch(card: PhqCard, rawQuery: string, currentUserId: number | null, todayYmd = localToday()): boolean {
-  const tokens = rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
+export function compileSmartSearch(rawQuery: string): string[] {
+  return rawQuery.trim().toLowerCase().split(/\s+/).filter(Boolean)
+}
+
+export function matchesSmartSearchTokens(card: PhqCard, tokens: string[], currentUserId: number | null, todayYmd = localToday()): boolean {
   if (!tokens.length)
     return true
-  const labels = (card.labels || []).map(l => l.name.toLowerCase())
-  const hay = `${card.card_key} ${card.title} ${card.description || ''} ${card.github_repo || ''} ${card.assignee_name || ''} ${labels.join(' ')}`.toLowerCase()
+  let labels: string[] | undefined
+  let hay: string | undefined
   for (const tok of tokens) {
     if (tok === 'is:urgent' || tok === 'is:high' || tok === 'is:medium' || tok === 'is:low') {
       if (card.priority !== tok.slice(3))
@@ -542,9 +594,14 @@ export function matchesSmartSearch(card: PhqCard, rawQuery: string, currentUserI
     }
     if (tok.startsWith('label:')) {
       const want = tok.slice(6)
+      labels ??= (card.labels || []).map(l => l.name.toLowerCase())
       if (want && !labels.some(l => l.includes(want)))
         return false
       continue
+    }
+    if (hay === undefined) {
+      labels ??= (card.labels || []).map(l => l.name.toLowerCase())
+      hay = `${card.card_key} ${card.title} ${card.description || ''} ${card.github_repo || ''} ${card.assignee_name || ''} ${labels.join(' ')}`.toLowerCase()
     }
     if (!hay.includes(tok))
       return false
@@ -552,26 +609,33 @@ export function matchesSmartSearch(card: PhqCard, rawQuery: string, currentUserI
   return true
 }
 
+export function matchesSmartSearch(card: PhqCard, rawQuery: string, currentUserId: number | null, todayYmd = localToday()): boolean {
+  return matchesSmartSearchTokens(card, compileSmartSearch(rawQuery), currentUserId, todayYmd)
+}
+
+const titleCollator = typeof Intl !== 'undefined' && typeof Intl.Collator === 'function'
+  ? new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' })
+  : null
+
+function cmpIsoAsc(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 export function sortDashboardCards(list: PhqCard[], order: DashboardOrder, dir: 'asc' | 'desc' = 'asc'): PhqCard[] {
   if (order === 'manual')
     return dir === 'desc' ? [...list].reverse() : list
   const mult = dir === 'desc' ? -1 : 1
-  return [...list].sort((a, b) => {
-    let cmp = 0
-    if (order === 'priority')
-      cmp = (PRIORITY_SORT_RANK[a.priority] ?? 2) - (PRIORITY_SORT_RANK[b.priority] ?? 2)
-    else if (order === 'due')
-      cmp = String(a.due_date || '9999-12-31').localeCompare(String(b.due_date || '9999-12-31'))
-    else if (order === 'created')
-      cmp = String(b.created_at || '').localeCompare(String(a.created_at || ''))
-    else if (order === 'updated')
-      cmp = String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || ''))
-    else if (order === 'estimate')
-      cmp = Number(b.story_points ?? -1) - Number(a.story_points ?? -1)
-    else if (order === 'title')
-      cmp = a.title.localeCompare(b.title)
-    return cmp * mult
-  })
+  if (order === 'priority')
+    return [...list].sort((a, b) => ((PRIORITY_SORT_RANK[a.priority] ?? 2) - (PRIORITY_SORT_RANK[b.priority] ?? 2)) * mult)
+  if (order === 'due')
+    return [...list].sort((a, b) => cmpIsoAsc(a.due_date || '9999-12-31', b.due_date || '9999-12-31') * mult)
+  if (order === 'created')
+    return [...list].sort((a, b) => cmpIsoAsc(b.created_at || '', a.created_at || '') * mult)
+  if (order === 'updated')
+    return [...list].sort((a, b) => cmpIsoAsc(b.updated_at || b.created_at || '', a.updated_at || a.created_at || '') * mult)
+  if (order === 'estimate')
+    return [...list].sort((a, b) => (Number(b.story_points ?? -1) - Number(a.story_points ?? -1)) * mult)
+  return [...list].sort((a, b) => (titleCollator ? titleCollator.compare(a.title, b.title) : a.title.localeCompare(b.title)) * mult)
 }
 
 export function buildListGroups(
@@ -591,12 +655,18 @@ export function buildListGroups(
       { key: 'medium', label: 'Medium' },
       { key: 'low', label: 'Low' },
     ]
+    const byPrio = new Map<string, PhqCard[]>()
+    for (const c of filtered) {
+      const bucket = byPrio.get(c.priority)
+      if (bucket) bucket.push(c)
+      else byPrio.set(c.priority, [c])
+    }
     const groups = order.map(p => ({
       id: `prio-${p.key}`,
       numericColId: null,
       label: p.label,
       priority: p.key,
-      cards: filtered.filter(c => c.priority === p.key),
+      cards: byPrio.get(p.key) ?? [],
     }))
     return showEmpty ? groups : groups.filter(g => g.cards.length > 0)
   }
@@ -618,17 +688,24 @@ export function buildListGroups(
       }))
   }
   if (groupBy === 'sprint') {
+    const bySprint = new Map<number | null, PhqCard[]>()
+    for (const c of filtered) {
+      const k = c.sprint_id ?? null
+      const bucket = bySprint.get(k)
+      if (bucket) bucket.push(c)
+      else bySprint.set(k, [c])
+    }
     const groups: DashboardListGroup[] = sprints.map(sp => ({
       id: `sprint-${sp.id}`,
       numericColId: null,
       label: sp.name,
-      cards: filtered.filter(c => c.sprint_id === sp.id),
+      cards: bySprint.get(sp.id) ?? [],
     }))
     groups.push({
       id: 'sprint-backlog',
       numericColId: null,
       label: 'No Cycle (Backlog)',
-      cards: filtered.filter(c => c.sprint_id == null),
+      cards: bySprint.get(null) ?? [],
     })
     return showEmpty ? groups : groups.filter(g => g.cards.length > 0)
   }
@@ -645,7 +722,7 @@ export function buildListGroups(
 
 export function buildBoardSwimlanes(filtered: PhqCard[], swimlaneBy: DashboardSwimlaneBy): DashboardSwimlane[] {
   if (swimlaneBy === 'none')
-    return [{ key: 'all', label: '', cards: filtered }]
+    return [{ key: 'all', label: '', cards: filtered, byColumn: groupByColumn(filtered) }]
   if (swimlaneBy === 'priority') {
     const order: Array<{ key: PhqCard['priority'], label: string }> = [
       { key: 'urgent', label: 'Urgent' },
@@ -653,9 +730,19 @@ export function buildBoardSwimlanes(filtered: PhqCard[], swimlaneBy: DashboardSw
       { key: 'medium', label: 'Medium' },
       { key: 'low', label: 'Low' },
     ]
-    return order
-      .map(p => ({ key: p.key, label: p.label, cards: filtered.filter(c => c.priority === p.key) }))
-      .filter(lane => lane.cards.length > 0)
+    const byPrio = new Map<string, PhqCard[]>()
+    for (const c of filtered) {
+      const bucket = byPrio.get(c.priority)
+      if (bucket) bucket.push(c)
+      else byPrio.set(c.priority, [c])
+    }
+    const lanes: DashboardSwimlane[] = []
+    for (const p of order) {
+      const laneCards = byPrio.get(p.key)
+      if (laneCards && laneCards.length > 0)
+        lanes.push({ key: p.key, label: p.label, cards: laneCards, byColumn: groupByColumn(laneCards) })
+    }
+    return lanes
   }
   const byAssignee = new Map<string, PhqCard[]>()
   for (const c of filtered) {
@@ -666,5 +753,5 @@ export function buildBoardSwimlanes(filtered: PhqCard[], swimlaneBy: DashboardSw
   }
   return [...byAssignee.entries()]
     .sort(([a], [b]) => (a === 'Unassigned' ? 1 : b === 'Unassigned' ? -1 : a.localeCompare(b)))
-    .map(([label, laneCards]) => ({ key: label, label, cards: laneCards }))
+    .map(([label, laneCards]) => ({ key: label, label, cards: laneCards, byColumn: groupByColumn(laneCards) }))
 }

@@ -8,10 +8,20 @@
       </div>
       <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="archivedDrawerOpen.set(false)">&times;</button>
     </div>
+    <input
+      :if="!archivedLoading() && archivedCards().length > 5"
+      type="search"
+      class="px-2.5 h-7 w-full text-xs phq-input"
+      placeholder="Filter archived issues…"
+      aria-label="Filter archived issues"
+      :value="archivedSearch()"
+      @input="archivedSearch.set(readInputVal($event))"
+    >
     <div :if="archivedLoading()" class="py-8 text-center text-muted text-xs">Loading archived issues...</div>
     <div :if="!archivedLoading() && archivedCards().length === 0" class="py-8 text-center text-subtle text-xs">No archived issues in this project.</div>
-    <div :if="!archivedLoading() && archivedCards().length > 0" class="flex overflow-y-auto flex-col gap-1.5 pr-1 phq-scroll">
-      <div :for="ac in archivedCards()" :key="ac.id" class="flex gap-2.5 items-center justify-between px-2.5 py-2 text-xs bg-recessed/50 border border-subtle rounded-md">
+    <div :if="!archivedLoading() && archivedCards().length > 0 && filteredArchivedCards().length === 0" class="py-6 text-center text-subtle text-xs">No matching archived issues.</div>
+    <div :if="!archivedLoading() && filteredArchivedCards().length > 0" class="flex overflow-y-auto flex-col gap-1.5 pr-1 phq-scroll">
+      <div :for="ac in filteredArchivedCards()" :key="ac.id" class="flex gap-2.5 items-center justify-between px-2.5 py-2 text-xs bg-recessed/50 border border-subtle rounded-md phq-cv-row">
         <div class="flex flex-1 gap-2 items-center min-w-0">
           <span class="shrink-0 text-[11px] text-subtle mono" :text="ac.card_key"></span>
           <span class="font-medium text-ink truncate" :text="ac.title"></span>

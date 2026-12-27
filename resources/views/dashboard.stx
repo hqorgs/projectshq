@@ -77,13 +77,14 @@ import type { BulkResult, Deployment, RepoSync, SyncSummary } from '../shared/co
 import type {
   DashboardGroupBy,
   DashboardOrder,
+  DashboardSwimlane,
   DashboardSwimlaneBy,
   RoadmapZoom,
 } from '../functions/projectshq-dashboard'
 import {
-  buildBoardSwimlanes, buildBurndownSvg, buildListGroups, bulkUpdate, captureDestination, cardChanges, dashboardFocus,
+  buildBoardSwimlanes, buildBurndownSvg, buildListGroups, bulkUpdate, captureDestination, cardChanges, compileSmartSearch, dashboardFocus,
   dashboardLogin, focusCard, groupByColumn, indexBoard, insertionIndex, LANE_BATCH, laneWindow, latestRequest, localToday,
-  matchesSmartSearch, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask, wrapMarkdownSelection,
+  matchesSmartSearchTokens, renderMarkdownSafe, roadmapAxis, sortDashboardCards, sprintTotals, toggleMarkdownTask, wrapMarkdownSelection,
 } from '../functions/projectshq-dashboard'
 
 // A team link starts a new dashboard lifetime. In-flight edits in another
@@ -116,6 +117,7 @@ const sidebarCollapsed = useLocalStorage('phq_sidebar_collapsed', false)
 const sidebarViewsCollapsed = useLocalStorage('phq_sidebar_views_collapsed', false)
 const sidebarProjectsCollapsed = useLocalStorage('phq_sidebar_projects_collapsed', false)
 const pinnedBoardIds = useLocalStorage<number[]>('phq_pinned_boards', [])
+const pinnedBoardIdSet = derived(() => new Set(pinnedBoardIds()))
 
 function togglePinBoard(boardId: number): void {
   const cur = pinnedBoardIds()
@@ -123,7 +125,7 @@ function togglePinBoard(boardId: number): void {
 }
 
 const orderedBoards = derived(() => {
-  const pins = new Set(pinnedBoardIds())
+  const pins = pinnedBoardIdSet()
   return [...boards()].sort((a, b) => Number(pins.has(b.id)) - Number(pins.has(a.id)))
 })
 const switcherOpen = state(false)
@@ -138,7 +140,9 @@ const quickPicker = state<{ cardId: number, kind: 'priority' | 'status' | 'assig
 const quickPickerInput = state('')
 const contextMenu = state<{ cardId: number, x: number, y: number } | null>(null)
 const focusedCardId = state<number | null>(null)
-const hoveredCardId = state<number | null>(null)
+let hoveredCardId: number | null = null
+function setHoveredCard(id: number): void { hoveredCardId = id }
+function clearHoveredCard(id: number): void { if (hoveredCardId === id) hoveredCardId = null }
 const peekCardId = state<number | null>(null)
 const lastSelectedCardId = state<number | null>(null)
 const undoAction = state<{ label: string, run: () => Promise<void> } | null>(null)
@@ -330,6 +334,63 @@ const github = state<PhqGithubStatus>({ connected: false, repos: [] })
 
 // Filters
 const searchQuery = state('')
+const searchInput = state('')
+let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null
+function setSearchQueryImmediate(val: string): void {
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
+  searchInput.set(val)
+  searchQuery.set(val)
+}
+function onSearchInput(val: string): void {
+  searchInput.set(val)
+  if (searchDebounceTimer) {
+    clearTimeout(searchDebounceTimer)
+    searchDebounceTimer = null
+  }
+  if (cards().length <= 150 || !val.trim()) {
+    searchQuery.set(val)
+    return
+  }
+  searchDebounceTimer = setTimeout(() => {
+    searchDebounceTimer = null
+    searchQuery.set(val)
+  }, 70)
+}
+const parentSearch = state('')
+
+// Progressive rendering limits for 1k+ ticket boards (keeps DOM < 3k nodes while all counts/filters use full data)
+const BOARD_COL_INITIAL = 40
+const BOARD_COL_STEP = 50
+const SWIMLANE_CELL_INITIAL = 25
+const LIST_GROUP_INITIAL = 50
+const LIST_GROUP_STEP = 60
+const BACKLOG_INITIAL = 50
+const BACKLOG_STEP = 60
+const SCHEDULED_INITIAL = 60
+const SCHEDULED_STEP = 60
+const UNSCHEDULED_INITIAL = 50
+const UNSCHEDULED_STEP = 60
+
+const colRenderLimits = state<Record<number, number>>({})
+const swimlaneCellLimits = state<Record<string, number>>({})
+const listGroupLimits = state<Record<string, number>>({})
+const sprintCardLimits = state<Record<number, number>>({})
+const backlogRenderLimit = state(BACKLOG_INITIAL)
+const scheduledRenderLimit = state(SCHEDULED_INITIAL)
+const unscheduledRenderLimit = state(UNSCHEDULED_INITIAL)
+
+function resetRenderLimits(): void {
+  colRenderLimits.set({})
+  swimlaneCellLimits.set({})
+  listGroupLimits.set({})
+  sprintCardLimits.set({})
+  backlogRenderLimit.set(BACKLOG_INITIAL)
+  scheduledRenderLimit.set(SCHEDULED_INITIAL)
+  unscheduledRenderLimit.set(UNSCHEDULED_INITIAL)
+}
 const priorityFilter = state<'all' | 'urgent' | 'high' | 'medium' | 'low'>('all')
 const typeFilter = state<'all' | 'task' | 'bug' | 'feature' | 'epic' | 'issue'>('all')
 const sprintFilter = state<string>('all')
@@ -402,6 +463,7 @@ const adminTransferOpen = state(false)
 
 // Card detail drawer
 const selectedCard = state<PhqCard | null>(null)
+const previewCard = state<PhqCard | null>(null)
 const drawerChecklists = state<PhqChecklistItem[]>([])
 const drawerComments = state<PhqComment[]>([])
 const drawerRelations = state<PhqCardRelation[]>([])
@@ -409,6 +471,208 @@ const drawerSubIssues = state<PhqCard[]>([])
 const relationTypeDraft = state<'blocks' | 'blocked_by' | 'relates_to' | 'duplicate_of'>('relates_to')
 const relationTargetId = state('')
 const REACTION_EMOJIS = ['👍', '👀', '🚀', '🎉'] as const
+const PRIORITY_OPTIONS: Array<'urgent' | 'high' | 'medium' | 'low'> = ['urgent', 'high', 'medium', 'low']
+let metaLoadedWorkspaceId: number | null = null
+let templatesLoadedBoardId: number | null = null
+let initialMetaStarted = false
+const boardCache = new Map<number, BoardPayload>()
+const selectedCardIdSet = derived(() => new Set(selectedCardIds()))
+const collapsedBoardColSet = derived(() => new Set(collapsedBoardCols()))
+const collapsedGroupSet = derived(() => new Set(collapsed()))
+const drawerChecklistStats = derived(() => {
+  const list = drawerChecklists()
+  let done = 0
+  for (const item of list) {
+    if (item.is_completed)
+      done++
+  }
+  const total = list.length
+  return { done, total, pct: total > 0 ? Math.round((done / total) * 100) : 0 }
+})
+
+const activeBoardOpenCount = derived(() => {
+  if (columns().length === 0)
+    return 0
+  let open = 0
+  for (const c of cards()) {
+    if (!isColumnClosed(c.column_id))
+      open++
+  }
+  return open
+})
+
+function boardOpenCount(b: PhqBoard | null | undefined): number {
+  if (!b)
+    return stats().openCards
+  if (b.id === activeBoardId() && columns().length > 0)
+    return activeBoardOpenCount()
+  return Number(b.open_count ?? b.card_count ?? 0)
+}
+
+function boardTotalCount(b: PhqBoard | null | undefined): number {
+  if (!b)
+    return stats().totalCards
+  if (b.id === activeBoardId() && columns().length > 0)
+    return cards().length
+  return Math.max(Number(b.open_count ?? 0), Number(b.card_count ?? 0))
+}
+
+function syncActiveBoardSummary(): void {
+  const bId = activeBoardId()
+  if (!bId || columns().length === 0)
+    return
+  const currentCards = cards()
+  const cachedBoard = boardCache.get(bId)
+  if (cachedBoard)
+    boardCache.set(bId, { ...cachedBoard, cards: currentCards, columns: columns(), sprints: sprints() })
+  const nextTotal = currentCards.length
+  const nextOpen = activeBoardOpenCount()
+  const prevBoard = boards().find(b => b.id === bId)
+  if (!prevBoard)
+    return
+  const deltaTotal = nextTotal - Number(prevBoard.card_count ?? nextTotal)
+  const deltaOpen = nextOpen - Number(prevBoard.open_count ?? nextOpen)
+  if (deltaTotal === 0 && deltaOpen === 0)
+    return
+  boards.set(boards().map(b => b.id === bId ? { ...b, card_count: nextTotal, open_count: nextOpen } : b))
+  const curStats = stats()
+  const totalCards = Math.max(0, curStats.totalCards + deltaTotal)
+  const openCards = Math.max(0, curStats.openCards + deltaOpen)
+  stats.set({
+    ...curStats,
+    totalCards,
+    openCards,
+    doneCards: Math.max(0, totalCards - openCards),
+  })
+}
+
+function setListGroupByFromEvent(e: Event): void {
+  listGroupBy.set(readInputVal(e) as DashboardGroupBy)
+}
+function setBoardSwimlaneByFromEvent(e: Event): void {
+  boardSwimlaneBy.set(readInputVal(e) as DashboardSwimlaneBy)
+}
+function setBoardOrderFromEvent(e: Event): void {
+  boardOrder.set(readInputVal(e) as DashboardOrder)
+}
+function setPriorityFilterFromEvent(e: Event): void {
+  priorityFilter.set(readInputVal(e) as 'all' | 'urgent' | 'high' | 'medium' | 'low')
+}
+function setPriorityFilterValue(p: string): void {
+  if (p === 'all' || p === 'urgent' || p === 'high' || p === 'medium' || p === 'low')
+    priorityFilter.set(p)
+}
+function setTypeFilterFromEvent(e: Event): void {
+  typeFilter.set(readInputVal(e) as 'all' | 'task' | 'bug' | 'feature' | 'epic' | 'issue')
+}
+function setQuickAddPriorityFromEvent(e: Event): void {
+  quickAddPriority.set(readInputVal(e) as 'urgent' | 'high' | 'medium' | 'low')
+}
+function setCreatePriorityFromEvent(e: Event): void {
+  createPriority.set(readInputVal(e) as 'urgent' | 'high' | 'medium' | 'low')
+}
+function setCreateTypeFromEvent(e: Event): void {
+  createType.set(readInputVal(e) as 'task' | 'bug' | 'feature' | 'epic' | 'issue')
+}
+function setDraftPriorityFromEvent(e: Event): void {
+  draftPriority.set(readInputVal(e) as 'urgent' | 'high' | 'medium' | 'low')
+  void saveCardChanges()
+}
+function setDraftTypeFromEvent(e: Event): void {
+  draftType.set(readInputVal(e) as 'task' | 'bug' | 'feature' | 'epic' | 'issue')
+  void saveCardChanges()
+}
+function setRelationTypeFromEvent(e: Event): void {
+  relationTypeDraft.set(readInputVal(e) as 'blocks' | 'blocked_by' | 'relates_to' | 'duplicate_of')
+}
+function setEditColStateCatFromEvent(e: Event): void {
+  editColStateCat.set(readInputVal(e) as 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed' | 'canceled')
+}
+function setEditColGhMapFromEvent(e: Event): void {
+  editColGhMap.set(readInputVal(e) as 'open' | 'closed' | 'none')
+}
+function setCmdFacetPriorityFromEvent(e: Event): void {
+  cmdFacetPriority.set(readInputVal(e) as '' | 'urgent' | 'high' | 'medium' | 'low')
+  runCommandFacetSearch()
+}
+function setCmdFacetStateFromEvent(e: Event): void {
+  cmdFacetState.set(readInputVal(e) as '' | 'triage' | 'backlog' | 'unstarted' | 'started' | 'completed')
+  runCommandFacetSearch()
+}
+function setOverviewPriorityFromEvent(e: Event): void {
+  overviewCapturePriority.set(readInputVal(e) as 'urgent' | 'high' | 'medium' | 'low')
+}
+function setNewTplPriorityFromEvent(e: Event): void {
+  newTplPriority.set(readInputVal(e) as PhqCard['priority'])
+}
+function setNewTplTypeFromEvent(e: Event): void {
+  newTplType.set(readInputVal(e) as PhqCard['card_type'])
+}
+function setInviteRoleFromEvent(e: Event): void {
+  inviteRoleDraft.set(readInputVal(e) as 'member' | 'admin')
+}
+function onBulkSelectChange(kind: 'column' | 'priority' | 'assignee' | 'sprint' | 'add_label' | 'remove_label', e: Event): void {
+  const v = readInputVal(e)
+  if (e.target instanceof HTMLSelectElement)
+    e.target.value = ''
+  if (!v)
+    return
+  if (kind === 'column')
+    void runBulkAction({ column_id: Number(v) })
+  else if (kind === 'priority')
+    void runBulkAction({ priority: v })
+  else if (kind === 'assignee') {
+    const m = members().find(x => String(x.user_id) === v)
+    void runBulkAction(v === 'none' ? { assignee_user_id: null, assignee_name: null } : { assignee_user_id: Number(v), assignee_name: m?.name ?? null })
+  }
+  else if (kind === 'sprint')
+    void runBulkAction({ sprint_id: v === 'none' ? null : Number(v) })
+  else if (kind === 'add_label') {
+    const wl = workspaceLabels().find(x => x.name === v)
+    void runBulkAction({ add_labels: [{ name: v, color: wl?.color || '#4a52d6' }] })
+  }
+  else if (kind === 'remove_label')
+    void runBulkAction({ remove_labels: [v] })
+}
+function cloneSelectedCard(): void {
+  const card = selectedCard()
+  if (card)
+    void duplicateCard(card)
+}
+function archiveSelectedCard(): void {
+  const card = selectedCard()
+  if (card)
+    void archiveSingleCard(card)
+}
+function openSelectedInboxItem(): void {
+  const item = selectedInboxItem()
+  if (item)
+    void openInboxItem(item)
+}
+function snoozeSelectedInboxItem(): void {
+  const item = selectedInboxItem()
+  if (item)
+    void setServerInboxState(item.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })
+}
+function dismissSelectedInboxItem(): void {
+  const item = selectedInboxItem()
+  if (item)
+    void setServerInboxState(item.id, { archive: true })
+}
+function velocityCyclesList() {
+  const cv = cycleVelocity()
+  return cv?.cycles?.length ? cv.cycles : completedVelocityCycles()
+}
+function formatAvgCycleTime(): string {
+  const hours = cycleInsights()?.avg_cycle_time_hours
+  if (hours == null || !Number.isFinite(hours))
+    return '—'
+  if (hours >= 24)
+    return `${Math.round((hours / 24) * 10) / 10}d`
+  if (hours < 1)
+    return `${Math.max(1, Math.round(hours * 60))}m`
+  return `${Math.round(hours)}h`
+}
 const drawerActivities = state<PhqActivity[]>([])
 const drawerExpanded = state(false)
 const commentBusy = state(false)
@@ -456,6 +720,19 @@ const inboxFocusedIndex = state(0)
 const myIssuesTab = state<'assigned' | 'created' | 'activity' | 'completed' | 'unassigned'>('assigned')
 const myIssuesCounts = state<PhqMyIssuesCounts>({ assigned: 0, created: 0, activity: 0, completed: 0, unassigned: 0 })
 const myIssuesList = state<PhqSearchResult[]>([])
+const myIssuesFilter = state('')
+const filteredMyIssues = derived(() => {
+  const list = myIssuesList()
+  const q = myIssuesFilter().trim().toLowerCase()
+  if (!q)
+    return list
+  return list.filter(item =>
+    item.card_key.toLowerCase().includes(q)
+    || item.title.toLowerCase().includes(q)
+    || (item.board_name || '').toLowerCase().includes(q)
+    || (item.column_name || '').toLowerCase().includes(q),
+  )
+})
 const myIssuesLoading = state(false)
 // Wave O2: ⌘K search facets, Triage duplicate picker, Template editing, Mobile top-bar overflow
 const cmdFacetPriority = state<'' | 'urgent' | 'high' | 'medium' | 'low'>('')
@@ -478,6 +755,31 @@ const editBoardBusy = state(false)
 const archiveBoardConfirm = state(false)
 const archivedDrawerOpen = state(false)
 const archivedCards = state<PhqCard[]>([])
+const archivedSearch = state('')
+const filteredArchivedCards = derived(() => {
+  const list = archivedCards()
+  const q = archivedSearch().trim().toLowerCase()
+  if (!q)
+    return list
+  return list.filter(c => c.card_key.toLowerCase().includes(q) || c.title.toLowerCase().includes(q))
+})
+
+function toggleCreateLabel(lbl: { name: string, color: string }): void {
+  const cur = createLabels()
+  const exists = cur.some(l => l.name.toLowerCase() === lbl.name.toLowerCase())
+  createLabels.set(exists ? cur.filter(l => l.name.toLowerCase() !== lbl.name.toLowerCase()) : [...cur, { name: lbl.name, color: lbl.color }])
+}
+
+function previewKeyPrefix(name: string): string {
+  const words = name.replace(/[^a-zA-Z0-9\s]/g, ' ').trim().split(/\s+/).filter(Boolean)
+  if (words.length >= 2) {
+    const initials = words.map(w => w[0]).join('').toUpperCase().slice(0, 4)
+    if (initials.length >= 2)
+      return initials
+  }
+  const clean = name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4)
+  return clean || 'PHQ'
+}
 const archivedLoading = state(false)
 const inlineEditTitleCardId = state<number | null>(null)
 const inlineEditTitleVal = state('')
@@ -528,6 +830,7 @@ const availableLabels = derived(() => {
 
 const filteredCards = derived(() => {
   const q = searchQuery().trim()
+  const searchTokens = q ? compileSmartSearch(q) : []
   const prio = priorityFilter()
   const typ = typeFilter()
   const sp = sprintFilter()
@@ -563,7 +866,7 @@ const filteredCards = derived(() => {
       return false
     if (mineOnly && myId && c.assignee_user_id !== myId)
       return false
-    if (q && !matchesSmartSearch(c, q, myId, today))
+    if (searchTokens.length && !matchesSmartSearchTokens(c, searchTokens, myId, today))
       return false
     return true
   })
@@ -574,7 +877,7 @@ const filteredCards = derived(() => {
 const activeFilterChips = derived(() => {
   const chips: Array<{ key: string, label: string, value: string, remove: () => void }> = []
   if (searchQuery().trim())
-    chips.push({ key: 'q', label: 'Search', value: searchQuery().trim(), remove: () => searchQuery.set('') })
+    chips.push({ key: 'q', label: 'Search', value: searchQuery().trim(), remove: () => setSearchQueryImmediate('') })
   if (myIssuesOnly())
     chips.push({ key: 'mine', label: 'Assignee', value: 'Me', remove: () => myIssuesOnly.set(false) })
   if (assigneeFilter() !== 'all') {
@@ -603,7 +906,7 @@ const activeFilterChips = derived(() => {
 const activeFilters = derived(() => activeFilterChips().map(c => `${c.label} · ${c.value}`))
 
 function clearFilters(): void {
-  searchQuery.set('')
+  setSearchQueryImmediate('')
   priorityFilter.set('all')
   typeFilter.set('all')
   sprintFilter.set('all')
@@ -613,6 +916,7 @@ function clearFilters(): void {
   overdueOnlyFilter.set(false)
   githubOnlyFilter.set(false)
   myIssuesOnly.set(false)
+  resetRenderLimits()
 }
 
 function saveCurrentView(): void {
@@ -647,7 +951,7 @@ function applySavedView(v: SavedViewPreset): void {
   githubOnlyFilter.set(v.githubOnly)
   myIssuesOnly.set(v.myIssues)
   overdueOnlyFilter.set(v.overdueOnly)
-  searchQuery.set(v.search)
+  setSearchQueryImmediate(v.search)
   activeSection.set(v.section)
   sidebarOpen.set(false)
 }
@@ -752,16 +1056,41 @@ const overviewPipeline = derived(() => {
 })
 
 const attentionCards = derived(() => {
-  const rank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 }
-  return cards()
-    .filter(c => !isColumnClosed(c.column_id))
-    .sort((a, b) => (rank[a.priority] ?? 2) - (rank[b.priority] ?? 2))
-    .slice(0, 4)
+  // Single O(N) pass instead of sorting all 1,500+ cards: overdue open first, then urgent -> high -> medium -> low.
+  const today = localToday()
+  const overdue: PhqCard[] = []
+  const urgent: PhqCard[] = []
+  const high: PhqCard[] = []
+  const medium: PhqCard[] = []
+  const low: PhqCard[] = []
+  for (const c of cards()) {
+    if (isColumnClosed(c.column_id))
+      continue
+    if (c.due_date && c.due_date.slice(0, 10) < today) {
+      overdue.push(c)
+      if (overdue.length >= 4)
+        return overdue
+      continue
+    }
+    if (c.priority === 'urgent') {
+      if (urgent.length < 4) urgent.push(c)
+    }
+    else if (c.priority === 'high') {
+      if (high.length < 4) high.push(c)
+    }
+    else if (c.priority === 'medium') {
+      if (medium.length < 4) medium.push(c)
+    }
+    else if (low.length < 4) {
+      low.push(c)
+    }
+  }
+  return [...overdue, ...urgent, ...high, ...medium, ...low].slice(0, 4)
 })
 
 function boardProgressPct(b: PhqBoard): number {
-  const open = Number(b.open_count ?? 0)
-  const total = Math.max(open, Number(b.card_count ?? open))
+  const open = boardOpenCount(b)
+  const total = Math.max(open, boardTotalCount(b))
   if (total <= 0)
     return 0
   return Math.round(((total - open) / total) * 100)
@@ -822,6 +1151,8 @@ interface CommandItem {
 }
 
 const commandItems = derived((): CommandItem[] => {
+  if (!commandOpen())
+    return []
   const q = commandQuery().trim().toLowerCase()
   const list: CommandItem[] = []
   const active = activeTargetCard()
@@ -866,7 +1197,7 @@ const commandItems = derived((): CommandItem[] => {
           meta: rc.card_key,
           icon: 'i-hugeicons-clock-01',
           run: () => {
-            const local = cards().find(c => c.id === rc.id)
+            const local = cardById().get(rc.id)
             if (local)
               void openCardDrawer(local)
             else
@@ -1017,7 +1348,8 @@ function onCommandQueryInput(val: string): void {
 
 async function loadInbox(includeArchived?: boolean): Promise<void> {
   const wantAll = includeArchived ?? (inboxFilter() === 'snoozed' || inboxFilter() === 'archived')
-  inboxLoading.set(true)
+  if (inboxItems().length === 0)
+    inboxLoading.set(true)
   try {
     const res = await apiJson<{ items: PhqInboxItem[] }>(`/api/inbox${wantAll ? '?include_archived=1' : ''}`)
     inboxItems.set(res.items ?? [])
@@ -1057,7 +1389,8 @@ function openInboxSection(): void {
 }
 
 async function loadTriage(): Promise<void> {
-  triageLoading.set(triageItems().length === 0)
+  if (triageItems().length === 0)
+    triageLoading.set(true)
   try {
     const res = await apiJson<{ items: PhqSearchResult[] }>('/api/triage')
     triageItems.set(res.items ?? [])
@@ -1113,19 +1446,31 @@ async function triageAction(
   }
 }
 
-async function searchTriageDuplicates(q: string): Promise<void> {
+let triageDupTimer: ReturnType<typeof setTimeout> | null = null
+
+function searchTriageDuplicates(q: string): void {
   triageDupQuery.set(q)
-  if (q.trim().length < 2) {
+  if (triageDupTimer) {
+    clearTimeout(triageDupTimer)
+    triageDupTimer = null
+  }
+  const trimmed = q.trim()
+  if (trimmed.length < 2) {
     triageDupResults.set([])
     return
   }
-  try {
-    const res = await apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(q.trim())}&limit=6`)
-    triageDupResults.set((res.results ?? []).filter(r => r.id !== triageDupCardId()))
-  }
-  catch {
-    triageDupResults.set([])
-  }
+  triageDupTimer = setTimeout(async () => {
+    triageDupTimer = null
+    try {
+      const res = await apiJson<{ results: PhqSearchResult[] }>(`/api/search?q=${encodeURIComponent(trimmed)}&limit=6`)
+      if (triageDupQuery().trim() === trimmed)
+        triageDupResults.set((res.results ?? []).filter(r => r.id !== triageDupCardId()))
+    }
+    catch {
+      if (triageDupQuery().trim() === trimmed)
+        triageDupResults.set([])
+    }
+  }, 180)
 }
 
 async function loadServerSavedViews(): Promise<void> {
@@ -1198,7 +1543,7 @@ function applyServerSavedView(v: PhqSavedView): void {
   if (v.board_id && activeBoardId() !== v.board_id)
     void loadBoard(v.board_id)
   if (v.filters) {
-    searchQuery.set(String(v.filters.search || ''))
+    setSearchQueryImmediate(String(v.filters.search || ''))
     priorityFilter.set((v.filters.priority || 'all') as any)
     typeFilter.set((v.filters.type || 'all') as any)
     sprintFilter.set(String(v.filters.sprint || 'all'))
@@ -1399,7 +1744,7 @@ async function openInboxItem(item: PhqInboxItem): Promise<void> {
   if (boardId && activeBoardId() !== boardId)
     await loadBoard(boardId)
   if (item.card_id) {
-    const match = cards().find(c => c.id === item.card_id)
+    const match = cardById().get(item.card_id)
     if (match) {
       await openCardDrawer(match)
       return
@@ -1409,8 +1754,10 @@ async function openInboxItem(item: PhqInboxItem): Promise<void> {
 }
 
 async function loadMyIssues(tab = myIssuesTab()): Promise<void> {
+  const switchingTab = tab !== myIssuesTab()
   myIssuesTab.set(tab)
-  myIssuesLoading.set(true)
+  if (switchingTab || myIssuesList().length === 0)
+    myIssuesLoading.set(true)
   try {
     const res = await apiJson<{ issues: PhqSearchResult[], counts?: PhqMyIssuesCounts }>(`/api/me/issues?tab=${encodeURIComponent(tab)}`)
     myIssuesList.set(res.issues ?? [])
@@ -1433,7 +1780,8 @@ function openMyIssuesSection(): void {
 }
 
 async function loadTeamWorkload(): Promise<void> {
-  teamWorkloadLoading.set(true)
+  if (teamMembersWorkload().length === 0)
+    teamWorkloadLoading.set(true)
   try {
     const res = await apiJson<{ members: PhqTeamMemberWorkload[] }>('/api/team/boards')
     teamMembersWorkload.set(res.members ?? [])
@@ -1628,6 +1976,7 @@ async function openArchivedDrawer(): Promise<void> {
   try {
     const res = await apiJson<{ cards: PhqCard[] }>(`/api/boards/${b.id}/cards?archived=1`)
     archivedCards.set(res.cards ?? [])
+    archivedSearch.set('')
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not load archived issues')
@@ -1653,6 +2002,7 @@ async function archiveSingleCard(card: PhqCard): Promise<void> {
   try {
     await apiJson(`/api/cards/${card.id}/archive`, { method: 'POST' })
     cards.set(cards().filter(c => c.id !== card.id))
+    syncActiveBoardSummary()
     if (selectedCard()?.id === card.id)
       closeCardDrawer()
     flashNotice(`Archived ${card.card_key}.`, {
@@ -1991,9 +2341,7 @@ const importPreviewRows = derived(() => {
   return lines.slice(1, 6).map((l, idx) => `${idx + 1}. ${l.slice(0, 96)}`)
 })
 
-function handleImportFileChange(e: Event): void {
-  const input = e.target as HTMLInputElement | null
-  const file = input?.files?.[0]
+function loadImportFile(file: File | null | undefined): void {
   if (!file)
     return
   if (file.name.toLowerCase().endsWith('.json'))
@@ -2001,6 +2349,16 @@ function handleImportFileChange(e: Event): void {
   else
     importFormat.set('csv')
   void file.text().then(txt => importText.set(txt))
+}
+
+function handleImportFileChange(e: Event): void {
+  const input = e.target as HTMLInputElement | null
+  loadImportFile(input?.files?.[0])
+}
+
+function handleImportDrop(e: DragEvent): void {
+  e.preventDefault()
+  loadImportFile(e.dataTransfer?.files?.[0])
 }
 
 async function submitBoardImport(e: Event): Promise<void> {
@@ -2398,7 +2756,7 @@ async function updateCardParent(parentIdStr: string): Promise<void> {
     return
   const nextParent = parentIdStr ? Number(parentIdStr) : null
   await inlineUpdateCard(card.id, { parent_card_id: nextParent })
-  const updated = cards().find(c => c.id === card.id)
+  const updated = cardById().get(card.id)
   if (updated)
     selectedCard.set(updated)
 }
@@ -2450,7 +2808,7 @@ async function linkRelationTarget(target: PhqSearchResult): Promise<void> {
 }
 
 async function openRelationTarget(rel: PhqCardRelation): Promise<void> {
-  const local = cards().find(c => c.id === rel.card_id)
+  const local = cardById().get(rel.card_id)
   if (local) {
     await openCardDrawer(local)
     return
@@ -2465,7 +2823,7 @@ async function openRelationTarget(rel: PhqCardRelation): Promise<void> {
 }
 
 async function openParentCard(parentId: number): Promise<void> {
-  const local = cards().find(c => c.id === parentId)
+  const local = cardById().get(parentId)
   if (local) {
     await openCardDrawer(local)
     return
@@ -2538,7 +2896,8 @@ async function submitCreateModal(e?: Event): Promise<void> {
     createDueDate.set('')
     if (!createMore())
       createModalOpen.set(false)
-    await loadWorkspace(true)
+    cards.set([...cards(), res.card])
+    syncActiveBoardSummary()
     if (res.githubError)
       errorBanner.set(`Issue saved locally, but GitHub post failed: ${res.githubError}`)
     else if (res.card.github_issue_number)
@@ -2602,29 +2961,54 @@ async function runUndo(): Promise<void> {
   }
 }
 
-const activeTargetCard = derived(() => {
+const cardById = derived(() => new Map(cards().map(c => [c.id, c])))
+
+const parentCardCandidates = derived(() => {
+  const cur = selectedCard()
+  const all = cards()
+  const q = parentSearch().trim().toLowerCase()
+  const out: PhqCard[] = []
+  const currentParentId = cur?.parent_card_id ?? null
+  if (currentParentId) {
+    const existing = cardById().get(currentParentId)
+    if (existing && existing.id !== cur?.id)
+      out.push(existing)
+  }
+  for (const cand of all) {
+    if (cand.id === cur?.id || cand.id === currentParentId)
+      continue
+    if (q && !cand.card_key.toLowerCase().includes(q) && !cand.title.toLowerCase().includes(q))
+      continue
+    out.push(cand)
+    if (out.length >= 50)
+      break
+  }
+  return out
+})
+
+function activeTargetCard(): PhqCard | null {
   const open = selectedCard()
   if (open)
     return open
-  const targetId = focusedCardId() ?? hoveredCardId()
+  const targetId = focusedCardId() ?? hoveredCardId
   if (targetId === null)
     return null
-  return cards().find(c => c.id === targetId) ?? null
-})
+  return cardById().get(targetId) ?? null
+}
 
 const peekCard = derived(() => {
   const id = peekCardId()
-  return id === null ? null : cards().find(c => c.id === id) ?? null
+  return id === null ? null : cardById().get(id) ?? null
 })
 
 const quickPickerCard = derived(() => {
   const qp = quickPicker()
-  return qp ? cards().find(c => c.id === qp.cardId) ?? null : null
+  return qp ? cardById().get(qp.cardId) ?? null : null
 })
 
 const contextMenuCard = derived(() => {
   const cm = contextMenu()
-  return cm ? cards().find(c => c.id === cm.cardId) ?? null : null
+  return cm ? cardById().get(cm.cardId) ?? null : null
 })
 
 function cardPermalink(card: PhqCard): string {
@@ -2669,6 +3053,27 @@ function visibleOrderedCards(): PhqCard[] {
   return list
 }
 
+function ensureCardRendered(card: PhqCard): void {
+  if (activeSection() === 'board') {
+    const colList = cardsInColumn(card.column_id)
+    const idx = colList.findIndex(c => c.id === card.id)
+    const curLim = colRenderLimits()[card.column_id] ?? BOARD_COL_INITIAL
+    if (idx >= curLim)
+      colRenderLimits.set({ ...colRenderLimits(), [card.column_id]: idx + BOARD_COL_STEP })
+  }
+  else if (activeSection() === 'list') {
+    for (const group of visibleGroups()) {
+      const idx = group.cards.findIndex(c => c.id === card.id)
+      if (idx !== -1) {
+        const curLim = listGroupLimits()[group.id] ?? LIST_GROUP_INITIAL
+        if (idx >= curLim)
+          listGroupLimits.set({ ...listGroupLimits(), [group.id]: idx + LIST_GROUP_STEP })
+        break
+      }
+    }
+  }
+}
+
 function moveFocusCursor(delta: -1 | 1): void {
   const ordered = visibleOrderedCards()
   if (!ordered.length)
@@ -2679,15 +3084,18 @@ function moveFocusCursor(delta: -1 | 1): void {
   const next = ordered[nextIdx]
   if (!next)
     return
+  ensureCardRendered(next)
   focusedCardId.set(next.id)
-  void nextTick(() => document.querySelector<HTMLElement>(`[data-card-row="${next.id}"]`)?.scrollIntoView({ block: 'nearest' }))
+  if (typeof document !== 'undefined')
+    void nextTick(() => document.querySelector<HTMLElement>(`[data-card-row="${next.id}"]`)?.scrollIntoView({ block: 'nearest' }))
 }
 
 function hopBoardColumnFocus(delta: -1 | 1): void {
   const cols = visibleBoardColumns().filter(col => !collapsedBoardCols().includes(col.id) && cardsInColumn(col.id).length > 0)
   if (!cols.length)
     return
-  const curCard = cards().find(c => c.id === focusedCardId())
+  const curId = focusedCardId()
+  const curCard = curId !== null ? cardById().get(curId) : undefined
   const curColIdx = curCard ? cols.findIndex(col => col.id === curCard.column_id) : -1
   const nextColIdx = curColIdx === -1 ? 0 : Math.max(0, Math.min(cols.length - 1, curColIdx + delta))
   const targetCol = cols[nextColIdx]
@@ -2703,7 +3111,7 @@ function openQuickPicker(kind: 'priority' | 'status' | 'assignee' | 'labels' | '
   const targetId = explicitCardId ?? activeTargetCard()?.id ?? null
   if (targetId === null)
     return
-  const card = cards().find(c => c.id === targetId)
+  const card = cardById().get(targetId)
   if (!card)
     return
   closeAllPopovers()
@@ -2769,6 +3177,14 @@ function onQuickPickerKeydown(e: KeyboardEvent): void {
   }
   else if (qp.kind === 'assignee') {
     const opts = [{ user_id: null as number | null, name: null as string | null }, ...members().map(m => ({ user_id: m.user_id, name: m.name }))]
+    if (e.key >= '0' && e.key <= '9') {
+      const target = opts[Number(e.key)]
+      if (target) {
+        e.preventDefault()
+        applyQuickAssignee(target.user_id, target.name)
+      }
+      return
+    }
     if (e.key === 'ArrowDown' || e.key === 'j') {
       e.preventDefault()
       quickPickerIndex.set((quickPickerIndex() + 1) % opts.length)
@@ -2839,7 +3255,7 @@ function applyQuickAssignee(userId: number | null, name: string | null): void {
     void inlineUpdateCard(id, { assignee_user_id: userId, assignee_name: name })
 }
 
-function runContextAction(action: 'copy-id' | 'copy-branch' | 'copy-link' | 'duplicate' | 'archive'): void {
+function runContextAction(action: 'copy-id' | 'copy-branch' | 'copy-link' | 'duplicate' | 'archive' | 'assign-me'): void {
   const c = contextMenuCard()
   contextMenu.set(null)
   if (!c)
@@ -2854,6 +3270,11 @@ function runContextAction(action: 'copy-id' | 'copy-branch' | 'copy-link' | 'dup
     void duplicateCard(c)
   else if (action === 'archive')
     void archiveSingleCard(c)
+  else if (action === 'assign-me') {
+    const me = user()
+    if (me)
+      void inlineUpdateCard(c.id, { assignee_user_id: me.id, assignee_name: me.name })
+  }
 }
 
 function openPeekInDrawer(): void {
@@ -2932,8 +3353,146 @@ function toggleGroup(id: string): void {
   collapsed.set(collapsed().includes(id) ? collapsed().filter(value => value !== id) : [...collapsed(), id])
 }
 
-function cardsInSwimlaneColumn(laneCards: PhqCard[], colId: number): PhqCard[] {
-  return laneCards.filter(c => c.column_id === colId)
+function cardsInSwimlaneColumn(lane: DashboardSwimlane, colId: number): PhqCard[] {
+  return lane.byColumn.get(colId) ?? []
+}
+
+function visibleCardsInSwimlaneColumn(lane: DashboardSwimlane, colId: number): PhqCard[] {
+  const list = cardsInSwimlaneColumn(lane, colId)
+  const lim = swimlaneCellLimits()[`${lane.key}::${colId}`] ?? SWIMLANE_CELL_INITIAL
+  return list.length <= lim ? list : list.slice(0, lim)
+}
+
+function remainingInSwimlaneColumn(lane: DashboardSwimlane, colId: number): number {
+  const total = cardsInSwimlaneColumn(lane, colId).length
+  const lim = swimlaneCellLimits()[`${lane.key}::${colId}`] ?? SWIMLANE_CELL_INITIAL
+  return Math.max(0, total - lim)
+}
+
+function loadMoreInSwimlaneColumn(laneKey: string, colId: number, total: number, all = false): void {
+  const key = `${laneKey}::${colId}`
+  const cur = swimlaneCellLimits()[key] ?? SWIMLANE_CELL_INITIAL
+  swimlaneCellLimits.set({ ...swimlaneCellLimits(), [key]: all ? total : cur + BOARD_COL_STEP })
+}
+
+function visibleCardsInColumn(colId: number): PhqCard[] {
+  const list = cardsInColumn(colId)
+  const lim = colRenderLimits()[colId] ?? BOARD_COL_INITIAL
+  return list.length <= lim ? list : list.slice(0, lim)
+}
+
+function remainingInColumn(colId: number): number {
+  const total = cardsInColumn(colId).length
+  const lim = colRenderLimits()[colId] ?? BOARD_COL_INITIAL
+  return Math.max(0, total - lim)
+}
+
+function loadMoreInColumn(colId: number, all = false): void {
+  const total = cardsInColumn(colId).length
+  const cur = colRenderLimits()[colId] ?? BOARD_COL_INITIAL
+  colRenderLimits.set({ ...colRenderLimits(), [colId]: all ? total : cur + BOARD_COL_STEP })
+}
+
+function onColumnScroll(colId: number, e: Event): void {
+  const el = e.currentTarget as HTMLElement | null
+  if (!el || remainingInColumn(colId) <= 0)
+    return
+  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240)
+    loadMoreInColumn(colId)
+}
+
+function visibleCardsInGroup(group: { id: string, cards: PhqCard[] }): PhqCard[] {
+  if (collapsedGroupSet().has(group.id))
+    return []
+  const lim = listGroupLimits()[group.id] ?? LIST_GROUP_INITIAL
+  return group.cards.length <= lim ? group.cards : group.cards.slice(0, lim)
+}
+
+function remainingInGroup(group: { id: string, cards: PhqCard[] }): number {
+  if (collapsedGroupSet().has(group.id))
+    return 0
+  const lim = listGroupLimits()[group.id] ?? LIST_GROUP_INITIAL
+  return Math.max(0, group.cards.length - lim)
+}
+
+function loadMoreInGroup(groupId: string, total: number, all = false): void {
+  const cur = listGroupLimits()[groupId] ?? LIST_GROUP_INITIAL
+  listGroupLimits.set({ ...listGroupLimits(), [groupId]: all ? total : cur + LIST_GROUP_STEP })
+}
+
+function onListScroll(e: Event): void {
+  const el = e.currentTarget as HTMLElement | null
+  if (!el || el.scrollTop + el.clientHeight < el.scrollHeight - 280)
+    return
+  for (const group of visibleGroups()) {
+    if (remainingInGroup(group) > 0) {
+      loadMoreInGroup(group.id, group.cards.length)
+      return
+    }
+  }
+}
+
+function visibleCardsInSprint(sprintId: number): PhqCard[] {
+  const list = cardsInSprint(sprintId)
+  const lim = sprintCardLimits()[sprintId] ?? BACKLOG_INITIAL
+  return list.length <= lim ? list : list.slice(0, lim)
+}
+
+function remainingInSprint(sprintId: number): number {
+  const total = cardsInSprint(sprintId).length
+  const lim = sprintCardLimits()[sprintId] ?? BACKLOG_INITIAL
+  return Math.max(0, total - lim)
+}
+
+function loadMoreInSprint(sprintId: number, all = false): void {
+  const total = cardsInSprint(sprintId).length
+  const cur = sprintCardLimits()[sprintId] ?? BACKLOG_INITIAL
+  sprintCardLimits.set({ ...sprintCardLimits(), [sprintId]: all ? total : cur + BACKLOG_STEP })
+}
+
+function visibleBacklogCards(): PhqCard[] {
+  const list = cardsInSprint(null)
+  const lim = backlogRenderLimit()
+  return list.length <= lim ? list : list.slice(0, lim)
+}
+
+function remainingBacklogCards(): number {
+  return Math.max(0, cardsInSprint(null).length - backlogRenderLimit())
+}
+
+function loadMoreBacklogCards(all = false): void {
+  const total = cardsInSprint(null).length
+  backlogRenderLimit.set(all ? total : backlogRenderLimit() + BACKLOG_STEP)
+}
+
+function visibleScheduledCards(): PhqCard[] {
+  const list = scheduledCards()
+  const lim = scheduledRenderLimit()
+  return list.length <= lim ? list : list.slice(0, lim)
+}
+
+function remainingScheduledCards(): number {
+  return Math.max(0, scheduledCards().length - scheduledRenderLimit())
+}
+
+function loadMoreScheduledCards(all = false): void {
+  const total = scheduledCards().length
+  scheduledRenderLimit.set(all ? total : scheduledRenderLimit() + SCHEDULED_STEP)
+}
+
+function visibleUnscheduledCards(): PhqCard[] {
+  const list = unscheduledCards()
+  const lim = unscheduledRenderLimit()
+  return list.length <= lim ? list : list.slice(0, lim)
+}
+
+function remainingUnscheduledCards(): number {
+  return Math.max(0, unscheduledCards().length - unscheduledRenderLimit())
+}
+
+function loadMoreUnscheduledCards(all = false): void {
+  const total = unscheduledCards().length
+  unscheduledRenderLimit.set(all ? total : unscheduledRenderLimit() + UNSCHEDULED_STEP)
 }
 
 function openListQuickAdd(groupId: string): void {
@@ -2964,9 +3523,9 @@ async function submitListQuickAdd(group: { id: string, numericColId: number | nu
       }),
     })
     cards.set([...cards(), res.card])
+    syncActiveBoardSummary()
     listQuickAddTitle.set('')
     flashNotice(`Created ${res.card.card_key}.`)
-    void loadWorkspace(true)
     void nextTick(() => document.querySelector<HTMLInputElement>('[data-list-quick-add]')?.focus())
   }
   catch (err) {
@@ -3008,7 +3567,9 @@ async function submitEditColumn(colId: number, e: Event): Promise<void> {
       }),
     })
     editingColumnId.set(null)
-    await loadWorkspace(true)
+    const activeId = activeBoardId()
+    if (activeId)
+      await refreshBoard(activeId)
     flashNotice(`Updated column "${name}".`)
   }
   catch (err) {
@@ -3063,6 +3624,7 @@ function installBoard(data: BoardPayload | null): void {
     draggingCardId.set(null)
     closeCardDrawer()
     clearFilters()
+    resetRenderLimits()
   }
   else if (!['all', 'backlog'].includes(sprintFilter()) && !data?.sprints.some(sp => String(sp.id) === sprintFilter())) {
     sprintFilter.set('all')
@@ -3071,17 +3633,24 @@ function installBoard(data: BoardPayload | null): void {
   columns.set(data?.columns ?? [])
   cards.set(data?.cards ?? [])
   sprints.set(data?.sprints ?? [])
+  if (data && next)
+    boardCache.set(next, data)
 }
 
 async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean): Promise<void> {
   const signal = snapshot.start()
   const switching = !includeWorkspace && boardId !== activeBoardId()
-  if (switching)
+  if (switching && boardId && boardCache.has(boardId)) {
+    // Instant 0ms stale-while-revalidate switch; silent background refresh follows.
+    batch(() => installBoard(boardCache.get(boardId) ?? null))
+  }
+  else if (switching) {
     boardLoading.set(true)
+  }
   requestedBoardId.set(boardId)
   fetchError.set('')
   try {
-    const readBoard = (id: number) => loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal }))
+    const readBoard = (id: number) => loadBoardPages(id, url => apiJson<BoardPayload>(url, { signal }), { limit: 1500 })
     // The open board is nearly always still there, so read it beside the workspace.
     const likelyBoard = includeWorkspace && boardId !== null ? readBoard(boardId) : null
     likelyBoard?.catch(() => {})
@@ -3103,6 +3672,8 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
       return
     batch(() => {
       if (data) {
+        if (workspace()?.id && data.workspace?.id && workspace()?.id !== data.workspace.id)
+          boardCache.clear()
         user.set(data.user)
         workspace.set(data.workspace)
         team.set(data.team)
@@ -3114,12 +3685,18 @@ async function refreshSnapshot(boardId: number | null, includeWorkspace: boolean
         github.set(data.github)
       }
       installBoard(detail)
-      if (detail?.board?.id)
+      if (detail?.board?.id && templatesLoadedBoardId !== detail.board.id) {
+        templatesLoadedBoardId = detail.board.id
         void loadBoardTemplates(detail.board.id)
-      if (data) {
-        void loadWorkspaceLabels()
-        void loadServerSavedViews()
-        void loadTriage()
+      }
+      if (data && data.workspace?.id && metaLoadedWorkspaceId !== data.workspace.id) {
+        const firstWorkspace = metaLoadedWorkspaceId === null && initialMetaStarted
+        metaLoadedWorkspaceId = data.workspace.id
+        if (!firstWorkspace) {
+          void loadWorkspaceLabels()
+          void loadServerSavedViews()
+          void loadTriage()
+        }
       }
       if (!initialIssueHandled && typeof window !== 'undefined') {
         initialIssueHandled = true
@@ -3222,7 +3799,9 @@ async function submitOverviewQuickCapture(e: Event): Promise<void> {
     })
     overviewCaptureTitle.set('')
     capturePostGithub.set('')
-    await loadWorkspace(true)
+    cards.set([...cards(), res.card])
+    syncActiveBoardSummary()
+    await refreshBoard(b.id)
     if (res.githubError)
       errorBanner.set(`Card saved locally, but GitHub post failed: ${res.githubError}`)
     else
@@ -3358,9 +3937,9 @@ async function submitQuickAdd(e: Event): Promise<void> {
       }),
     })
     cards.set([...cards(), res.card])
+    syncActiveBoardSummary()
     quickAddTitle.set('')
     quickAddPostGithub.set('')
-    void loadWorkspace(true)
     void nextTick(() => document.querySelector<HTMLInputElement>('[data-quick-add-input="true"]')?.focus())
     if (res.githubError)
       errorBanner.set(`Card saved locally, but GitHub post failed: ${res.githubError}`)
@@ -3433,7 +4012,7 @@ async function onSwimlaneDrop(laneKey: string, colId: number, e: DragEvent): Pro
   stopDragging()
   if (!cardId)
     return
-  const card = cards().find(c => c.id === cardId)
+  const card = cardById().get(cardId)
   if (!card)
     return
   const laneMode = boardSwimlaneBy()
@@ -3492,7 +4071,7 @@ function nudgePosition(card: PhqCard, delta: number): void {
 }
 
 async function moveCardToColumn(cardId: number, colId: number, position = occupancy(colId)): Promise<void> {
-  const card = cards().find(c => c.id === cardId)
+  const card = cardById().get(cardId)
   if (!card || moving())
     return
   const previousCards = cards()
@@ -3524,10 +4103,11 @@ async function moveCardToColumn(cardId: number, colId: number, position = occupa
         run: async () => { await moveCardToColumn(cardId, prevColId, prevPos) },
       })
     }
-    await loadWorkspace(true)
+    cards.set(cards().map(c => c.id === cardId ? { ...c, ...res.card } : c))
+    syncActiveBoardSummary()
     if (activeBoardId() === card.board_id && !selectedCard() && !commandOpen()) {
-      // A card moved to the end of a long lane is only drawn while it is focused.
-      if (!document.querySelector(`[data-card-row="${cardId}"]`))
+      ensureCardRendered(res.card)
+      if (typeof document !== 'undefined' && !document.querySelector(`[data-card-row="${cardId}"]`))
         focusedCardId.set(cardId)
       void nextTick(() => focusCard(cardId))
     }
@@ -3568,7 +4148,11 @@ function writeDraft(card: PhqCard): void {
 async function openCardDrawer(preview: PhqCard): Promise<void> {
   const signal = drawerRequest.start()
   const cardId = preview.id
+  parentSearch.set('')
+  previewCard.set(preview)
   selectedCard.set(null)
+  draftColumnId.set(preview.column_id)
+  focusedCardId.set(preview.id)
   conflict.set(null)
   drawerSaving.set(false)
   drawerDeployments.set([])
@@ -3593,6 +4177,7 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
       comments: PhqComment[]
       deployments: Deployment[]
       activities?: PhqActivity[]
+      has_more_activities?: boolean
       relations?: PhqCardRelation[]
       sub_issues?: PhqCard[]
     }>(`/api/cards/${cardId}`, { signal })
@@ -3600,12 +4185,13 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
       return
     if (detail.card.id !== cardId || detail.card.board_id !== activeBoardId() || !Number.isInteger(detail.card.revision))
       throw new Error('This card has changed. Refresh the board and try again.')
+    previewCard.set(detail.card)
     writeDraft(detail.card)
     draftPushRepo.set(detail.card.github_issue_number ? detail.card.github_repo || '' : publishRepo())
     drawerChecklists.set(detail.checklists)
     drawerComments.set(detail.comments)
     drawerActivities.set(detail.activities ?? [])
-    drawerHasMoreActivity.set((detail.activities ?? []).length >= 25)
+    drawerHasMoreActivity.set(detail.has_more_activities ?? (detail.activities ?? []).length >= 20)
     drawerTimelineFilter.set('all')
     relationSearchQuery.set('')
     relationSearchResults.set([])
@@ -3635,6 +4221,7 @@ async function openCardDrawer(preview: PhqCard): Promise<void> {
 function closeCardDrawer(): void {
   drawerRequest.cancel()
   drawerLoading.set(false)
+  previewCard.set(null)
   selectedCard.set(null)
   conflict.set(null)
   deleteCardConfirm.set(false)
@@ -3775,11 +4362,13 @@ async function saveCardChanges(): Promise<void> {
       selectedCard.set(res.card)
       writeDraft(res.card)
     }
+    cards.set(cards().map(c => c.id === res.card.id ? { ...c, ...res.card } : c))
+    syncActiveBoardSummary()
     if (res.githubError)
       errorBanner.set(`Saved locally, but GitHub push failed: ${res.githubError}`)
     else
       flashNotice(`Saved ${res.card.card_key}.`)
-    void loadWorkspace(true)
+    void refreshBoard(res.card.board_id)
   }
   catch (err: any) {
     if (err?.status === 409 && selectedCard() === card) {
@@ -3893,7 +4482,13 @@ async function toggleChecklistItem(item: PhqChecklistItem): Promise<void> {
   const card = selectedCard()
   if (!card)
     return
+  const prevList = drawerChecklists()
+  const prevCards = cards()
   const nextVal = !item.is_completed
+  const optimisticList = prevList.map(i => i.id === item.id ? { ...i, is_completed: nextVal } : i)
+  const optimisticDone = optimisticList.filter(i => i.is_completed).length
+  drawerChecklists.set(optimisticList)
+  cards.set(prevCards.map(c => c.id === card.id ? { ...c, checklist_done: optimisticDone, checklist_total: optimisticList.length } : c))
   try {
     const res = await apiJson<{ item: PhqChecklistItem }>(`/api/checklists/${item.id}`, {
       method: 'PATCH',
@@ -3907,6 +4502,9 @@ async function toggleChecklistItem(item: PhqChecklistItem): Promise<void> {
     cards.set(cards().map(c => c.id === card.id ? { ...c, checklist_done: done, checklist_total: nextList.length } : c))
   }
   catch (err) {
+    if (selectedCard()?.id === card.id)
+      drawerChecklists.set(prevList)
+    cards.set(prevCards)
     errorBanner.set(err instanceof Error ? err.message : 'Could not update subtask')
   }
 }
@@ -3915,16 +4513,19 @@ async function deleteChecklistItem(itemId: number): Promise<void> {
   const card = selectedCard()
   if (!card)
     return
+  const prevList = drawerChecklists()
+  const prevCards = cards()
+  const optimisticList = prevList.filter(i => i.id !== itemId)
+  const optimisticDone = optimisticList.filter(i => i.is_completed).length
+  drawerChecklists.set(optimisticList)
+  cards.set(prevCards.map(c => c.id === card.id ? { ...c, checklist_done: optimisticDone, checklist_total: optimisticList.length } : c))
   try {
     await apiJson(`/api/checklists/${itemId}`, { method: 'DELETE' })
-    if (selectedCard()?.id !== card.id)
-      return
-    const nextList = drawerChecklists().filter(i => i.id !== itemId)
-    drawerChecklists.set(nextList)
-    const done = nextList.filter(i => i.is_completed).length
-    cards.set(cards().map(c => c.id === card.id ? { ...c, checklist_done: done, checklist_total: nextList.length } : c))
   }
   catch (err) {
+    if (selectedCard()?.id === card.id)
+      drawerChecklists.set(prevList)
+    cards.set(prevCards)
     errorBanner.set(err instanceof Error ? err.message : 'Could not delete subtask')
   }
 }
@@ -4161,10 +4762,10 @@ async function deleteSelectedCard(): Promise<void> {
   try {
     await apiJson(`/api/cards/${card.id}`, { method: 'DELETE' })
     cards.set(cards().filter(c => c.id !== card.id))
+    syncActiveBoardSummary()
     if (selectedCard()?.id === card.id)
       closeCardDrawer()
     flashNotice(`Deleted ${card.card_key}.`)
-    void loadWorkspace(true)
   }
   catch (err) {
     errorBanner.set(err instanceof Error ? err.message : 'Could not delete card')
@@ -4172,6 +4773,26 @@ async function deleteSelectedCard(): Promise<void> {
 }
 
 // Bulk selection (with Shift+Click range select across List & Board)
+function selectAllVisibleCards(): void {
+  if (bulkBusy())
+    return
+  archiveSelection.set(null)
+  bulkDeleteConfirm.set(false)
+  selectedCardIds.set(filteredCards().map(c => c.id))
+}
+
+function clearQuickPickerField(): void {
+  const qp = quickPicker()
+  const card = quickPickerCard()
+  if (!qp || !card)
+    return
+  if (qp.kind === 'due')
+    void inlineUpdateCard(card.id, { due_date: null })
+  else if (qp.kind === 'estimate')
+    void inlineUpdateCard(card.id, { story_points: null })
+  quickPicker.set(null)
+}
+
 function toggleSelectCard(cardId: number, shiftKey = false): void {
   if (bulkBusy())
     return
@@ -4222,7 +4843,42 @@ async function runBulkAction(payload: Record<string, unknown>): Promise<void> {
     }))
     if (activeBoardId() === b.id)
       selectedCardIds.set(result.remaining)
-    await refreshBoard(b.id)
+    const canReconcileLocally = activeBoardId() === b.id
+      && result.remaining.length === 0
+      && result.errors.length === 0
+      && payload.column_id === undefined
+      && payload.archive !== false
+      && payload.add_labels === undefined
+      && payload.remove_labels === undefined
+    if (canReconcileLocally) {
+      const idSet = new Set(ids)
+      if (payload.delete === true || payload.archive === true) {
+        cards.set(cards().filter(c => !idSet.has(c.id)))
+      }
+      else {
+        const assigneeName = payload.assignee_user_id === null
+          ? null
+          : payload.assignee_user_id !== undefined
+            ? (members().find(m => m.user_id === Number(payload.assignee_user_id))?.name ?? null)
+            : undefined
+        cards.set(cards().map((c) => {
+          if (!idSet.has(c.id))
+            return c
+          return {
+            ...c,
+            revision: c.revision + 1,
+            ...(payload.priority !== undefined ? { priority: payload.priority as PhqCard['priority'] } : {}),
+            ...(payload.sprint_id !== undefined ? { sprint_id: payload.sprint_id ? Number(payload.sprint_id) : null } : {}),
+            ...(payload.due_date !== undefined ? { due_date: payload.due_date ? String(payload.due_date) : null } : {}),
+            ...(payload.assignee_user_id !== undefined ? { assignee_user_id: payload.assignee_user_id ? Number(payload.assignee_user_id) : null, assignee_name: assigneeName ?? null } : {}),
+          }
+        }))
+      }
+      syncActiveBoardSummary()
+    }
+    else {
+      await refreshBoard(b.id)
+    }
     if (result.remaining.length || result.errors.length)
       errorBanner.set(`Updated ${result.updated}. ${result.remaining.length} unchanged. ${result.errors.join(' ')}`)
     else if (payload.archive === true && result.updated > 0) {
@@ -4245,7 +4901,7 @@ async function runBulkAction(payload: Record<string, unknown>): Promise<void> {
 }
 
 async function inlineUpdateCard(cardId: number, patch: Partial<PhqCard>, recordUndo = true): Promise<void> {
-  const card = cards().find(c => c.id === cardId)
+  const card = cardById().get(cardId)
   if (!card)
     return
   inlineMenu.set(null)
@@ -4262,6 +4918,7 @@ async function inlineUpdateCard(cardId: number, patch: Partial<PhqCard>, recordU
       body: JSON.stringify({ ...patch, revision: card.revision }),
     })
     cards.set(cards().map(c => c.id === cardId ? { ...c, ...res.card } : c))
+    syncActiveBoardSummary()
     if (selectedCard()?.id === cardId)
       writeDraft(res.card)
     if (res.githubError)
@@ -4967,7 +5624,7 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       }
     }
     if (e.key === 'Enter' && focusedCardId() !== null && !(e.target instanceof HTMLButtonElement) && !(e.target instanceof HTMLAnchorElement)) {
-      const target = cards().find(c => c.id === focusedCardId())
+      const target = cardById().get(focusedCardId()!)
       if (target) {
         e.preventDefault()
         void openCardDrawer(target)
@@ -5085,21 +5742,83 @@ async function refreshOpenDrawerFromSse(cardId: number): Promise<void> {
   catch {}
 }
 
+let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let ssePendingEvents = new Set<string>()
+let ssePendingBoardIds = new Set<number>()
+let ssePendingCardIds = new Set<number>()
+
 function scheduleSseRefresh(rawEvent?: MessageEvent): void {
   let targetCardId: number | null = null
+  let targetBoardId: number | null = null
+  const evtType = rawEvent?.type || 'board.updated'
   if (rawEvent?.data) {
     try {
-      const parsed = JSON.parse(String(rawEvent.data)) as { actorUserId?: number | null, cardId?: number | null }
+      const parsed = JSON.parse(String(rawEvent.data)) as { actorUserId?: number | null, cardId?: number | null, boardId?: number | null }
       if (parsed.actorUserId && user()?.id && Number(parsed.actorUserId) === Number(user()?.id))
         return
       if (parsed.cardId != null)
         targetCardId = Number(parsed.cardId)
+      if (parsed.boardId != null)
+        targetBoardId = Number(parsed.boardId)
     }
     catch {}
   }
   if (drawerSaving() || moving() || bulkBusy())
     return
-  liveRefresh.push(targetCardId)
+  ssePendingEvents.add(evtType)
+  if (targetBoardId != null)
+    ssePendingBoardIds.add(targetBoardId)
+  if (targetCardId != null)
+    ssePendingCardIds.add(targetCardId)
+  if (sseRefreshTimer)
+    clearTimeout(sseRefreshTimer)
+  sseRefreshTimer = setTimeout(() => {
+    sseRefreshTimer = null
+    const events = ssePendingEvents
+    const boardIds = ssePendingBoardIds
+    const cardIds = ssePendingCardIds
+    ssePendingEvents = new Set()
+    ssePendingBoardIds = new Set()
+    ssePendingCardIds = new Set()
+
+    const curBoardId = activeBoardId()
+    const touchesActiveBoard = curBoardId !== null && (boardIds.size === 0 || boardIds.has(curBoardId))
+    const singleCardEventsOnly = cardIds.size === 1
+      && [...events].every(t => t === 'card.updated' || t === 'card.moved' || t === 'comment.created' || t === 'comment.updated' || t === 'comment.deleted' || t === 'checklist.updated')
+    const singleCardId = singleCardEventsOnly ? [...cardIds][0]! : null
+
+    if (singleCardId && touchesActiveBoard && cardById().has(singleCardId)) {
+      // Surgical 1-card patch instead of re-downloading 1,500+ cards!
+      void apiJson<{ card: PhqCard }>(`/api/cards/${singleCardId}`).then((res) => {
+        if (activeBoardId() === res.card.board_id) {
+          cards.set(cards().map(c => c.id === res.card.id ? { ...c, ...res.card } : c))
+          syncActiveBoardSummary()
+        }
+      }).catch(() => {
+        if (curBoardId)
+          void refreshBoard(curBoardId)
+      })
+    }
+    else if (touchesActiveBoard || events.has('board.updated') || events.has('github.synced')) {
+      void loadWorkspace(true)
+    }
+
+    void loadInbox()
+    const sec = activeSection()
+    if (sec === 'triage')
+      void loadTriage()
+    else if (sec === 'my-issues')
+      void loadMyIssues()
+    else if (sec === 'team')
+      void loadTeamWorkload()
+    else if (sec === 'sprints')
+      void loadActiveBurndown()
+    if (events.has('board.updated'))
+      void loadServerSavedViews()
+    const openId = selectedCard()?.id
+    if (openId && (cardIds.size === 0 || cardIds.has(openId)))
+      void refreshOpenDrawerFromSse(openId)
+  }, 550)
 }
 
 // Triage, labels and saved views come along with the workspace.
@@ -5171,9 +5890,13 @@ effect(() => {
 
 onMount(() => {
   if (authenticated) {
+    initialMetaStarted = true
     void describeCli()
     void loadWorkspace(false)
     void loadInbox()
+    void loadWorkspaceLabels()
+    void loadServerSavedViews()
+    void loadTriage()
     if (typeof sessionStorage !== 'undefined') {
       try {
         const pendingInvite = sessionStorage.getItem('projectshq_pending_invite')
@@ -5214,10 +5937,18 @@ onDestroy(() => {
     sseSource = null
   }
   liveRefresh.cancel()
+  if (sseRefreshTimer)
+    clearTimeout(sseRefreshTimer)
   if (globalSearchTimer)
     clearTimeout(globalSearchTimer)
   if (noticeTimer)
     clearTimeout(noticeTimer)
+  if (searchDebounceTimer)
+    clearTimeout(searchDebounceTimer)
+  if (relationSearchTimer)
+    clearTimeout(relationSearchTimer)
+  if (triageDupTimer)
+    clearTimeout(triageDupTimer)
 })
 </script>
 
@@ -5234,7 +5965,7 @@ onDestroy(() => {
     </div>
   </div>
 @endif
-  <div :if="authenticated" class="flex lg:overflow-hidden min-h-[100dvh] lg:h-[100dvh] text-ink phq-shell">
+  <div :if="authenticated" class="flex lg:overflow-hidden phq-viewport-h text-ink phq-shell">
     <a href="#main-content" class="phq-skip-link">Skip to main content</a>
     <!-- Mobile backdrop -->
     <div :if="sidebarOpen()" class="lg:hidden fixed inset-0 z-30 bg-black/50" @click="sidebarOpen.set(false)"></div>

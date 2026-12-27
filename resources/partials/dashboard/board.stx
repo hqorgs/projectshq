@@ -49,20 +49,20 @@
             <div class="flex gap-1.5 items-center pb-1.5 px-1 text-[12px]">
               <span class="flex items-center" :html="statusIconSvg(col)"></span>
               <span class="font-medium text-ink truncate" :text="col.name"></span>
-              <span class="text-[11px] text-subtle mono" :text="String(cardsInSwimlaneColumn(lane.cards, col.id).length)"></span>
+              <span class="text-[11px] text-subtle mono" :text="String(cardsInSwimlaneColumn(lane, col.id).length)"></span>
             </div>
             <div class="flex flex-col gap-1.5 min-h-[44px]">
               <div
-                :for="card in shownCards(cardsInSwimlaneColumn(lane.cards, col.id), lane.key + '::' + col.id)"
+                :for="card in visibleCardsInSwimlaneColumn(lane, col.id)"
                 :key="card.id"
                 :data-card-row="card.id"
                 draggable="true"
-                class="flex flex-col gap-1.5 p-2.5 cursor-grab group phq-card"
-                :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (selectedCardIds().includes(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
+                class="flex flex-col gap-1.5 p-2.5 cursor-grab group phq-card phq-cv-card"
+                :class="(card.priority === 'urgent' ? 'phq-card-urgent ' : '') + (draggingCardId() === card.id ? 'opacity-40 ' : '') + (selectedCardIdSet().has(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
                 @dragstart="onCardDragStart(card.id, $event)"
                 @dragend="stopDragging()"
-                @mouseenter="hoveredCardId.set(card.id)"
-                @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
+                @mouseenter="setHoveredCard(card.id)"
+                @mouseleave="clearHoveredCard(card.id)"
                 @contextmenu="openContextMenu(card, $event)"
                 @click="focusedCardId.set(card.id); openCardDrawer(card)"
               >
@@ -71,9 +71,9 @@
                     <input
                       type="checkbox"
                       class="shrink-0 h-3.5 w-3.5 cursor-pointer"
-                      :class="selectedCardIds().includes(card.id) ? '' : 'phq-hover-check'"
+                      :class="selectedCardIdSet().has(card.id) ? '' : 'phq-hover-check'"
                       :aria-label="'Select ' + card.card_key"
-                      :checked="selectedCardIds().includes(card.id)"
+                      :checked="selectedCardIdSet().has(card.id)"
                       @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
                     >
                     <span :if="showCardId()" :text="card.card_key"></span>
@@ -112,13 +112,19 @@
                   ></span>
                 </div>
               </div>
-              <button
-                :if="cardsInSwimlaneColumn(lane.cards, col.id).length > laneLimit(lane.key + '::' + col.id)"
-                type="button"
-                class="py-1.5 w-full text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
-                @click="growLane(lane.key + '::' + col.id)"
-                :text="'Show more · ' + (cardsInSwimlaneColumn(lane.cards, col.id).length - laneLimit(lane.key + '::' + col.id)) + ' hidden'"
-              ></button>
+              <div :if="remainingInSwimlaneColumn(lane, col.id) > 0" class="flex gap-1.5 items-center pt-1">
+                <button
+                  type="button"
+                  class="flex-1 py-1 text-[11px] btn-subtle"
+                  @click="loadMoreInSwimlaneColumn(lane.key, col.id, cardsInSwimlaneColumn(lane, col.id).length)"
+                  :text="'Load more (' + remainingInSwimlaneColumn(lane, col.id) + ' left)'"
+                ></button>
+                <button
+                  type="button"
+                  class="px-2 py-1 text-[11px] text-subtle hover:text-ink"
+                  @click="loadMoreInSwimlaneColumn(lane.key, col.id, cardsInSwimlaneColumn(lane, col.id).length, true)"
+                >All</button>
+              </div>
             </div>
           </div>
         </div>
@@ -132,14 +138,14 @@
         :for="col in visibleBoardColumns()"
         :key="col.id"
         class="flex flex-col shrink-0 max-h-full rounded-lg transition-colors"
-        :class="(collapsedBoardCols().includes(col.id) ? 'w-11 p-2 items-center bg-recessed/70 border border-subtle' : 'w-[300px] p-2 bg-recessed/55 border border-subtle') + (dragOverColumnId() === col.id ? ' phq-col-drop' : '')"
+        :class="(collapsedBoardColSet().has(col.id) ? 'w-11 p-2 items-center bg-recessed/70 border border-subtle' : 'w-[288px] xl:w-[300px] p-2 bg-recessed/55 border border-subtle') + (dragOverColumnId() === col.id ? ' phq-col-drop' : '')"
         @dragover="onColumnDragOver(col.id, $event)"
         @dragleave="onColumnDragLeave(col.id)"
         @drop="onColumnDrop(col.id, $event)"
       >
         <!-- Collapsed Column Rail -->
         <button
-          :if="collapsedBoardCols().includes(col.id)"
+          :if="collapsedBoardColSet().has(col.id)"
           type="button"
           class="flex flex-col gap-2 items-center py-2 w-full text-muted hover:text-ink"
           :title="'Expand ' + col.name"
@@ -151,7 +157,7 @@
         </button>
 
         <!-- Expanded Column -->
-        <div :if="!collapsedBoardCols().includes(col.id)" class="flex flex-col min-h-0 w-full">
+        <div :if="!collapsedBoardColSet().has(col.id)" class="flex flex-col min-h-0 w-full">
           <!-- Clean Linear Column Header -->
           <div class="flex gap-1.5 items-center justify-between pb-2 px-1">
             <div class="flex gap-2 items-center min-w-0">
@@ -199,7 +205,7 @@
             <input type="text" required class="px-2 py-1 w-full text-xs phq-input" aria-label="Column name" placeholder="Column name" :value="editColName()" @input="editColName.set(readInputVal($event))">
             <div class="flex gap-1.5 items-center">
               <input type="number" min="0" class="px-2 py-1 w-16 text-xs phq-input" aria-label="WIP limit" placeholder="WIP" :value="editColWip()" @input="editColWip.set(readInputVal($event))">
-              <select class="flex-1 px-2 py-1 text-xs phq-input" aria-label="Workflow state category" :value="editColStateCat()" @change="editColStateCat.set(readInputVal($event) as any)">
+              <select class="flex-1 px-2 py-1 text-xs phq-input" aria-label="Workflow state category" :value="editColStateCat()" @change="setEditColStateCatFromEvent($event)">
                 <option value="triage">Triage</option>
                 <option value="backlog">Backlog</option>
                 <option value="unstarted">Unstarted</option>
@@ -209,7 +215,7 @@
               </select>
             </div>
             <div class="flex gap-1.5 items-center">
-              <select class="flex-1 px-2 py-1 text-xs phq-input" aria-label="GitHub state mapping" :value="editColGhMap()" @change="editColGhMap.set(readInputVal($event) as any)">
+              <select class="flex-1 px-2 py-1 text-xs phq-input" aria-label="GitHub state mapping" :value="editColGhMap()" @change="setEditColGhMapFromEvent($event)">
                 <option value="open">GH: Open</option>
                 <option value="closed">GH: Closed</option>
                 <option value="none">GH: None</option>
@@ -240,21 +246,21 @@
           </div>
 
           <!-- Cards Stack -->
-          <div class="flex lg:overflow-y-auto flex-col gap-2 min-h-[72px] phq-scroll" @scroll="onLaneScroll($event, 'col-' + col.id, cardsInColumn(col.id).length)">
+          <div class="flex lg:overflow-y-auto flex-col gap-2 phq-scroll" :class="cardsInColumn(col.id).length === 0 && quickAddColumnId() === col.id ? 'min-h-0' : 'min-h-[72px]'" @scroll="onColumnScroll(col.id, $event)">
             <div
-              :for="card in shownCards(cardsInColumn(col.id), 'col-' + col.id)"
+              :for="card in visibleCardsInColumn(col.id)"
               :key="card.id"
               :data-card-row="card.id"
               draggable="true"
               class="flex flex-col gap-2 p-2.5 cursor-grab active:cursor-grabbing group phq-card"
-              @mouseenter="hoveredCardId.set(card.id)"
-              @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
+              @mouseenter="setHoveredCard(card.id)"
+              @mouseleave="clearHoveredCard(card.id)"
               @contextmenu="openContextMenu(card, $event)"
               @dragstart="onCardDragStart(card.id, $event)"
               @dragend="stopDragging()"
               @dragover="onInsertionDrag(card, $event)"
               @drop="onColumnDrop(col.id, $event, card.id)"
-              :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'border-t-2 border-[var(--accent)] ' : '') + (selectedCard()?.id === card.id || selectedCardIds().includes(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
+              :class="(inlineMenu()?.cardId === card.id ? '' : 'phq-cv-card ') + (card.priority === 'urgent' ? 'phq-card-urgent ' : '') + (draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'border-t-2 border-[var(--accent)] ' : '') + (selectedCard()?.id === card.id || selectedCardIdSet().has(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
               @click="focusedCardId.set(card.id); openCardDrawer(card)"
             >
               <!-- Row 1: Bulk Checkbox + Quiet Mono ID + Hover-Revealed Reorder + Assignee Avatar -->
@@ -263,10 +269,10 @@
                   <input
                     type="checkbox"
                     class="shrink-0 cursor-pointer"
-                    :class="selectedCardIds().includes(card.id) ? '' : 'phq-hover-check'"
+                    :class="selectedCardIdSet().has(card.id) ? '' : 'phq-hover-check'"
                     :disabled="bulkBusy()"
                     :aria-label="'Select ' + card.card_key"
-                    :checked="selectedCardIds().includes(card.id)"
+                    :checked="selectedCardIdSet().has(card.id)"
                     @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
                   >
                   <span :if="showCardId()" class="truncate" :text="card.card_key"></span>
@@ -328,7 +334,7 @@
                   ></button>
                   <div :if="inlineMenu()?.cardId === card.id && inlineMenu()?.kind === 'priority'" class="flex absolute left-0 top-6 z-30 flex-col p-1 w-32 text-xs phq-popover" @click.stop>
                     <button
-                      :for="p in (['urgent', 'high', 'medium', 'low'] as const)"
+                      :for="p in PRIORITY_OPTIONS"
                       :key="p"
                       type="button"
                       class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
@@ -396,23 +402,29 @@
                   <i class="h-3 w-3 i-hugeicons-comment-01"></i>
                   <span :text="String(card.comment_count)"></span>
                 </span>
-                <span :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined" class="mono phq-chip" :text="card.story_points + ' pts'"></span>
+                <span :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined" class="mono phq-chip" :text="card.story_points + 'p'"></span>
                 <span
                   :if="showCardDue() && dueDateBadge(card.due_date)"
-                  class="ml-auto font-medium text-[10px] mono"
+                  class="ml-auto shrink-0 whitespace-nowrap font-medium text-[10px] mono"
                   :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')"
                   :text="dueDateBadge(card.due_date)?.label || ''"
                 ></span>
               </div>
             </div>
 
-            <button
-              :if="cardsInColumn(col.id).length > laneLimit('col-' + col.id)"
-              type="button"
-              class="shrink-0 py-1.5 w-full text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
-              @click="growLane('col-' + col.id)"
-              :text="'Show more · ' + (cardsInColumn(col.id).length - laneLimit('col-' + col.id)) + ' hidden'"
-            ></button>
+            <div :if="remainingInColumn(col.id) > 0" class="flex gap-1.5 items-center pt-1 shrink-0">
+              <button
+                type="button"
+                class="flex-1 py-1.5 text-[11px] text-center btn-subtle"
+                @click="loadMoreInColumn(col.id)"
+                :text="'Load more (' + remainingInColumn(col.id) + ' remaining)'"
+              ></button>
+              <button
+                type="button"
+                class="px-2 py-1.5 text-[11px] text-subtle hover:text-ink"
+                @click="loadMoreInColumn(col.id, true)"
+              >Show all</button>
+            </div>
             <div :if="cardsInColumn(col.id).length === 0 && quickAddColumnId() !== col.id" class="flex flex-col gap-1.5 items-center justify-center py-6 text-[11px] text-subtle border border-dashed border-subtle rounded-md">
               <span :text="activeFilterChips().length > 0 && occupancy(col.id) > 0 ? 'No matching issues' : 'Drop issues here'"></span>
               <button :if="activeFilterChips().length > 0 && occupancy(col.id) > 0" type="button" class="text-[var(--accent-text)] hover:underline" @click="clearFilters()">Clear filters</button>
@@ -426,13 +438,14 @@
               required
               data-quick-add-input="true"
               class="px-2.5 py-1.5 w-full text-xs phq-input"
-              placeholder="Issue title..."
+              placeholder="Issue title… (Enter to add, Esc to close)"
               aria-label="Card title"
               :value="quickAddTitle()"
               @input="quickAddTitle.set(readInputVal($event))"
+              @keydown.escape="quickAddColumnId.set(null)"
             >
             <div class="flex flex-wrap gap-2 items-center justify-between">
-              <select class="px-2 py-1 text-[11px] phq-input" aria-label="Card priority" :value="quickAddPriority()" @change="quickAddPriority.set(readInputVal($event) as any)">
+              <select class="px-2 py-1 text-[11px] phq-input" aria-label="Card priority" :value="quickAddPriority()" @change="setQuickAddPriorityFromEvent($event)">
                 <option value="urgent">Urgent</option>
                 <option value="high">High</option>
                 <option value="medium">Medium</option>

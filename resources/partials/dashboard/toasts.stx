@@ -1,4 +1,4 @@
-<div :if="notice() || errorBanner()" class="flex bottom-4 fixed right-4 z-[60] flex-col gap-2 max-w-sm">
+<div :if="notice() || errorBanner()" class="flex phq-toast-dock fixed right-4 z-[60] flex-col gap-2 max-w-sm">
   <div :if="notice()" role="status" class="flex gap-2.5 items-center justify-between px-3.5 py-2.5 text-xs phq-popover phq-toast-in">
     <span class="flex gap-2 items-center min-w-0">
       <span class="shrink-0 h-2 w-2 bg-[#10b981] rounded-full"></span>

@@ -7,16 +7,23 @@
         <span class="flex items-center" :html="priorityIconSvg(peekCard()?.priority || 'medium')"></span>
       </div>
       <div class="flex gap-1.5 items-center">
-        <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="openPeekInDrawer()">Open Full Issue</button>
+        <button type="button" data-initial-focus="true" class="px-2.5 h-7 text-xs btn-primary" @click="openPeekInDrawer()">Open Full Issue</button>
         <button type="button" class="px-1 text-subtle hover:text-ink" aria-label="Close peek" @click="peekCardId.set(null)">&times;</button>
       </div>
     </div>
     <h3 class="font-semibold text-base text-ink" :text="peekCard()?.title || ''"></h3>
+    <div :if="(peekCard()?.labels || []).length > 0" class="flex flex-wrap gap-1">
+      <span :for="lbl in (peekCard()?.labels || [])" :key="lbl.name" class="phq-chip">
+        <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + lbl.color"></span>
+        <span :text="lbl.name"></span>
+      </span>
+    </div>
     <div :if="peekCard()?.description" class="overflow-y-auto max-h-60 text-muted text-xs phq-md phq-scroll" :html="renderMarkdownSafe(peekCard()?.description || '')"></div>
     <p :if="!peekCard()?.description" class="text-subtle text-xs">No description yet.</p>
     <div class="flex flex-wrap gap-2 items-center pt-2 text-[11px] text-subtle border-subtle border-t">
       <span :text="columnNameById(peekCard()?.column_id || 0)"></span>
       <span :if="peekCard()?.assignee_name" :text="'· ' + (peekCard()?.assignee_name || '')"></span>
+      <span :if="peekCard()?.story_points != null" class="mono" :text="'· ' + peekCard()?.story_points + 'p'"></span>
       <span :if="peekCard()?.due_date" class="mono" :text="'· Due ' + formatShortDate(peekCard()?.due_date)"></span>
     </div>
   </div>

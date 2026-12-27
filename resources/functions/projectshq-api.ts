@@ -116,6 +116,7 @@ export interface PhqBurndownPoint {
 export interface PhqBurndown {
   sprint_id: number
   total_scope: number
+  measure?: 'points' | 'cards'
   points: PhqBurndownPoint[]
 }
 
@@ -483,35 +484,62 @@ export function priorityIconSvg(priority: string): string {
   return `<svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2" y="8" width="2.3" height="4" rx="0.8" fill="${barColor}" fill-opacity="${b1}"/><rect x="5.85" y="5.5" width="2.3" height="6.5" rx="0.8" fill="${barColor}" fill-opacity="${b2}"/><rect x="9.7" y="3" width="2.3" height="9" rx="0.8" fill="${barColor}" fill-opacity="${b3}"/></svg>`
 }
 
+const initialsCache = new Map<string, string>()
+
 export function userInitials(name: string | null | undefined): string {
-  const parts = String(name || '').trim().split(/\s+/).filter(Boolean)
-  const first = parts[0]
-  if (!first)
+  const raw = String(name || '').trim()
+  if (!raw)
     return '?'
-  if (parts.length === 1)
-    return first.slice(0, 2).toUpperCase()
-  const last = parts[parts.length - 1] || ''
-  return `${first[0] || ''}${last[0] || ''}`.toUpperCase()
+  const hit = initialsCache.get(raw)
+  if (hit !== undefined)
+    return hit
+  const parts = raw.split(/\s+/).filter(Boolean)
+  const first = parts[0]
+  const res = !first
+    ? '?'
+    : parts.length === 1
+      ? first.slice(0, 2).toUpperCase()
+      : `${first[0] || ''}${(parts[parts.length - 1] || '')[0] || ''}`.toUpperCase()
+  if (initialsCache.size > 512)
+    initialsCache.clear()
+  initialsCache.set(raw, res)
+  return res
 }
 
 const AVATAR_SWATCHES = ['#4a52d6', '#3b82f6', '#0ea5e9', '#10b981', '#d97706', '#e11d48', '#8b5cf6', '#64748b'] as const
+const avatarColorCache = new Map<string, string>()
 
 export function avatarColor(name: string | null | undefined): string {
   const input = String(name || '')
+  const hit = avatarColorCache.get(input)
+  if (hit !== undefined)
+    return hit
   let hash = 0
   for (let i = 0; i < input.length; i++)
     hash = ((hash << 5) - hash + input.charCodeAt(i)) | 0
-  return AVATAR_SWATCHES[Math.abs(hash) % AVATAR_SWATCHES.length] ?? '#4a52d6'
+  const color = AVATAR_SWATCHES[Math.abs(hash) % AVATAR_SWATCHES.length] ?? '#4a52d6'
+  if (avatarColorCache.size > 512)
+    avatarColorCache.clear()
+  avatarColorCache.set(input, color)
+  return color
 }
+
+const shortDateCache = new Map<string, string>()
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const
 
 export function formatShortDate(iso: string | null | undefined): string {
   if (!iso)
     return ''
-  const date = new Date(`${iso.slice(0, 10)}T00:00:00Z`)
-  if (Number.isNaN(date.getTime()))
-    return iso.slice(0, 10)
-  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
-  return `${months[date.getUTCMonth()]} ${date.getUTCDate()}`
+  const day = iso.slice(0, 10)
+  const hit = shortDateCache.get(day)
+  if (hit !== undefined)
+    return hit
+  const date = new Date(`${day}T00:00:00Z`)
+  const formatted = Number.isNaN(date.getTime()) ? day : `${SHORT_MONTHS[date.getUTCMonth()]} ${date.getUTCDate()}`
+  if (shortDateCache.size > 512)
+    shortDateCache.clear()
+  shortDateCache.set(day, formatted)
+  return formatted
 }
 
 /** A span of hours as "5h" or "2.5d"; "None yet" before there is anything to average. */
@@ -543,6 +571,8 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   if (!iso)
     return 'never'
   const diffSec = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000))
+  if (diffSec < 15)
+    return 'just now'
   if (diffSec < 60)
     return `${diffSec}s ago`
   if (diffSec < 3600)
@@ -552,12 +582,40 @@ export function formatRelativeDate(iso: string | null | undefined): string {
   return `${Math.floor(diffSec / 86400)}d ago`
 }
 
-export function dueDateBadge(dueDate: string | null | undefined, now = new Date()): { label: string, tone: string } | null {
+let dueBadgeCacheDay = ''
+const dueBadgeCache = new Map<string, { label: string, tone: string }>()
+
+export function dueDateBadge(dueDate: string | null | undefined, now?: Date): { label: string, tone: string } | null {
   if (!dueDate)
     return null
+  const dayStr = dueDate.slice(0, 10)
+  if (!now) {
+    const d = new Date()
+    const key = `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+    if (key !== dueBadgeCacheDay) {
+      dueBadgeCacheDay = key
+      dueBadgeCache.clear()
+    }
+    const hit = dueBadgeCache.get(dayStr)
+    if (hit !== undefined)
+      return hit
+    const today = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate())
+    const diffDays = Math.round((new Date(`${dayStr}T00:00:00Z`).getTime() - today) / 86400_000)
+    const badge = diffDays < 0
+      ? { label: `${Math.abs(diffDays)}d overdue`, tone: '#e11d48' }
+      : diffDays === 0
+        ? { label: 'Due today', tone: '#f59e0b' }
+        : diffDays <= 3
+          ? { label: `In ${diffDays}d`, tone: '#f59e0b' }
+          : { label: dayStr.slice(5, 10), tone: '#64748b' }
+    if (dueBadgeCache.size > 512)
+      dueBadgeCache.clear()
+    dueBadgeCache.set(dayStr, badge)
+    return badge
+  }
   // Compare calendar days in the viewer's timezone, without DST-hour drift.
   const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
-  const diffDays = Math.round((new Date(`${dueDate.slice(0, 10)}T00:00:00Z`).getTime() - today) / 86400_000)
+  const diffDays = Math.round((new Date(`${dayStr}T00:00:00Z`).getTime() - today) / 86400_000)
   if (diffDays < 0)
     return { label: `${Math.abs(diffDays)}d overdue`, tone: '#e11d48' }
   if (diffDays === 0)

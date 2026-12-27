@@ -2,7 +2,7 @@
   <PageHeading title="Inbox" hint="Assignments, @mentions, comments, and linked pull request transitions. Use J/K, Enter, E.">
     <div class="flex overflow-x-auto items-center p-0.5 max-w-full text-xs whitespace-nowrap bg-recessed border border-line rounded-md phq-tabs">
       <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'all' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('all')">All</button>
-      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'unread' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('unread')">Unread</button>
+      <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'unread' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('unread')" :text="unreadInboxCount() > 0 ? ('Unread (' + unreadInboxCount() + ')') : 'Unread'"></button>
       <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'mentions' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('mentions')">Mentions</button>
       <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'assigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('assigned')">Assigned</button>
       <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="inboxFilter() === 'snoozed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="setInboxTab('snoozed')">Snoozed</button>
@@ -23,10 +23,10 @@
       <div
         :for="(item, idx) in visibleInboxItems()"
         :key="item.id"
-        class="flex flex-wrap sm:flex-nowrap gap-x-2 gap-y-1 items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 phq-row"
+        class="flex flex-wrap sm:flex-nowrap gap-x-2 gap-y-1 items-center justify-between px-3 sm:px-4 py-2.5 sm:py-3 phq-row phq-cv-row"
         :class="(inboxFocusedIndex() === idx || selectedInboxItem()?.id === item.id) ? 'phq-row-focused' : ''"
       >
-        <button type="button" class="flex sm:flex-1 gap-2.5 items-center min-w-0 w-full sm:w-auto text-left" @click="inboxFocusedIndex.set(idx); selectedInboxId.set(item.id); markInboxItemRead(item.id); if (typeof window !== 'undefined' && window.innerWidth < 1024) void openInboxItem(item)">
+        <button type="button" class="flex sm:flex-1 gap-2.5 items-center min-w-0 w-full sm:w-auto text-left" @click="inboxFocusedIndex.set(idx); selectedInboxId.set(item.id); markInboxItemRead(item.id); if (typeof window !== 'undefined' && window.innerWidth < 1024) void openInboxItem(item)" @dblclick="void openInboxItem(item)">
           <span class="shrink-0 h-2 w-2 rounded-full" :class="isInboxItemUnread(item) ? 'bg-[var(--accent)]' : 'bg-transparent'"></span>
           <span class="flex items-center justify-center shrink-0 h-6 w-6 font-semibold text-[10px] text-white rounded-full" :style="'background: ' + avatarColor(item.actor_name)" :text="userInitials(item.actor_name)"></span>
           <div class="flex flex-1 flex-col min-w-0">
@@ -66,9 +66,9 @@
     <h3 class="font-semibold text-ink text-sm" :text="selectedInboxItem()?.card_title || selectedInboxItem()?.summary || ''"></h3>
     <p class="leading-relaxed text-muted text-xs" :text="(selectedInboxItem()?.actor_name || '') + ' · ' + (selectedInboxItem()?.summary || '')"></p>
     <div class="flex flex-wrap gap-1.5 pt-2 border-subtle border-t">
-      <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="selectedInboxItem() && void openInboxItem(selectedInboxItem()!)">Open Issue</button>
-      <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedInboxItem() && void setServerInboxState(selectedInboxItem()!.id, { snooze_until: new Date(Date.now() + 86400_000).toISOString() })">Snooze 24h</button>
-      <button type="button" class="px-2 h-7 text-xs btn-subtle" @click="selectedInboxItem() && void setServerInboxState(selectedInboxItem()!.id, { archive: true })">Dismiss</button>
+      <button type="button" class="px-2.5 h-7 text-xs btn-primary" @click="openSelectedInboxItem()">Open Issue</button>
+      <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="snoozeSelectedInboxItem()">Snooze 24h</button>
+      <button type="button" class="px-2 h-7 text-xs btn-subtle" @click="dismissSelectedInboxItem()">Dismiss</button>
     </div>
   </aside>
   </div>

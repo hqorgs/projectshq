@@ -18,6 +18,8 @@ const headDescription = typeof pageDescription !== 'undefined' && pageDescriptio
 const headPath = typeof canonicalPath !== 'undefined' && canonicalPath ? canonicalPath : '/'
 const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
 </script>
+<head>
+<meta name="referrer" content="same-origin">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ headTitle }}</title>
@@ -68,3 +70,4 @@ document.head.append(Object.assign(document.createElement('link'), {
 }))
 </script>
 <noscript><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet"></noscript>
+</head>

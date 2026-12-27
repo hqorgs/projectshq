@@ -20,11 +20,17 @@
   <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('assignee', contextMenu()?.cardId)">
     <span>Assignee...</span><span class="phq-kbd">A</span>
   </button>
+  <button :if="user()" type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('assign-me')">
+    <span>Assign to me</span><span class="phq-kbd">M</span>
+  </button>
   <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('labels', contextMenu()?.cardId)">
     <span>Add label...</span><span class="phq-kbd">L</span>
   </button>
   <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('due', contextMenu()?.cardId)">
     <span>Due date...</span><span class="phq-kbd">D</span>
+  </button>
+  <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="openQuickPicker('estimate', contextMenu()?.cardId)">
+    <span>Estimate...</span><span class="phq-kbd">E</span>
   </button>
   <div class="my-1 h-px bg-[var(--border-2)]"></div>
   <button type="button" class="flex gap-2 items-center justify-between px-2 py-1.5 text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="runContextAction('copy-id')">

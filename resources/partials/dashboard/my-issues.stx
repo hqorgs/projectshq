@@ -7,6 +7,14 @@
       <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'completed' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('completed')" :text="'Completed' + (myIssuesCounts().completed ? ' (' + myIssuesCounts().completed + ')' : '')"></button>
       <button type="button" class="px-2.5 h-6 rounded transition-colors" :class="myIssuesTab() === 'unassigned' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="loadMyIssues('unassigned')" :text="'Unassigned' + (myIssuesCounts().unassigned ? ' (' + myIssuesCounts().unassigned + ')' : '')"></button>
     </div>
+    <input
+      type="search"
+      class="px-2.5 h-7 w-44 text-xs phq-input"
+      placeholder="Filter my issues…"
+      aria-label="Filter my issues"
+      :value="myIssuesFilter()"
+      @input="myIssuesFilter.set(readInputVal($event))"
+    >
     <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="loadMyIssues()">Refresh</button>
   </PageHeading>
 
@@ -17,10 +25,10 @@
     </div>
     <div :if="!myIssuesLoading()" class="flex flex-col">
       <button
-        :for="issue in myIssuesList()"
+        :for="issue in filteredMyIssues()"
         :key="issue.id"
         type="button"
-        class="flex gap-3 items-center justify-between px-4 h-10 text-left phq-row"
+        class="flex gap-3 items-center justify-between px-4 h-10 text-left phq-row phq-cv-row"
         @click="openRemoteCard(issue.board_id, issue)"
       >
         <div class="flex flex-1 gap-2 items-center min-w-0">
@@ -34,7 +42,7 @@
           <span :if="issue.due_date" class="text-[11px] mono" :style="'color: ' + (dueDateBadge(issue.due_date)?.tone || 'var(--text-3)')" :text="formatShortDate(issue.due_date)"></span>
         </div>
       </button>
-      <div :if="myIssuesList().length === 0" class="py-12 text-center text-subtle text-xs">No issues in this view.</div>
+      <div :if="filteredMyIssues().length === 0" class="py-12 text-center text-subtle text-xs" :text="myIssuesFilter().trim() ? 'No matching issues.' : 'No issues in this view.'"></div>
     </div>
   </div>
 </section>

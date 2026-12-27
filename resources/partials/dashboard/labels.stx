@@ -2,19 +2,20 @@
   <div class="flex flex-col gap-3.5 p-5 max-h-[80vh] max-w-md w-full phq-popover">
     <div class="flex items-center justify-between">
       <h2 class="font-semibold text-ink text-sm">Workspace Labels</h2>
-      <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="labelsModalOpen.set(false)">&times;</button>
+      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="labelsModalOpen.set(false)">&times;</button>
     </div>
     <form class="flex flex-col gap-2" @submit="createWorkspaceLabelSubmit">
       <div class="flex gap-1.5">
-        <input type="text" required class="flex-1 px-2.5 h-8 text-xs phq-input" placeholder="New label name…" :value="newWsLabelName()" @input="newWsLabelName.set(readInputVal($event))">
+        <input type="text" required data-initial-focus="true" class="flex-1 px-2.5 h-8 text-xs phq-input" placeholder="New label name…" aria-label="New label name" :value="newWsLabelName()" @input="newWsLabelName.set(readInputVal($event))">
         <button type="submit" :disabled="wsLabelBusy() || !newWsLabelName().trim()" class="px-3 h-8 text-xs btn-primary">Add</button>
       </div>
-      <div class="flex gap-1.5 items-center">
+      <div class="flex gap-1.5 items-center" role="group" aria-label="New label color">
         <button
           :for="swatch in PRESET_COLORS"
           :key="swatch"
           type="button"
           class="h-4 w-4 rounded-full"
+          :aria-label="'Label color ' + swatch"
           :style="'background: ' + swatch + (newWsLabelColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px ' + swatch : '')"
           @click="newWsLabelColor.set(swatch)"
         ></button>
@@ -33,12 +34,13 @@
             <button type="submit" class="px-2 h-6 text-[11px] btn-primary">Save</button>
             <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="editingWsLabelId.set(null)">Cancel</button>
           </div>
-          <div class="flex gap-1 items-center">
+          <div class="flex gap-1 items-center" role="group" aria-label="Edit label color">
             <button
               :for="swatch in PRESET_COLORS"
               :key="swatch"
               type="button"
               class="h-3.5 w-3.5 rounded-full"
+              :aria-label="'Label color ' + swatch"
               :style="'background: ' + swatch + (editWsLabelColor() === swatch ? '; box-shadow: 0 0 0 1.5px var(--bg), 0 0 0 3px ' + swatch : '')"
               @click="editWsLabelColor.set(swatch)"
             ></button>

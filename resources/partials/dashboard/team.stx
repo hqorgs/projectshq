@@ -75,7 +75,7 @@
     </div>
     <form class="flex flex-wrap gap-2 items-center" @submit="sendTeamInvitation">
       <input type="email" required class="flex-1 px-2.5 h-8 min-w-[200px] text-xs phq-input" placeholder="teammate@company.com" :value="inviteEmailDraft()" @input="inviteEmailDraft.set(readInputVal($event))">
-      <select class="px-2 h-8 text-xs phq-input" aria-label="Invitation role" :value="inviteRoleDraft()" @change="inviteRoleDraft.set(readInputVal($event) as any)">
+      <select class="px-2 h-8 text-xs phq-input" aria-label="Invitation role" :value="inviteRoleDraft()" @change="setInviteRoleFromEvent($event)">
         <option value="member">Member</option>
         <option value="admin">Admin</option>
       </select>

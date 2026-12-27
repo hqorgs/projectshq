@@ -1,5 +1,5 @@
 <div :if="projectSettingsOpen() && activeBoard()" role="dialog" aria-modal="true" aria-label="Project settings" id="project-settings-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[56] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">
-  <form class="flex flex-col gap-3.5 p-5 max-w-md w-full phq-popover" @submit="submitProjectSettings">
+  <form class="flex overflow-y-auto flex-col gap-3.5 p-5 max-h-[88dvh] max-w-md w-full phq-popover phq-scroll" @submit="submitProjectSettings">
     <div class="flex items-center justify-between">
       <h2 class="font-semibold text-ink text-sm">Project Settings</h2>
       <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">&times;</button>
@@ -53,13 +53,13 @@
       <textarea rows="2" class="px-2 py-1 text-xs phq-input" placeholder="Default description…" :value="newTplDesc()" @input="newTplDesc.set(readInputVal($event))"></textarea>
       <textarea rows="2" class="px-2 py-1 text-xs phq-input" placeholder="Default checklist items (one per line)…" :value="newTplChecklist()" @input="newTplChecklist.set(readInputVal($event))"></textarea>
       <div class="flex gap-1.5 items-center">
-        <select class="px-2 h-7 text-xs phq-input" :value="newTplPriority()" @change="newTplPriority.set(readInputVal($event) as any)">
+        <select class="px-2 h-7 text-xs phq-input" :value="newTplPriority()" @change="setNewTplPriorityFromEvent($event)">
           <option value="urgent">Urgent</option>
           <option value="high">High</option>
           <option value="medium">Medium</option>
           <option value="low">Low</option>
         </select>
-        <select class="px-2 h-7 text-xs phq-input" :value="newTplType()" @change="newTplType.set(readInputVal($event) as any)">
+        <select class="px-2 h-7 text-xs phq-input" :value="newTplType()" @change="setNewTplTypeFromEvent($event)">
           <option value="task">Task</option>
           <option value="bug">Bug</option>
           <option value="feature">Feature</option>

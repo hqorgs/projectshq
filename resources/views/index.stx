@@ -165,25 +165,25 @@ function toggleTheme(): void {
         <p class="mt-5 leading-relaxed text-base text-muted">
           Keyboard-first issue tracking, cycles, roadmaps, and dense board &amp; list views in one crisp workspace. Automatically sync every GitHub repository issue and pull request.
         </p>
-        <div class="flex flex-wrap gap-3 items-center mt-8">
+        <div class="flex flex-wrap gap-2.5 items-center mt-8">
           @if(signedIn)
-            <a href="/dashboard" class="inline-flex gap-2 items-center px-5 py-2.5 text-sm btn-primary">
+            <a href="/dashboard" class="inline-flex gap-1.5 items-center whitespace-nowrap px-4 py-2.5 text-sm btn-primary">
               <span>Open workspace</span>
               <i class="h-4 w-4 i-hugeicons-arrow-right-01"></i>
             </a>
           @else
-            <a href="/register" class="inline-flex gap-2 items-center px-5 py-2.5 text-sm btn-primary">
-              <span>Start free workspace</span>
+            <a href="/register" class="inline-flex gap-1.5 items-center whitespace-nowrap px-4 py-2.5 text-sm btn-primary">
+              <span>Start free</span>
               <i class="h-4 w-4 i-hugeicons-arrow-right-01"></i>
             </a>
           @endif
-          <a href="https://github.com/hqorgs/projectshq/releases" target="_blank" rel="noreferrer" class="inline-flex gap-2 items-center px-4 py-2.5 text-sm btn-ghost">
+          <a href="https://github.com/hqorgs/projectshq/releases" target="_blank" rel="noreferrer" class="inline-flex gap-1.5 items-center whitespace-nowrap px-3.5 py-2.5 text-sm btn-ghost">
             <i class="h-4 w-4 i-hugeicons-laptop"></i>
-            <span>macOS 1.0 RC</span>
+            <span>macOS App</span>
           </a>
-          <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="inline-flex gap-2 items-center px-4 py-2.5 text-sm btn-ghost">
+          <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="inline-flex gap-1.5 items-center whitespace-nowrap px-3.5 py-2.5 text-sm btn-ghost">
             <i class="h-4 w-4 i-hugeicons-github"></i>
-            <span>View source</span>
+            <span>GitHub</span>
           </a>
         </div>
       </div>

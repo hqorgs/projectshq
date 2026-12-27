@@ -48,13 +48,13 @@
       <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial status" :value="String(createColumnId())" @change="createColumnId.set(Number(readInputVal($event)))">
         <option :for="col in columns()" :key="col.id" :value="String(col.id)" :text="col.name"></option>
       </select>
-      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial priority" :value="createPriority()" @change="createPriority.set(readInputVal($event) as any)">
+      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial priority" :value="createPriority()" @change="setCreatePriorityFromEvent($event)">
         <option value="urgent">Urgent</option>
         <option value="high">High</option>
         <option value="medium">Medium</option>
         <option value="low">Low</option>
       </select>
-      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial type" :value="createType()" @change="createType.set(readInputVal($event) as any)">
+      <select class="px-2 h-6 text-[11px] phq-input" aria-label="Initial type" :value="createType()" @change="setCreateTypeFromEvent($event)">
         <option value="task">Task</option>
         <option value="bug">Bug</option>
         <option value="feature">Feature</option>
@@ -71,6 +71,21 @@
       </select>
       <input type="number" min="0" class="px-2 h-6 w-16 text-[11px] phq-input" placeholder="Pts" aria-label="Story points" :value="createPoints()" @input="createPoints.set(readInputVal($event))">
       <input type="date" class="px-2 h-6 text-[11px] phq-input" aria-label="Due date" :value="createDueDate()" @input="createDueDate.set(readInputVal($event))">
+    </div>
+
+    <div :if="workspaceLabels().length > 0" class="flex flex-wrap gap-1.5 items-center px-4 py-2 border-subtle border-t">
+      <span class="text-[11px] text-subtle">Labels:</span>
+      <button
+        :for="wl in workspaceLabels().slice(0, 10)"
+        :key="wl.id"
+        type="button"
+        class="inline-flex gap-1.5 items-center px-2 py-0.5 text-[11px] border rounded-full transition-colors"
+        :class="createLabels().some(l => l.name.toLowerCase() === wl.name.toLowerCase()) ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-muted hover:text-ink hover:bg-[var(--hover)]'"
+        @click="toggleCreateLabel(wl)"
+      >
+        <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + wl.color"></span>
+        <span :text="wl.name"></span>
+      </button>
     </div>
 
     <div class="flex flex-wrap gap-3 items-center justify-between px-4 py-2.5 bg-recessed/50 border-subtle border-t">

@@ -1,9 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
-  <head>
-    <meta name="referrer" content="same-origin">
-    @include('head')
-  </head>
+  @include('head')
   <body class="min-h-[100dvh] antialiased text-ink bg-canvas">
     <main id="main" tabindex="-1">
       @yield('content')

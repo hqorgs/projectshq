@@ -83,7 +83,7 @@
           </div>
         </div>
 
-        <button :for="milestone in timeline().milestones" :key="milestone.card.id" type="button" class="flex relative items-center h-7 text-left hover:bg-[var(--hover)] rounded transition-colors" @click="openCardDrawer(milestone.card)">
+        <button :for="milestone in timeline().milestones.slice(0, scheduledRenderLimit())" :key="milestone.card.id" type="button" class="flex relative items-center h-7 text-left hover:bg-[var(--hover)] rounded transition-colors" @click="openCardDrawer(milestone.card)">
           <span class="flex gap-1.5 items-center shrink-0 pr-3 min-w-0 w-52">
             <span class="flex items-center shrink-0" :html="statusIconSvg(columnById().get(milestone.card.column_id))"></span>
             <span class="shrink-0 text-[11px] text-subtle mono" :text="milestone.card.card_key"></span>
@@ -98,13 +98,16 @@
   </div>
 
   <div class="p-4 panel">
-    <h3 class="mb-2.5 font-semibold text-[13px] text-ink">Scheduled Milestones</h3>
+    <div class="flex items-center justify-between mb-2.5">
+      <h3 class="font-semibold text-[13px] text-ink">Scheduled Milestones</h3>
+      <span class="text-[11px] text-subtle mono" :text="scheduledCards().length + ' issues'"></span>
+    </div>
     <div class="flex flex-col">
       <button
-        :for="card in scheduledCards()"
+        :for="card in visibleScheduledCards()"
         :key="card.id"
         type="button"
-        class="flex gap-3 items-center justify-between px-1.5 h-10 text-left phq-row"
+        class="flex gap-3 items-center justify-between px-1.5 h-10 text-left phq-row phq-cv-row"
         @click="openCardDrawer(card)"
       >
         <div class="flex flex-1 gap-2 items-center min-w-0">
@@ -117,14 +120,21 @@
           <span class="text-[11px] mono" :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-2)')" :text="formatShortDate(card.due_date)"></span>
         </div>
       </button>
+      <div :if="remainingScheduledCards() > 0" class="flex gap-2 items-center justify-center pt-2">
+        <button type="button" class="px-3 py-1 text-[11px] btn-subtle" @click="loadMoreScheduledCards()" :text="'Load 60 more (' + remainingScheduledCards() + ' remaining)'"></button>
+        <button type="button" class="px-2 py-1 text-[11px] text-subtle hover:text-ink" @click="loadMoreScheduledCards(true)">Show all</button>
+      </div>
       <div :if="scheduledCards().length === 0" class="py-8 text-center text-subtle text-xs">No issues have due dates set yet. Schedule any issue below.</div>
     </div>
   </div>
 
   <div :if="unscheduledCards().length > 0" class="p-4 panel">
-    <h3 class="mb-2.5 font-semibold text-[13px] text-ink">Unscheduled Issues</h3>
+    <div class="flex items-center justify-between mb-2.5">
+      <h3 class="font-semibold text-[13px] text-ink">Unscheduled Issues</h3>
+      <span class="text-[11px] text-subtle mono" :text="unscheduledCards().length + ' issues'"></span>
+    </div>
     <div class="flex flex-col">
-      <div :for="card in unscheduledCards()" :key="card.id" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row">
+      <div :for="card in visibleUnscheduledCards()" :key="card.id" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row phq-cv-row">
         <button type="button" class="flex flex-1 gap-2 items-center min-w-0 text-left" @click="openCardDrawer(card)">
           <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
           <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
@@ -136,6 +146,10 @@
           :aria-label="'Schedule due date for ' + card.card_key"
           @change="if (readInputVal($event)) inlineUpdateCard(card.id, { due_date: readInputVal($event) })"
         >
+      </div>
+      <div :if="remainingUnscheduledCards() > 0" class="flex gap-2 items-center justify-center pt-2">
+        <button type="button" class="px-3 py-1 text-[11px] btn-subtle" @click="loadMoreUnscheduledCards()" :text="'Load 60 more (' + remainingUnscheduledCards() + ' remaining)'"></button>
+        <button type="button" class="px-2 py-1 text-[11px] text-subtle hover:text-ink" @click="loadMoreUnscheduledCards(true)">Show all</button>
       </div>
     </div>
   </div>

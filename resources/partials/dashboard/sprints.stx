@@ -34,7 +34,7 @@
       </div>
     </div>
     <div class="grid gap-2.5 grid-cols-2 sm:grid-cols-3 md:grid-cols-5">
-      <div :for="vc in (cycleVelocity()?.cycles?.length ? cycleVelocity()!.cycles : completedVelocityCycles())" :key="vc.id" class="flex flex-col gap-1.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
+      <div :for="vc in velocityCyclesList()" :key="vc.id" class="flex flex-col gap-1.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
         <span class="font-medium text-[11px] text-ink truncate" :text="vc.name"></span>
         <div class="overflow-hidden h-1.5 w-full bg-recessed rounded-full">
           <div class="h-full bg-[var(--accent)] rounded-full" :style="'width: ' + Math.min(100, vc.committed_cards ? Math.round(((vc.delivered_cards || 0) / vc.committed_cards) * 100) : 0) + '%'"></div>
@@ -96,8 +96,8 @@
     <!-- Cycle Insights 4-Stat Strip -->
     <div :if="sp.status === 'active' && cycleInsights() && cycleInsights()?.sprint_id === sp.id" class="grid gap-2 grid-cols-2 sm:grid-cols-4">
       <div class="flex flex-col gap-0.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
-        <span class="text-[10px] text-subtle">Completion</span>
-        <span class="font-semibold text-ink text-sm mono" :text="(cycleInsights()?.completion_rate ?? 0) + '%'"></span>
+        <span class="text-[10px] text-subtle">Issues Done</span>
+        <span class="font-semibold text-ink text-sm mono" :text="(cycleInsights()?.completion_rate ?? 0) + '% · ' + (cycleInsights()?.done_cards ?? 0) + '/' + (cycleInsights()?.total_cards ?? 0)"></span>
       </div>
       <div class="flex flex-col gap-0.5 p-2.5 bg-recessed/50 border border-subtle rounded-md">
         <span class="text-[10px] text-subtle">Avg Cycle Time</span>
@@ -148,13 +148,13 @@
       </svg>
       <div class="flex items-center justify-between text-[10px] text-subtle mono">
         <span :text="activeBurndownSvg()?.startLabel || ''"></span>
-        <span :text="'Scope: ' + (activeBurndown()?.total_scope || 0) + ' pts'"></span>
+        <span :text="'Scope: ' + (activeBurndown()?.total_scope || 0) + (activeBurndown()?.measure === 'cards' ? ' issues' : ' pts')"></span>
         <span :text="activeBurndownSvg()?.endLabel || ''"></span>
       </div>
     </div>
 
     <div class="flex flex-col">
-      <div :for="card in cardsInSprint(sp.id)" :key="card.id" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row">
+      <div :for="card in visibleCardsInSprint(sp.id)" :key="card.id" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row phq-cv-row">
         <button type="button" class="flex flex-1 gap-2 items-center min-w-0 text-left" @click="openCardDrawer(card)">
           <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
           <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
@@ -170,8 +170,12 @@
             :title="card.assignee_name || ''"
             :text="userInitials(card.assignee_name)"
           ></span>
-          <button type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="inlineUpdateCard(card.id, { sprint_id: null })">Backlog</button>
+          <button type="button" class="px-2 h-6 text-[11px] btn-ghost" title="Remove from cycle" @click="inlineUpdateCard(card.id, { sprint_id: null })">Move to backlog</button>
         </div>
+      </div>
+      <div :if="remainingInSprint(sp.id) > 0" class="flex gap-2 items-center justify-center pt-2">
+        <button type="button" class="px-3 py-1 text-[11px] btn-subtle" @click="loadMoreInSprint(sp.id)" :text="'Load more (' + remainingInSprint(sp.id) + ' remaining)'"></button>
+        <button type="button" class="px-2 py-1 text-[11px] text-subtle hover:text-ink" @click="loadMoreInSprint(sp.id, true)">Show all</button>
       </div>
       <div :if="cardsInSprint(sp.id).length === 0" class="py-4 text-subtle text-xs">No issues assigned to this cycle yet.</div>
     </div>
@@ -184,7 +188,7 @@
       <span class="text-[11px] text-subtle mono" :text="cardsInSprint(null).length + ' issues'"></span>
     </div>
     <div class="flex flex-col">
-      <div :for="card in cardsInSprint(null)" :key="card.id" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row">
+      <div :for="card in visibleBacklogCards()" :key="card.id" class="flex gap-2.5 items-center justify-between px-1.5 h-9 phq-row phq-cv-row">
         <button type="button" class="flex flex-1 gap-2 items-center min-w-0 text-left" @click="openCardDrawer(card)">
           <span class="flex items-center shrink-0" :html="priorityIconSvg(card.priority)"></span>
           <span class="shrink-0 text-[11px] text-subtle mono" :text="card.card_key"></span>
@@ -210,6 +214,10 @@
             :text="'+ Add to ' + (openCycles()[0]?.name || 'Cycle')"
           ></button>
         </div>
+      </div>
+      <div :if="remainingBacklogCards() > 0" class="flex gap-2 items-center justify-center pt-2">
+        <button type="button" class="px-3 py-1 text-[11px] btn-subtle" @click="loadMoreBacklogCards()" :text="'Load 60 more (' + remainingBacklogCards() + ' remaining)'"></button>
+        <button type="button" class="px-2 py-1 text-[11px] text-subtle hover:text-ink" @click="loadMoreBacklogCards(true)">Show all</button>
       </div>
       <div :if="cardsInSprint(null).length === 0" class="py-6 text-center text-subtle text-xs">Backlog is empty. Every issue is scheduled in a cycle.</div>
     </div>

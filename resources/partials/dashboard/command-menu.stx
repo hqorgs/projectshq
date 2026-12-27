@@ -16,14 +16,14 @@
 
     <!-- Multi-Facet FTS5 Search Filter Chips -->
     <div class="flex flex-wrap gap-1.5 items-center px-3.5 py-2 text-[11px] bg-recessed/40 border-b border-subtle">
-      <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search priority facet" :value="cmdFacetPriority()" @change="cmdFacetPriority.set(readInputVal($event) as any); runCommandFacetSearch()">
+      <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search priority facet" :value="cmdFacetPriority()" @change="setCmdFacetPriorityFromEvent($event)">
         <option value="">Priority</option>
         <option value="urgent">Urgent</option>
         <option value="high">High</option>
         <option value="medium">Medium</option>
         <option value="low">Low</option>
       </select>
-      <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search state facet" :value="cmdFacetState()" @change="cmdFacetState.set(readInputVal($event) as any); runCommandFacetSearch()">
+      <select class="px-1.5 h-6 text-[11px] phq-input" aria-label="Search state facet" :value="cmdFacetState()" @change="setCmdFacetStateFromEvent($event)">
         <option value="">State</option>
         <option value="triage">Triage</option>
         <option value="backlog">Backlog</option>

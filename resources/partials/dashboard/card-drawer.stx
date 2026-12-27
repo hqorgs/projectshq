@@ -1,10 +1,11 @@
 <div :if="selectedCard() || drawerLoading()" role="dialog" aria-modal="true" aria-label="Card details" id="card-editor" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 justify-end bg-black/50 backdrop-blur-[1px]" @click.self="closeCardDrawer()">
-  <div class="flex overflow-hidden flex-col h-[100dvh] w-full bg-surface border-l border-line shadow-2xl transition-[max-width] phq-drawer-in" :class="drawerExpanded() ? 'max-w-6xl' : 'max-w-4xl'">
+  <div class="flex overflow-hidden flex-col phq-drawer-h w-full bg-surface border-l border-line shadow-2xl transition-[max-width] phq-drawer-in" :class="drawerExpanded() ? 'max-w-6xl' : 'max-w-4xl'">
     <!-- Drawer Top Breadcrumb & Actions Header -->
-    <div class="flex gap-2 items-center justify-between shrink-0 px-5 h-12 border-b border-line">
+    <div class="flex relative z-10 gap-2 items-center justify-between shrink-0 px-5 h-12 bg-surface border-b border-line">
       <div class="flex gap-1.5 items-center min-w-0">
         <span class="flex items-center justify-center shrink-0" :html="statusIconSvg(columnById().get(draftColumnId()))"></span>
-        <span class="font-medium text-muted text-xs mono" :text="selectedCard()?.card_key || ''"></span>
+        <span class="shrink-0 font-medium text-muted text-xs mono" :text="selectedCard()?.card_key || previewCard()?.card_key || ''"></span>
+        <span :if="selectedCard() || previewCard()" class="hidden md:inline max-w-[260px] text-muted text-xs truncate" :text="'· ' + (selectedCard() ? (draftTitle() || selectedCard()?.title || '') : (previewCard()?.title || ''))"></span>
         <button
           :if="selectedCard()?.parent_card_id"
           type="button"
@@ -13,7 +14,7 @@
           @click="selectedCard()?.parent_card_id && void openParentCard(Number(selectedCard()?.parent_card_id))"
         >
           <span>↑</span>
-          <span :text="cards().find(c => c.id === selectedCard()?.parent_card_id)?.card_key || ('#' + selectedCard()?.parent_card_id)"></span>
+          <span :text="cardById().get(Number(selectedCard()?.parent_card_id))?.card_key || ('#' + selectedCard()?.parent_card_id)"></span>
         </button>
         <button
           :if="selectedCard()"
@@ -51,8 +52,9 @@
         </a>
       </div>
       <div class="flex gap-1.5 items-center shrink-0">
-        <span :if="selectedCard() && hasUnsavedDraft()" class="text-[#f59e0b] text-[11px]">Unsaved · ⌘S</span>
-        <span :if="selectedCard() && !hasUnsavedDraft() && !drawerSaving()" class="hidden sm:inline text-[11px] text-subtle">Saved</span>
+        <span :if="drawerLoading()" class="text-[11px] text-subtle">Syncing…</span>
+        <span :if="!drawerLoading() && selectedCard() && hasUnsavedDraft()" class="text-[#f59e0b] text-[11px]">Unsaved · ⌘S</span>
+        <span :if="!drawerLoading() && selectedCard() && !hasUnsavedDraft() && !drawerSaving()" class="hidden sm:inline text-[11px] text-subtle">Saved</span>
         <button :if="selectedCard()" type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" title="Previous issue" aria-label="Previous issue" @click="stepDrawerIssue(-1)">
           <i class="h-3.5 w-3.5 i-hugeicons-arrow-up-01"></i>
         </button>
@@ -63,18 +65,20 @@
           <i class="h-3.5 w-3.5 i-hugeicons-arrow-expand"></i>
         </button>
         <button type="button" :disabled="drawerSaving() || drawerLoading() || pushGithubBusy() || Boolean(conflict())" class="px-3 h-7 text-xs btn-primary" @click="saveCardChanges()" :text="drawerSaving() ? 'Saving...' : 'Save'"></button>
-        <button type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" data-initial-focus="true" @click="closeCardDrawer()" aria-label="Close">
+        <button type="button" class="flex items-center justify-center h-7 w-7 btn-subtle" data-initial-focus="true" @click="closeCardDrawer()" title="Close (Esc)" aria-label="Close">
           <i class="h-4 w-4 i-hugeicons-cancel-01"></i>
         </button>
       </div>
     </div>
 
-    <!-- Drawer Skeleton Loading -->
-    <div :if="drawerLoading()" role="status" class="flex flex-1 gap-6 p-6">
-      <div class="flex flex-1 flex-col gap-3">
-        <div class="h-7 w-3/4 phq-skeleton"></div>
-        <div class="h-24 w-full phq-skeleton"></div>
-        <div class="h-16 w-2/3 phq-skeleton"></div>
+    <!-- Instant Preview + Sub-section Shimmer while full card details arrive -->
+    <div :if="!selectedCard() && drawerLoading()" role="status" class="flex flex-1 gap-6 p-6">
+      <div class="flex flex-1 flex-col gap-3 min-w-0">
+        <div :if="previewCard()?.title" class="font-semibold text-ink text-xl tracking-tight" :text="previewCard()?.title || ''"></div>
+        <div :if="!previewCard()?.title" class="h-7 w-3/4 phq-skeleton"></div>
+        <p :if="previewCard()?.description" class="text-[13px] text-muted line-clamp-3" :text="previewCard()?.description || ''"></p>
+        <div :if="!previewCard()?.description" class="h-20 w-full phq-skeleton"></div>
+        <div class="mt-2 h-14 w-2/3 phq-skeleton"></div>
       </div>
       <div class="hidden md:flex flex-col gap-3 shrink-0 w-56">
         <div class="h-7 w-full phq-skeleton"></div>
@@ -172,10 +176,10 @@
         <div class="flex flex-col gap-2.5 pt-4 border-subtle border-t">
           <div class="flex items-center justify-between">
             <h3 class="font-medium text-muted text-xs">Sub-tasks</h3>
-            <span class="text-[11px] text-subtle mono" :text="drawerChecklists().filter(i => i.is_completed).length + '/' + drawerChecklists().length"></span>
+            <span class="text-[11px] text-subtle mono" :text="drawerChecklistStats().done + '/' + drawerChecklistStats().total"></span>
           </div>
-          <div :if="drawerChecklists().length > 0" class="overflow-hidden h-1 bg-recessed rounded-full">
-            <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + Math.round((drawerChecklists().filter(i => i.is_completed).length / Math.max(1, drawerChecklists().length)) * 100) + '%'"></div>
+          <div :if="drawerChecklistStats().total > 0" class="overflow-hidden h-1 bg-recessed rounded-full">
+            <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + drawerChecklistStats().pct + '%'"></div>
           </div>
           <div class="flex flex-col">
             <div :for="item in drawerChecklists()" :key="item.id" class="flex gap-2 items-center justify-between px-1 py-1.5 group phq-row">
@@ -195,7 +199,7 @@
           </div>
           <form class="flex gap-2" @submit="addChecklistItem">
             <input type="text" class="flex-1 px-2.5 h-7 text-xs phq-input" placeholder="Add sub-task..." aria-label="Subtask title" :value="draftChecklistTitle()" @input="draftChecklistTitle.set(readInputVal($event))">
-            <button type="submit" class="px-2.5 h-7 text-xs btn-ghost">Add</button>
+            <button type="submit" :disabled="!draftChecklistTitle().trim()" class="px-2.5 h-7 text-xs btn-ghost">Add</button>
           </form>
         </div>
 
@@ -264,7 +268,7 @@
           </div>
           <div class="flex flex-col gap-1.5">
             <div class="flex flex-wrap gap-1.5 items-center">
-              <select class="px-2 h-7 text-xs phq-input" aria-label="Relation type" :value="relationTypeDraft()" @change="relationTypeDraft.set(readInputVal($event) as any)">
+              <select class="px-2 h-7 text-xs phq-input" aria-label="Relation type" :value="relationTypeDraft()" @change="setRelationTypeFromEvent($event)">
                 <option value="relates_to">Relates to</option>
                 <option value="blocks">Blocks</option>
                 <option value="blocked_by">Blocked by</option>
@@ -383,6 +387,10 @@
                 </div>
               </div>
             </div>
+            <div :if="drawerLoading() && drawerTimeline().length === 0" class="flex flex-col gap-2">
+              <div class="h-8 w-full phq-skeleton"></div>
+              <div class="h-8 w-4/5 phq-skeleton"></div>
+            </div>
             <div :if="!drawerLoading() && drawerTimeline().length === 0" class="text-subtle text-xs">No activity or comments yet.</div>
           </div>
 
@@ -431,14 +439,14 @@
 
           <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
             <label for="draftColumnId" class="text-subtle">Status</label>
-            <select id="draftColumnId" class="px-2 h-7 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event))); void saveCardChanges()">
+            <select id="draftColumnId" class="px-2 h-7 w-full min-w-0 text-xs phq-input" :value="String(draftColumnId())" @change="draftColumnId.set(Number(readInputVal($event))); void saveCardChanges()">
               <option :for="col in columns()" :key="col.id" :value="String(col.id)" :text="col.name"></option>
             </select>
           </div>
 
           <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
             <label for="draftPriority" class="text-subtle">Priority</label>
-            <select id="draftPriority" class="px-2 h-7 text-xs phq-input" :value="draftPriority()" @change="draftPriority.set(readInputVal($event) as any); void saveCardChanges()">
+            <select id="draftPriority" class="px-2 h-7 w-full min-w-0 text-xs phq-input" :value="draftPriority()" @change="setDraftPriorityFromEvent($event)">
               <option value="urgent">Urgent</option>
               <option value="high">High</option>
               <option value="medium">Medium</option>
@@ -448,7 +456,7 @@
 
           <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
             <label for="card-assignee" class="text-subtle">Assignee</label>
-            <select id="card-assignee" class="px-2 h-7 text-xs phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event)); void saveCardChanges()">
+            <select id="card-assignee" class="px-2 h-7 w-full min-w-0 text-xs phq-input" :value="draftAssignee()" @change="draftAssignee.set(readInputVal($event)); void saveCardChanges()">
               <option value="">Unassigned</option>
               <option :for="member in members()" :key="member.user_id" :value="String(member.user_id)" :text="member.name"></option>
             </select>
@@ -456,7 +464,7 @@
 
           <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
             <label for="draftType" class="text-subtle">Type</label>
-            <select id="draftType" class="px-2 h-7 text-xs phq-input" :value="draftType()" @change="draftType.set(readInputVal($event) as any); void saveCardChanges()">
+            <select id="draftType" class="px-2 h-7 w-full min-w-0 text-xs phq-input" :value="draftType()" @change="setDraftTypeFromEvent($event)">
               <option value="task">Task</option>
               <option value="bug">Bug</option>
               <option value="feature">Feature</option>
@@ -467,7 +475,7 @@
 
           <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
             <label for="draftSprintId" class="text-subtle">Cycle</label>
-            <select id="draftSprintId" class="px-2 h-7 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event)); void saveCardChanges()">
+            <select id="draftSprintId" class="px-2 h-7 w-full min-w-0 text-xs phq-input" :value="draftSprintId()" @change="draftSprintId.set(readInputVal($event)); void saveCardChanges()">
               <option value="">Backlog</option>
               <option :for="sp in assignableSprints()" :key="sp.id" :disabled="sp.status === 'completed'" :value="String(sp.id)" :text="sp.name"></option>
             </select>
@@ -475,20 +483,31 @@
 
           <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
             <label for="draftPoints" class="text-subtle">Estimate</label>
-            <input id="draftPoints" type="number" min="0" class="px-2 h-7 text-xs phq-input" placeholder="Points" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))" @change="draftPoints.set(readInputVal($event)); void saveCardChanges()">
+            <input id="draftPoints" type="number" min="0" class="px-2 h-7 w-full min-w-0 text-xs phq-input" placeholder="Points" :value="draftPoints()" @input="draftPoints.set(readInputVal($event))" @change="draftPoints.set(readInputVal($event)); void saveCardChanges()">
           </div>
 
-          <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
-            <label for="draftParentId" class="text-subtle">Parent</label>
-            <select id="draftParentId" class="px-2 h-7 text-xs phq-input" :value="selectedCard()?.parent_card_id ? String(selectedCard()?.parent_card_id) : ''" @change="void updateCardParent(readInputVal($event))">
-              <option value="">None</option>
-              <option :for="cand in cards().filter(x => x.id !== selectedCard()?.id)" :key="cand.id" :value="String(cand.id)" :text="cand.card_key + ' · ' + cand.title"></option>
-            </select>
+          <div class="grid gap-2 grid-cols-[76px_1fr] items-start">
+            <label for="draftParentId" class="pt-1.5 text-subtle">Parent</label>
+            <div class="flex flex-col gap-1 min-w-0">
+              <input
+                :if="cards().length > 50"
+                type="search"
+                class="px-2 h-6 w-full min-w-0 text-[11px] phq-input"
+                placeholder="Filter parent issues…"
+                aria-label="Filter parent issues"
+                :value="parentSearch()"
+                @input="parentSearch.set(readInputVal($event))"
+              >
+              <select id="draftParentId" class="px-2 h-7 w-full min-w-0 text-xs phq-input" :value="selectedCard()?.parent_card_id ? String(selectedCard()?.parent_card_id) : ''" @change="void updateCardParent(readInputVal($event))">
+                <option value="">None</option>
+                <option :for="cand in parentCardCandidates()" :key="cand.id" :value="String(cand.id)" :text="cand.card_key + ' · ' + cand.title"></option>
+              </select>
+            </div>
           </div>
 
           <div class="grid gap-2 grid-cols-[76px_1fr] items-center">
             <label for="draftDueDate" class="text-subtle">Due date</label>
-            <input id="draftDueDate" type="date" class="px-2 h-7 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))" @change="draftDueDate.set(readInputVal($event)); void saveCardChanges()">
+            <input id="draftDueDate" type="date" class="px-2 h-7 w-full min-w-0 text-xs phq-input" :value="draftDueDate()" @input="draftDueDate.set(readInputVal($event))" @change="draftDueDate.set(readInputVal($event)); void saveCardChanges()">
           </div>
 
           <span :if="selectedCard()?.github_assignee" class="text-[11px] text-subtle" :text="'GitHub assignee · @' + selectedCard()?.github_assignee"></span>
@@ -562,8 +581,8 @@
         <div class="flex flex-col gap-2 mt-auto pt-3 border-subtle border-t">
           <span class="text-[11px] text-subtle mono" :text="'Created ' + formatRelativeDate(selectedCard()?.created_at)"></span>
           <div class="grid gap-1.5 grid-cols-2">
-            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedCard() && void duplicateCard(selectedCard()!)">Clone Issue</button>
-            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="selectedCard() && void archiveSingleCard(selectedCard()!)">Archive</button>
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="cloneSelectedCard()">Clone Issue</button>
+            <button type="button" class="px-2 h-7 text-xs btn-ghost" @click="archiveSelectedCard()">Archive</button>
           </div>
           <button type="button" class="px-2.5 h-7 w-full text-xs btn-ghost" :disabled="tplBusy()" @click="void saveCardAsTemplate()">Save as Template</button>
           <button

@@ -1,5 +1,5 @@
 <section :if="!loading() && !boardLoading() && activeSection() === 'list'" class="flex relative flex-1 flex-col min-h-0">
-  <div class="overflow-y-auto flex-1 pb-20 phq-scroll">
+  <div class="overflow-y-auto flex-1 pb-32 phq-scroll" @scroll="onListScroll($event)">
     <div :for="group in visibleGroups()" :key="group.id">
       <!-- Sticky-Feel Dynamic Group Header (supports Drop when grouped by Status) -->
       <div
@@ -12,10 +12,10 @@
         <button
           type="button"
           class="flex gap-2 items-center min-w-0 text-left"
-          :aria-expanded="!collapsed().includes(group.id)"
+          :aria-expanded="!collapsedGroupSet().has(group.id)"
           @click="toggleGroup(group.id)"
         >
-          <i class="h-3.5 w-3.5 text-subtle" :class="collapsed().includes(group.id) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
+          <i class="h-3.5 w-3.5 text-subtle" :class="collapsedGroupSet().has(group.id) ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
           <span :if="group.column" class="flex items-center justify-center" :html="statusIconSvg(group.column)"></span>
           <span :if="!group.column && group.priority" class="flex items-center justify-center" :html="priorityIconSvg(group.priority)"></span>
           <span class="font-medium text-[13px] text-ink" :text="group.label"></span>
@@ -54,14 +54,14 @@
 
       <!-- Locked Single-Line 38px Linear Issue Rows (with DnD & Inline Edit) -->
       <div
-        :for="card in (collapsed().includes(group.id) ? [] : shownCards(group.cards, group.id))"
+        :for="card in visibleCardsInGroup(group)"
         :key="card.id"
         :data-card-row="card.id"
         draggable="true"
         class="flex gap-2.5 items-center px-4 h-[38px] group phq-row"
-        :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'phq-drop-line ' : '') + (selectedCardIds().includes(card.id) ? 'phq-row-selected ' : '') + (focusedCardId() === card.id ? 'phq-row-focused' : '')"
-        @mouseenter="hoveredCardId.set(card.id)"
-        @mouseleave="if (hoveredCardId() === card.id) hoveredCardId.set(null)"
+        :class="(inlineMenu()?.cardId === card.id ? '' : 'phq-cv-row ') + (draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'phq-drop-line ' : '') + (selectedCardIdSet().has(card.id) ? 'phq-row-selected ' : '') + (focusedCardId() === card.id ? 'phq-row-focused' : '')"
+        @mouseenter="setHoveredCard(card.id)"
+        @mouseleave="clearHoveredCard(card.id)"
         @contextmenu="openContextMenu(card, $event)"
         @dragstart="onCardDragStart(card.id, $event)"
         @dragend="stopDragging()"
@@ -72,10 +72,10 @@
         <input
           type="checkbox"
           class="shrink-0 transition-opacity cursor-pointer"
-          :class="selectedCardIds().includes(card.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
+          :class="selectedCardIdSet().has(card.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
           :disabled="bulkBusy()"
           :aria-label="'Select ' + card.card_key"
-          :checked="selectedCardIds().includes(card.id)"
+          :checked="selectedCardIdSet().has(card.id)"
           @click.stop="toggleSelectCard(card.id, $event.shiftKey)"
         >
 
@@ -91,7 +91,7 @@
           ></button>
           <div :if="inlineMenu()?.cardId === card.id && inlineMenu()?.kind === 'priority'" class="flex absolute left-0 top-7 z-30 flex-col p-1 w-32 text-xs phq-popover" @click.stop>
             <button
-              :for="p in (['urgent', 'high', 'medium', 'low'] as const)"
+              :for="p in PRIORITY_OPTIONS"
               :key="p"
               type="button"
               class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
@@ -159,7 +159,7 @@
           :if="inlineEditTitleCardId() !== card.id"
           type="button"
           :data-card-id="card.id"
-          class="flex-1 min-w-0 font-medium text-[13px] text-ink text-left truncate"
+          class="flex-1 min-w-[160px] font-medium text-[13px] text-ink text-left truncate"
           title="Click to open · Double-click to rename"
           @click="focusedCardId.set(card.id); openCardDrawer(card)"
           @dblclick.stop="startInlineTitleEdit(card)"
@@ -287,14 +287,19 @@
           </div>
         </div>
       </div>
-
-      <button
-        :if="!collapsed().includes(group.id) && group.cards.length > laneLimit(group.id)"
-        type="button"
-        class="px-4 h-[38px] w-full text-[12px] text-left text-subtle hover:text-ink hover:bg-[var(--hover)] border-b border-subtle transition-colors"
-        @click="growLane(group.id, laneLimit(group.id) * 2)"
-        :text="'Show more · ' + (group.cards.length - laneLimit(group.id)) + ' hidden'"
-      ></button>
+      <div :if="remainingInGroup(group) > 0" class="flex gap-2 items-center justify-center px-4 py-2 border-b border-subtle bg-recessed/35">
+        <button
+          type="button"
+          class="px-3 py-1 text-[11px] btn-subtle"
+          @click="loadMoreInGroup(group.id, group.cards.length)"
+          :text="'Load 60 more (' + remainingInGroup(group) + ' remaining)'"
+        ></button>
+        <button
+          type="button"
+          class="px-2 py-1 text-[11px] text-subtle hover:text-ink"
+          @click="loadMoreInGroup(group.id, group.cards.length, true)"
+        >Show all</button>
+      </div>
     </div>
 
     <!-- Empty List State -->

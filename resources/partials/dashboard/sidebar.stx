@@ -1,5 +1,5 @@
 <aside
-  class="flex fixed left-0 top-0 z-40 lg:sticky flex-col justify-between shrink-0 p-2.5 h-[100dvh] w-[228px] duration-150 transition-all select-none phq-sidebar"
+  class="flex fixed left-0 top-0 z-40 lg:sticky flex-col justify-between shrink-0 p-2.5 phq-sidebar-h w-[228px] duration-150 transition-all select-none phq-sidebar"
   :class="(sidebarOpen() ? 'translate-x-0' : '-translate-x-full lg:translate-x-0') + (sidebarCollapsed() ? ' lg:hidden' : '')"
 >
   <div class="flex overflow-y-auto flex-1 flex-col min-h-0 phq-scroll">
@@ -73,7 +73,7 @@
       <div class="mx-1 my-1.5 h-px bg-[var(--border-2)]"></div>
 
       <SidebarItem icon="i-hugeicons-kanban" label="Board" current="activeSection() === 'board'" open="myIssuesOnly.set(false); openSection('board')">
-        <span :if="(activeBoard()?.open_count ?? stats().openCards) > 0" class="text-[11px] text-subtle mono" :text="String(activeBoard()?.open_count ?? stats().openCards)"></span>
+        <span :if="boardOpenCount(activeBoard()) > 0" class="text-[11px] text-subtle mono" :title="boardOpenCount(activeBoard()) + ' open issues'" :text="String(boardOpenCount(activeBoard()))"></span>
       </SidebarItem>
       <SidebarItem icon="i-hugeicons-list-view" label="List" current="activeSection() === 'list'" open="myIssuesOnly.set(false); openSection('list')" />
       <SidebarItem icon="i-hugeicons-timer-02" label="Cycles" current="activeSection() === 'sprints'" open="openSection('sprints')">
@@ -171,9 +171,9 @@
           <span class="shrink-0 mx-[3px] h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
           <span class="flex-1 truncate" :text="b.name"></span>
           <span class="flex gap-1.5 items-center shrink-0 group-hover:invisible">
-            <i :if="pinnedBoardIds().includes(b.id)" class="h-3 w-3 text-[var(--warn)] i-hugeicons-star" title="Pinned"></i>
+            <i :if="pinnedBoardIdSet().has(b.id)" class="h-3 w-3 text-[var(--warn)] i-hugeicons-star" title="Pinned"></i>
             <i :if="b.github_repo_full_name" class="h-3 w-3 text-subtle i-hugeicons-github" title="Linked to GitHub"></i>
-            <span class="text-[11px] text-subtle mono" :text="String(b.open_count ?? b.card_count ?? 0)"></span>
+            <span class="text-[11px] text-subtle mono" :title="boardOpenCount(b) + ' open issues'" :text="String(boardOpenCount(b))"></span>
           </span>
         </button>
         <!-- Drawn over the count on hover or keyboard focus, so names keep the full row -->
@@ -183,9 +183,9 @@
           <button
             type="button"
             class="phq-row-tool"
-            :class="pinnedBoardIds().includes(b.id) ? 'text-[var(--warn)]' : ''"
-            :title="pinnedBoardIds().includes(b.id) ? 'Unpin project' : 'Pin favorite project'"
-            :aria-label="(pinnedBoardIds().includes(b.id) ? 'Unpin ' : 'Pin ') + b.name"
+            :class="pinnedBoardIdSet().has(b.id) ? 'text-[var(--warn)]' : ''"
+            :title="pinnedBoardIdSet().has(b.id) ? 'Unpin project' : 'Pin favorite project'"
+            :aria-label="(pinnedBoardIdSet().has(b.id) ? 'Unpin ' : 'Pin ') + b.name"
             @click.stop="togglePinBoard(b.id)"
           ><i class="h-3 w-3 i-hugeicons-star"></i></button>
         </div>

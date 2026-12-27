@@ -93,7 +93,7 @@
       :value="overviewCaptureTitle()"
       @input="overviewCaptureTitle.set(readInputVal($event))"
     >
-    <select class="px-2 h-7 text-xs phq-input" aria-label="Quick capture priority" :value="overviewCapturePriority()" @change="overviewCapturePriority.set(readInputVal($event) as any)">
+    <select class="px-2 h-7 text-xs phq-input" aria-label="Quick capture priority" :value="overviewCapturePriority()" @change="setOverviewPriorityFromEvent($event)">
       <option value="urgent">Urgent</option>
       <option value="high">High</option>
       <option value="medium">Medium</option>
@@ -165,7 +165,7 @@
           :key="stage.id"
           type="button"
           class="flex flex-col gap-1.5 px-1.5 py-2.5 text-left hover:bg-[var(--hover)] rounded transition-colors"
-          @click="activeSection.set('board')"
+          @click="statusFilter.set(String(stage.id)); activeSection.set('list')"
         >
           <div class="flex gap-2 items-center justify-between text-xs">
             <span class="flex gap-2 items-center font-medium text-ink">
@@ -193,7 +193,7 @@
             :key="row.priority"
             type="button"
             class="hover:text-ink hover:bg-[var(--hover)] transition-colors phq-chip"
-            @click="priorityFilter.set(row.priority as any); activeSection.set('list')"
+            @click="setPriorityFilterValue(row.priority); activeSection.set('list')"
           >
             <span class="flex items-center" :html="priorityIconSvg(row.priority)"></span>
             <span class="text-ink" :text="priorityLabel(row.priority)"></span>

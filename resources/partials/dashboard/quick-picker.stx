@@ -10,7 +10,7 @@
 
     <div :if="quickPicker()?.kind === 'priority'" class="flex flex-col p-1.5 text-xs">
       <button
-        :for="(p, idx) in (['urgent', 'high', 'medium', 'low'] as const)"
+        :for="(p, idx) in PRIORITY_OPTIONS"
         :key="p"
         type="button"
         class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md"
@@ -53,7 +53,10 @@
     <div :if="quickPicker()?.kind === 'assignee'" class="flex overflow-y-auto flex-col p-1.5 max-h-64 text-xs phq-scroll">
       <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink rounded-md" :class="quickPickerIndex() === 0 ? 'bg-[var(--selected)] text-ink' : 'hover:bg-[var(--hover)]'" @mouseenter="quickPickerIndex.set(0)" @click="applyQuickAssignee(null, null)">
         <span>Unassigned</span>
-        <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+        <span class="flex gap-1.5 items-center">
+          <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+          <span class="phq-kbd">0</span>
+        </span>
       </button>
       <button
         :for="(m, idx) in members()"
@@ -68,7 +71,10 @@
           <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(m.name)" :text="userInitials(m.name)"></span>
           <span class="truncate" :text="m.name"></span>
         </span>
-        <i :if="quickPickerCard()?.assignee_user_id === m.user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+        <span class="flex gap-1.5 items-center">
+          <i :if="quickPickerCard()?.assignee_user_id === m.user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
+          <span :if="idx < 9" class="phq-kbd" :text="String(idx + 1)"></span>
+        </span>
       </button>
     </div>
 
@@ -95,6 +101,12 @@
         @input="quickPickerInput.set(readInputVal($event))"
       >
       <div class="flex gap-1.5 items-center justify-end">
+        <button
+          :if="(quickPicker()?.kind === 'due' && quickPickerCard()?.due_date) || (quickPicker()?.kind === 'estimate' && quickPickerCard()?.story_points != null)"
+          type="button"
+          class="mr-auto px-2 h-7 text-[var(--danger)] text-xs btn-subtle"
+          @click="clearQuickPickerField()"
+        >Clear</button>
         <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="quickPicker.set(null)">Cancel</button>
         <button type="submit" class="px-3 h-7 text-xs btn-primary">Apply</button>
       </div>

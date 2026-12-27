@@ -15,7 +15,7 @@
         </div>
         <div class="flex flex-col gap-1">
           <span class="text-[11px] text-subtle">Priority</span>
-          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by priority" :value="priorityFilter()" @change="priorityFilter.set(readInputVal($event) as any)">
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by priority" :value="priorityFilter()" @change="setPriorityFilterFromEvent($event)">
             <option value="all">All priorities</option>
             <option value="urgent">Urgent</option>
             <option value="high">High</option>
@@ -40,7 +40,7 @@
         </div>
         <div class="flex flex-col gap-1">
           <span class="text-[11px] text-subtle">Type</span>
-          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by type" :value="typeFilter()" @change="typeFilter.set(readInputVal($event) as any)">
+          <select class="px-2 py-1 text-xs phq-input" aria-label="Filter by type" :value="typeFilter()" @change="setTypeFilterFromEvent($event)">
             <option value="all">All types</option>
             <option value="task">Task</option>
             <option value="bug">Bug</option>
@@ -78,9 +78,31 @@
       class="px-2.5 h-6 w-52 text-xs phq-input"
       placeholder="Filter or is:urgent, label:..."
       aria-label="Search cards"
-      :value="searchQuery()"
-      @input="searchQuery.set(readInputVal($event))"
+      :value="searchInput()"
+      @input="onSearchInput(readInputVal($event))"
     >
+
+    <!-- 1-Click Quick-Filter Pills (Desktop) -->
+    <div class="hidden xl:flex gap-1 items-center">
+      <button
+        type="button"
+        class="px-2 h-6 text-[11px] border rounded-full transition-colors"
+        :class="myIssuesOnly() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'"
+        @click="myIssuesOnly.set(!myIssuesOnly())"
+      >My issues</button>
+      <button
+        type="button"
+        class="px-2 h-6 text-[11px] border rounded-full transition-colors"
+        :class="priorityFilter() === 'urgent' ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'"
+        @click="setPriorityFilterValue(priorityFilter() === 'urgent' ? 'all' : 'urgent')"
+      >Urgent</button>
+      <button
+        type="button"
+        class="px-2 h-6 text-[11px] border rounded-full transition-colors"
+        :class="overdueOnlyFilter() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'"
+        @click="overdueOnlyFilter.set(!overdueOnlyFilter())"
+      >Overdue</button>
+    </div>
 
     <!-- Removable Active Filter Chips -->
     <span :for="chip in activeFilterChips()" :key="chip.key" class="phq-chip">
@@ -93,7 +115,7 @@
   </div>
 
   <div class="flex gap-2 items-center">
-    <span class="text-[11px] text-subtle mono" :text="filteredCards().length + ' issues'"></span>
+    <span class="text-[11px] text-subtle mono" :text="filteredCards().length < cards().length ? (filteredCards().length + ' issues (of ' + cards().length + ')') : (filteredCards().length + ' issues')"></span>
     <button :if="activeSection() === 'board'" type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="newColOpen.set(!newColOpen())">+ Column</button>
   </div>
 </div>
