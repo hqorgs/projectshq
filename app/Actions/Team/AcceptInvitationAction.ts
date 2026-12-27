@@ -35,16 +35,19 @@ export default new Action({
         [inv.team_id, user.id],
       )
 
+      // An invitation lets someone in. It never changes the role of a member who is already here.
+      const role = existingMember?.status === 'active' ? existingMember.role : inv.role || 'member'
+
       if (existingMember) {
         await db.unsafe(
           'UPDATE team_members SET status = \'active\', role = ?, updated_at = ? WHERE id = ?',
-          [inv.role || 'member', now, existingMember.id],
+          [role, now, existingMember.id],
         )
       }
       else {
         await db.unsafe(
           'INSERT INTO team_members (uuid, team_id, user_id, role, status, created_at, updated_at) VALUES (?, ?, ?, ?, \'active\', ?, ?)',
-          [crypto.randomUUID(), inv.team_id, user.id, inv.role || 'member', now, now],
+          [crypto.randomUUID(), inv.team_id, user.id, role, now, now],
         )
       }
 
@@ -54,7 +57,7 @@ export default new Action({
         'UPDATE team_invitations SET status = \'accepted\', pending_key = NULL, accepted_by_user_id = ?, accepted_at = ?, updated_at = ? WHERE id = ?',
         [user.id, now, now, inv.id],
       )
-      return { status: 200, body: { ok: true, team_id: inv.team_id, role: inv.role } }
+      return { status: 200, body: { ok: true, team_id: inv.team_id, role } }
     })
     return jsonResponse(outcome.body, outcome.status)
   },
