@@ -1,4 +1,5 @@
 import { Action } from '@stacksjs/actions/runtime'
+import { db } from '@stacksjs/database'
 import { createHash } from 'node:crypto'
 import process from 'node:process'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from '../../Support/access'
@@ -41,6 +42,11 @@ export default new Action({
     const pendingKey = `${teamContext.activeTeam.id}:${email}`
     const now = new Date().toISOString()
     const expiresAt = new Date(Date.now() + 7 * 86400_000).toISOString()
+    // An invitation nobody accepted in time must not stop the next one.
+    await db.unsafe(
+      'UPDATE team_invitations SET status = \'expired\', pending_key = NULL, updated_at = ? WHERE pending_key = ? AND expires_at <= ?',
+      [now, pendingKey, now],
+    )
     const existing = await first('SELECT id FROM team_invitations WHERE pending_key = ? AND status = \'pending\' LIMIT 1', [pendingKey])
     if (existing)
       return jsonResponse({ error: 'A pending invitation already exists for this email.' }, 409)
