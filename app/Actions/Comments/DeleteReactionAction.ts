@@ -23,7 +23,14 @@ export default new Action({
     if (!card)
       return jsonResponse({ error: 'Comment not found' }, 404)
 
-    const emoji = decodeURIComponent(String(request.params?.emoji || '')).trim().slice(0, 16)
+    let emoji = String(request.params?.emoji || '')
+    try {
+      emoji = decodeURIComponent(emoji)
+    }
+    catch {
+      return jsonResponse({ error: 'Unknown reaction' }, 422)
+    }
+    emoji = emoji.trim().slice(0, 16)
     await db.unsafe('DELETE FROM card_comment_reactions WHERE comment_id = ? AND user_id = ? AND emoji = ?', [comment.id, user.id, emoji])
     const map = await hydrateCommentReactions([comment.id], user.id)
     publishWorkspaceEvent({ type: 'comment.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
