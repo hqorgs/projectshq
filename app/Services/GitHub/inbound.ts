@@ -210,9 +210,10 @@ export async function importComment(cardId: number, comment: GitHubComment, acti
   return changed.length > 0
 }
 
-function extractCardKeysFromText(text: string): string[] {
-  const matches = text.match(/\b([A-Z]{2,8}-\d+)\b/g) || []
-  return [...new Set(matches.map(k => k.toUpperCase()))]
+/** Keys are written in capitals in prose, but usually in lower case in a branch name. */
+export function cardKeysOfPullRequest(pr: Record<string, any>): string[] {
+  const text = `${pr.title || ''} ${pr.body || ''} ${String(pr.head?.ref || '').toUpperCase().replaceAll('_', ' ')}`
+  return [...new Set(text.match(/\b[A-Z][A-Z0-9]{1,7}-\d+\b/g) ?? [])]
 }
 
 async function handlePullRequestWebhook(
@@ -228,8 +229,7 @@ async function handlePullRequestWebhook(
   const synced = action === 'synchronize'
   if (!merged && !closedWithoutMerge && !convertedToDraft && !isDraftOpen && !readyForReview && !synced)
     return 0
-  const searchText = `${pr.title || ''} ${pr.body || ''} ${pr.head?.ref || ''}`
-  const keys = extractCardKeysFromText(searchText)
+  const keys = cardKeysOfPullRequest(pr)
   if (!keys.length)
     return 0
   const prNumber = Number(pr.number) || null
@@ -261,7 +261,8 @@ async function handlePullRequestWebhook(
     const nextColId = moving && target ? target.id : card.column_id
     const nextCompletedAt = moving && target ? resolveCompletedAt(target, card.completed_at, now) : (card.completed_at ?? null)
     await db.unsafe(
-      `UPDATE cards SET column_id = ?, github_pr_number = ?, github_pr_url = ?, github_pr_state = ?, github_branch = ?,
+      `UPDATE cards SET position = CASE WHEN column_id = ? THEN position ELSE (SELECT COALESCE(MAX(position), -1) + 1 FROM cards lane WHERE lane.column_id = ?) END,
+       column_id = ?, github_pr_number = ?, github_pr_url = ?, github_pr_state = ?, github_branch = ?,
        completed_at = ?, revision = revision + 1, updated_at = ? WHERE id = ?`,
       [nextColId, prNumber, prUrl, prState, prBranch, nextCompletedAt, now, card.id],
     )
@@ -302,24 +303,31 @@ async function handlePullRequestReviewWebhook(
   workspaceId: number,
   payload: Record<string, any>,
 ): Promise<number> {
-  if (payload.action !== 'submitted' || !payload.review || !payload.pull_request)
+  if (!['submitted', 'dismissed'].includes(payload.action) || !payload.review || !payload.pull_request)
     return 0
-  const rawState = String(payload.review.state || '').toLowerCase()
-  const reviewState = rawState === 'approved' ? 'approved' : rawState === 'changes_requested' ? 'changes_requested' : 'commented'
+  const rawState = payload.action === 'dismissed' ? 'dismissed' : String(payload.review.state || '').toLowerCase()
+  const reviewState = ['approved', 'changes_requested', 'dismissed'].includes(rawState) ? rawState : 'commented'
   const prNumber = Number(payload.pull_request.number) || null
-  const keys = extractCardKeysFromText(`${payload.pull_request.title || ''} ${payload.pull_request.body || ''} ${payload.pull_request.head?.ref || ''}`)
+  const keys = cardKeysOfPullRequest(payload.pull_request)
   const matched = prNumber
     ? await rows<{ id: number, board_id: number, card_key: string }>(
         `SELECT c.id, c.board_id, c.card_key FROM cards c JOIN boards b ON b.id = c.board_id
           WHERE b.workspace_id = ? AND c.is_archived = 0
-            AND (c.github_pr_number = ? OR UPPER(c.card_key) IN (SELECT value FROM json_each(?)))`,
-        [workspaceId, prNumber, JSON.stringify(keys)],
+            AND CASE WHEN c.github_pr_url IS NULL
+              THEN c.github_pr_number = ? OR UPPER(c.card_key) IN (SELECT value FROM json_each(?))
+              ELSE LOWER(c.github_pr_url) = LOWER(?) END`,
+        [workspaceId, prNumber, JSON.stringify(keys), String(payload.pull_request.html_url || '')],
       )
     : []
   const now = new Date().toISOString()
   const reviewer = String(payload.review.user?.login || 'github')
   for (const card of matched) {
-    await db.unsafe('UPDATE cards SET github_pr_review_state = ?, updated_at = ? WHERE id = ?', [reviewState, now, card.id])
+    // A comment does not take back an approval or a request for changes. A dismissal does.
+    await db.unsafe(
+      `UPDATE cards SET updated_at = ?, github_pr_review_state = CASE WHEN ? = 'dismissed' THEN NULL
+         WHEN ? = 'commented' THEN COALESCE(github_pr_review_state, 'commented') ELSE ? END WHERE id = ?`,
+      [now, reviewState, reviewState, reviewState, card.id],
+    )
     await db.unsafe(
       'INSERT INTO activity_logs (workspace_id, board_id, card_id, actor_name, action, summary, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       [workspaceId, card.board_id, card.id, reviewer, 'github.pr_review', `PR #${prNumber} ${reviewState.replace('_', ' ')} by @${reviewer}`, now],
@@ -352,8 +360,9 @@ async function handleCheckWebhook(
   const matched = await rows<{ id: number, board_id: number }>(
     `SELECT c.id, c.board_id FROM cards c JOIN boards b ON b.id = c.board_id
       WHERE b.workspace_id = ? AND c.is_archived = 0
-        AND ((? != '' AND c.github_branch = ?) OR c.github_pr_number IN (SELECT value FROM json_each(?)))`,
-    [workspaceId, branch, branch, JSON.stringify(prNums)],
+        AND ((? != '' AND c.github_branch = ?) OR c.github_pr_number IN (SELECT value FROM json_each(?)))
+        AND (c.github_pr_url IS NULL OR instr(LOWER(c.github_pr_url), LOWER(?)) > 0)`,
+    [workspaceId, branch, branch, JSON.stringify(prNums), `/${String(payload.repository?.full_name || '')}/pull/`],
   )
   const now = new Date().toISOString()
   for (const card of matched) {
