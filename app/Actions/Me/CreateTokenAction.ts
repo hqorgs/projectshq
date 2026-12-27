@@ -18,13 +18,13 @@ export default new Action({
     if (!name)
       return invalid('name', 'Token name is required.')
 
-    const rawScopes = Array.isArray(body.scopes)
-      ? body.scopes.map(s => String(s || '').trim()).filter(Boolean).slice(0, 10)
-      : ['*']
-    const scopes = rawScopes.length ? rawScopes : ['*']
+    // Every token has full access. Promising less than that would hand one out as harmless.
+    if (Array.isArray(body.scopes) && body.scopes.some(scope => scope !== '*'))
+      return invalid('scopes', 'Tokens have full access. Limited scopes are not available.')
+
     const rawDays = Number(body.expires_in_days)
     const days = Number.isFinite(rawDays) && rawDays >= 1 && rawDays <= 365 ? Math.trunc(rawDays) : 90
-    const minted = await createToken(Number(user.id), name, scopes, { expiresInMinutes: days * 24 * 60 })
+    const minted = await createToken(Number(user.id), name, ['*'], { expiresInMinutes: days * 24 * 60 })
     return new Response(JSON.stringify({
       token: {
         id: Number(minted.accessToken.id),
