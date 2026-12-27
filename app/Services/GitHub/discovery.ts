@@ -66,9 +66,9 @@ async function reconcile(conn: GithubConnectionRow, discovery: Discovery, autoEn
       continue
     await db.unsafe('UPDATE github_repos SET full_name = ?, etag = NULL WHERE id = ?', [`#renaming-${old.id}`, old.id])
     await db.unsafe(
-      `UPDATE cards SET github_repo = ?, github_url = replace(github_url, ?, ?)
+      `UPDATE cards SET github_repo = ?, github_url = replace(github_url, ?, ?), github_pr_url = replace(github_pr_url, ?, ?)
        WHERE github_workspace_id = ? AND github_repo_id = ?`,
-      [repo.full_name, `/${old.full_name}/`, `/${repo.full_name}/`, conn.workspace_id, old.github_repo_id],
+      [repo.full_name, `/${old.full_name}/`, `/${repo.full_name}/`, `/${old.full_name}/`, `/${repo.full_name}/`, conn.workspace_id, old.github_repo_id],
     )
     await db.unsafe(
       'UPDATE boards SET github_repo_full_name = ? WHERE workspace_id = ? AND id = ? AND github_repo_full_name = ?',
