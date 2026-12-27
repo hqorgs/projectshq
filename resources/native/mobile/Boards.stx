@@ -60,6 +60,7 @@ import {
   pushCardToGitHub,
   readEventText,
   RequestError,
+  saveCachedBoard,
   searchWorkspaceCards,
   sortCards,
   toggleChecklistItem,
@@ -205,8 +206,19 @@ async function retryPush(): Promise<void> {
 
 function mergeCard(card: Partial<ProjectsCard> & { id: number }): void {
   const snap = boardData()
-  if (snap)
-    boardData.set({ ...snap, cards: snap.cards.map(c => c.id === card.id ? { ...c, ...card } : c) })
+  if (!snap)
+    return
+  const targetId = Number(card.id)
+  const idx = snap.cards.findIndex(c => Number(c.id) === targetId)
+  if (idx === -1)
+    return
+  const nextCards = snap.cards.slice()
+  nextCards[idx] = { ...snap.cards[idx]!, ...card }
+  const nextSnap: BoardSnapshot = { ...snap, cards: nextCards }
+  boardData.set(nextSnap)
+  const p = profile()
+  if (p)
+    saveCachedBoard(profileScope(p), snap.board.id, nextSnap)
 }
 
 function clearDetail(): void {
@@ -238,11 +250,14 @@ function clearDetail(): void {
   addingComment.set(false)
 }
 
+const visibleCardLimit = state(50)
+
 function clearBoard(): void {
   clearDetail()
   activeBoardId.set(null)
   boardData.set(null)
   columnFilter.set(null)
+  visibleCardLimit.set(50)
   composerTitle.set('')
   composerOpen.set(false)
   composerPostGitHub.set(getDefaultPostToGitHub())
@@ -274,8 +289,33 @@ const columns = derived<ProjectsColumn[]>(() => boardData()?.columns ?? [])
 const sprints = derived(() => boardData()?.sprints ?? [])
 const cards = derived<ProjectsCard[]>(() => boardData()?.cards ?? [])
 
+const columnByIdMap = derived<Map<number, ProjectsColumn>>(() => {
+  const map = new Map<number, ProjectsColumn>()
+  for (const col of columns())
+    map.set(Number(col.id), col)
+  return map
+})
+
+const columnCountMap = derived<Map<number, number>>(() => {
+  const map = new Map<number, number>()
+  for (const c of cards()) {
+    if (c.is_archived)
+      continue
+    const cid = Number(c.column_id)
+    map.set(cid, (map.get(cid) ?? 0) + 1)
+  }
+  return map
+})
+
+const cardByIdMap = derived<Map<number, ProjectsCard>>(() => {
+  const map = new Map<number, ProjectsCard>()
+  for (const c of cards())
+    map.set(Number(c.id), c)
+  return map
+})
+
 function columnById(colId: number): ProjectsColumn | undefined {
-  return columns().find(c => Number(c.id) === Number(colId))
+  return columnByIdMap().get(Number(colId))
 }
 
 function columnSymbol(col: ProjectsColumn | undefined): string {
@@ -337,10 +377,17 @@ function prioritySymbolColor(priority: string | null | undefined): string {
   return '#8f95a5'
 }
 
+const normalizedLabelsCache = new WeakMap<ProjectsCard, Array<{ name: string, color: string }>>()
+
 function normalizedLabels(card: ProjectsCard): Array<{ name: string, color: string }> {
-  return (card.labels ?? [])
+  const hit = normalizedLabelsCache.get(card)
+  if (hit)
+    return hit
+  const out = (card.labels ?? [])
     .map(l => typeof l === 'string' ? { name: l, color: '#4a52d6' } : { name: l.name, color: l.color || '#4a52d6' })
     .filter(l => Boolean(l.name))
+  normalizedLabelsCache.set(card, out)
+  return out
 }
 
 function mobileBranchName(card: ProjectsCard): string {
@@ -400,6 +447,12 @@ const visibleCards = derived<ProjectsCard[]>(() => {
   return sortCards(list, sortBy())
 })
 
+const displayedCards = derived<ProjectsCard[]>(() => {
+  const list = visibleCards()
+  const limit = visibleCardLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
+
 const sortLabel = derived(() => {
   const s = sortBy()
   if (s === 'priority')
@@ -414,11 +467,11 @@ const sortLabel = derived(() => {
 })
 
 function columnName(colId: number): string {
-  return columns().find(c => Number(c.id) === Number(colId))?.name || 'Column'
+  return columnByIdMap().get(Number(colId))?.name || 'Column'
 }
 
 function columnCount(colId: number): number {
-  return cards().filter(c => !c.is_archived && Number(c.column_id) === Number(colId)).length
+  return columnCountMap().get(Number(colId)) ?? 0
 }
 
 function cycleSort(): void {
@@ -452,13 +505,22 @@ async function selectBoard(boardId: number): Promise<void> {
     return
   triggerHaptic('selection')
   switcherOpen.set(false)
-  clearBoard()
-  const signal = beginLoad()
   const cached = loadCachedBoard(profileScope(p), boardId)
   if (cached) {
+    // 0ms instant SWR board switch from in-memory/local cache without blanking the screen.
+    clearDetail()
+    columnFilter.set(null)
+    visibleCardLimit.set(50)
     boardData.set(cached)
     activeBoardId.set(boardId)
+    boardController?.abort()
+    boardController = new AbortController()
   }
+  else {
+    clearBoard()
+    beginLoad()
+  }
+  const signal = boardController!.signal
   try {
     const snap = await fetchBoard(p, boardId, signal)
     if (!signal.aborted) {
@@ -991,7 +1053,7 @@ async function openGlobalResult(card: ProjectsCard): Promise<void> {
   searchQuery.set('')
   if (activeBoardId() !== card.board_id)
     await selectBoard(card.board_id)
-  const target = cards().find(c => c.id === card.id) ?? card
+  const target = cardByIdMap().get(Number(card.id)) ?? card
   await openCardDetail(target)
 }
 
@@ -1002,7 +1064,7 @@ async function consumePendingMobileTarget(): Promise<void> {
   if (pending.boardId && pending.boardId !== activeBoardId())
     await selectBoard(pending.boardId)
   if (pending.cardId) {
-    const hit = cards().find(c => Number(c.id) === Number(pending.cardId))
+    const hit = cardByIdMap().get(Number(pending.cardId))
     if (hit) {
       await openCardDetail(hit)
       return
@@ -1313,7 +1375,7 @@ onMount(() => {
         if (link.boardId && link.boardId !== activeBoardId())
           await selectBoard(link.boardId)
         if (link.cardId) {
-          const hit = cards().find(c => c.id === link.cardId)
+          const hit = cardByIdMap().get(Number(link.cardId))
           if (hit)
             await toggleCardDetail(hit)
         }
@@ -1330,7 +1392,7 @@ onMount(() => {
             if (remote) {
               if (remote.board_id !== activeBoardId())
                 await selectBoard(remote.board_id)
-              const loaded = cards().find(c => c.id === remote.id) ?? remote
+              const loaded = cardByIdMap().get(Number(remote.id)) ?? remote
               await toggleCardDetail(loaded)
             }
           }
@@ -1385,6 +1447,11 @@ onMount(() => {
             <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :text="workspace()?.team?.id === t.id ? 'Current' : t.role"></text>
           </a>
         @endforeach
+        @if(visibleCards().length > visibleCardLimit())
+          <a class="items-center py-2.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
+            <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
+          </a>
+        @endif
       </view>
     @endif
     @if(!workspace() && profile()?.activeTeamId && !loading())
@@ -1479,6 +1546,11 @@ onMount(() => {
             </a>
           </view>
         @endforeach
+        @if(visibleCards().length > visibleCardLimit())
+          <a class="items-center py-2.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
+            <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
+          </a>
+        @endif
       </view>
     @endif
 
@@ -1632,7 +1704,7 @@ onMount(() => {
       @endif
 
       <view class="gap-2 pb-16">
-        @foreach(visibleCards() as card)
+        @foreach(displayedCards() as card)
           <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
             <a :testID="'card-' + card.id" class="gap-1.5 p-3.5" @click="toggleCardDetail(card)">
               <view class="flex-row items-center justify-between">
@@ -1985,6 +2057,11 @@ onMount(() => {
             @endif
           </view>
         @endforeach
+        @if(visibleCards().length > visibleCardLimit())
+          <a class="items-center py-2.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
+            <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
+          </a>
+        @endif
       </view>
     @endif
   </view>

@@ -33,8 +33,11 @@ import {
   writeCraftStorage,
 } from '../desktop-sync'
 
-const profile = state<ProjectsProfile | null>(activeProfile())
-const profiles = state<ProjectsProfile[]>(loadProfiles().profiles)
+const initialProfiles = loadProfiles()
+const profile = state<ProjectsProfile | null>(
+  initialProfiles.profiles.find(p => p.id === initialProfiles.activeId) ?? initialProfiles.profiles[0] ?? null,
+)
+const profiles = state<ProjectsProfile[]>(initialProfiles.profiles)
 const hostUrl = state(profile()?.url || DEFAULT_PROJECTSHQ_URL)
 const nameInput = state('')
 const emailInput = state('')

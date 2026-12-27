@@ -31,6 +31,7 @@ const notice = state('')
 const patInput = state('')
 const orgsInput = state('')
 const search = state('')
+const repoLimit = state(25)
 const confirmDisconnect = state(false)
 
 const github = derived(() => workspace()?.github ?? { connected: false, repos: [] })
@@ -42,6 +43,33 @@ const filteredRepos = derived<ProjectsGitHubRepo[]>(() => {
     return list
   return list.filter(r => r.full_name.toLowerCase().includes(q))
 })
+
+const visibleRepos = derived<ProjectsGitHubRepo[]>(() => {
+  const list = filteredRepos()
+  const limit = repoLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
+
+function patchRepoLocally(repoId: number, patch: Partial<ProjectsGitHubRepo>): void {
+  const ws = workspace()
+  if (!ws?.github?.repos)
+    return
+  const nextRepos = ws.github.repos.map(r => Number(r.id) === Number(repoId) ? { ...r, ...patch } : r)
+  workspace.set({
+    ...ws,
+    github: { ...ws.github, repos: nextRepos },
+  })
+}
+
+function patchGitHubLocally(patch: Partial<WorkspaceBootstrap['github']>): void {
+  const ws = workspace()
+  if (!ws?.github)
+    return
+  workspace.set({
+    ...ws,
+    github: { ...ws.github, ...patch },
+  })
+}
 
 async function refresh(): Promise<void> {
   controller?.abort()
@@ -150,12 +178,14 @@ async function toggleRepo(repo: ProjectsGitHubRepo): Promise<void> {
     return
   triggerHaptic('selection')
   busyRepoId.set(repo.id)
+  const nextVal = !Boolean(repo.sync_enabled)
+  patchRepoLocally(repo.id, { sync_enabled: nextVal })
   try {
-    await updateGitHubRepo(p, repo.id, { sync_enabled: !Boolean(repo.sync_enabled) })
-    await refresh()
+    await updateGitHubRepo(p, repo.id, { sync_enabled: nextVal })
     triggerHaptic('success')
   }
   catch (err) {
+    patchRepoLocally(repo.id, { sync_enabled: !nextVal })
     notice.set(err instanceof Error ? err.message : 'Could not update repository.')
   }
   finally {
@@ -169,12 +199,14 @@ async function toggleSetting(key: 'auto_sync_enabled' | 'auto_push_enabled' | 's
     return
   triggerHaptic('selection')
   busy.set(true)
+  const nextVal = !Boolean(github()[key])
+  patchGitHubLocally({ [key]: nextVal })
   try {
-    await updateGitHubSettings(p, { [key]: !Boolean(github()[key]) })
-    await refresh()
+    await updateGitHubSettings(p, { [key]: nextVal })
     triggerHaptic('success')
   }
   catch (err) {
+    patchGitHubLocally({ [key]: !nextVal })
     notice.set(err instanceof Error ? err.message : 'Could not update setting.')
     triggerHaptic('error')
   }
@@ -189,12 +221,16 @@ async function toggleRepoBoardMode(repo: ProjectsGitHubRepo): Promise<void> {
     return
   triggerHaptic('selection')
   busyRepoId.set(repo.id)
+  const nextVal = !Boolean(repo.auto_create_board)
+  patchRepoLocally(repo.id, { auto_create_board: nextVal })
   try {
-    await updateGitHubRepo(p, repo.id, { auto_create_board: !Boolean(repo.auto_create_board) })
-    await refresh()
+    const res = await updateGitHubRepo(p, repo.id, { auto_create_board: nextVal })
+    if (res?.repo)
+      patchRepoLocally(repo.id, res.repo)
     triggerHaptic('success')
   }
   catch (err) {
+    patchRepoLocally(repo.id, { auto_create_board: !nextVal })
     notice.set(err instanceof Error ? err.message : 'Could not update board mode.')
   }
   finally {
@@ -351,7 +387,7 @@ onMount(() => {
           <text class="mt-1 text-neutral-500 text-xs dark:text-neutral-400">Tap Discover above or clear your search filter.</text>
         </view>
       @endif
-      @foreach(filteredRepos() as repo)
+      @foreach(visibleRepos() as repo)
         <view class="gap-1.5 p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
           <view class="flex-row items-center justify-between">
             <view class="flex-1 pr-3">
@@ -382,6 +418,11 @@ onMount(() => {
           @endif
         </view>
       @endforeach
+      @if(filteredRepos().length > repoLimit())
+        <a class="items-center py-2.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="repoLimit.set(repoLimit() + 25)">
+          <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (filteredRepos().length - repoLimit()) + ' remaining)'"></text>
+        </a>
+      @endif
     @endif
   </view>
 </scroll-view>

@@ -20,7 +20,7 @@ import {
   onAppLifecycleChange,
   readCraftStorage,
   setPendingMobileTarget,
-  writeCraftStorage,
+  writeCraftStorageAsync,
 } from '../desktop-sync'
 
 const profile = state<ProjectsProfile | null>(activeProfile())
@@ -32,14 +32,22 @@ const filter = state<'all' | 'unread' | 'mention' | 'assigned' | 'triage' | 'arc
 const readIds = state<number[]>([])
 const triageItems = state<ProjectsCard[]>([])
 let stopSse: (() => void) | null = null
+let sseDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
+const readIdSet = derived(() => new Set(readIds()))
 
 const unreadCount = derived(() => {
-  const read = new Set(readIds())
-  return items().filter(i => !i.archived_at && (i.read_at !== undefined ? !i.read_at : (i.unread && !read.has(i.id)))).length
+  const read = readIdSet()
+  let count = 0
+  for (const i of items()) {
+    if (!i.archived_at && (i.read_at !== undefined ? !i.read_at : (i.unread && !read.has(i.id))))
+      count += 1
+  }
+  return count
 })
 
 const visibleItems = derived(() => {
-  const read = new Set(readIds())
+  const read = readIdSet()
   const f = filter()
   return items().filter((item) => {
     const isArchived = Boolean(item.archived_at)
@@ -80,7 +88,7 @@ function saveCachedInbox(p: ProjectsProfile | null, list: ProjectsInboxItem[]): 
   const key = inboxCacheKey(p)
   if (!key)
     return
-  writeCraftStorage(key, JSON.stringify(list.slice(0, 60)))
+  writeCraftStorageAsync(key, JSON.stringify(list.slice(0, 60)))
 }
 
 function inboxReadKey(p: ProjectsProfile | null): string {
@@ -105,13 +113,12 @@ function persistReadIds(p: ProjectsProfile | null, ids: number[]): void {
   const key = inboxReadKey(p)
   if (!key)
     return
-  writeCraftStorage(key, JSON.stringify(ids.slice(-250)))
+  writeCraftStorageAsync(key, JSON.stringify(ids.slice(-250)))
 }
 
 function markRead(id: number): void {
-  const cur = readIds()
-  if (!cur.includes(id)) {
-    const next = [...cur, id].slice(-250)
+  if (!readIdSet().has(id)) {
+    const next = [...readIds(), id].slice(-250)
     readIds.set(next)
     persistReadIds(profile(), next)
     triggerHaptic('selection')
@@ -234,11 +241,20 @@ onMount(() => {
   const startSse = (cur: ProjectsProfile | null): void => {
     stopSse?.()
     stopSse = null
+    if (sseDebounceTimer) {
+      clearTimeout(sseDebounceTimer)
+      sseDebounceTimer = null
+    }
     if (!cur)
       return
     stopSse = subscribeWorkspaceStream(cur, () => {
-      if (!loading())
-        void refresh()
+      if (sseDebounceTimer)
+        clearTimeout(sseDebounceTimer)
+      sseDebounceTimer = setTimeout(() => {
+        sseDebounceTimer = null
+        if (!loading())
+          void refresh()
+      }, 550)
     })
   }
   startSse(p)
@@ -258,10 +274,18 @@ onMount(() => {
     else {
       stopSse?.()
       stopSse = null
+      if (sseDebounceTimer) {
+        clearTimeout(sseDebounceTimer)
+        sseDebounceTimer = null
+      }
     }
   })
   return () => {
     stopSse?.()
+    if (sseDebounceTimer) {
+      clearTimeout(sseDebounceTimer)
+      sseDebounceTimer = null
+    }
     stop()
     stopLifecycle()
     controller?.abort()
