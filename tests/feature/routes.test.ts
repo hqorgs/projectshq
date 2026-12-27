@@ -135,6 +135,24 @@ it('dispatches signed original bytes only to the subscribed connection', async (
   }
 })
 
+it('handles a delivery again after it failed, but not after it worked', async () => {
+  const { createHmac } = await import('node:crypto')
+  const secret = await connectedRepository()
+  const issue = { id: 5, number: 5, title: 'Retried', body: '', state: 'open', labels: [], html_url: 'https://github.com/org/test/issues/5', updated_at: '2026-01-01T00:00:00Z' }
+  const body = JSON.stringify({ action: 'opened', repository: { id: 90, full_name: 'org/test' }, issue })
+  const send = async () => {
+    const res = await route.handleRequest(new Request(origin + '/api/webhooks/github', { method: 'POST', body, headers: {
+      'content-type': 'application/json', 'x-github-event': 'issues', 'x-github-delivery': 'delivery-1',
+      'x-hub-signature-256': 'sha256=' + createHmac('sha256', secret).update(body).digest('hex'),
+    } }))
+    return await res.json() as any
+  }
+  await db.unsafe("INSERT INTO github_webhook_deliveries (delivery_id, event_type, status, error, received_at) VALUES ('delivery-1', 'issues', 'error', 'Busy', '2026-01-01')")
+  expect((await send()).handled).toBe(true)
+  expect(await db.unsafe('SELECT status, error FROM github_webhook_deliveries')).toEqual([{ status: 'processed', error: null }])
+  expect((await send()).duplicate).toBe(true)
+})
+
 it('round trips compact pages, totals and archived board statistics through HTTP', async () => {
   const before = await request('/api/workspace')
   const { board, columns } = await request('/api/boards', 'POST', { name: 'Long board', color: '#ddee22' }, token, 201)

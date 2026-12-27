@@ -51,7 +51,11 @@ export default new Action({
     if (deliveryId) {
       try {
         const inserted = await first<{ id: number }>(
-          'INSERT OR IGNORE INTO github_webhook_deliveries (connection_id, delivery_id, event_type, repo_full_name, status, received_at) VALUES (?, ?, ?, ?, ?, ?) RETURNING id',
+          // GitHub sends a failed delivery again under the same ID. Only one that worked is a duplicate.
+          `INSERT INTO github_webhook_deliveries (connection_id, delivery_id, event_type, repo_full_name, status, received_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(delivery_id) DO UPDATE SET status = excluded.status, error = NULL, received_at = excluded.received_at
+           WHERE github_webhook_deliveries.status = 'error' RETURNING id`,
           [ids[0] ?? null, deliveryId, eventName || 'unknown', fullName || null, 'received', now],
         )
         if (!inserted)
