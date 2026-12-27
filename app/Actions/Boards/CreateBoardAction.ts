@@ -1,6 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
-import { canManageWorkspace, createDefaultColumns, currentUser, deriveKeyPrefix, ensureUserWorkspace, jsonResponse, readJsonBody, recordActivity, slugify } from '../../Support/access'
+import { availableKeyPrefix, canManageWorkspace, createDefaultColumns, currentUser, deriveKeyPrefix, ensureUserWorkspace, jsonResponse, readJsonBody, recordActivity, slugify } from '../../Support/access'
 import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
@@ -31,7 +31,8 @@ export default new Action({
         slug = `${baseSlug}-${attempt++}`
       }
 
-      const keyPrefix = String(body.key_prefix || deriveKeyPrefix(name)).toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8) || 'PRJ'
+      const chosenPrefix = String(body.key_prefix || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
+      const keyPrefix = chosenPrefix || await availableKeyPrefix(workspace.id, deriveKeyPrefix(name))
       const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : '#2563eb'
       const icon = typeof body.icon === 'string' && body.icon.startsWith('i-') ? body.icon.slice(0, 80) : 'i-hugeicons-kanban'
       const githubRepo = typeof body.github_repo_full_name === 'string' && body.github_repo_full_name.trim()

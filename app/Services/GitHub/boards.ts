@@ -1,6 +1,6 @@
 import type { GitHubIssue } from './client'
 import { db } from '@stacksjs/database/runtime'
-import { type BoardRow, type ColumnRow, createDefaultColumns, deriveKeyPrefix, slugify } from '../../Support/access'
+import { availableKeyPrefix, type BoardRow, type ColumnRow, createDefaultColumns, deriveKeyPrefix, slugify } from '../../Support/access'
 import { type GithubRepoRow, rows, withRepository } from './repository'
 
 export interface CardLabel {
@@ -100,7 +100,7 @@ export async function ensureBoardForRepo(workspaceId: number, repo: GithubRepoRo
         workspaceId,
         dedicated ? repo.name : 'GitHub Issues',
         occupied.length ? alternate : slug,
-        dedicated ? deriveKeyPrefix(repo.name) : 'GH',
+        await availableKeyPrefix(workspaceId, dedicated ? deriveKeyPrefix(repo.name) : 'GH'),
         dedicated ? repo.description || `Synced issues from ${repo.full_name}` : 'Issues synced from GitHub repositories.',
         dedicated ? 'i-hugeicons-git-branch' : 'i-hugeicons-github',
         dedicated ? '#2563eb' : '#0d9488',

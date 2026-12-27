@@ -360,7 +360,7 @@ function formatInlineMarkdown(escaped: string): string {
   out = out.replace(/~~([^~]+)~~/g, '<del>$1</del>')
   out = out.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>')
   out = out.replace(/(^|[\s(])@([a-zA-Z0-9][a-zA-Z0-9._-]{1,31})\b/g, '$1<span class="phq-md-mention">@$2</span>')
-  out = out.replace(/\b([A-Z]{2,8})-(\d+)\b/g, (full: string, prefix: string) =>
+  out = out.replace(/\b([A-Z][A-Z0-9]{1,7})-(\d+)\b/g, (full: string, prefix: string) =>
     NON_ISSUE_KEY_PREFIXES.has(prefix) ? full : `<button type="button" class="phq-md-issue-link" data-issue-ref="${full}">${full}</button>`)
   out = out.replace(/\u0000LINK(\d+)\u0000/g, (_, idx: string) => linkSpans[Number(idx)] ?? '')
   return out.replace(/\u0000CODE(\d+)\u0000/g, (_, idx: string) => codeSpans[Number(idx)] ?? '')

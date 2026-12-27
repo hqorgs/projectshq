@@ -116,6 +116,16 @@ export function deriveKeyPrefix(name: string): string {
   return clean || 'PRJ'
 }
 
+/** A derived prefix nobody else in the workspace uses, so PR-1 names one card and not two. */
+export async function availableKeyPrefix(workspaceId: number, wanted: string): Promise<string> {
+  const used = new Set(((await db.unsafe('SELECT UPPER(key_prefix) AS prefix FROM boards WHERE workspace_id = ?', [workspaceId])) as unknown as Array<{ prefix: string }>).map(row => row.prefix))
+  const base = wanted.toUpperCase()
+  let prefix = base
+  for (let n = 2; used.has(prefix); n++)
+    prefix = `${base.slice(0, 8 - String(n).length)}${n}`
+  return prefix
+}
+
 const requestUserCache = new WeakMap<object, Promise<SessionUser | null>>()
 
 /** Resolve the authenticated user from a session token string. */
@@ -752,7 +762,7 @@ async function provisionMemberBoard(
   }
 
   const now = new Date().toISOString()
-  const keyPrefix = deriveKeyPrefix(displayName).slice(0, 6) || `M${member.user_id}`
+  const keyPrefix = await availableKeyPrefix(workspaceId, deriveKeyPrefix(displayName).slice(0, 6) || `M${member.user_id}`)
   const color = MEMBER_BOARD_COLORS[Math.abs(colorIndex) % MEMBER_BOARD_COLORS.length] || '#6366f1'
   const posRow = ((await db.unsafe(
     'SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM boards WHERE workspace_id = ?',
