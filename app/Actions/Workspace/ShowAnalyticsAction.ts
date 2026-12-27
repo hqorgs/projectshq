@@ -24,7 +24,7 @@ export default new Action({
            COUNT(*) AS total_cards,
            SUM(CASE WHEN NOT ${closedSql} THEN 1 ELSE 0 END) AS open_cards,
            SUM(CASE WHEN ${completedSql} THEN 1 ELSE 0 END) AS completed_cards,
-           SUM(CASE WHEN NOT ${closedSql} AND c.due_date IS NOT NULL AND substr(c.due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_cards,
+           SUM(CASE WHEN NOT ${closedSql} AND c.due_date != '' AND substr(c.due_date, 1, 10) < ? THEN 1 ELSE 0 END) AS overdue_cards,
            SUM(CASE WHEN NOT ${closedSql} AND c.assignee_user_id IS NULL THEN 1 ELSE 0 END) AS unassigned_cards,
            SUM(CASE WHEN NOT ${closedSql} AND c.priority = 'urgent' THEN 1 ELSE 0 END) AS urgent_open,
            SUM(CASE WHEN NOT ${closedSql} AND c.priority = 'high' THEN 1 ELSE 0 END) AS high_open,
@@ -44,6 +44,7 @@ export default new Action({
          JOIN boards b ON b.id = c.board_id
          WHERE b.workspace_id = ? AND b.is_archived = 0 AND b.member_user_id IS NULL AND c.is_archived = 0
            AND c.completed_at IS NOT NULL AND c.completed_at >= ?
+         ORDER BY c.completed_at DESC
          LIMIT 200`,
         [workspace.id, d30],
       ),
@@ -52,7 +53,10 @@ export default new Action({
       .map(r => (Date.parse(r.completed_at) - Date.parse(r.created_at)) / 3600_000)
       .filter(h => Number.isFinite(h) && h >= 0)
       .sort((a, b) => a - b)
-    const medianCycleHours = hours.length ? Math.round(hours[Math.floor(hours.length / 2)]! * 10) / 10 : null
+    const middle = hours.length / 2
+    const medianCycleHours = hours.length
+      ? Math.round((hours[Math.ceil(middle) - 1]! + hours[Math.floor(middle)]!) * 5) / 10
+      : null
     return jsonResponse({
       workspace_id: workspace.id,
       total_cards: Number(summary?.total_cards || 0),

@@ -63,7 +63,7 @@ export default new Action({
       facetWhere += ' AND c.github_pr_number IS NOT NULL'
 
     if (validDate(dueBefore) && dueBefore) {
-      facetWhere += ' AND c.due_date IS NOT NULL AND c.due_date <= ?'
+      facetWhere += ' AND c.due_date != \'\' AND c.due_date <= ?'
       facetParams.push(dueBefore)
     }
 
