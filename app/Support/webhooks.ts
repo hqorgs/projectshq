@@ -58,9 +58,8 @@ function isPrivateIpv4(ip: string): boolean {
 
 function decodeIpv4MappedIpv6(host: string): string | null {
   const lower = host.toLowerCase()
-  if (!lower.startsWith('::ffff:'))
-    return null
-  const tail = lower.slice(7)
+  // ::ffff:127.0.0.1 is the mapped form, ::127.0.0.1 the older compatible one.
+  const tail = lower.startsWith('::ffff:') ? lower.slice(7) : lower.startsWith('::') ? lower.slice(2) : ''
   if (isIP(tail) === 4)
     return tail
   const hexMatch = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
@@ -84,13 +83,17 @@ export function isBlockedIpAddress(rawIp: string): boolean {
       return true
     if (ip.startsWith('fc') || ip.startsWith('fd'))
       return true
-    if (/^fe[89ab][0-9a-f]:/i.test(ip) || /^fe[89ab][0-9a-f]$/i.test(ip))
+    // Link-local, and the site-local range it replaced.
+    if (/^fe[89a-f][0-9a-f]:/i.test(ip) || /^fe[89a-f][0-9a-f]$/i.test(ip))
       return true
     if (ip.startsWith('ff'))
       return true
     if (ip.startsWith('64:ff9b:'))
       return true
     if (ip.startsWith('2001:db8:'))
+      return true
+    // 6to4 and Teredo carry an IPv4 address inside, which can be a private one.
+    if (ip.startsWith('2002:') || ip.startsWith('2001:0:') || ip.startsWith('2001::'))
       return true
     return false
   }
