@@ -53,6 +53,20 @@ export default new Action({
       if (invalidFields)
         return invalidFields
 
+      let parentCardId: number | null = null
+
+      if (body.parent_card_id != null && body.parent_card_id !== '') {
+        const pid = Number(body.parent_card_id)
+        if (!Number.isSafeInteger(pid) || pid <= 0)
+          return invalid('parent_card_id', 'Invalid parent issue.')
+
+        const parent = await findOwnedCard(user, pid)
+        if (!parent || parent.workspace_id !== board.workspace_id || parent.is_archived)
+          return invalid('parent_card_id', 'Active parent issue not found in workspace.')
+
+        parentCardId = pid
+      }
+
       const cardKey = await allocateCardKey(board)
       const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM cards WHERE board_id = ? AND column_id = ?', [board.id, columnId])) as unknown as Array<{ pos: number }>)[0]
       const priority = ['urgent', 'high', 'medium', 'low'].includes(String(body.priority))
@@ -71,20 +85,6 @@ export default new Action({
       const now = new Date().toISOString()
       const targetCol = columns.find(c => Number(c.id) === columnId)
       const initialCompletedAt = resolveCompletedAt(targetCol, null, now)
-      let parentCardId: number | null = null
-
-      if (body.parent_card_id != null && body.parent_card_id !== '') {
-        const pid = Number(body.parent_card_id)
-        if (!Number.isSafeInteger(pid) || pid <= 0)
-          return invalid('parent_card_id', 'Invalid parent issue.')
-
-        const parent = await findOwnedCard(user, pid)
-        if (!parent || parent.workspace_id !== board.workspace_id || parent.is_archived)
-          return invalid('parent_card_id', 'Active parent issue not found in workspace.')
-
-        parentCardId = pid
-      }
-
       const card = await first(
         `INSERT INTO cards (
            board_id, column_id, sprint_id, parent_card_id, card_key, title, description, priority, card_type, position,

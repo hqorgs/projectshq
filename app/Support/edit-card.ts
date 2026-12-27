@@ -27,17 +27,7 @@ export async function editCard(request: any, move: boolean) {
     const error = await validateCardFields(card.board_id, body, card.sprint_id)
     if (error)
       return error
-    const col = Number(body.column_id ?? card.column_id)
-    const changedLane = col !== card.column_id
-    if (changedLane || move)
-      await placeCard(card, col, Number(body.position ?? 0))
-    const push = Boolean(card.github_issue_number && body.skip_github_push !== true
-      && (!move || changedLane) && (await getWorkspaceConnection(card.workspace_id))?.auto_push_enabled)
-    const assigneeId = body.assignee_user_id !== undefined ? body.assignee_user_id : body.assignee_name !== undefined && body.assignee_name !== card.assignee_name ? null : card.assignee_user_id
-    const assignee = body.assignee_name !== undefined ? String(body.assignee_name ?? '').trim().slice(0, 120) || null : body.assignee_user_id === null ? null : card.assignee_name
-    const now = new Date().toISOString()
-    const destCol = await first('SELECT name, state_category, github_state_mapping FROM board_columns WHERE id = ?', [col])
-    const nextCompletedAt = changedLane ? resolveCompletedAt(destCol, card.completed_at, now) : (card.completed_at ?? null)
+    // Every check comes before the first write: returning a response commits what is already written.
     let nextParentId = card.parent_card_id ?? null
     if (body.parent_card_id !== undefined) {
       if (body.parent_card_id === null || body.parent_card_id === '') {
@@ -55,6 +45,17 @@ export async function editCard(request: any, move: boolean) {
         nextParentId = pid
       }
     }
+    const col = Number(body.column_id ?? card.column_id)
+    const changedLane = col !== card.column_id
+    if (changedLane || move)
+      await placeCard(card, col, Number(body.position ?? 0))
+    const push = Boolean(card.github_issue_number && body.skip_github_push !== true
+      && (!move || changedLane) && (await getWorkspaceConnection(card.workspace_id))?.auto_push_enabled)
+    const assigneeId = body.assignee_user_id !== undefined ? body.assignee_user_id : body.assignee_name !== undefined && body.assignee_name !== card.assignee_name ? null : card.assignee_user_id
+    const assignee = body.assignee_name !== undefined ? String(body.assignee_name ?? '').trim().slice(0, 120) || null : body.assignee_user_id === null ? null : card.assignee_name
+    const now = new Date().toISOString()
+    const destCol = await first('SELECT name, state_category, github_state_mapping FROM board_columns WHERE id = ?', [col])
+    const nextCompletedAt = changedLane ? resolveCompletedAt(destCol, card.completed_at, now) : (card.completed_at ?? null)
     const updated = move
       ? await first(`UPDATE cards SET completed_at = ?, updated_at = ?,
           github_sync_status = ?, revision = revision + 1 WHERE id = ? AND revision = ? RETURNING *`, [
