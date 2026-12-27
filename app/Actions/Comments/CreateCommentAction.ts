@@ -3,6 +3,7 @@ import { pushCommentToGitHub } from '../../Services/GitHub/sync'
 import { currentUser, findOwnedCard, jsonResponse, readJsonBody, recordActivity } from '../../Support/access'
 import { first, invalid } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
+import { commentSnippet } from '../../Support/inbox'
 import { MAX_TEXT_FIELD } from '../../Support/input'
 import { publicComment } from '../../Support/presenters'
 
@@ -46,7 +47,6 @@ export default new Action({
       }
     }
 
-    const snippet = text.replace(/\s+/g, ' ').slice(0, 140)
     await recordActivity({
       workspaceId: card.workspace_id,
       boardId: card.board_id,
@@ -54,7 +54,7 @@ export default new Action({
       actorUserId: user.id,
       actorName: user.name,
       action: 'comment.created',
-      summary: `Commented on ${card.card_key}${comment.posted_to_github ? ' (GitHub)' : ''}: ${snippet}`,
+      summary: `Commented on ${card.card_key}${comment.posted_to_github ? ' (GitHub)' : ''}: ${commentSnippet(text)}`,
       metadata: { comment_id: comment.id },
     })
     publishWorkspaceEvent({ type: 'comment.created', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
