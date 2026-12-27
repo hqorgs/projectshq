@@ -5744,6 +5744,40 @@ async function refreshOpenDrawerFromSse(cardId: number): Promise<void> {
 }
 
 let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
+let sseReopenTimer: ReturnType<typeof setTimeout> | null = null
+const LIVE_EVENTS = ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'card.bulk', 'comment.created', 'comment.updated', 'comment.deleted', 'checklist.updated', 'column.updated', 'sprint.updated', 'board.updated', 'github.synced']
+
+/** The browser reconnects by itself after a dropped connection, but gives up for good on a refused one. */
+function openLiveUpdates(reopened = false): void {
+  if (typeof EventSource === 'undefined')
+    return
+  try {
+    const teamSuffix = requestedTeam ? `?team=${encodeURIComponent(requestedTeam)}` : ''
+    const source = new EventSource(`/api/events/stream${teamSuffix}`)
+    sseSource = source
+    source.onopen = () => {
+      sseReconnecting.set(false)
+      // A replacement stream starts from now, so load what changed while there was none.
+      if (reopened) {
+        reopened = false
+        scheduleSseRefresh()
+      }
+    }
+    source.onerror = () => {
+      sseReconnecting.set(true)
+      if (source.readyState !== EventSource.CLOSED || sseSource !== source)
+        return
+      sseSource = null
+      sseReopenTimer = setTimeout(() => openLiveUpdates(true), 30_000)
+    }
+    for (const evtName of LIVE_EVENTS)
+      source.addEventListener(evtName, evt => scheduleSseRefresh(evt as MessageEvent))
+  }
+  catch {
+    sseSource = null
+  }
+}
+
 let ssePendingEvents = new Set<string>()
 let ssePendingBoardIds = new Set<number>()
 let ssePendingCardIds = new Set<number>()
@@ -5764,8 +5798,6 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
     }
     catch {}
   }
-  if (drawerSaving() || moving() || bulkBusy())
-    return
   ssePendingEvents.add(evtType)
   if (targetBoardId != null)
     ssePendingBoardIds.add(targetBoardId)
@@ -5773,8 +5805,13 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
     ssePendingCardIds.add(targetCardId)
   if (sseRefreshTimer)
     clearTimeout(sseRefreshTimer)
-  sseRefreshTimer = setTimeout(() => {
+  const refresh = (): void => {
     sseRefreshTimer = null
+    // Someone else's change waits for an edit under way here. It is not dropped.
+    if (drawerSaving() || moving() || bulkBusy()) {
+      sseRefreshTimer = setTimeout(refresh, 550)
+      return
+    }
     const events = ssePendingEvents
     const boardIds = ssePendingBoardIds
     const cardIds = ssePendingCardIds
@@ -5819,7 +5856,8 @@ function scheduleSseRefresh(rawEvent?: MessageEvent): void {
     const openId = selectedCard()?.id
     if (openId && (cardIds.size === 0 || cardIds.has(openId)))
       void refreshOpenDrawerFromSse(openId)
-  }, 550)
+  }
+  sseRefreshTimer = setTimeout(refresh, 550)
 }
 
 // Triage, labels and saved views come along with the workspace.
@@ -5914,19 +5952,7 @@ onMount(() => {
       }
       catch {}
     }
-    if (typeof EventSource !== 'undefined') {
-      try {
-        const teamSuffix = requestedTeam ? `?team=${encodeURIComponent(requestedTeam)}` : ''
-        sseSource = new EventSource(`/api/events/stream${teamSuffix}`)
-        sseSource.onopen = () => sseReconnecting.set(false)
-        sseSource.onerror = () => sseReconnecting.set(true)
-        for (const evtName of ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'card.bulk', 'comment.created', 'comment.updated', 'comment.deleted', 'checklist.updated', 'column.updated', 'sprint.updated', 'board.updated', 'github.synced'])
-          sseSource.addEventListener(evtName, evt => scheduleSseRefresh(evt as MessageEvent))
-      }
-      catch {
-        sseSource = null
-      }
-    }
+    openLiveUpdates()
   }
   else
     loading.set(false)
@@ -5937,6 +5963,8 @@ onDestroy(() => {
     sseSource.close()
     sseSource = null
   }
+  if (sseReopenTimer)
+    clearTimeout(sseReopenTimer)
   liveRefresh.cancel()
   if (sseRefreshTimer)
     clearTimeout(sseRefreshTimer)
