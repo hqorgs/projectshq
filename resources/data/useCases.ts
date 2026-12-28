@@ -167,7 +167,7 @@ export const useCaseGroups: UseCaseGroup[] = [
         screen: 'drawer',
         problem: { title: 'Is it fixed yet?', body: 'The bug was reported three times, fixed once and nobody can tell support whether the release went out.' },
         flow: [
-          { title: 'Ask for the right details', body: 'A bug template prompts for steps, expected result and version.', feature: 'issue-details' },
+          { title: 'Ask for the right details', body: 'Save a bug template with steps, expected result and version, and every report starts from it.', feature: 'issue-details' },
           { title: 'Collapse duplicates', body: 'Link repeat reports to the first one and close them in the same step.', feature: 'triage' },
           { title: 'Fix it on a branch with the key', body: 'The issue shows the pull request, its review and its checks.', feature: 'pull-requests' },
           { title: 'See it go live', body: 'Your deploy job reports the release and the issue shows the environment it reached.', feature: 'deployments' },

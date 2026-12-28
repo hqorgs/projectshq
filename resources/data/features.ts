@@ -120,7 +120,7 @@ export const featureFamilies: FeatureFamily[] = [
         screen: 'drawer',
         sections: [
           { title: 'Split big work', body: 'Add sub-issues for parts that need their own owner, and a checklist for steps that do not.' },
-          { title: 'Say what blocks what', body: 'Link issues as blocks, blocked by, relates to or duplicate of. Links that would block in a circle are refused.' },
+          { title: 'Say what blocks what', body: 'Link issues as blocks, blocked by, relates to or duplicate of. Two issues cannot block each other.' },
           { title: 'Talk where the work is', body: 'Comment, react and mention people. If the issue is linked to GitHub, comments travel both ways.' },
           { title: 'Start from a template', body: 'Save a title prefix, description, labels and priority for the issues you write again and again, such as bug reports and release checklists.' },
         ],
@@ -233,7 +233,7 @@ export const featureFamilies: FeatureFamily[] = [
         ],
         facts: [
           { term: 'Roles', value: 'Owner, admin and member' },
-          { term: 'Invitations', value: 'By email, with an expiry date' },
+          { term: 'Invitations', value: 'Tied to an email address, valid for 7 days' },
           { term: 'Teams', value: 'Belong to several and switch between them' },
         ],
         related: ['inbox', 'insights', 'cycles'],
