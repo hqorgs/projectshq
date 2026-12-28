@@ -1,367 +1,208 @@
-@extends('default')
+@extends('site')
 @section('content')
 <script server>
-const pageTitle = 'Project management for teams who ship'
-const pageDescription = 'Kanban boards, sprints, roadmaps, and automatic two-way GitHub Issues sync backed by local SQLite and Stacks.'
-const canonicalPath = '/'
+import { competitors } from '~/resources/data/competitors'
+import { featureFamilies } from '~/resources/data/features'
+import { releasesUrl } from '~/resources/data/navigation'
+import type { StructuredData } from '~/resources/data/structuredData'
+import { softwareApplication } from '~/resources/data/structuredData'
+import { useCases } from '~/resources/data/useCases'
 
-let signedIn = false
+const pageTitle = 'Project management in step with GitHub'
+const pageDescription = 'Boards, cycles, triage and a roadmap for software teams. GitHub Issues sync both ways and pull requests move the cards. Free, and you can host it yourself.'
+const canonicalPath = '/'
+const navActive = ''
+const structuredData = (siteUrl: string): StructuredData[] => [softwareApplication(siteUrl, pageDescription)]
+
+let signedIn = ''
 try {
-  signedIn = Boolean(typeof requestContext !== 'undefined' && requestContext.cookie && requestContext.cookie('auth-token'))
+  signedIn = typeof requestContext !== 'undefined' && requestContext.cookie('auth-token') ? '1' : ''
 }
 catch {
-  signedIn = false
+  signedIn = ''
 }
 
-const features = [
-  {
-    icon: 'i-hugeicons-kanban',
-    title: 'Keyboard-first Boards & Lists',
-    body: 'Triage issues at full speed with J/K navigation, single-key pickers (P/S/A/L/D/E), ⌘K command menu, swimlanes, and bulk actions.',
-  },
-  {
-    icon: 'i-hugeicons-github',
-    title: 'Automatic GitHub repo sync',
-    body: 'Discover personal and organization repositories and pull open and closed issues into mapped columns with ETag caching.',
-  },
-  {
-    icon: 'i-hugeicons-git-pull-request',
-    title: 'Two-way issues & PR transitions',
-    body: 'Create GitHub Issues from any card, auto-transition issues to In Review or Done on PR events, and sync comments both ways.',
-  },
-  {
-    icon: 'i-hugeicons-timer-02',
-    title: 'Cycles, scope & burndown',
-    body: 'Plan focused cycles with live scope burndown charts, story point tracking, backlog grooming, and automatic carryover.',
-  },
-  {
-    icon: 'i-hugeicons-calendar-03',
-    title: 'Roadmap & live Inbox',
-    body: 'Switch between Fit, Month, Quarter, and Year timeline zoom, project lanes, and a real-time SSE Inbox for assignments and mentions.',
-  },
-  {
-    icon: 'i-hugeicons-database-01',
-    title: 'Local SQLite, zero bloat',
-    body: 'Powered by native Stacks models on local SQLite with native macOS and iOS apps. Fast deploys with complete data ownership.',
-  },
-]
+const families = featureFamilies
+const people = useCases
+const rivals = competitors
+const releases = releasesUrl
 
-const workflow = [
-  { num: '01', verb: 'Connect', body: 'Link your GitHub token once to discover personal and organization repositories with zero manual config.' },
-  { num: '02', verb: 'Sync', body: 'Issues flow into Kanban columns automatically by state and label, cached with conditional ETags.' },
-  { num: '03', verb: 'Ship', body: 'Drag cards to Done to close GitHub issues, auto-transition on PR merge, and comment from either tool.' },
+const pairs = [
+  { github: 'An issue is opened', here: 'It waits in triage with its labels and author' },
+  { github: 'A pull request is marked ready', here: 'Its card moves to In Review' },
+  { github: 'The pull request is merged', here: 'The card moves to Done' },
+  { github: 'A comment appears on the issue', here: 'You reply from the card' },
 ]
-
-const previewColumns = [
-  {
-    name: 'In Progress',
-    kind: 'in_progress',
-    count: '2',
-    cards: [
-      { key: 'PHQ-14', title: 'Bidirectional comment sync for org repos', priority: 'urgent', repo: 'hqorgs/projectshq#42', pts: '3p' },
-      { key: 'BUG-188', title: 'Filter noisy extension frames in stack traces', priority: 'high', repo: 'hqorgs/bughq#188', pts: '2p' },
-    ],
-  },
-  {
-    name: 'In Review',
-    kind: 'in_review',
-    count: '1',
-    cards: [
-      { key: 'STK-3571', title: 'Clean minimal SQLite migration bootstrap', priority: 'medium', repo: 'stacksjs/stacks#3571', pts: '5p' },
-    ],
-  },
-  {
-    name: 'Done',
-    kind: 'done',
-    count: '1',
-    cards: [
-      { key: 'PHQ-9', title: 'Deploy projectshq.org with Porkbun DNS + TLS', priority: 'low', repo: 'hqorgs/projectshq#9', pts: '2p' },
-    ],
-  },
+const keys = [
+  { key: 'C', label: 'Create an issue' },
+  { key: 'J K', label: 'Move down and up' },
+  { key: 'S', label: 'Change status' },
+  { key: 'P', label: 'Set priority' },
+  { key: 'A', label: 'Assign someone' },
+  { key: 'E', label: 'Estimate' },
+  { key: '⌘ K', label: 'Find anything' },
+  { key: '?', label: 'See every shortcut' },
+]
+const questions = [
+  { q: 'What does ProjectsHQ cost?', a: 'Nothing. There is one free plan with every feature. Other HQ apps have paid plans, and ProjectsHQ stays free next to them.' },
+  { q: 'Do I need GitHub to use it?', a: 'No. Boards, cycles, triage and the roadmap work without it. Connect GitHub when you want issues and pull requests to update the board.' },
+  { q: 'Will my private planning show up on GitHub?', a: 'Only if you publish it. A card becomes a GitHub issue when you choose to post it, and cards you never post stay in your workspace.' },
+  { q: 'Can I move my issues from another tool?', a: 'Yes. Import a CSV or JSON file of up to 250 issues at a time, with a preview before anything is saved. Names used by Jira and Linear exports are recognized.' },
+  { q: 'Can I run it on my own server?', a: 'Yes. You need Bun and a disk. The database is a single SQLite file, and the source is public on GitHub.' },
 ]
 </script>
 
-<script client>
-const colorMode = useColorMode()
-const theme = state(colorMode.mode)
-const isDark = derived(() => theme() === 'dark')
-const mobileNavOpen = state(false)
-function syncThemeMeta(mode: string): void {
-  if (typeof document === 'undefined')
-    return
-  const metaColor = mode === 'dark' ? '#101114' : '#ffffff'
-  for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
-    meta.setAttribute('content', metaColor)
-}
-onMount(() => {
-  syncThemeMeta(colorMode.mode)
-  const stop = colorMode.subscribe(() => {
-    theme.set(colorMode.mode)
-    syncThemeMeta(colorMode.mode)
-  })
-  return stop
-})
-function toggleTheme(): void {
-  const next = colorMode.mode === 'dark' ? 'light' : 'dark'
-  colorMode.set(next)
-  theme.set(next)
-  syncThemeMeta(next)
-}
-</script>
+<section class="mx-auto pt-14 px-5 sm:pt-20 sm:px-6 max-w-6xl">
+  <h1 class="site-title">Project management that keeps up with your code</h1>
+  <p class="mt-6 site-lead">Boards, cycles and a roadmap for software teams. GitHub Issues sync both ways, and pull requests move the cards.</p>
+  <div class="flex flex-wrap gap-3 mt-8">
+    @if(signedIn)
+      <a href="/dashboard" class="px-5 py-3 text-[15px] btn-primary">Open workspace</a>
+    @else
+      <a href="/register" class="px-5 py-3 text-[15px] btn-primary">Create workspace</a>
+    @endif
+    <a href="/features" class="px-5 py-3 text-[15px] btn-ghost">See all features</a>
+  </div>
+  <div class="mt-12 sm:mt-16"><ProductShot screen="board" eager="1" /></div>
+</section>
 
-<div class="min-h-[100dvh] text-ink bg-canvas">
-  <a href="#main-content" class="phq-skip-link">Skip to content</a>
-  <!-- Top Navigation -->
-  <header class="sticky top-0 z-30 bg-canvas/90 border-b border-line backdrop-blur">
-    <div class="flex items-center justify-between mx-auto px-6 h-16 max-w-6xl">
-      <a href="/" class="flex gap-2.5 items-center font-bold text-lg tracking-tight">
-        <img src="/brand-mark.svg" alt="ProjectsHQ" class="h-8 w-8 rounded-lg shadow-sm" />
-        <span>projectshq</span>
-      </a>
+<section class="grid gap-12 items-center lg:grid-cols-12 mx-auto px-5 py-20 sm:px-6 sm:py-28 max-w-6xl">
+  <div class="lg:col-span-5">
+    <h2 class="site-h2">The board updates when the code does</h2>
+    <p class="mt-5 site-body">Put an issue key in a branch name or pull request title. ProjectsHQ follows it from draft to merge, so standup starts from what happened and not from what people remember.</p>
+    <p class="mt-6"><a class="site-link" href="/features/github-sync">How two-way sync works</a></p>
+  </div>
+  <div class="lg:col-span-7 site-reveal">
+    <table class="site-table">
+      <caption class="sr-only">What happens in ProjectsHQ when something changes on GitHub</caption>
+      <thead><tr><th scope="col">On GitHub</th><th scope="col">In ProjectsHQ</th></tr></thead>
+      <tbody>
+        @foreach(pairs as pair)
+          <tr><td data-label="On GitHub" class="font-medium text-ink">{{ pair.github }}</td><td data-label="In ProjectsHQ">{{ pair.here }}</td></tr>
+        @endforeach
+      </tbody>
+    </table>
+  </div>
+</section>
 
-      <nav class="hidden md:flex gap-7 items-center text-muted text-sm">
-        <a href="#features" class="hover:text-ink transition-colors">Features</a>
-        <a href="#workflow" class="hover:text-ink transition-colors">How it works</a>
-        <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="hover:text-ink transition-colors">GitHub</a>
-      </nav>
+<section class="bg-recessed border-line border-y">
+  <div class="mx-auto px-5 py-20 sm:px-6 sm:py-28 max-w-6xl">
+    <h2 class="site-h2">Know on Wednesday whether Friday will work out</h2>
+    <p class="mt-5 site-body">A cycle holds the points you committed to and charts them against the pace you need. When it ends, you choose where each unfinished issue goes.</p>
+    <div class="mt-10 site-reveal"><ProductShot screen="cycles" /></div>
+    <ul class="flex flex-wrap gap-x-8 gap-y-3 mt-8">
+      <li><a class="site-link" href="/features/cycles">Cycles and carryover</a></li>
+      <li><a class="site-link" href="/features/insights">Burndown and velocity</a></li>
+      <li><a class="site-link" href="/features/roadmap">Roadmap</a></li>
+    </ul>
+  </div>
+</section>
 
-      <div class="flex gap-2.5 items-center">
-        <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-9 w-9 btn-ghost" aria-label="Toggle theme" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'">
-          <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
-          <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
-        </button>
-        <button type="button" @click="mobileNavOpen.set(!mobileNavOpen())" class="flex md:hidden items-center justify-center h-9 w-9 btn-ghost" aria-label="Toggle navigation menu" :aria-expanded="mobileNavOpen()">
-          <i class="h-4 w-4 i-hugeicons-menu-01"></i>
-        </button>
-        @if(signedIn)
-          <a href="/dashboard" class="px-4 py-2 text-sm btn-primary">Open workspace</a>
-        @else
-          <a href="/login" class="hidden sm:inline-flex px-3.5 py-2 text-sm btn-ghost">Log in</a>
-          <a href="/register" class="px-4 py-2 text-sm btn-primary">Get started</a>
-        @endif
+<section class="mx-auto px-5 py-20 sm:px-6 sm:py-28 max-w-6xl">
+  <h2 class="site-h2">One place to decide, find and hand over work</h2>
+  <div class="grid gap-5 lg:grid-cols-12 mt-10">
+    <a href="/features/triage" class="flex flex-col lg:col-span-7 overflow-hidden bg-recessed border border-line rounded-xl site-row">
+      <div class="p-7">
+        <h3 class="font-semibold text-ink text-xl tracking-tight">Triage new reports</h3>
+        <p class="mt-2 max-w-[48ch] leading-relaxed text-muted">Accept, decline, merge duplicates or snooze. The board only holds work you agreed to do.</p>
       </div>
-    </div>
-    <div :if="mobileNavOpen()" class="flex md:hidden flex-col gap-1 px-6 py-3 text-sm bg-surface border-line border-t">
-      <a href="#features" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">Features</a>
-      <a href="#workflow" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">How it works</a>
-      <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">GitHub</a>
-      @if(!signedIn)
-        <a href="/login" class="py-1.5 text-muted hover:text-ink" @click="mobileNavOpen.set(false)">Log in</a>
-      @endif
-    </div>
-  </header>
-
-  <!-- Asymmetric Hero -->
-  <section id="main-content" class="mx-auto pb-14 pt-16 px-6 md:pt-24 max-w-6xl">
-    <div class="grid gap-10 grid-cols-1 items-center lg:grid-cols-12">
-      <div class="lg:col-span-5">
-        <div class="inline-flex gap-2 items-center mb-5 px-3 py-1 font-medium text-muted text-xs bg-surface border border-line mono pill">
-          <span class="h-2 w-2 bg-[#10b981] rounded-full"></span>
-          <span>Two-way GitHub Sync + Local SQLite</span>
-        </div>
-        <h1 class="font-bold leading-[1.08] text-4xl tracking-tight md:text-5xl">
-          Project management for teams <span class="text-indigo-hour">who ship.</span>
-        </h1>
-        <p class="mt-5 leading-relaxed text-base text-muted">
-          Keyboard-first issue tracking, cycles, roadmaps, and dense board &amp; list views in one crisp workspace. Automatically sync every GitHub repository issue and pull request.
-        </p>
-        <div class="flex flex-wrap gap-2.5 items-center mt-8">
-          @if(signedIn)
-            <a href="/dashboard" class="inline-flex gap-1.5 items-center whitespace-nowrap px-4 py-2.5 text-sm btn-primary">
-              <span>Open workspace</span>
-              <i class="h-4 w-4 i-hugeicons-arrow-right-01"></i>
-            </a>
-          @else
-            <a href="/register" class="inline-flex gap-1.5 items-center whitespace-nowrap px-4 py-2.5 text-sm btn-primary">
-              <span>Start free</span>
-              <i class="h-4 w-4 i-hugeicons-arrow-right-01"></i>
-            </a>
-          @endif
-          <a href="https://github.com/hqorgs/projectshq/releases" target="_blank" rel="noreferrer" class="inline-flex gap-1.5 items-center whitespace-nowrap px-3.5 py-2.5 text-sm btn-ghost">
-            <i class="h-4 w-4 i-hugeicons-laptop"></i>
-            <span>macOS App</span>
-          </a>
-          <a href="https://github.com/hqorgs/projectshq" target="_blank" rel="noreferrer" class="inline-flex gap-1.5 items-center whitespace-nowrap px-3.5 py-2.5 text-sm btn-ghost">
-            <i class="h-4 w-4 i-hugeicons-github"></i>
-            <span>GitHub</span>
-          </a>
-        </div>
+      <div class="mt-auto pl-7"><ProductShot screen="triage" close="1" /></div>
+    </a>
+    <a href="/features/team-workload" class="flex flex-col lg:col-span-5 overflow-hidden bg-recessed border border-line rounded-xl site-row">
+      <div class="p-7">
+        <h3 class="font-semibold text-ink text-xl tracking-tight">See who has room</h3>
+        <p class="mt-2 leading-relaxed text-muted">Open, urgent and finished work for each person, across every project.</p>
       </div>
-
-      <!-- Authentic Product Board + Sidebar Preview -->
-      <div class="lg:col-span-7" aria-hidden="true">
-        <div class="overflow-hidden shadow-sm panel">
-          <div class="flex items-center justify-between px-4 py-2.5 bg-recessed border-b border-line">
-            <div class="flex gap-2 items-center">
-              <span class="h-2.5 w-2.5 bg-[#ef4444]/80 rounded-full"></span>
-              <span class="h-2.5 w-2.5 bg-[#f59e0b]/80 rounded-full"></span>
-              <span class="h-2.5 w-2.5 bg-[#10b981]/80 rounded-full"></span>
-              <span class="ml-2 text-subtle text-xs mono">projectshq.org / hq-engineering</span>
-            </div>
-            <div class="flex gap-2 items-center">
-              <span class="hidden sm:inline-flex gap-1 items-center px-2 py-0.5 text-[10px] text-subtle bg-surface border border-line rounded mono">
-                <i class="h-2.5 w-2.5 i-hugeicons-search-01"></i>
-                <span>⌘K</span>
-              </span>
-              <span class="inline-flex gap-1.5 items-center px-2.5 py-0.5 text-[11px] text-muted bg-surface border border-line mono pill">
-                <i class="h-3 w-3 text-[#10b981] i-hugeicons-refresh"></i>
-                <span>12 repos synced</span>
-              </span>
-            </div>
-          </div>
-
-          <div class="grid grid-cols-12 min-h-[340px]">
-            <!-- Quiet Matte Linear Sidebar Preview -->
-            <div class="hidden sm:flex col-span-3 flex-col justify-between p-2.5 phq-sidebar">
-              <div class="flex flex-col gap-0.5">
-                <div class="flex gap-1.5 items-center mb-2 px-1.5 h-7 font-semibold text-[11px] text-ink">
-                  <span class="flex items-center justify-center h-4 w-4 text-[9px] text-white bg-[#4a52d6] rounded">HQ</span>
-                  <span class="truncate">HQ Engineering</span>
-                </div>
-                <div class="text-[11px] phq-nav-item">
-                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-inbox"></i>
-                  <span class="flex-1">Inbox</span>
-                  <span class="px-1 text-[9px] text-white bg-[#4a52d6] rounded-full mono">3</span>
-                </div>
-                <div class="text-[11px] phq-nav-item phq-nav-item-active">
-                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-kanban"></i>
-                  <span>Board</span>
-                </div>
-                <div class="text-[11px] phq-nav-item">
-                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-list-view"></i>
-                  <span>List</span>
-                </div>
-                <div class="text-[11px] phq-nav-item">
-                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-timer-02"></i>
-                  <span>Cycles</span>
-                </div>
-                <div class="text-[11px] phq-nav-item">
-                  <i class="h-3.5 w-3.5 text-subtle i-hugeicons-github"></i>
-                  <span>GitHub</span>
-                </div>
-              </div>
-              <div class="p-2 text-[10px] text-muted bg-recessed border border-subtle rounded-md mono">
-                <div class="flex items-center justify-between">
-                  <span>Cycle 01</span>
-                  <span class="text-ink">75%</span>
-                </div>
-                <div class="overflow-hidden mt-1.5 h-1 bg-[var(--border)] rounded-full">
-                  <div class="h-full w-3/4 bg-[#4a52d6] rounded-full"></div>
-                </div>
-              </div>
-            </div>
-
-            <!-- Live Linear Kanban Columns Preview -->
-            <div class="grid col-span-12 gap-2.5 grid-cols-1 sm:col-span-9 md:grid-cols-3 p-3 bg-canvas">
-              @foreach(previewColumns as col)
-                <div class="flex flex-col gap-2 p-2 bg-recessed/60 border border-subtle rounded-lg">
-                  <div class="flex items-center justify-between px-1">
-                    <div class="flex gap-1.5 items-center">
-                      @if(col.kind === 'done')
-                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="6" fill="#4a52d6"/><path d="M4.5 7.2L6.2 8.9L9.6 5.3" stroke="#ffffff" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-                      @elseif(col.kind === 'in_review')
-                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#10b981" stroke-width="1.4"/><path d="M7 3.2A3.8 3.8 0 1 1 3.2 7H7V3.2Z" fill="#10b981"/></svg>
-                      @else
-                        <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true"><circle cx="7" cy="7" r="5.5" stroke="#f59e0b" stroke-width="1.4"/><path d="M7 3.2A3.8 3.8 0 0 1 7 10.8V3.2Z" fill="#f59e0b"/></svg>
-                      @endif
-                      <span class="font-medium text-ink text-xs">{{ col.name }}</span>
-                    </div>
-                    <span class="text-[11px] text-subtle mono">{{ col.count }}</span>
-                  </div>
-                  @foreach(col.cards as card)
-                    <div class="flex flex-col gap-1.5 p-2.5 phq-card">
-                      <div class="flex gap-1 items-center justify-between text-[10px] text-subtle mono">
-                        <span class="flex gap-1 items-center">
-                          @if(card.priority === 'urgent')
-                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="1.5" y="1.5" width="11" height="11" rx="2.5" fill="#e5484d"/><path d="M7 4.2V7.6" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round"/><circle cx="7" cy="9.9" r="0.9" fill="#ffffff"/></svg>
-                          @elseif(card.priority === 'high')
-                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2" y="8" width="2.3" height="4" rx="0.8" fill="#f97316"/><rect x="5.85" y="5.5" width="2.3" height="6.5" rx="0.8" fill="#f97316"/><rect x="9.7" y="3" width="2.3" height="9" rx="0.8" fill="#f97316"/></svg>
-                          @else
-                            <svg width="12" height="12" viewBox="0 0 14 14" fill="none" aria-hidden="true"><rect x="2" y="8" width="2.3" height="4" rx="0.8" fill="currentColor" fill-opacity="0.75"/><rect x="5.85" y="5.5" width="2.3" height="6.5" rx="0.8" fill="currentColor" fill-opacity="0.75"/><rect x="9.7" y="3" width="2.3" height="9" rx="0.8" fill="currentColor" fill-opacity="0.2"/></svg>
-                          @endif
-                          <span>{{ card.key }}</span>
-                        </span>
-                        <span class="flex items-center justify-center h-4 w-4 font-semibold text-[8px] text-white bg-[#4a52d6] rounded-full">CB</span>
-                      </div>
-                      <div class="font-medium leading-snug text-ink text-xs">{{ card.title }}</div>
-                      <div class="flex flex-wrap gap-1 items-center pt-0.5">
-                        <span class="mono phq-chip">
-                          <i class="h-2.5 w-2.5 i-hugeicons-github"></i>
-                          <span class="truncate">{{ card.repo }}</span>
-                        </span>
-                        <span class="mono phq-chip">{{ card.pts }}</span>
-                      </div>
-                    </div>
-                  @endforeach
-                </div>
-              @endforeach
-            </div>
-          </div>
-        </div>
+      <div class="mt-auto pl-7"><ProductShot screen="team" close="1" /></div>
+    </a>
+    <a href="/features/keyboard" class="grid gap-6 items-center lg:col-span-12 lg:grid-cols-12 overflow-hidden bg-recessed border border-line rounded-xl site-row">
+      <div class="lg:col-span-4 p-7">
+        <h3 class="font-semibold text-ink text-xl tracking-tight">Find any issue in a second</h3>
+        <p class="mt-2 leading-relaxed text-muted">The command menu searches titles, descriptions and keys in every project you can see.</p>
       </div>
-    </div>
-  </section>
+      <div class="lg:col-span-8 pl-7 lg:pl-0 lg:pt-7"><ProductShot screen="search" /></div>
+    </a>
+  </div>
+</section>
 
-  <!-- Feature Bento -->
-  <section id="features" class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
-    <div class="mb-10 max-w-xl">
-      <p class="font-medium text-subtle text-xs tracking-wider uppercase mono">Capabilities</p>
-      <h2 class="mt-2 font-display font-semibold text-3xl tracking-tight">Everything from quick boards to multi-repo issue triage.</h2>
-    </div>
-    <div class="grid gap-3.5 grid-cols-1 md:grid-cols-3">
-      @foreach(features as feat)
-        <div class="p-5 panel">
-          <div class="flex items-center justify-center h-9 w-9 text-ink bg-recessed border border-line rounded-lg">
-            <i class="h-4 w-4 {{ feat.icon }}"></i>
-          </div>
-          <h3 class="mt-3.5 font-semibold text-ink text-sm">{{ feat.title }}</h3>
-          <p class="mt-1.5 leading-relaxed text-[13px] text-muted">{{ feat.body }}</p>
+<section class="grid gap-12 lg:grid-cols-12 mx-auto pb-20 px-5 sm:pb-28 sm:px-6 max-w-6xl">
+  <div class="lg:col-span-4">
+    <h2 class="site-h2">Hands on the keyboard</h2>
+    <p class="mt-5 site-body">Every common change is one key. The same shortcuts work in the browser and in the Mac app.</p>
+    <p class="mt-6"><a class="site-link" href="/features/mac-app">About the Mac app</a></p>
+  </div>
+  <dl class="grid gap-x-10 sm:grid-cols-2 lg:col-span-8">
+    @foreach(keys as item)
+      <div class="flex gap-4 items-center justify-between py-3.5 border-line border-b">
+        <dt class="text-ink">{{ item.label }}</dt>
+        <dd><kbd class="site-key">{{ item.key }}</kbd></dd>
+      </div>
+    @endforeach
+  </dl>
+</section>
+
+<section class="bg-recessed border-line border-y">
+  <div class="mx-auto px-5 py-20 sm:px-6 sm:py-28 max-w-6xl">
+    <h2 class="site-h2">Everything that is included</h2>
+    <div class="grid gap-x-10 gap-y-12 sm:grid-cols-2 lg:grid-cols-4 mt-12">
+      @foreach(families as family)
+        <div>
+          <span class="block h-5 w-5 text-[var(--accent-text)] {{ family.icon }}" aria-hidden="true"></span>
+          <h3 class="mt-4 font-semibold text-ink">{{ family.title }}</h3>
+          <p class="mt-1.5 leading-relaxed text-muted text-sm">{{ family.summary }}</p>
+          <ul class="flex flex-col gap-2 mt-4">
+            @foreach(family.features as feature)
+              <li><a class="text-[15px] text-ink hover:text-[var(--accent-text)] hover:underline underline-offset-4" href="/features/{{ feature.slug }}">{{ feature.name }}</a></li>
+            @endforeach
+          </ul>
         </div>
       @endforeach
     </div>
-  </section>
+  </div>
+</section>
 
-  <!-- 3-step Workflow -->
-  <section id="workflow" class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
-    <div class="mb-10 max-w-xl">
-      <p class="font-medium text-subtle text-xs tracking-wider uppercase mono">Workflow</p>
-      <h2 class="mt-2 font-display font-semibold text-3xl tracking-tight">Synced with GitHub in three steps.</h2>
-    </div>
-    <div class="grid gap-4 grid-cols-1 md:grid-cols-3">
-      @foreach(workflow as step)
-        <div class="p-5 panel">
-          <span class="font-medium text-subtle text-xs mono">{{ step.num }}</span>
-          <h3 class="mt-2 font-semibold text-base text-ink">{{ step.verb }}</h3>
-          <p class="mt-1.5 leading-relaxed text-[13px] text-muted">{{ step.body }}</p>
-        </div>
+<section class="mx-auto px-5 py-20 sm:px-6 sm:py-28 max-w-6xl">
+  <h2 class="site-h2">Start from a setup that fits</h2>
+  <p class="mt-5 site-body">Each page shows how the work goes, which columns to use and when to pick another tool.</p>
+  <ul class="grid gap-x-10 md:grid-cols-2 mt-10">
+    @foreach(people as item)
+      <li class="border-line border-t">
+        <a href="/use-cases/{{ item.slug }}" class="flex gap-4 items-start px-2 py-5 rounded-lg site-row">
+          <span class="shrink-0 mt-0.5 h-5 w-5 text-[var(--accent-text)] {{ item.icon }}" aria-hidden="true"></span>
+          <span><span class="block font-medium text-ink">{{ item.name }}</span><span class="block mt-1 text-muted text-sm">{{ item.short }}</span></span>
+        </a>
+      </li>
+    @endforeach
+  </ul>
+</section>
+
+<section class="mx-auto pb-20 px-5 sm:pb-28 sm:px-6 max-w-6xl">
+  <div class="p-8 sm:p-12 bg-recessed border border-line rounded-xl">
+    <h2 class="site-h2">Already using something else?</h2>
+    <p class="mt-5 site-body">Read a comparison that also says when the other product is the better choice.</p>
+    <ul class="flex flex-wrap gap-3 mt-8">
+      @foreach(rivals as rival)
+        <li><a href="/compare/{{ rival.slug }}" class="inline-flex px-4 py-2.5 bg-surface text-[15px] btn-ghost">{{ rival.name }}</a></li>
       @endforeach
-    </div>
-  </section>
+    </ul>
+  </div>
+</section>
 
-  <!-- CTA Band -->
-  <section class="mx-auto px-6 py-16 max-w-6xl border-line border-t">
-    <div class="flex flex-col gap-6 items-start justify-between md:flex-row md:items-center p-7 bg-surface border border-line rounded-xl">
-      <div>
-        <h2 class="font-display font-semibold text-2xl text-ink tracking-tight">Run every board and repo from one place.</h2>
-        <p class="mt-1.5 text-muted text-sm">Built on Stacks with local SQLite models. Open source and ready to self-host.</p>
-        <p class="mt-3 text-ink text-sm">ProjectsHQ stays free. <a class="text-[var(--accent-text)] underline underline-offset-4" href="https://hqorgs.com/?projectshq=free#bundle">Explore Stacks bundle discounts on paid HQ apps.</a> Run <code class="px-1.5 py-0.5 text-xs bg-recessed border border-line rounded mono">buddy hq:connect bughq</code> in your Stacks project and select the bundle check to verify eligible monthly Stripe plans.</p>
-      </div>
-      <div class="flex gap-2.5 items-center shrink-0">
-        @if(signedIn)
-          <a href="/dashboard" class="px-4 py-2 text-sm btn-primary">Open workspace</a>
-        @else
-          <a href="/register" class="px-4 py-2 text-sm btn-primary">Create workspace</a>
-          <a href="/login" class="px-4 py-2 text-sm btn-ghost">Log in</a>
-        @endif
-      </div>
-    </div>
-  </section>
+<section class="grid gap-10 lg:grid-cols-12 mx-auto pb-20 px-5 sm:pb-28 sm:px-6 max-w-6xl">
+  <div class="lg:col-span-4">
+    <h2 class="site-h2">Questions people ask</h2>
+    <p class="mt-5 site-body">ProjectsHQ stays free. <a class="site-link" href="https://hqorgs.com/?projectshq=free#bundle">See the bundle discounts on paid HQ apps.</a></p>
+    <p class="mt-4 site-body">For the Mac app, <a class="site-link" href="{{ releases }}" rel="noopener">download the release candidate</a>.</p>
+  </div>
+  <div class="lg:col-span-8">
+    @foreach(questions as item)
+      <details class="border-line border-b site-faq">
+        <summary><span class="text-ink text-lg">{{ item.q }}</span><span class="i-hugeicons-arrow-down-01" aria-hidden="true"></span></summary>
+        <p class="pb-6 pr-8 site-body">{{ item.a }}</p>
+      </details>
+    @endforeach
+  </div>
+</section>
 
-  <footer class="border-line border-t">
-    <div class="flex flex-col gap-3 items-center justify-between sm:flex-row mx-auto px-6 py-8 max-w-6xl text-subtle text-xs">
-      <span>ProjectsHQ on Stacks and SQLite.</span>
-      <span class="mono">projectshq.org</span>
-    </div>
-  </footer>
-</div>
+<SiteCta :signedin="signedIn" />
 @endsection
