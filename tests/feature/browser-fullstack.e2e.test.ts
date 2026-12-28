@@ -43,11 +43,10 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
     async fetch(req) {
       const url = new URL(req.url)
       if (url.pathname === '/dashboard')
-        return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+        // Signed in by cookie, as a browser is. Only a cookie can be sent by another site, so only it needs the CSRF check below.
+        return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': `auth-token=${encodeURIComponent(bearer1)}; Path=/; HttpOnly; SameSite=Lax` } })
       if (url.pathname.startsWith('/api/')) {
         const headers = new Headers(req.headers)
-        if (!headers.has('authorization'))
-          headers.set('authorization', `Bearer ${bearer1}`)
         if (!headers.has('origin'))
           headers.set('origin', url.origin)
         const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer()
