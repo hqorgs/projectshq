@@ -1,10 +1,14 @@
 <script server>
 import { config } from '@stacksjs/config'
+import type { StructuredData } from '~/resources/data/structuredData'
+import { jsonLdDocument } from '~/resources/data/structuredData'
 
 interface InheritedContext {
   pageTitle?: string
   pageDescription?: string
   canonicalPath?: string
+  noindex?: boolean
+  structuredData?: (siteUrl: string) => StructuredData[]
 }
 
 const appName = config.app.name || 'ProjectsHQ'
@@ -17,6 +21,8 @@ const headDescription = typeof pageDescription !== 'undefined' && pageDescriptio
   : 'Project management, Kanban boards, sprints, and automatic two-way GitHub Issues sync.'
 const headPath = typeof canonicalPath !== 'undefined' && canonicalPath ? canonicalPath : '/'
 const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
+const hidden = typeof noindex !== 'undefined' && Boolean(noindex)
+const jsonLd = siteUrl && typeof structuredData === 'function' ? jsonLdDocument(structuredData(siteUrl)) : ''
 </script>
 <head>
 <meta name="referrer" content="same-origin">
@@ -56,8 +62,13 @@ const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
   catch {}
 })()
 </script>
-@if(canonicalUrl)
+@if(hidden)
+  <meta name="robots" content="noindex">
+@elseif(canonicalUrl)
   <link rel="canonical" href="{{ canonicalUrl }}">
+@endif
+@if(jsonLd)
+  <script type="application/ld+json">{!! jsonLd !!}</script>
 @endif
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
