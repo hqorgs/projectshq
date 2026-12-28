@@ -5,6 +5,7 @@ import { refreshDatabase } from '@stacksjs/testing/database'
 import { expect, test } from 'bun:test'
 import { renderDashboard } from '../support/dashboard'
 import { mintPersonalAccessTokenByEmail } from '../../app/Commands/AuthToken'
+import { parseCookieHeader } from '../../app/Support/web-theme'
 
 // Registered the way the app does it, `/api` prefix included, so files sharing a process agree on the paths.
 await route.importRoutes()
@@ -35,16 +36,16 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
   const bearer1 = (await mintPersonalAccessTokenByEmail({ email: 'chrome@rc.test', name: 'browser-e2e', scopes: ['*'] })).access_token
   const bearer2 = (await mintPersonalAccessTokenByEmail({ email: 'teammate@rc.test', name: 'teammate-e2e', scopes: ['*'] })).access_token
 
-  const html = await renderDashboard()
-
   const server = Bun.serve({
     hostname: '127.0.0.1',
     port: 0,
     async fetch(req) {
       const url = new URL(req.url)
-      if (url.pathname === '/dashboard')
+      if (url.pathname === '/dashboard') {
+        const rendered = await renderDashboard(parseCookieHeader(req.headers.get('cookie')))
         // Signed in by cookie, as a browser is. Only a cookie can be sent by another site, so only it needs the CSRF check below.
-        return new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': `auth-token=${encodeURIComponent(bearer1)}; Path=/; HttpOnly; SameSite=Lax` } })
+        return new Response(rendered, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Set-Cookie': `auth-token=${encodeURIComponent(bearer1)}; Path=/; HttpOnly; SameSite=Lax` } })
+      }
       if (url.pathname.startsWith('/api/')) {
         const headers = new Headers(req.headers)
         if (!headers.has('origin'))
@@ -52,6 +53,8 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
         const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer()
         return route.handleRequest(new Request(url, { method: req.method, headers, body, signal: req.signal }))
       }
+      if (url.pathname === '/favicon.ico')
+        return new Response(null, { status: 204 })
       return new Response('Not found', { status: 404 })
     },
   })
@@ -99,10 +102,12 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
     // Verify User 1's live Chrome DOM automatically renders User 2's card via real SSE!
     await ready(`document.body.innerText.includes('Live Browser SSE Issue')`, 8000)
 
-    // 4. Open Command Menu (⌘K) and verify FTS5 search dialog opens cleanly
+    // 4. Open Command Menu (⌘K), verify FTS5 search dialog opens cleanly, then close it
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'k', code: 'KeyK', modifiers: 4 })
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'k', code: 'KeyK', modifiers: 4 })
     await ready(`!!document.querySelector('#commands input, [role="dialog"] input[type="search"], [role="dialog"] input')`, 4000)
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 })
 
     // 5. Exercise real FTS5 Search, Saved View & CSV Export from inside Chrome's fetch context
     // A cookie-carrying write needs the CSRF header, exactly as the dashboard's own client sends it.
@@ -125,6 +130,31 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
       }
     })()`)
     expect(roundtrip).toEqual({ found: true, forged: 403, saved: 201, exported: true })
+
+    // 6. Switch across List, Cycles, Roadmap, and Inbox sections without errors
+    const errorsAfterCsrfProbe = cdp.errors.length
+    for (const label of ['List', 'Cycles', 'Roadmap', 'Inbox']) {
+      await read(`Array.from(document.querySelectorAll('nav button, aside button')).find(el => el.innerText.trim().startsWith('${label}'))?.click()`)
+      await Bun.sleep(100)
+    }
+
+    // 7. Verify shared Rex Appearance picker updates <style data-projectshq-theme> live and persists via cookie across reload
+    await read(`document.querySelector('[aria-label="Appearance and themes"]')?.click()`)
+    await ready(`document.querySelectorAll('.theme-card').length === 41`, 5000)
+    const beforeCss = await read(`document.querySelector('style[data-projectshq-theme]')?.textContent || ''`) as string
+    await read(`Array.from(document.querySelectorAll('.theme-card')).find(el => el.innerText.includes('Alpine Milk'))?.click()`)
+    await waitFor(async () => {
+      const nextCss = await read(`document.querySelector('style[data-projectshq-theme]')?.textContent || ''`) as string
+      return nextCss.length > 0 && nextCss !== beforeCss
+    }, 5000, { label: 'theme CSS updated live' })
+    const savedCookie = await read(`document.cookie`) as string
+    expect(savedCookie).toContain('projectshq_theme_light=alpine-milk')
+
+    await navigate(cdp, `${server.url}dashboard`)
+    await ready('document.querySelectorAll("[data-card-id]").length >= 4', 8000)
+    const reloadedCss = await read(`document.querySelector('style[data-projectshq-theme]')?.textContent || ''`) as string
+    expect(reloadedCss).not.toBe(beforeCss)
+    expect(cdp.errors.slice(errorsAfterCsrfProbe)).toEqual([])
   }
   finally {
     await close().catch(() => {})

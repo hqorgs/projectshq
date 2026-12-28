@@ -5828,19 +5828,31 @@ async function refreshOpenDrawerFromSse(cardId: number): Promise<void> {
 
 let sseRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let sseReopenTimer: ReturnType<typeof setTimeout> | null = null
+let sseLastEventId = ''
 const LIVE_EVENTS = ['card.created', 'card.updated', 'card.moved', 'card.deleted', 'card.bulk', 'comment.created', 'comment.updated', 'comment.deleted', 'checklist.updated', 'column.updated', 'sprint.updated', 'board.updated', 'github.synced']
+
+function recordSseEventId(evt?: MessageEvent): void {
+  if (evt?.lastEventId)
+    sseLastEventId = String(evt.lastEventId)
+}
 
 /** The browser reconnects by itself after a dropped connection, but gives up for good on a refused one. */
 function openLiveUpdates(reopened = false): void {
   if (typeof EventSource === 'undefined')
     return
   try {
-    const teamSuffix = requestedTeam ? `?team=${encodeURIComponent(requestedTeam)}` : ''
-    const source = new EventSource(`/api/events/stream${teamSuffix}`)
+    const params = new URLSearchParams()
+    if (requestedTeam)
+      params.set('team', requestedTeam)
+    if (reopened && sseLastEventId)
+      params.set('lastEventId', sseLastEventId)
+    const querySuffix = params.toString() ? `?${params.toString()}` : ''
+    const source = new EventSource(`/api/events/stream${querySuffix}`)
     sseSource = source
+    source.addEventListener('connected', evt => recordSseEventId(evt as MessageEvent))
     source.onopen = () => {
       sseReconnecting.set(false)
-      // A replacement stream starts from now, so load what changed while there was none.
+      // A replacement stream replays missed events when possible and refreshes to cover any gap.
       if (reopened) {
         reopened = false
         scheduleSseRefresh()
@@ -5853,8 +5865,12 @@ function openLiveUpdates(reopened = false): void {
       sseSource = null
       sseReopenTimer = setTimeout(() => openLiveUpdates(true), 30_000)
     }
-    for (const evtName of LIVE_EVENTS)
-      source.addEventListener(evtName, evt => scheduleSseRefresh(evt as MessageEvent))
+    for (const evtName of LIVE_EVENTS) {
+      source.addEventListener(evtName, (evt) => {
+        recordSseEventId(evt as MessageEvent)
+        scheduleSseRefresh(evt as MessageEvent)
+      })
+    }
   }
   catch {
     sseSource = null

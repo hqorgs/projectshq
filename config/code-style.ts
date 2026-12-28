@@ -139,9 +139,11 @@ const config: PickierOptions & LintConfig = {
       allow: [
         '0000000013-check-project-identities.ts',
         '0000000038-backfill-project-identities.ts',
-        // A data-only backfill, and the FTS5 / collated / descending indexes models cannot declare.
+        // A data-only backfill, FTS5 / collated / descending indexes models cannot declare,
+        // and the SQLite table rebuild adding the declared magic_link_tokens.user_id FK.
         '0000000066-backfill-column-state-categories.ts',
         '0000000067-index-card-search.ts',
+        '0000000069-add-magic_link_tokens-user-fk.ts',
       ],
     }],
   },
@@ -153,6 +155,7 @@ const config: PickierOptions & LintConfig = {
     '**/cache/**',
     '**/storage/framework/cache/**',
     '**/storage/framework/auto-imports/**',
+    '**/storage/framework/desktop/**',
     '**/storage/framework/frontend-dist/**',
     '**/storage/framework/mobile/**',
     '**/storage/framework/server/storage/**',
