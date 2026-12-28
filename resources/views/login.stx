@@ -1,6 +1,22 @@
 @extends('default')
 @section('content')
 <script server>
+import { THEME_COOKIES, themeHead, themeMetaColors, themeStyleTag } from '../../app/Support/web-theme'
+
+const __themeSource = typeof cookies !== 'undefined'
+  ? cookies
+  : typeof requestContext !== 'undefined'
+    ? {
+        [THEME_COOKIES.light]: requestContext.cookie(THEME_COOKIES.light) ?? undefined,
+        [THEME_COOKIES.dark]: requestContext.cookie(THEME_COOKIES.dark) ?? undefined,
+      }
+    : undefined
+useHead(themeHead(__themeSource))
+const themeStyle = themeStyleTag(__themeSource)
+const __themeMeta = themeMetaColors(__themeSource)
+const themeLightBg = __themeMeta.light
+const themeDarkBg = __themeMeta.dark
+
 const pageTitle = 'Log in'
 const pageDescription = 'Sign in to your ProjectsHQ workspace.'
 const canonicalPath = '/login'
@@ -13,7 +29,10 @@ const isDark = derived(() => theme() === 'dark')
 function syncAuthThemeMeta(mode: string): void {
   if (typeof document === 'undefined')
     return
-  const metaColor = mode === 'dark' ? '#101114' : '#ffffff'
+  const firstMeta = document.querySelector('meta[name="theme-color"][data-light-bg]')
+  const lightBg = firstMeta?.getAttribute('data-light-bg') || '#faf9f5'
+  const darkBg = firstMeta?.getAttribute('data-dark-bg') || '#12151f'
+  const metaColor = mode === 'dark' ? darkBg : lightBg
   for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
     meta.setAttribute('content', metaColor)
 }
@@ -31,6 +50,8 @@ function toggleAuthTheme(): void {
   syncAuthThemeMeta(next)
 }
 </script>
+
+{!! themeStyle !!}
 
 <a href="/" class="inline-flex fixed left-4 top-4 z-20 gap-1.5 items-center px-2.5 h-8 text-muted text-xs hover:text-ink bg-surface border border-line rounded-md shadow-sm">
   <i class="h-3.5 w-3.5 i-hugeicons-arrow-left-01"></i>
