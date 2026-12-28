@@ -154,6 +154,25 @@ test.skipIf(!findChrome())('Layer 4: Live Full-Stack Server + Real Headless Chro
     await ready('document.querySelectorAll("[data-card-id]").length >= 4', 8000)
     const reloadedCss = await read(`document.querySelector('style[data-projectshq-theme]')?.textContent || ''`) as string
     expect(reloadedCss).not.toBe(beforeCss)
+
+    // 8. Create a new shared team workspace from the sidebar team switcher UI
+    await read(`document.querySelector('[aria-label="Switch team"]')?.click()`)
+    await ready(`Array.from(document.querySelectorAll('button')).some(el => el.innerText.includes('New Team'))`, 4000)
+    await read(`Array.from(document.querySelectorAll('button')).find(el => el.innerText.includes('New Team'))?.click()`)
+    await ready(`!!document.getElementById('newTeamName')`, 4000)
+    await read(`(() => {
+      const input = document.getElementById('newTeamName')
+      input.value = 'HQ Core Team'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      const desc = document.getElementById('newTeamDesc')
+      desc.value = 'Shared roadmap for Glenn and Chris'
+      desc.dispatchEvent(new Event('input', { bubbles: true }))
+      input.form.requestSubmit()
+    })()`)
+    await ready(`!document.getElementById('create-team')`, 5000)
+    await ready(`document.querySelector('[aria-label="Switch team"]')?.innerText.includes('HQ Core Team')`, 5000)
+    const teamUrl = await read(`window.location.search`) as string
+    expect(teamUrl).toMatch(/^\?team=\d+$/)
     expect(cdp.errors.slice(errorsAfterCsrfProbe)).toEqual([])
   }
   finally {

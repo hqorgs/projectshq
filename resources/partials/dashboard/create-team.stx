@@ -1,0 +1,25 @@
+<div :if="newTeamOpen()" role="dialog" aria-modal="true" aria-label="Create team workspace" id="create-team" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-50 items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="newTeamOpen.set(false)">
+  <form class="flex flex-col gap-4 p-5 max-w-md w-full phq-popover" @submit="submitNewTeam">
+    <div class="flex items-center justify-between">
+      <h2 class="font-semibold text-base">Create Team Workspace</h2>
+      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newTeamOpen.set(false)">&times;</button>
+    </div>
+
+    <p class="text-muted text-xs">Share projects, cycles, GitHub repositories, and live updates with your teammates.</p>
+
+    <div class="flex flex-col gap-1">
+      <label for="newTeamName" class="font-medium text-muted text-xs">Team Name</label>
+      <input id="newTeamName" type="text" required maxlength="100" class="px-3 py-1.5 text-sm phq-input" placeholder="e.g. HQ Engineering, Stacks Core" data-initial-focus="true" :value="newTeamName()" @input="newTeamName.set(readInputVal($event))">
+    </div>
+
+    <div class="flex flex-col gap-1">
+      <label for="newTeamDesc" class="font-medium text-muted text-xs">Description (optional)</label>
+      <input id="newTeamDesc" type="text" maxlength="500" class="px-3 py-1.5 text-xs phq-input" placeholder="Shared boards and roadmap for our team" :value="newTeamDesc()" @input="newTeamDesc.set(readInputVal($event))">
+    </div>
+
+    <div class="flex gap-2 justify-end pt-1">
+      <button type="button" class="px-3 h-7 text-xs btn-ghost" @click="newTeamOpen.set(false)">Cancel</button>
+      <button type="submit" :disabled="newTeamBusy() || !newTeamName().trim()" class="px-3.5 h-7 text-xs btn-primary" :text="newTeamBusy() ? 'Creating...' : 'Create Team'"></button>
+    </div>
+  </form>
+</div>

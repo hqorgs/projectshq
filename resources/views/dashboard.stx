@@ -109,7 +109,7 @@ import {
 // A team link starts a new dashboard lifetime. In-flight edits in another
 // tab keep their original scope and cannot follow a shared cookie change.
 const teamParam = String(useRoute().query.team || '')
-const requestedTeam = /^[1-9]\d*$/.test(teamParam) ? teamParam : ''
+let requestedTeam = /^[1-9]\d*$/.test(teamParam) ? teamParam : ''
 function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const teamId = requestedTeam || team()?.id
   return requestJson<T>(url, teamId ? { ...init, headers: { ...init.headers, 'X-ProjectsHQ-Team': String(teamId) } } : init)
@@ -521,6 +521,12 @@ const newBoardDesc = state('')
 const newBoardColor = state('#4a52d6')
 const newBoardRepo = state('')
 const newBoardBusy = state(false)
+
+// New team workspace modal
+const newTeamOpen = state(false)
+const newTeamName = state('')
+const newTeamDesc = state('')
+const newTeamBusy = state(false)
 
 // New column inline form
 const newColOpen = state(false)
@@ -1314,6 +1320,7 @@ const commandItems = derived((): CommandItem[] => {
       ? [{ id: 'cmd-clear-filters', group: 'Commands' as const, label: 'Clear active filters', icon: 'i-hugeicons-cancel-01', run: () => clearFilters() }]
       : []),
     { id: 'cmd-project', group: 'Commands', label: 'Create new project', icon: 'i-hugeicons-folder-02', run: () => newBoardOpen.set(true) },
+    { id: 'cmd-team', group: 'Commands', label: 'Create new team workspace', icon: 'i-hugeicons-user-group', run: () => openCreateTeamModal() },
     ...(github().connected && canManageGithub()
       ? [{ id: 'cmd-sync', group: 'Commands' as const, label: 'Sync GitHub repositories', icon: 'i-hugeicons-refresh', run: () => { void syncAllRepos(false) } }]
       : []),
@@ -1873,6 +1880,55 @@ async function loadTeamWorkload(): Promise<void> {
   }
   finally {
     teamWorkloadLoading.set(false)
+  }
+}
+
+function openCreateTeamModal(): void {
+  switcherOpen.set(false)
+  newTeamName.set('')
+  newTeamDesc.set('')
+  newTeamOpen.set(true)
+}
+
+async function submitNewTeam(e: Event): Promise<void> {
+  e.preventDefault()
+  const name = newTeamName().trim()
+  if (!name || newTeamBusy())
+    return
+  newTeamBusy.set(true)
+  try {
+    const res = await apiJson<{ ok: boolean, team: { id: number, name: string, description: string | null, role: string, current: boolean, memberCount: number }, workspace: PhqWorkspace }>('/api/teams', {
+      method: 'POST',
+      body: JSON.stringify({
+        name,
+        description: newTeamDesc().trim() || undefined,
+      }),
+    })
+    requestedTeam = String(res.team.id)
+    if (typeof window !== 'undefined' && typeof window.history?.replaceState === 'function')
+      window.history.replaceState(null, '', `/dashboard?team=${encodeURIComponent(requestedTeam)}`)
+    newTeamOpen.set(false)
+    newTeamName.set('')
+    newTeamDesc.set('')
+    activeBoardId.set(null)
+    if (sseSource) {
+      sseSource.close()
+      sseSource = null
+    }
+    sseLastEventId = ''
+    await loadWorkspace(true)
+    openLiveUpdates(false)
+    if (activeSection() === 'team') {
+      void loadTeamWorkload()
+      void loadTeamInvitations()
+    }
+    flashNotice(`Created team workspace "${res.team.name}".`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not create team workspace')
+  }
+  finally {
+    newTeamBusy.set(false)
   }
 }
 
@@ -5451,7 +5507,9 @@ const dialogId = derived(() =>
                   ? 'create-issue'
                   : newBoardOpen()
                     ? 'create-board'
-                    : selectedCard() || drawerLoading()
+                    : newTeamOpen()
+                      ? 'create-team'
+                      : selectedCard() || drawerLoading()
                       ? 'card-editor'
                       : '',
 )
@@ -5558,6 +5616,8 @@ function onWorkspaceKeydown(e: KeyboardEvent): void {
       createModalOpen.set(false)
     else if (newBoardOpen())
       newBoardOpen.set(false)
+    else if (newTeamOpen())
+      newTeamOpen.set(false)
     else if (labelsModalOpen())
       labelsModalOpen.set(false)
     else if (profileModalOpen())
@@ -6154,6 +6214,8 @@ onDestroy(() => {
     @include('dashboard/create-issue')
 
     @include('dashboard/create-project')
+
+    @include('dashboard/create-team')
 
     @include('dashboard/command-menu')
 

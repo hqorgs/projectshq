@@ -56,6 +56,16 @@
           </a>
           <span :if="!filteredTeams().length" class="p-2 text-subtle text-xs" :text="teams().length ? 'No matching teams' : 'Personal workspace'"></span>
         </div>
+        <div class="mt-1.5 pt-1.5 border-subtle border-t">
+          <button
+            type="button"
+            class="flex gap-2 items-center px-2 py-1.5 w-full text-left text-xs text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+            @click="openCreateTeamModal()"
+          >
+            <i class="shrink-0 h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
+            <span>New Team...</span>
+          </button>
+        </div>
       </div>
     </div>
 
