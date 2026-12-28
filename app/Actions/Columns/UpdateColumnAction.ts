@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { currentUser, findOwnedColumn, inferStateCategory, isCompletedColumn, jsonResponse, readJsonBody, slugify, STATE_CATEGORIES } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid, validCount } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
@@ -21,7 +22,13 @@ export default new Action({
 
     const body = await readJsonBody(request)
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : col.name
-    const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : col.color
+    let color = col.color
+    if (body.color !== undefined && body.color !== null && body.color !== '') {
+      const colorCheck = await checkInput<{ color: string }>({ color: body.color }, { color: 'HexColor:6' })
+      if (!colorCheck.ok)
+        return invalid('color', 'Use a six-digit hex color (e.g. #64748b).')
+      color = colorCheck.value.color
+    }
     if (!validCount(body.wip_limit))
       return invalid('wip_limit', 'Use a nonnegative whole number for the WIP limit.')
 

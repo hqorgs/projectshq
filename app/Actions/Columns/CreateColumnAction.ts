@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { currentUser, findOwnedBoard, inferStateCategory, jsonResponse, readJsonBody, slugify } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid, validCount } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
@@ -23,10 +24,17 @@ export default new Action({
     if (!name)
       return jsonResponse({ error: 'Column name is required' }, 400)
 
-    const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM board_columns WHERE board_id = ?', [board.id])) as unknown as Array<{ pos: number }>)[0]
-    const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : '#64748b'
+    let color = '#64748b'
+    if (body.color !== undefined && body.color !== null && body.color !== '') {
+      const colorCheck = await checkInput<{ color: string }>({ color: body.color }, { color: 'HexColor:6' })
+      if (!colorCheck.ok)
+        return invalid('color', 'Use a six-digit hex color (e.g. #64748b).')
+      color = colorCheck.value.color
+    }
     if (!validCount(body.wip_limit))
       return invalid('wip_limit', 'Use a nonnegative whole number for the WIP limit.')
+
+    const posRow = ((await db.unsafe('SELECT COALESCE(MAX(position), -1) + 1 AS pos FROM board_columns WHERE board_id = ?', [board.id])) as unknown as Array<{ pos: number }>)[0]
 
     const wipLimit = body.wip_limit !== undefined && body.wip_limit !== null && body.wip_limit !== '' ? Math.max(0, Number(body.wip_limit)) : null
     const ghState = body.github_state_mapping === 'closed' || body.github_state_mapping === 'none' ? body.github_state_mapping : 'open'

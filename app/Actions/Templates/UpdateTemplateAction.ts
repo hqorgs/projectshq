@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, findOwnedBoard, jsonResponse, readJsonBody } from '../../Support/access'
-import { first } from '../../Support/cards'
+import { checkInput } from '../../Support/action-input'
+import { first, invalid } from '../../Support/cards'
 import { MAX_TEXT_FIELD, sanitizeLabelList } from '../../Support/input'
 import { safeJsonArray } from '../../Support/presenters'
 
@@ -23,7 +24,13 @@ export default new Action({
     const titlePrefix = body.title_prefix === undefined ? tpl.title_prefix : (String(body.title_prefix ?? '').trim().slice(0, 80) || null)
     const description = typeof body.description === 'string' ? body.description.slice(0, MAX_TEXT_FIELD) : (tpl.description ?? '')
     const defaultPriority = ['urgent', 'high', 'medium', 'low'].includes(body.default_priority) ? body.default_priority : tpl.default_priority
-    const defaultCardType = ['task', 'bug', 'feature', 'epic', 'issue'].includes(body.default_card_type) ? body.default_card_type : tpl.default_card_type
+    let defaultCardType = tpl.default_card_type
+    if (body.default_card_type !== undefined && body.default_card_type !== null && body.default_card_type !== '') {
+      const typeCheck = await checkInput<{ default_card_type: string }>({ default_card_type: body.default_card_type }, { default_card_type: 'CardType' })
+      if (!typeCheck.ok)
+        return invalid('default_card_type', typeCheck.message)
+      defaultCardType = typeCheck.value.default_card_type
+    }
     const labels = Array.isArray(body.labels) ? sanitizeLabelList(body.labels) : safeJsonArray(tpl.labels_json)
     const checklist = Array.isArray(body.checklist)
       ? body.checklist.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 25)

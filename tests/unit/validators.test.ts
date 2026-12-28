@@ -195,4 +195,38 @@ describe('Action validation and static SQL hardening', () => {
     const updated = await req(`/api/webhooks/${created.webhook.id}`, 'PATCH', { url: 'https://hooks.example.com/v2' }, 200)
     expect(updated.webhook.url).toBe('https://hooks.example.com/v2')
   })
+
+  it('enforces HexColor:6 on boards, labels, columns, and workspace accent and CardType on templates', async () => {
+    await req('/api/boards', 'POST', { name: 'Bad Board', color: '#abc' }, 422)
+    const createdBoard = await req('/api/boards', 'POST', { name: 'Hex Board', color: '#10B981' }, 201)
+    expect(createdBoard.board.color).toBe('#10b981')
+    await req(`/api/boards/${createdBoard.board.id}`, 'PATCH', { color: 'blue' }, 422)
+    const updatedBoard = await req(`/api/boards/${createdBoard.board.id}`, 'PATCH', { color: '#2563EB' }, 200)
+    expect(updatedBoard.board.color).toBe('#2563eb')
+
+    await req('/api/labels', 'POST', { name: 'bad-label', color: '#fff' }, 422)
+    const createdLabel = await req('/api/labels', 'POST', { name: 'ops', color: '#F59E0B' }, 201)
+    expect(createdLabel.label.color).toBe('#f59e0b')
+    await req(`/api/labels/${createdLabel.label.id}`, 'PATCH', { color: 'not-a-color' }, 422)
+    const updatedLabel = await req(`/api/labels/${createdLabel.label.id}`, 'PATCH', { color: '#EF4444' }, 200)
+    expect(updatedLabel.label.color).toBe('#ef4444')
+
+    await req('/api/workspace', 'PATCH', { accent_color: '#123' }, 422)
+    const updatedWs = await req('/api/workspace', 'PATCH', { accent_color: '#4A52D6' }, 200)
+    expect(updatedWs.workspace.accent_color).toBe('#4a52d6')
+
+    await req(`/api/boards/${boardId}/columns`, 'POST', { name: 'Bad Col', color: '#xyz123' }, 422)
+    const createdCol = await req(`/api/boards/${boardId}/columns`, 'POST', { name: 'QA', color: '#0EA5E9' }, 201)
+    expect(createdCol.column.color).toBe('#0ea5e9')
+    await req(`/api/columns/${createdCol.column.id}`, 'PATCH', { color: 'teal' }, 422)
+    const updatedCol = await req(`/api/columns/${createdCol.column.id}`, 'PATCH', { color: '#14B8A6' }, 200)
+    expect(updatedCol.column.color).toBe('#14b8a6')
+
+    await req(`/api/boards/${boardId}/templates`, 'POST', { name: 'Bad Tpl', default_card_type: 'story' }, 422)
+    const createdTpl = await req(`/api/boards/${boardId}/templates`, 'POST', { name: 'Bug Tpl', default_card_type: 'bug' }, 201)
+    expect(createdTpl.template.default_card_type).toBe('bug')
+    await req(`/api/templates/${createdTpl.template.id}`, 'PATCH', { default_card_type: 'chore' }, 422)
+    const updatedTpl = await req(`/api/templates/${createdTpl.template.id}`, 'PATCH', { default_card_type: 'feature' }, 200)
+    expect(updatedTpl.template.default_card_type).toBe('feature')
+  })
 })

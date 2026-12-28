@@ -1,5 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, findOwnedBoard, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { MAX_TEXT_FIELD, sanitizeLabelList } from '../../Support/input'
 
@@ -25,7 +26,13 @@ export default new Action({
     const titlePrefix = typeof body.title_prefix === 'string' ? body.title_prefix.trim().slice(0, 80) || null : null
     const description = typeof body.description === 'string' ? body.description.slice(0, MAX_TEXT_FIELD) : ''
     const defaultPriority = ['urgent', 'high', 'medium', 'low'].includes(body.default_priority) ? body.default_priority : 'medium'
-    const defaultCardType = ['task', 'bug', 'feature', 'epic', 'issue'].includes(body.default_card_type) ? body.default_card_type : 'task'
+    let defaultCardType = 'task'
+    if (body.default_card_type !== undefined && body.default_card_type !== null && body.default_card_type !== '') {
+      const typeCheck = await checkInput<{ default_card_type: string }>({ default_card_type: body.default_card_type }, { default_card_type: 'CardType' })
+      if (!typeCheck.ok)
+        return invalid('default_card_type', typeCheck.message)
+      defaultCardType = typeCheck.value.default_card_type
+    }
     const labels = sanitizeLabelList(body.labels)
     const checklist = Array.isArray(body.checklist) ? body.checklist.map((s: any) => String(s || '').trim()).filter(Boolean).slice(0, 25) : []
     const now = new Date().toISOString()
