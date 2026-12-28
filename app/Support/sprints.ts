@@ -1,6 +1,7 @@
 import { db } from '@stacksjs/database'
 import { currentUser, findOwnedBoard, findOwnedSprint, jsonResponse, readJsonBody, recordActivity } from './access'
-import { first, invalid, validDate } from './cards'
+import { checkInput } from './action-input'
+import { first, invalid } from './cards'
 import { publishWorkspaceEvent } from './events'
 
 export async function createSprint(request: any) {
@@ -17,16 +18,28 @@ export async function createSprint(request: any) {
   if (body.status != null && !['planned', 'active'].includes(body.status))
     return invalid('status', 'Create a planned or active sprint.')
   const now = new Date().toISOString()
-  const start = body.start_date || (body.status === 'active' ? now.slice(0, 10) : null)
-  if (!validDate(start))
-    return invalid('start_date', 'Enter a valid start date.')
-  if (!validDate(body.end_date) || (start && body.end_date && body.end_date < start))
+  const rawStart = body.start_date != null && body.start_date !== '' ? body.start_date : (body.status === 'active' ? now.slice(0, 10) : null)
+  let start: string | null = null
+  if (rawStart != null) {
+    const startCheck = await checkInput<{ start_date: string }>({ start_date: rawStart }, { start_date: 'IsoDate' })
+    if (!startCheck.ok)
+      return invalid('start_date', startCheck.message)
+    start = startCheck.value.start_date
+  }
+  let endDate: string | null = null
+  if (body.end_date != null && body.end_date !== '') {
+    const endCheck = await checkInput<{ end_date: string }>({ end_date: body.end_date }, { end_date: 'IsoDate' })
+    if (!endCheck.ok)
+      return invalid('end_date', endCheck.message)
+    endDate = endCheck.value.end_date
+  }
+  if (start && endDate && endDate < start)
     return invalid('end_date', 'Enter an end date on or after the start date.')
   const res = await db.transaction(async () => {
     if (body.status === 'active' && await activeSprint(board.id))
       return { response: conflict('Complete the current sprint first.'), created: false }
     const sprint = await first(`INSERT INTO sprints (board_id, name, goal, status, start_date, end_date, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, [board.id, name, String(body.goal || '').slice(0, 500) || null, body.status || 'planned', start, body.end_date || null, now, now])
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`, [board.id, name, String(body.goal || '').slice(0, 500) || null, body.status || 'planned', start, endDate, now, now])
     return { response: jsonResponse({ sprint }, 201), created: true }
   })
   if (res.created)

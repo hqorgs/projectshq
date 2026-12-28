@@ -1,7 +1,7 @@
-import { cardTypes } from '../../resources/shared/contracts'
 import type { BoardSummary, CardIdentity, Deployment } from '../../resources/shared/contracts'
 import { db } from '@stacksjs/database'
 import { jsonResponse } from './access'
+import { checkInput } from './action-input'
 
 export function validDate(value: unknown): boolean {
   if (value == null || value === '')
@@ -30,10 +30,17 @@ export async function first<T = any>(sql: string, parameters: unknown[] = []): P
 }
 
 export async function validateCardFields(boardId: number, body: Record<string, any>, currentSprint?: number | null): Promise<Response | null> {
-  if (body.card_type !== undefined && !cardTypes.includes(body.card_type))
-    return invalid('card_type', 'Choose an available card type.')
-  if (!validDate(body.due_date))
-    return invalid('due_date', 'Enter a valid calendar date.')
+  if (body.card_type !== undefined) {
+    const typeCheck = await checkInput<{ card_type: string }>({ card_type: body.card_type }, { card_type: 'CardType' })
+    if (!typeCheck.ok)
+      return invalid('card_type', typeCheck.message)
+  }
+  if (body.due_date != null && body.due_date !== '') {
+    const dateCheck = await checkInput<{ due_date: string }>({ due_date: body.due_date }, { due_date: 'IsoDate' })
+    if (!dateCheck.ok)
+      return invalid('due_date', dateCheck.message)
+    body.due_date = dateCheck.value.due_date
+  }
   if (!validCount(body.story_points))
     return invalid('story_points', 'Enter a nonnegative whole number of points.')
   if (body.position !== undefined && !validCount(body.position))
@@ -67,10 +74,13 @@ export async function validateCardFields(boardId: number, body: Record<string, a
     const labels: { name: string, color: string }[] = []
     for (const label of body.labels) {
       const name = typeof label?.name === 'string' ? label.name.trim() : ''
-      if (!name || name.length > 80 || typeof label.color !== 'string' || !/^#[a-f\d]{6}$/i.test(label.color))
+      if (!name || name.length > 80 || typeof label?.color !== 'string')
+        return invalid('labels', 'Each label needs a name and a six-digit hex color.')
+      const colorCheck = await checkInput<{ color: string }>({ color: label.color }, { color: 'HexColor:6' })
+      if (!colorCheck.ok)
         return invalid('labels', 'Each label needs a name and a six-digit hex color.')
       if (!names.has(name.toLowerCase()))
-        labels.push({ name, color: label.color.toLowerCase() })
+        labels.push({ name, color: colorCheck.value.color })
       names.add(name.toLowerCase())
     }
     body.labels = labels

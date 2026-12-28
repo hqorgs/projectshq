@@ -64,11 +64,11 @@ export default defineCommand((cli) => {
           ok: inSync,
           detail: inSync
             ? `${ftsCount} indexed cards (in sync)`
-            : `${ftsCount} FTS rows vs ${cardCount} cards — run ./buddy hq:doctor --fix-fts`,
+            : `${ftsCount} FTS rows vs ${cardCount} cards. Run ./buddy hq:doctor --fix-fts`,
         })
       }
       catch {
-        checks.push({ name: 'cards_fts', ok: false, detail: 'FTS5 index missing — run ./buddy migrate' })
+        checks.push({ name: 'cards_fts', ok: false, detail: 'FTS5 index missing. Run ./buddy migrate' })
       }
 
       const appKeyOk = Boolean((process.env.APP_KEY || '').trim())
@@ -115,8 +115,7 @@ export default defineCommand((cli) => {
         try {
           if (existsSync(backupPath))
             unlinkSync(backupPath)
-          const escaped = backupPath.replace(/'/g, "''")
-          await db.unsafe(`VACUUM INTO '${escaped}'`)
+          await db.unsafe('VACUUM INTO ?', [backupPath])
           checks.push({ name: 'sqlite_backup', ok: true, detail: `Saved to ${backupPath}` })
         }
         catch (err) {

@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, findOwnedBoard, jsonResponse, readJsonBody } from '../../Support/access'
-import { first, invalid, validDate } from '../../Support/cards'
+import { checkInput } from '../../Support/action-input'
+import { first, invalid } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
@@ -26,11 +27,31 @@ export default new Action({
     const body = await readJsonBody(request)
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : sprint.name
     const goal = body.goal === undefined ? sprint.goal : (String(body.goal ?? '').trim().slice(0, 500) || null)
-    const startDate = body.start_date === undefined ? sprint.start_date : (body.start_date || null)
-    const endDate = body.end_date === undefined ? sprint.end_date : (body.end_date || null)
-    if (!validDate(startDate))
-      return invalid('start_date', 'Enter a valid start date.')
-    if (!validDate(endDate) || (startDate && endDate && endDate < startDate))
+    let startDate: string | null = sprint.start_date
+    if (body.start_date !== undefined) {
+      if (body.start_date == null || body.start_date === '') {
+        startDate = null
+      }
+      else {
+        const startCheck = await checkInput<{ start_date: string }>({ start_date: body.start_date }, { start_date: 'IsoDate' })
+        if (!startCheck.ok)
+          return invalid('start_date', startCheck.message)
+        startDate = startCheck.value.start_date
+      }
+    }
+    let endDate: string | null = sprint.end_date
+    if (body.end_date !== undefined) {
+      if (body.end_date == null || body.end_date === '') {
+        endDate = null
+      }
+      else {
+        const endCheck = await checkInput<{ end_date: string }>({ end_date: body.end_date }, { end_date: 'IsoDate' })
+        if (!endCheck.ok)
+          return invalid('end_date', endCheck.message)
+        endDate = endCheck.value.end_date
+      }
+    }
+    if (startDate && endDate && endDate < startDate)
       return invalid('end_date', 'Enter an end date on or after the start date.')
 
     const updated = await first(
