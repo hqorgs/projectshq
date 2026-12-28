@@ -37,6 +37,7 @@ import {
   createBoard,
   createCard,
   createColumn,
+  createTeamWorkspace,
   DEFAULT_PROJECTSHQ_URL,
   deleteCard,
   deleteCardComment,
@@ -152,6 +153,9 @@ const lastArchivedCard = state<{ id: number, cardKey: string } | null>(null)
 const newProjectOpen = state(false)
 const newProjectName = state('')
 const newProjectBusy = state(false)
+const newTeamOpen = state(false)
+const newTeamName = state('')
+const newTeamBusy = state(false)
 const newColumnOpen = state(false)
 const newColumnName = state('')
 const newColumnBusy = state(false)
@@ -502,10 +506,35 @@ function switchTeam(id?: number): void {
   if (!current || (id != null && !teams().some(t => t.id === id)))
     return
   switcherOpen.set(false)
+  newTeamOpen.set(false)
   if (id != null && id === workspace()?.team?.id)
     return
   // selectTeam notifies all mounted native screens through onProfileChange.
   selectTeam(current, id)
+}
+
+async function createMobileTeam(): Promise<void> {
+  const current = profile()
+  const name = newTeamName().trim()
+  if (!current || !name || newTeamBusy())
+    return
+  triggerHaptic('selection')
+  newTeamBusy.set(true)
+  try {
+    const res = await createTeamWorkspace(current, { name })
+    newTeamName.set('')
+    newTeamOpen.set(false)
+    switcherOpen.set(false)
+    selectTeam(current, res.team.id)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    errorText.set(err instanceof Error ? err.message : 'Could not create team workspace.')
+    triggerHaptic('error')
+  }
+  finally {
+    newTeamBusy.set(false)
+  }
 }
 
 async function selectBoard(boardId: number): Promise<void> {
@@ -1432,9 +1461,9 @@ onMount(() => {
   <view class="pb-4 pt-5 px-4 border-b" :style="mTheme().header">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
-        <a testID="team-switcher" accessibilityLabel="Switch team" class="flex-row gap-1.5 items-center py-1.5" @click="if (teams().length > 1) switcherOpen.set(!switcherOpen())">
+        <a testID="team-switcher" accessibilityLabel="Switch team" class="flex-row gap-1.5 items-center py-1.5" @click="if (profile()) { switcherOpen.set(!switcherOpen()); newTeamOpen.set(false) }">
           <text class="font-semibold text-xl" :style="mTheme().text" :text="workspace()?.team?.name || workspace()?.workspace.name || 'ProjectsHQ'"></text>
-          @if(teams().length > 1)
+          @if(profile())
             <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.down'" class="h-[12px] w-[12px]" :style="mTheme().secondary" aria-hidden="true" />
           @endif
         </a>
@@ -1452,7 +1481,7 @@ onMount(() => {
       </view>
     </view>
 
-    @if(switcherOpen() && teams().length > 1)
+    @if(switcherOpen() && profile())
       <view class="gap-1 mt-3 p-1.5 border rounded-xl" :style="mTheme().surface">
         @foreach(teams() as t)
           <a :testID="'select-team-' + t.id" class="flex-row items-center justify-between px-3 py-2.5 rounded-lg" :style="workspace()?.team?.id === t.id ? mTheme().accentChip : {}" @click="switchTeam(t.id)">
@@ -1460,6 +1489,19 @@ onMount(() => {
             <text class="text-[11px]" :style="workspace()?.team?.id === t.id ? mTheme().accentText : mTheme().secondary" :text="workspace()?.team?.id === t.id ? 'Current' : t.role"></text>
           </a>
         @endforeach
+        @if(!newTeamOpen())
+          <a testID="mobile-new-team-toggle" class="flex-row gap-1.5 items-center px-3 py-2.5 border-t rounded-lg" :style="mTheme().line" @click="newTeamOpen.set(true)">
+            <text class="font-medium text-xs" :style="mTheme().accentText">+ New Team Workspace</text>
+          </a>
+        @endif
+        @if(newTeamOpen())
+          <view class="flex-row gap-2 items-center pt-2 px-1 border-t" :style="mTheme().line">
+            <text-input testID="mobile-new-team-name" class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Team name..." :value="newTeamName()" @input="newTeamName.set(readEventText($event))"></text-input>
+            <a testID="mobile-create-team" class="px-3 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="void createMobileTeam()">
+              <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="newTeamBusy() ? '...' : 'Create'"></text>
+            </a>
+          </view>
+        @endif
         @if(visibleCards().length > visibleCardLimit())
           <a class="items-center py-2.5 border rounded-xl" :style="mTheme().card" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
             <text class="font-medium text-xs" :style="mTheme().accentText" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>

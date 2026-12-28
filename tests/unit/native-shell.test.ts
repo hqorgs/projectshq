@@ -40,7 +40,7 @@ const open: Array<() => void> = []
 afterAll(() => open.forEach(close => close()))
 
 /** Both windows of the app on one preference store, with the messages one sends reaching the other. */
-function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string) => unknown } = {}) {
+function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string, init?: RequestInit) => unknown } = {}) {
   const host = {
     command: (_id: string) => {},
     message: (_message: Record<string, unknown>) => {},
@@ -70,8 +70,8 @@ function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, s
         appearance: { get: async () => host.native, set: async (value: string) => (host.native = value) },
       },
     },
-    api(path) {
-      const own = options.api?.(path)
+    api(path, init) {
+      const own = options.api?.(path, init)
       if (own !== undefined)
         return own
       if (path.includes('/api/workspace'))
@@ -400,4 +400,83 @@ it('switches and persists shared Rex themes across mobile Settings and Boards', 
   expect(settings.mutationErrors).toEqual([])
   expect(darkBoards.mutationErrors).toEqual([])
   expect(lightBoards.mutationErrors).toEqual([])
+}, 30000)
+
+it('creates a new team workspace from both desktop and mobile switchers and activates it', async () => {
+  const createdCalls: Array<{ path: string, body: any }> = []
+  const newTeam = { id: 42, name: 'HQ Core', description: 'Shared tasks', role: 'owner', current: true, memberCount: 1 }
+  const desktop = launch('Main', {
+    api(path, init) {
+      if (path === '/api/teams' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'))
+        createdCalls.push({ path, body })
+        return { ok: true, team: { ...newTeam, name: body.name }, workspace: { id: 99, name: body.name, slug: 'hq-core-team-42', team_id: 42 } }
+      }
+      if (path.includes('/api/workspace')) {
+        const headers = new Headers(init?.headers)
+        if (headers.get('X-ProjectsHQ-Team') === '42') {
+          return {
+            ...workspace,
+            team: newTeam,
+            teams: [...(workspace.teams ?? []), newTeam],
+            workspace: { ...workspace.workspace, id: 99, name: 'HQ Core' },
+          }
+        }
+        return workspace
+      }
+      const project = boards.find(b => path.startsWith(`/api/boards/${b.id}?`))
+      if (project)
+        return { board: project, columns, cards, sprints: [] }
+      return {}
+    },
+  })
+
+  await desktop.screen.waitFor(() => !!desktop.node('team-switcher'), 'desktop switcher ready')
+  desktop.screen.press(desktop.node('team-switcher')!)
+  await desktop.screen.waitFor(() => !!desktop.node('switcher-new-team'), 'new team button visible')
+  desktop.screen.press(desktop.node('switcher-new-team')!)
+  await desktop.screen.waitFor(() => !!desktop.node('switcher-new-team-name'), 'new team input visible')
+  desktop.screen.type(desktop.node('switcher-new-team-name')!, 'HQ Core')
+  desktop.screen.type(desktop.node('switcher-new-team-desc')!, 'Shared tasks')
+  await desktop.screen.settle()
+  desktop.screen.press(desktop.node('create-team')!)
+  await desktop.screen.waitFor(() => createdCalls.length === 1, 'POST /api/teams sent from desktop')
+  await desktop.screen.settle()
+  expect(createdCalls[0]).toEqual({ path: '/api/teams', body: { name: 'HQ Core', description: 'Shared tasks' } })
+  expect(desktop.screen.texts()).toContain('HQ Core')
+  expect(desktop.screen.mutationErrors).toEqual([])
+
+  const mobileCalls: Array<{ path: string, body: any }> = []
+  const mobile = mountNativeScreen(mobileCode, 'Boards', {
+    platform: 'ios',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path, init) {
+      if (path === '/api/teams' && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body || '{}'))
+        mobileCalls.push({ path, body })
+        return { ok: true, team: { ...newTeam, id: 43, name: body.name }, workspace: { id: 100, name: body.name, slug: 'mobile-team-43', team_id: 43 } }
+      }
+      if (path.includes('/api/workspace'))
+        return workspace
+      const project = boards.find(b => path.startsWith(`/api/boards/${b.id}?`))
+      if (project)
+        return { board: project, columns, cards, sprints: [] }
+      return {}
+    },
+  })
+  open.push(() => mobile.unmount())
+  await mobile.waitFor(() => !!mobile.byTestID('team-switcher'), 'mobile team switcher ready')
+  mobile.press(mobile.byTestID('team-switcher')!)
+  await mobile.waitFor(() => !!mobile.byTestID('mobile-new-team-toggle'), 'mobile new team toggle')
+  mobile.press(mobile.byTestID('mobile-new-team-toggle')!)
+  await mobile.waitFor(() => !!mobile.byTestID('mobile-new-team-name'), 'mobile new team input')
+  mobile.type(mobile.byTestID('mobile-new-team-name')!, 'Mobile Squad')
+  await mobile.settle()
+  mobile.press(mobile.byTestID('mobile-create-team')!)
+  await mobile.waitFor(() => mobileCalls.length === 1, 'POST /api/teams sent from mobile')
+  await mobile.settle()
+  expect(mobileCalls[0]).toEqual({ path: '/api/teams', body: { name: 'Mobile Squad' } })
+  expect(mobile.mutationErrors).toEqual([])
 }, 30000)

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-cd "$ROOT_DIR"
+cd "$ROOT_DIR" || exit 1
 
 MAKE_DMG=0
 SKIP_BUILD=0
@@ -14,6 +14,7 @@ for arg in "$@"; do
 done
 
 export MACOS_APP_VERSION="${MACOS_APP_VERSION:-1.0.0}"
+export MACOS_APP_PRERELEASE="${MACOS_APP_PRERELEASE:-rc.2}"
 export APPLE_BUILD_NUMBER="${APPLE_BUILD_NUMBER:-93}"
 
 if [[ -z "${STX_NATIVE_SRC:-}" && -f "/Users/chris/Code/Tools/stx/packages/stx/src/native/index.ts" && -d "/Users/chris/Code/Tools/stx/node_modules/@stacksjs/ts-css" ]]; then
@@ -76,7 +77,7 @@ if [[ -x "$LSREGISTER" ]]; then
 fi
 
 if [[ "$MAKE_DMG" -eq 1 ]]; then
-  DMG_OUT="$ROOT_DIR/storage/framework/desktop/macos/ProjectsHQ-${MACOS_APP_VERSION}-rc.1-b${APPLE_BUILD_NUMBER}.dmg"
+  DMG_OUT="$ROOT_DIR/storage/framework/desktop/macos/ProjectsHQ-${MACOS_APP_VERSION}-${MACOS_APP_PRERELEASE}-b${APPLE_BUILD_NUMBER}.dmg"
   DMG_STAGE="$(mktemp -d)"
   trap 'rm -rf "$DMG_STAGE"' EXIT
   ditto "$APP_INSTALL_DST" "$DMG_STAGE/ProjectsHQ.app"

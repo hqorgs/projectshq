@@ -93,6 +93,7 @@ import {
   createCard,
   createColumn,
   createSprint,
+  createTeamWorkspace,
   createWorkspaceLabel,
   DEFAULT_PROJECTSHQ_URL,
   deleteBoardTemplate,
@@ -279,6 +280,10 @@ const projectBusy = state(false)
 const newBoardOpen = state(false)
 const newBoardName = state('')
 const newBoardPrefix = state('')
+const newTeamOpen = state(false)
+const newTeamName = state('')
+const newTeamDesc = state('')
+const teamCreateBusy = state(false)
 
 // Onboarding auth form
 const editServer = state(false)
@@ -3095,6 +3100,7 @@ const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
       ? [{ id: 'cmd-sync', group: 'Actions', label: 'Sync All GitHub Repositories', meta: '⌘⇧G', symbol: 'arrow.triangle.2.circlepath', run: () => { void handleSyncAllGitHub(false) } }]
       : []),
     { id: 'cmd-refresh', group: 'Actions', label: 'Refresh Workspace', meta: '⌘R', symbol: 'arrow.clockwise', run: () => { void refresh() } },
+    { id: 'cmd-new-team', group: 'Actions', label: 'Create New Team Workspace', symbol: 'person.2.badge.plus', run: () => openNewTeamSwitcher() },
     { id: 'cmd-settings', group: 'Actions', label: 'Open Settings', meta: '⌘,', symbol: 'gearshape', run: () => openProjectsSettings('workspaces') },
   ]
   for (const act of actions) {
@@ -4784,10 +4790,26 @@ function openSwitcher(withNewBoard = false): void {
   batch(() => {
     toolbar.show()
     switcherSearch.set('')
+    newTeamOpen.set(false)
     newBoardOpen.set(withNewBoard)
     switcherOpen.set(true)
   })
   setTimeout(() => focusNativeControl(withNewBoard ? 'switcher-new-board-name' : 'switcher-search-input'), 30)
+}
+
+function openNewTeamSwitcher(): void {
+  if (!profile())
+    return
+  batch(() => {
+    toolbar.show()
+    switcherSearch.set('')
+    newBoardOpen.set(false)
+    newTeamName.set('')
+    newTeamDesc.set('')
+    newTeamOpen.set(true)
+    switcherOpen.set(true)
+  })
+  setTimeout(() => focusNativeControl('switcher-new-team-name'), 30)
 }
 
 function closeSwitcher(): void {
@@ -4797,6 +4819,7 @@ function closeSwitcher(): void {
     switcherOpen.set(false)
     switcherSearch.set('')
     newBoardOpen.set(false)
+    newTeamOpen.set(false)
   })
   toolbar.released()
 }
@@ -4935,6 +4958,42 @@ async function handleCreateBoard(): Promise<void> {
   }
   finally {
     projectBusy.set(false)
+  }
+}
+
+async function handleCreateTeam(): Promise<void> {
+  const p = profile()
+  const name = newTeamName().trim()
+  if (!p || !name || teamCreateBusy())
+    return
+  const signal = account.signal
+  teamCreateBusy.set(true)
+  try {
+    const res = await createTeamWorkspace(p, {
+      name,
+      description: newTeamDesc().trim() || undefined,
+    })
+    if (signal.aborted)
+      return
+    newTeamName.set('')
+    newTeamDesc.set('')
+    closeSwitcher()
+    const picked = selectTeam(p, res.team.id)
+    if (picked) {
+      changeAccount(picked)
+      await refresh()
+      if (sameAccount(profile(), picked)) {
+        flashNotice(`Created team ${res.team.name}.`)
+        announceForAccessibility(`Created and switched to ${res.team.name}.`)
+      }
+    }
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not create team workspace.')
+  }
+  finally {
+    teamCreateBusy.set(false)
   }
 }
 
@@ -9307,7 +9366,7 @@ onMount(() => {
 
   <DesktopDismissLayer :if="profile() && switcherOpen()" testID="team-switcher-dismiss" accessibilityLabel="Close team menu" @click="closeSwitcher()" />
   <DesktopSidebarPopover :if="profile() && switcherOpen()" testID="team-switcher-panel" class="gap-[6px]" :style="{ ...theme().popover, ...desktopPopoverPosition(prefs().layout) }">
-    <View :if="!newBoardOpen()" class="flex-col gap-[4px]">
+    <View :if="!newBoardOpen() && !newTeamOpen()" class="flex-col gap-[4px]">
       <TextInput class="h-[26px] text-[12px]" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
       <ScrollView :if="filteredTeams().length" :style="{ height: Math.min(180, filteredTeams().length * 30) }">
         <View class="flex-col gap-[2px]">
@@ -9324,6 +9383,10 @@ onMount(() => {
         <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="Reload available teams" />
       </Pressable>
       <View class="my-[2px] h-[1px]" :style="theme().track" />
+      <Pressable testID="switcher-new-team" accessibilityRole="button" accessibilityLabel="New team workspace" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="openNewTeamSwitcher()">
+        <Icon symbol="person.2.badge.plus" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="New Team…" />
+      </Pressable>
       <Pressable testID="switcher-new-project" accessibilityRole="button" accessibilityLabel="New project" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="openSwitcher(true)">
         <Icon symbol="plus" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="New Project…" />
@@ -9340,6 +9403,15 @@ onMount(() => {
       <View class="flex-row gap-[6px]">
         <Button variant="secondary" class="flex-1 h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="closeSwitcher()" />
         <Button testID="create-project" variant="primary" class="flex-1 h-[26px] text-[12px]" :style="theme().primaryCta" :disabled="projectBusy() || !newBoardName().trim()" :title="projectBusy() ? 'Creating…' : 'Create'" accessibilityLabel="Create project" @click="handleCreateBoard()" />
+      </View>
+    </View>
+    <View :if="newTeamOpen()" class="flex-col gap-[6px]">
+      <Text accessibilityRole="header" class="px-[2px] font-semibold text-[12px]" :style="theme().text" text="New Team Workspace" />
+      <TextInput class="h-[26px] text-[12px]" testID="switcher-new-team-name" accessibilityLabel="New team name" placeholder="Team name" :value="newTeamName()" @input="newTeamName.set(readEventText($event))" @submit="void handleCreateTeam()" />
+      <TextInput class="h-[26px] text-[12px]" testID="switcher-new-team-desc" accessibilityLabel="Team description" placeholder="Description (optional)" :value="newTeamDesc()" @input="newTeamDesc.set(readEventText($event))" @submit="void handleCreateTeam()" />
+      <View class="flex-row gap-[6px]">
+        <Button variant="secondary" class="flex-1 h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="closeSwitcher()" />
+        <Button testID="create-team" variant="primary" class="flex-1 h-[26px] text-[12px]" :style="theme().primaryCta" :disabled="teamCreateBusy() || !newTeamName().trim()" :title="teamCreateBusy() ? 'Creating…' : 'Create'" accessibilityLabel="Create team" @click="handleCreateTeam()" />
       </View>
     </View>
   </DesktopSidebarPopover>

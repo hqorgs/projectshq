@@ -2741,6 +2741,17 @@ export async function fetchTeamInvitations(profile: ProjectsProfile, signal?: Ab
   return apiRequest(profile, '/api/team/invitations', { signal })
 }
 
+export async function createTeamWorkspace(
+  profile: ProjectsProfile,
+  payload: { name: string, description?: string | null },
+): Promise<{
+  ok: boolean
+  team: { id: number, name: string, description: string | null, role: string, current: boolean, memberCount: number }
+  workspace: { id: number, name: string, slug: string, team_id: number | null }
+}> {
+  return apiRequest(profile, '/api/teams', { method: 'POST', body: payload })
+}
+
 export async function createTeamInvitation(
   profile: ProjectsProfile,
   payload: { email: string, role?: 'admin' | 'member' },
