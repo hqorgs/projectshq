@@ -32,7 +32,7 @@ let mobileCode = ''
 beforeAll(async () => {
   const screens = { Main: 'resources/native/desktop/Main.stx', Settings: 'resources/native/desktop/Settings.stx' }
   code = (await compileNativeBundle({ screens, root: process.cwd() })).code
-  const mobileScreens = { Boards: 'resources/native/mobile/Boards.stx', Settings: 'resources/native/mobile/Settings.stx' }
+  const mobileScreens = { Boards: 'resources/native/mobile/Boards.stx', GitHub: 'resources/native/mobile/GitHub.stx', Settings: 'resources/native/mobile/Settings.stx' }
   mobileCode = (await compileNativeBundle({ screens: mobileScreens, root: process.cwd() })).code
 }, 30000)
 
@@ -586,4 +586,119 @@ it('manages team invitations, member roles, removals, and personal board transfe
     { method: 'POST', path: '/api/workspace/transfer', body: { boardId: 55, teamId: 1, confirm: true } },
   ])
   expect(desktop.screen.mutationErrors).toEqual([])
+}, 30000)
+
+it('edits watched GitHub orgs and rotates expired tokens on desktop and mobile', async () => {
+  const ghState = {
+    connected: true,
+    account_login: 'glennmichael123',
+    watched_orgs: ['stacksjs'],
+    auto_sync_enabled: true,
+    auto_push_enabled: false,
+    sync_prs: true,
+    sync_interval_minutes: 5,
+    last_sync_status: 'error',
+    last_sync_summary: 'GitHub token expired or revoked (HTTP 401). Update your GitHub token in settings.',
+    repos: [],
+  }
+  const desktopCalls: Array<{ method: string, path: string, body: unknown }> = []
+  const desktop = launch('Main', {
+    api(path, init) {
+      const method = init?.method || 'GET'
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      if (path.includes('/api/workspace'))
+        return { ...workspace, github: ghState }
+      if (path === '/api/github/settings' && method === 'PATCH') {
+        desktopCalls.push({ method, path, body })
+        ghState.watched_orgs = body.watched_orgs
+        return { ok: true, watched_orgs: body.watched_orgs }
+      }
+      if (path === '/api/github/discover' && method === 'POST') {
+        desktopCalls.push({ method, path, body })
+        return { repos: [] }
+      }
+      if (path === '/api/github/connect' && method === 'POST') {
+        desktopCalls.push({ method, path, body })
+        return { ok: true, account_login: 'glennmichael123', repos: [] }
+      }
+      return undefined
+    },
+  })
+
+  await desktop.screen.waitFor(() => !!desktop.node('nav-project-1') && !!desktop.node('nav-github'), 'workspace and nav-github ready')
+  desktop.screen.press(desktop.node('nav-github')!)
+  await desktop.screen.waitFor(() => !!desktop.node('gh-watched-orgs-input') && !!desktop.node('gh-rotate-token-toggle'), 'desktop github controls ready')
+
+  desktop.screen.type(desktop.node('gh-watched-orgs-input')!, 'stacksjs, hqorgs, home-lang, zig-utils')
+  await desktop.screen.settle()
+  desktop.screen.press(desktop.node('gh-save-orgs-btn')!)
+  await desktop.screen.waitFor(() => desktopCalls.some(c => c.path === '/api/github/discover'), 'watched orgs saved and discovered')
+
+  desktop.screen.press(desktop.node('gh-rotate-token-toggle')!)
+  await desktop.screen.waitFor(() => !!desktop.node('gh-rotate-token-input'), 'rotate token input visible')
+  desktop.screen.type(desktop.node('gh-rotate-token-input')!, 'ghp_rotated_desktop')
+  await desktop.screen.settle()
+  desktop.screen.press(desktop.node('gh-rotate-token-submit')!)
+  await desktop.screen.waitFor(() => desktopCalls.some(c => c.path === '/api/github/connect'), 'desktop token rotated')
+  await desktop.screen.settle()
+
+  expect(desktopCalls).toEqual([
+    { method: 'PATCH', path: '/api/github/settings', body: { watched_orgs: ['stacksjs', 'hqorgs', 'home-lang', 'zig-utils'] } },
+    { method: 'POST', path: '/api/github/discover', body: {} },
+    {
+      method: 'POST',
+      path: '/api/github/connect',
+      body: {
+        access_token: 'ghp_rotated_desktop',
+        watched_orgs: ['stacksjs', 'hqorgs', 'home-lang', 'zig-utils'],
+        auto_sync_enabled: true,
+        auto_push_enabled: false,
+        sync_prs: true,
+      },
+    },
+  ])
+  expect(desktop.screen.mutationErrors).toEqual([])
+
+  const mobileCalls: Array<{ method: string, path: string, body: unknown }> = []
+  const mobileGh = mountNativeScreen(mobileCode, 'GitHub', {
+    platform: 'ios',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path, init) {
+      const method = init?.method || 'GET'
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      if (path.includes('/api/workspace'))
+        return { ...workspace, github: ghState }
+      if (path === '/api/github/connect' && method === 'POST') {
+        mobileCalls.push({ method, path, body })
+        return { ok: true, account_login: 'glennmichael123', repos: [] }
+      }
+      return {}
+    },
+  })
+  open.push(() => mobileGh.unmount())
+  await mobileGh.waitFor(() => !!mobileGh.byTestID('mobile-gh-error-banner') && !!mobileGh.byTestID('mobile-gh-rotate-toggle'), 'mobile github error banner ready')
+  mobileGh.press(mobileGh.byTestID('mobile-gh-rotate-toggle')!)
+  await mobileGh.waitFor(() => !!mobileGh.byTestID('mobile-gh-rotate-token'), 'mobile rotate input visible')
+  mobileGh.type(mobileGh.byTestID('mobile-gh-rotate-token')!, 'ghp_rotated_mobile')
+  await mobileGh.settle()
+  mobileGh.press(mobileGh.byTestID('mobile-gh-rotate-submit')!)
+  await mobileGh.waitFor(() => mobileCalls.length === 1, 'mobile token rotated')
+  await mobileGh.settle()
+
+  expect(mobileCalls).toEqual([
+    {
+      method: 'POST',
+      path: '/api/github/connect',
+      body: {
+        access_token: 'ghp_rotated_mobile',
+        watched_orgs: ['stacksjs', 'hqorgs', 'home-lang', 'zig-utils'],
+        auto_sync_enabled: true,
+        auto_push_enabled: false,
+        sync_prs: true,
+      },
+    },
+  ])
+  expect(mobileGh.mutationErrors).toEqual([])
 }, 30000)

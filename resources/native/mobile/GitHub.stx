@@ -37,11 +37,14 @@ const busyRepoId = state<number | null>(null)
 const notice = state('')
 const patInput = state('')
 const orgsInput = state('')
+const rotateOpen = state(false)
+const rotateTokenInput = state('')
 const search = state('')
 const repoLimit = state(25)
 const confirmDisconnect = state(false)
 
 const github = derived(() => workspace()?.github ?? { connected: false, repos: [] })
+const syncTrouble = derived(() => ['error', 'partial'].includes(github().last_sync_status ?? ''))
 
 const filteredRepos = derived<ProjectsGitHubRepo[]>(() => {
   const list = github().repos ?? []
@@ -91,6 +94,8 @@ async function refresh(): Promise<void> {
     notice.set('')
     patInput.set('')
     orgsInput.set('')
+    rotateOpen.set(false)
+    rotateTokenInput.set('')
     search.set('')
   }
   profile.set(p)
@@ -130,6 +135,38 @@ async function handleConnect(): Promise<void> {
   }
   catch (err) {
     notice.set(err instanceof Error ? err.message : 'Connection failed.')
+    triggerHaptic('error')
+  }
+  finally {
+    busy.set(false)
+  }
+}
+
+async function handleRotateToken(): Promise<void> {
+  const p = profile()
+  const pat = rotateTokenInput().trim()
+  if (!p || !pat || busy())
+    return
+  triggerHaptic('selection')
+  busy.set(true)
+  notice.set('')
+  try {
+    const info = github()
+    const res = await connectGitHub(p, {
+      access_token: pat,
+      watched_orgs: info.watched_orgs ?? [],
+      auto_sync_enabled: info.auto_sync_enabled !== false,
+      auto_push_enabled: info.auto_push_enabled !== false,
+      sync_prs: Boolean(info.sync_prs),
+    })
+    rotateTokenInput.set('')
+    rotateOpen.set(false)
+    await refresh()
+    notice.set(`Updated token for @${res.account_login} (${res.repos.length} repos).`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Token update failed.')
     triggerHaptic('error')
   }
   finally {
@@ -343,10 +380,21 @@ onMount(() => {
         <a class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="handleDiscover">
           <text class="font-medium text-xs" :style="mTheme().secondary">Discover</text>
         </a>
+        <a testID="mobile-gh-rotate-toggle" class="px-3 py-2 border rounded-lg" :style="syncTrouble() ? mTheme().dangerTint : mTheme().chip" @click="rotateOpen.set(!rotateOpen())">
+          <text class="font-medium text-xs" :style="syncTrouble() ? mTheme().dangerText : mTheme().text" :text="rotateOpen() ? 'Close Token' : 'Update Token'"></text>
+        </a>
         <a class="px-3 py-2 border rounded-lg" :style="mTheme().dangerTint" @click="handleDisconnect">
           <text class="font-medium text-xs" :style="mTheme().dangerText" :text="confirmDisconnect() ? 'Tap to Disconnect' : 'Disconnect'"></text>
         </a>
       </view>
+      @if(rotateOpen())
+        <view class="flex-row gap-2 items-center mt-2.5">
+          <text-input testID="mobile-gh-rotate-token" class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="New GitHub token..." :secure="true" :value="rotateTokenInput()" @input="rotateTokenInput.set(readEventText($event))"></text-input>
+          <a testID="mobile-gh-rotate-submit" class="px-3 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="handleRotateToken">
+            <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="busy() ? '...' : 'Save'"></text>
+          </a>
+        </view>
+      @endif
       <view class="flex-row flex-wrap gap-1.5 mt-3">
         <a class="px-3 py-1.5 border rounded-full" :style="github().auto_sync_enabled ? mTheme().accentChip : mTheme().chip" @click="toggleSetting('auto_sync_enabled')">
           <text class="font-medium text-[11px]" :style="github().auto_sync_enabled ? mTheme().accentText : mTheme().secondary" :text="'Auto-Sync: ' + (github().auto_sync_enabled ? 'On' : 'Off')"></text>
@@ -362,6 +410,12 @@ onMount(() => {
   </view>
 
   <view class="gap-3 pb-8 pt-4 px-4">
+    @if(syncTrouble() && github().last_sync_summary)
+      <view testID="mobile-gh-error-banner" class="p-3 border rounded-xl" :style="mTheme().dangerTint">
+        <text class="font-medium text-xs" :style="mTheme().dangerText" :text="github().last_sync_summary"></text>
+      </view>
+    @endif
+
     @if(notice())
       <view class="p-3 border rounded-xl" :style="mTheme().accentChip">
         <text class="text-xs" :style="mTheme().accentText" :text="notice()"></text>

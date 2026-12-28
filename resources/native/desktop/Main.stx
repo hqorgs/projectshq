@@ -917,6 +917,12 @@ const newSprintGoal = state('')
 // GitHub connect & repo search (optimized pagination + instant filter/sort)
 const ghPatInput = state('')
 const ghOrgsInput = state('')
+const ghWatchedOrgsDraft = state('')
+const ghWatchedOrgsDirty = state(false)
+const ghSavingOrgs = state(false)
+const ghRotateOpen = state(false)
+const ghRotateTokenInput = state('')
+const ghRotateBusy = state(false)
 const ghRepoSearch = state('')
 const appliedGhRepoSearch = state('')
 const ghRepoFilter = state<GitHubRepoFilter>('all')
@@ -4487,6 +4493,12 @@ function changeAccount(next: ProjectsProfile | null): void {
   closeSwitcher()
   ghPatInput.set('')
   ghOrgsInput.set('')
+  ghWatchedOrgsDraft.set('')
+  ghWatchedOrgsDirty.set(false)
+  ghSavingOrgs.set(false)
+  ghRotateOpen.set(false)
+  ghRotateTokenInput.set('')
+  ghRotateBusy.set(false)
   setGhRepoSearchInput('')
   authPassword.set('')
   authToken.set('')
@@ -6310,6 +6322,71 @@ async function handleConnectGitHub(): Promise<void> {
   }
   finally {
     syncingGithub.set(false)
+  }
+}
+
+async function handleSaveWatchedOrgs(): Promise<void> {
+  const p = profile()
+  if (!p || ghSavingOrgs() || syncingGithub())
+    return
+  const signal = account.signal
+  ghSavingOrgs.set(true)
+  errorText.set('')
+  try {
+    const raw = ghWatchedOrgsDirty() ? ghWatchedOrgsDraft() : (githubInfo().watched_orgs ?? []).join(', ')
+    const orgs = raw.split(',').map(s => s.trim()).filter(Boolean)
+    await updateGitHubSettings(p, { watched_orgs: orgs })
+    if (signal.aborted)
+      return
+    ghWatchedOrgsDirty.set(false)
+    ghWatchedOrgsDraft.set('')
+    const discovered = await discoverGitHubRepos(p)
+    if (signal.aborted)
+      return
+    await refresh(true)
+    flashNotice(`Saved watched organizations and discovered ${discovered.repos.length} repositories.`)
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not update watched organizations.')
+  }
+  finally {
+    if (!signal.aborted)
+      ghSavingOrgs.set(false)
+  }
+}
+
+async function handleRotateGitHubToken(): Promise<void> {
+  const p = profile()
+  const pat = ghRotateTokenInput().trim()
+  if (!p || !pat || ghRotateBusy())
+    return
+  const signal = account.signal
+  ghRotateBusy.set(true)
+  errorText.set('')
+  try {
+    const info = githubInfo()
+    const res = await connectGitHub(p, {
+      access_token: pat,
+      watched_orgs: info.watched_orgs ?? [],
+      auto_sync_enabled: info.auto_sync_enabled !== false,
+      auto_push_enabled: info.auto_push_enabled !== false,
+      sync_prs: Boolean(info.sync_prs),
+    })
+    if (signal.aborted)
+      return
+    ghRotateTokenInput.set('')
+    ghRotateOpen.set(false)
+    await refresh(true)
+    flashNotice(`Updated token for @${res.account_login} (${res.repos.length} repos verified).`)
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not update GitHub token.')
+  }
+  finally {
+    if (!signal.aborted)
+      ghRotateBusy.set(false)
   }
 }
 
@@ -9177,24 +9254,39 @@ onMount(() => {
         <View class="flex-row flex-wrap gap-[8px] items-center">
           <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" :disabled="syncingGithub()" :title="syncingGithub() ? 'Syncing…' : 'Sync Now'" @click="handleSyncAllGitHub(false)" />
           <Button variant="secondary" :style="theme().text" class="h-[26px] text-[12px]" :disabled="syncingGithub()" title="Turn On All" tooltip="Turn on sync for every repository, then sync" @click="handleSyncAllGitHub(true)" />
-          <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="syncingGithub()" title="Find Repositories" @click="handleDiscoverRepos()" />
+          <Button variant="secondary" :style="theme().text" class="h-[26px] text-[12px]" :disabled="syncingGithub()" title="Find Repositories" @click="handleDiscoverRepos()" />
+          <Button variant="secondary" :style="githubSyncTrouble() ? theme().warning : theme().text" class="h-[26px] text-[12px]" testID="gh-rotate-token-toggle" :title="ghRotateOpen() ? 'Close Token' : 'Update Token'" @click="ghRotateOpen.set(!ghRotateOpen())" />
           <Button variant="danger" class="h-[26px] text-[12px]" :style="theme().danger" title="Disconnect" @click="handleDisconnectGitHub()" />
         </View>
       </View>
 
-      <!-- Global Sync Switches -->
-      <View class="flex-row flex-wrap gap-[28px] items-center p-[12px] border rounded-[10px]" :style="theme().panel">
-        <View class="flex-row gap-[8px] items-center">
-          <Text class="font-medium text-[12px]" :text="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' min'" />
-          <Switch variant="mac" :accessibilityLabel="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' minutes'" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
+      <!-- In-Place Token Rotation Form -->
+      <View :if="ghRotateOpen()" testID="gh-rotate-token-panel" class="flex-row gap-[8px] items-center p-[12px] border rounded-[10px]" :style="theme().form">
+        <TextInput class="flex-1 h-[26px] text-[12px]" testID="gh-rotate-token-input" accessibilityLabel="New GitHub personal access token" secureTextEntry="true" type="password" placeholder="Paste new GitHub token (preserves repo mappings)" :value="ghRotateTokenInput()" @input="ghRotateTokenInput.set(readEventText($event))" @submit="void handleRotateGitHubToken()" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" testID="gh-rotate-token-submit" :disabled="ghRotateBusy() || !ghRotateTokenInput().trim()" :title="ghRotateBusy() ? 'Updating…' : 'Save Token'" @click="void handleRotateGitHubToken()" />
+        <Button variant="secondary" :style="theme().secondary" class="h-[26px] text-[12px]" :disabled="ghRotateBusy()" title="Cancel" @click="ghRotateOpen.set(false); ghRotateTokenInput.set('')" />
+      </View>
+
+      <!-- Global Sync Switches & Watched Organizations -->
+      <View class="flex-col gap-[10px] p-[12px] border rounded-[10px]" :style="theme().panel">
+        <View class="flex-row flex-wrap gap-[28px] items-center">
+          <View class="flex-row gap-[8px] items-center">
+            <Text class="font-medium text-[12px]" :text="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' min'" />
+            <Switch variant="mac" :accessibilityLabel="'Sync every ' + (githubInfo().sync_interval_minutes ?? 5) + ' minutes'" :checked="Boolean(githubInfo().auto_sync_enabled)" @change="handleToggleGitHubSetting('auto_sync_enabled')" />
+          </View>
+          <View class="flex-row gap-[8px] items-center">
+            <Text class="font-medium text-[12px]" text="Push status changes" />
+            <Switch variant="mac" accessibilityLabel="Push status changes" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
+          </View>
+          <View class="flex-row gap-[8px] items-center">
+            <Text class="font-medium text-[12px]" text="Include pull requests" />
+            <Switch variant="mac" accessibilityLabel="Include pull requests in GitHub sync" :checked="Boolean(githubInfo().sync_prs)" @change="handleToggleGitHubSetting('sync_prs')" />
+          </View>
         </View>
-        <View class="flex-row gap-[8px] items-center">
-          <Text class="font-medium text-[12px]" text="Push status changes" />
-          <Switch variant="mac" accessibilityLabel="Push status changes" :checked="Boolean(githubInfo().auto_push_enabled)" @change="handleToggleGitHubSetting('auto_push_enabled')" />
-        </View>
-        <View class="flex-row gap-[8px] items-center">
-          <Text class="font-medium text-[12px]" text="Include pull requests" />
-          <Switch variant="mac" accessibilityLabel="Include pull requests in GitHub sync" :checked="Boolean(githubInfo().sync_prs)" @change="handleToggleGitHubSetting('sync_prs')" />
+        <View class="flex-row gap-[8px] items-center pt-[8px] border-t" :style="theme().line">
+          <Text class="font-medium text-[12px]" :style="theme().secondary" text="Organizations" />
+          <TextInput class="flex-1 h-[26px] text-[12px]" testID="gh-watched-orgs-input" accessibilityLabel="Watched GitHub organizations" placeholder="stacksjs, hqorgs, home-lang, zig-utils (blank = all)" :value="ghWatchedOrgsDirty() ? ghWatchedOrgsDraft() : (githubInfo().watched_orgs || []).join(', ')" @input="ghWatchedOrgsDirty.set(true); ghWatchedOrgsDraft.set(readEventText($event))" @submit="void handleSaveWatchedOrgs()" />
+          <Button variant="secondary" :style="theme().text" class="h-[26px] text-[12px]" testID="gh-save-orgs-btn" :disabled="ghSavingOrgs() || syncingGithub()" :title="ghSavingOrgs() ? 'Saving…' : 'Save Orgs'" @click="void handleSaveWatchedOrgs()" />
         </View>
       </View>
 
