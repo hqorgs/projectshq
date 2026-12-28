@@ -138,8 +138,9 @@ route.post('/github/discover', 'Actions/Github/DiscoverReposAction').rateLimit(2
 route.patch('/github/repos/:repoId', 'Actions/Github/UpdateRepoAction')
 route.post('/github/sync', 'Actions/Github/SyncReposAction').rateLimit(20, 'minute')
 
-// Profile
+// Profile & Appearance
 route.patch('/me/profile', 'Actions/Me/UpdateProfileAction')
+route.post('/theme', 'Actions/Me/SaveThemeAction').skipCsrf().rateLimit(60, 'minute')
 
 // Self-service Personal Access Token (PAT) Management
 route.get('/me/tokens', 'Actions/Me/ListTokensAction')
