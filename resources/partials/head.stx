@@ -2,6 +2,7 @@
 import { config } from '@stacksjs/config'
 import type { StructuredData } from '~/resources/data/structuredData'
 import { jsonLdDocument } from '~/resources/data/structuredData'
+import { THEME_COOKIES, themeMetaColors } from '../../app/Support/web-theme'
 
 interface InheritedContext {
   pageTitle?: string
@@ -9,6 +10,8 @@ interface InheritedContext {
   canonicalPath?: string
   noindex?: boolean
   structuredData?: (siteUrl: string) => StructuredData[]
+  themeLightBg?: string
+  themeDarkBg?: string
 }
 
 const appName = config.app.name || 'ProjectsHQ'
@@ -23,6 +26,17 @@ const headPath = typeof canonicalPath !== 'undefined' && canonicalPath ? canonic
 const canonicalUrl = siteUrl ? `${siteUrl}${headPath}` : ''
 const hidden = typeof noindex !== 'undefined' && Boolean(noindex)
 const jsonLd = siteUrl && typeof structuredData === 'function' ? jsonLdDocument(structuredData(siteUrl)) : ''
+const headThemeCookies = typeof cookies !== 'undefined'
+  ? cookies
+  : typeof requestContext !== 'undefined'
+    ? {
+        [THEME_COOKIES.light]: requestContext.cookie(THEME_COOKIES.light) ?? undefined,
+        [THEME_COOKIES.dark]: requestContext.cookie(THEME_COOKIES.dark) ?? undefined,
+      }
+    : undefined
+const defaultMeta = themeMetaColors(headThemeCookies)
+const headLightBg = typeof themeLightBg !== 'undefined' && themeLightBg ? themeLightBg : defaultMeta.light
+const headDarkBg = typeof themeDarkBg !== 'undefined' && themeDarkBg ? themeDarkBg : defaultMeta.dark
 </script>
 <head>
 <meta name="referrer" content="same-origin">
@@ -45,8 +59,9 @@ const jsonLd = siteUrl && typeof structuredData === 'function' ? jsonLdDocument(
 <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="any">
 <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
-<meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff">
-<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101114">
+<meta name="color-scheme" content="dark light" data-stx-theme-meta="1">
+<meta name="theme-color" media="(prefers-color-scheme: light)" content="{{ headLightBg }}" data-stx-theme-meta="1" data-light-bg="{{ headLightBg }}" data-dark-bg="{{ headDarkBg }}">
+<meta name="theme-color" media="(prefers-color-scheme: dark)" content="{{ headDarkBg }}" data-stx-theme-meta="1" data-light-bg="{{ headLightBg }}" data-dark-bg="{{ headDarkBg }}">
 <script>
 (() => {
   try {
@@ -55,7 +70,10 @@ const jsonLd = siteUrl && typeof structuredData === 'function' ? jsonLdDocument(
     const mode = saved === 'dark' || saved === 'light' ? saved : (prefersDark ? 'dark' : 'light')
     document.documentElement.setAttribute('data-theme', mode)
     document.documentElement.classList.toggle('dark', mode === 'dark')
-    const metaColor = mode === 'dark' ? '#101114' : '#ffffff'
+    const firstMeta = document.querySelector('meta[name="theme-color"][data-light-bg]')
+    const lightBg = firstMeta?.getAttribute('data-light-bg') || '#faf9f5'
+    const darkBg = firstMeta?.getAttribute('data-dark-bg') || '#12151f'
+    const metaColor = mode === 'dark' ? darkBg : lightBg
     for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
       meta.setAttribute('content', metaColor)
   }

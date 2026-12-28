@@ -1,6 +1,25 @@
 @extends('default')
 @section('content')
 <script server>
+import { resolveThemeIds, THEME_COOKIES, themeCards, themeHead, themeMetaColors, themeStyleTag } from '../../app/Support/web-theme'
+
+const __themeSource = typeof cookies !== 'undefined'
+  ? cookies
+  : typeof requestContext !== 'undefined'
+    ? {
+        [THEME_COOKIES.light]: requestContext.cookie(THEME_COOKIES.light) ?? undefined,
+        [THEME_COOKIES.dark]: requestContext.cookie(THEME_COOKIES.dark) ?? undefined,
+      }
+    : undefined
+useHead(themeHead(__themeSource))
+const themeStyle = themeStyleTag(__themeSource)
+const initialThemeIds = resolveThemeIds(__themeSource)
+const initialThemeMeta = themeMetaColors(__themeSource)
+const themeLightBg = initialThemeMeta.light
+const themeDarkBg = initialThemeMeta.dark
+const lightThemeCards = themeCards('light', initialThemeIds.light)
+const darkThemeCards = themeCards('dark', initialThemeIds.dark)
+
 const pageTitle = 'Workspace'
 const pageDescription = 'ProjectsHQ workspace for Kanban boards, sprints, roadmaps, and two-way GitHub Issues sync.'
 const canonicalPath = '/dashboard'
@@ -17,7 +36,7 @@ if (__token) {
   }
 }
 
-defineClientPayload({ authenticated })
+defineClientPayload({ authenticated, initialThemeIds, initialThemeMeta, lightThemeCards, darkThemeCards })
 </script>
 
 <script client>
@@ -98,15 +117,77 @@ function apiJson<T>(url: string, init: RequestInit = {}): Promise<T> {
 
 const colorMode = useColorMode()
 const theme = state(colorMode.mode)
+const themePreference = state<'auto' | 'light' | 'dark'>(colorMode.preference === 'light' || colorMode.preference === 'dark' ? colorMode.preference : 'auto')
 const isDark = derived(() => theme() === 'dark')
+const resolvedInitialThemeIds = typeof initialThemeIds !== 'undefined' && initialThemeIds ? initialThemeIds : { light: 'merino-light', dark: 'ink-meridian' }
+const resolvedInitialThemeMeta = typeof initialThemeMeta !== 'undefined' && initialThemeMeta ? initialThemeMeta : { light: '#faf9f5', dark: '#12151f' }
+const resolvedLightThemeCards = typeof lightThemeCards !== 'undefined' && Array.isArray(lightThemeCards) ? lightThemeCards : []
+const resolvedDarkThemeCards = typeof darkThemeCards !== 'undefined' && Array.isArray(darkThemeCards) ? darkThemeCards : []
+const activeLightTheme = state(resolvedInitialThemeIds.light)
+const activeDarkTheme = state(resolvedInitialThemeIds.dark)
+const themeMetaColorsState = state(resolvedInitialThemeMeta)
+const appearanceSaving = state(false)
+const activeLightThemeName = derived(() => resolvedLightThemeCards.find(c => c.id === activeLightTheme())?.name || 'Merino Light')
+const activeDarkThemeName = derived(() => resolvedDarkThemeCards.find(c => c.id === activeDarkTheme())?.name || 'Ink Meridian')
+
+function syncThemeMetaColors(mode: string): void {
+  if (typeof document === 'undefined')
+    return
+  const metaColors = themeMetaColorsState()
+  const metaColor = mode === 'dark' ? metaColors.dark : metaColors.light
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
+    meta.setAttribute('data-light-bg', metaColors.light)
+    meta.setAttribute('data-dark-bg', metaColors.dark)
+    meta.setAttribute('content', metaColor)
+  }
+}
+
+function setColorModePreference(pref: 'auto' | 'light' | 'dark'): void {
+  colorMode.set(pref)
+  themePreference.set(pref)
+  theme.set(colorMode.mode)
+  syncThemeMetaColors(colorMode.mode)
+}
+
 function toggleTheme(): void {
   const next = colorMode.mode === 'dark' ? 'light' : 'dark'
-  colorMode.set(next)
-  theme.set(colorMode.mode)
-  if (typeof document !== 'undefined') {
-    const metaColor = colorMode.mode === 'dark' ? '#101114' : '#ffffff'
-    for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
-      meta.setAttribute('content', metaColor)
+  setColorModePreference(next)
+}
+
+async function selectWebTheme(scheme: 'light' | 'dark', id: string, label: string): Promise<void> {
+  if (appearanceSaving())
+    return
+  appearanceSaving.set(true)
+  try {
+    const res = await fetch('/api/theme', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ scheme, theme: id }),
+    })
+    if (!res.ok)
+      throw new Error('Could not save theme preference.')
+    const data = await res.json() as { ids: { light: string, dark: string }, css: string, metaColors: { light: string, dark: string } }
+    activeLightTheme.set(data.ids.light)
+    activeDarkTheme.set(data.ids.dark)
+    themeMetaColorsState.set(data.metaColors)
+    if (typeof document !== 'undefined') {
+      let el = document.querySelector('style[data-projectshq-theme]')
+      if (!el) {
+        el = document.createElement('style')
+        el.setAttribute('data-projectshq-theme', '')
+        document.head.appendChild(el)
+      }
+      el.textContent = data.css
+    }
+    syncThemeMetaColors(colorMode.mode)
+    flashNotice(`${scheme === 'light' ? 'Light' : 'Dark'} theme set to ${label}.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not save theme preference.')
+  }
+  finally {
+    appearanceSaving.set(false)
   }
 }
 
@@ -247,7 +328,7 @@ const ghDeliveries = state<PhqGithubWebhookDelivery[]>([])
 const ghDeliveriesOpen = state(false)
 const ghDeliveriesLoading = state(false)
 const profileModalOpen = state(false)
-const profileTab = state<'profile' | 'tokens'>('profile')
+const profileTab = state<'profile' | 'appearance' | 'tokens'>('profile')
 const profileNameDraft = state('')
 const profileGhLoginDraft = state('')
 const profileAvatarDraft = state('')
@@ -666,7 +747,7 @@ function velocityCyclesList() {
 function formatAvgCycleTime(): string {
   const hours = cycleInsights()?.avg_cycle_time_hours
   if (hours == null || !Number.isFinite(hours))
-    return '—'
+    return '-'
   if (hours >= 24)
     return `${Math.round((hours / 24) * 10) / 10}d`
   if (hours < 1)
@@ -1227,6 +1308,7 @@ const commandItems = derived((): CommandItem[] => {
       : []),
     { id: 'cmd-mine', group: 'Commands', label: myIssuesOnly() ? 'Show all issues' : 'Filter: Assigned to me', icon: 'i-hugeicons-user', run: () => { myIssuesOnly.set(!myIssuesOnly()); if (activeSection() !== 'list' && activeSection() !== 'board') activeSection.set('list') } },
     { id: 'cmd-theme', group: 'Commands', label: isDark() ? 'Switch to Light theme' : 'Switch to Dark theme', icon: isDark() ? 'i-hugeicons-sun-03' : 'i-hugeicons-moon-02', run: () => toggleTheme() },
+    { id: 'cmd-appearance', group: 'Commands', label: 'Appearance & Rex themes', icon: 'i-hugeicons-paint-board', run: () => openProfileModal('appearance') },
     { id: 'cmd-sidebar', group: 'Commands', label: sidebarCollapsed() ? 'Expand sidebar' : 'Collapse sidebar', shortcut: '[', icon: 'i-hugeicons-sidebar-left', run: () => sidebarCollapsed.set(!sidebarCollapsed()) },
     ...(activeFilterChips().length > 0
       ? [{ id: 'cmd-clear-filters', group: 'Commands' as const, label: 'Clear active filters', icon: 'i-hugeicons-cancel-01', run: () => clearFilters() }]
@@ -2287,14 +2369,15 @@ async function revokeMyTokenItem(tokenId: number): Promise<void> {
   }
 }
 
-function openProfileModal(tab: 'profile' | 'tokens' = 'profile'): void {
+function openProfileModal(tab: 'profile' | 'appearance' | 'tokens' = 'profile'): void {
   profileTab.set(tab)
   profileNameDraft.set(user()?.name || '')
   profileGhLoginDraft.set(user()?.github_login || '')
   profileAvatarDraft.set(user()?.avatar || '')
   lastMintedToken.set('')
   profileModalOpen.set(true)
-  void loadMyTokens()
+  if (tab === 'tokens')
+    void loadMyTokens()
 }
 
 async function saveUserProfile(e: Event): Promise<void> {
@@ -5980,6 +6063,8 @@ onDestroy(() => {
     clearTimeout(triageDupTimer)
 })
 </script>
+
+{!! themeStyle !!}
 
 @if(!authenticated)
   <div class="flex flex-col items-center justify-center px-6 py-20 min-h-[100dvh] text-ink bg-canvas">

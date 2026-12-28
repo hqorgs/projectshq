@@ -58,7 +58,7 @@
                 :data-card-row="card.id"
                 draggable="true"
                 class="flex flex-col gap-1.5 p-2.5 cursor-grab group phq-card phq-cv-card"
-                :class="(card.priority === 'urgent' ? 'phq-card-urgent ' : '') + (draggingCardId() === card.id ? 'opacity-40 ' : '') + (selectedCardIdSet().has(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
+                :class="(draggingCardId() === card.id ? 'opacity-40 ' : '') + (selectedCardIdSet().has(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
                 @dragstart="onCardDragStart(card.id, $event)"
                 @dragend="stopDragging()"
                 @mouseenter="setHoveredCard(card.id)"
@@ -260,7 +260,7 @@
               @dragend="stopDragging()"
               @dragover="onInsertionDrag(card, $event)"
               @drop="onColumnDrop(col.id, $event, card.id)"
-              :class="(inlineMenu()?.cardId === card.id ? '' : 'phq-cv-card ') + (card.priority === 'urgent' ? 'phq-card-urgent ' : '') + (draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'border-t-2 border-[var(--accent)] ' : '') + (selectedCard()?.id === card.id || selectedCardIdSet().has(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
+              :class="(inlineMenu()?.cardId === card.id ? '' : 'phq-cv-card ') + (draggingCardId() === card.id ? 'opacity-40 ' : '') + (insertionTarget() === card.id ? 'border-t-2 border-[var(--accent)] ' : '') + (selectedCard()?.id === card.id || selectedCardIdSet().has(card.id) ? 'phq-card-selected ' : '') + (focusedCardId() === card.id ? 'phq-card-focused' : '')"
               @click="focusedCardId.set(card.id); openCardDrawer(card)"
             >
               <!-- Row 1: Bulk Checkbox + Quiet Mono ID + Hover-Revealed Reorder + Assignee Avatar -->

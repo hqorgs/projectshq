@@ -1,11 +1,86 @@
-<div :if="profileModalOpen()" role="dialog" aria-modal="true" aria-label="Profile settings" id="profile-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="profileModalOpen.set(false)">
-  <div class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover">
+<div :if="profileModalOpen()" role="dialog" aria-modal="true" aria-label="Account and appearance settings" id="profile-dialog" tabindex="-1" @keydown="dialogs.trap($event)" class="flex fixed inset-0 z-[57] items-center justify-center p-4 bg-black/50 backdrop-blur-[1px]" @click.self="profileModalOpen.set(false)">
+  <div class="flex flex-col gap-3 p-5 w-full phq-popover" :class="profileTab() === 'appearance' ? 'max-w-2xl' : 'max-w-lg'">
     <div class="flex items-center justify-between">
       <div class="flex gap-1 items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
         <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'profile' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('profile')">Profile</button>
+        <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'appearance' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('appearance')">Appearance</button>
         <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'tokens' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('tokens'); void loadMyTokens()">API Tokens</button>
       </div>
       <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="profileModalOpen.set(false)">&times;</button>
+    </div>
+
+    <div :if="profileTab() === 'appearance'" class="flex overflow-y-auto flex-col gap-4 pr-1 max-h-[70vh] text-xs phq-scroll">
+      <div class="flex flex-wrap gap-2 items-center justify-between pb-3 border-b border-subtle">
+        <div>
+          <div class="font-semibold text-ink">Color mode</div>
+          <div class="text-[11px] text-muted">Follow your system appearance or lock light or dark mode.</div>
+        </div>
+        <div class="flex gap-1 items-center p-0.5 bg-recessed border border-line rounded-md" role="group" aria-label="Color mode">
+          <button type="button" class="px-2.5 h-7 rounded" :class="themePreference() === 'auto' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'auto' ? 'true' : 'false'" @click="setColorModePreference('auto')">System</button>
+          <button type="button" class="px-2.5 h-7 rounded" :class="themePreference() === 'light' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'light' ? 'true' : 'false'" @click="setColorModePreference('light')">Light</button>
+          <button type="button" class="px-2.5 h-7 rounded" :class="themePreference() === 'dark' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'dark' ? 'true' : 'false'" @click="setColorModePreference('dark')">Dark</button>
+        </div>
+      </div>
+
+      <div>
+        <div class="theme-group-head">
+          <span class="font-semibold text-ink text-xs">Light themes (14)</span>
+          <span class="text-[11px] text-subtle" :text="activeLightThemeName()"></span>
+        </div>
+        <div class="theme-grid">
+          <button
+            :for="c in resolvedLightThemeCards"
+            :key="'lt-' + c.id"
+            type="button"
+            class="theme-card"
+            :class="activeLightTheme() === c.id ? 'is-on' : ''"
+            :style="c.style"
+            :aria-pressed="activeLightTheme() === c.id ? 'true' : 'false'"
+            :disabled="appearanceSaving()"
+            @click="void selectWebTheme('light', c.id, c.name)"
+          >
+            <span class="theme-card-preview" aria-hidden="true">
+              <span class="theme-card-line"></span>
+              <span class="is-short theme-card-line"></span>
+              <span class="theme-card-dots"><span></span><span></span><span></span></span>
+            </span>
+            <span class="theme-card-meta">
+              <span class="theme-card-name" :text="c.name"></span>
+              <span :if="c.isDefault" class="theme-card-tag">Default</span>
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <div>
+        <div class="theme-group-head">
+          <span class="font-semibold text-ink text-xs">Dark themes (27)</span>
+          <span class="text-[11px] text-subtle" :text="activeDarkThemeName()"></span>
+        </div>
+        <div class="theme-grid">
+          <button
+            :for="c in resolvedDarkThemeCards"
+            :key="'dk-' + c.id"
+            type="button"
+            class="theme-card"
+            :class="activeDarkTheme() === c.id ? 'is-on' : ''"
+            :style="c.style"
+            :aria-pressed="activeDarkTheme() === c.id ? 'true' : 'false'"
+            :disabled="appearanceSaving()"
+            @click="void selectWebTheme('dark', c.id, c.name)"
+          >
+            <span class="theme-card-preview" aria-hidden="true">
+              <span class="theme-card-line"></span>
+              <span class="is-short theme-card-line"></span>
+              <span class="theme-card-dots"><span></span><span></span><span></span></span>
+            </span>
+            <span class="theme-card-meta">
+              <span class="theme-card-name" :text="c.name"></span>
+              <span :if="c.isDefault" class="theme-card-tag">Default</span>
+            </span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <form :if="profileTab() === 'profile'" class="flex flex-col gap-3" @submit="saveUserProfile">

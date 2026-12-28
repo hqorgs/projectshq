@@ -215,6 +215,9 @@
         <span :if="user()?.github_login" class="hidden xl:inline text-[10px] text-subtle truncate mono" :text="'@' + user()?.github_login"></span>
       </button>
       <div class="flex gap-0.5 items-center shrink-0">
+        <button type="button" @click="openProfileModal('appearance')" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Appearance & themes" aria-label="Appearance and themes">
+          <i class="h-3.5 w-3.5 i-hugeicons-paint-board"></i>
+        </button>
         <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Toggle theme">
           <i :if="isDark()" class="h-3.5 w-3.5 i-hugeicons-sun-03"></i>
           <i :if="!isDark()" class="h-3.5 w-3.5 i-hugeicons-moon-02"></i>
