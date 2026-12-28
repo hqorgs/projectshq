@@ -39,6 +39,8 @@ const config: DesktopConfig = {
     sandbox: true,
     entitlements: {
       'com.apple.security.files.user-selected.read-write': true,
+      // Without this the hardened runtime keeps JavaScriptCore's compiler off, and every screen runs interpreted.
+      'com.apple.security.cs.allow-jit': true,
     },
     infoPlist: {
       NSHumanReadableCopyright: '© 2026 ProjectsHQ',
