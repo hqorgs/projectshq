@@ -2,6 +2,8 @@ import { Action } from '@stacksjs/actions/runtime'
 import process from 'node:process'
 import { connectGitHubAccount } from '../../Services/GitHub/sync'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
+import { invalid } from '../../Support/cards'
 import { publicRepo } from '../../Support/presenters'
 
 export default new Action({
@@ -26,13 +28,26 @@ export default new Action({
     if (!token)
       return jsonResponse({ error: 'A GitHub personal access token is required' }, 400)
 
-    try {
-      const watchedOrgs = Array.isArray(body.watched_orgs)
-        ? body.watched_orgs.map(String).filter(Boolean)
-        : (typeof body.watched_orgs === 'string'
-            ? body.watched_orgs.split(',').map((s: string) => s.trim()).filter(Boolean)
-            : [])
+    const rawOrgs = Array.isArray(body.watched_orgs)
+      ? body.watched_orgs.map((s: unknown) => String(s ?? '').trim()).filter(Boolean)
+      : (typeof body.watched_orgs === 'string'
+          ? body.watched_orgs.split(',').map((s: string) => s.trim()).filter(Boolean)
+          : [])
 
+    const watchedOrgs: string[] = []
+    const seenOrgs = new Set<string>()
+    for (const rawOrg of rawOrgs) {
+      const check = await checkInput<{ org: string }>({ org: rawOrg }, { org: 'GithubHandle' })
+      if (!check.ok)
+        return invalid('watched_orgs', `Invalid GitHub organization "${rawOrg}": ${check.message}`)
+      const login = check.value.org.toLowerCase()
+      if (!seenOrgs.has(login)) {
+        seenOrgs.add(login)
+        watchedOrgs.push(login)
+      }
+    }
+
+    try {
       const result = await connectGitHubAccount({
         workspaceId: workspace.id,
         userId: user.id,

@@ -229,4 +229,28 @@ describe('Action validation and static SQL hardening', () => {
     const updatedTpl = await req(`/api/templates/${createdTpl.template.id}`, 'PATCH', { default_card_type: 'feature' }, 200)
     expect(updatedTpl.template.default_card_type).toBe('feature')
   })
+
+  it('validates and normalizes watched_orgs via GithubHandle on GitHub connect and settings', async () => {
+    await req('/api/github/connect', 'POST', { access_token: 'ghp_test', watched_orgs: 'stacksjs, bad_org' }, 422)
+    await req('/api/github/connect', 'POST', { access_token: 'ghp_test', watched_orgs: ['-leading'] }, 422)
+
+    const wsRow = ((await db.unsafe('SELECT id FROM workspaces ORDER BY id ASC LIMIT 1')) as unknown as Array<{ id: number }>)[0]!
+    const now = new Date().toISOString()
+    await db.unsafe(
+      `INSERT INTO github_connections (workspace_id, user_id, github_user_id, account_login, access_token, watched_orgs_json, auto_sync_enabled, auto_push_enabled, sync_prs, created_at, updated_at)
+       VALUES (?, 1, '101', 'glennmichael123', 'enc', '[]', 1, 1, 0, ?, ?)`,
+      [wsRow.id, now, now],
+    )
+
+    await req('/api/github/settings', 'PATCH', { watched_orgs: ['stacksjs', 'bad_underscore'] }, 422)
+    await req('/api/github/settings', 'PATCH', { watched_orgs: ['bad--double'] }, 422)
+
+    const saved = await req('/api/github/settings', 'PATCH', {
+      watched_orgs: ['@StacksJS', 'hqorgs', 'home-lang', 'zig-utils', 'stacksjs'],
+    }, 200)
+    expect(saved.watched_orgs).toEqual(['stacksjs', 'hqorgs', 'home-lang', 'zig-utils'])
+
+    const persisted = ((await db.unsafe('SELECT watched_orgs_json FROM github_connections WHERE workspace_id = ?', [wsRow.id])) as unknown as Array<{ watched_orgs_json: string }>)[0]!
+    expect(JSON.parse(persisted.watched_orgs_json)).toEqual(['stacksjs', 'hqorgs', 'home-lang', 'zig-utils'])
+  })
 })

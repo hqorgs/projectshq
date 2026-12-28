@@ -47,8 +47,8 @@
             <div class="flex gap-2 items-center">
               <h2 class="font-semibold text-ink text-sm" :text="'Connected as @' + (github().account_login || '')"></h2>
               <span class="phq-chip">
-                <span class="h-1.5 w-1.5 bg-[#10b981] rounded-full"></span>
-                <span class="text-ink">Active</span>
+                <span class="h-1.5 w-1.5 rounded-full" :class="github().last_sync_status === 'error' ? 'bg-[var(--danger)]' : (github().last_sync_status === 'partial' ? 'bg-[#f59e0b]' : 'bg-[#10b981]')"></span>
+                <span :class="github().last_sync_status === 'error' ? 'text-[var(--danger)]' : 'text-ink'" :text="github().last_sync_status === 'error' ? 'Sync error' : (github().last_sync_status === 'partial' ? 'Partial sync' : 'Active')"></span>
               </span>
             </div>
             <div class="flex flex-wrap gap-2 items-center mt-0.5 text-subtle text-xs mono">
@@ -63,13 +63,31 @@
           <button type="button" :disabled="ghSyncBusy()" class="px-3 h-7 text-xs btn-primary" @click="syncAllRepos(true)" :text="ghSyncBusy() ? 'Syncing...' : 'Enable & Sync All Repos'"></button>
           <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="syncAllRepos(false)">Sync Enabled</button>
           <button type="button" :disabled="ghSyncBusy()" class="px-2.5 h-7 text-xs btn-ghost" @click="rediscoverRepos()">Re-discover</button>
+          <button type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="ghRotateOpen.set(!ghRotateOpen())" :text="ghRotateOpen() ? 'Close token' : 'Update token'"></button>
           <button type="button" class="px-2.5 h-7 text-[var(--danger)] text-xs btn-ghost" :disabled="pendingSettings().length > 0" @click="disconnectGitHub()" :text="disconnectConfirm() ? 'Confirm disconnect' : 'Disconnect'"></button>
           <button :if="disconnectConfirm()" type="button" class="px-2.5 h-7 text-xs btn-ghost" @click="disconnectConfirm.set(false)">Cancel</button>
           <span role="alert" class="text-[var(--danger)] text-xs" :text="settingsErrors().disconnect || ''"></span>
         </div>
       </div>
 
-      <div :if="github().last_sync_summary" class="px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="github().last_sync_summary || ''"></div>
+      <div
+        :if="github().last_sync_summary"
+        :role="githubSyncTrouble() ? 'alert' : undefined"
+        class="flex flex-wrap gap-2 items-center justify-between px-3 py-2 text-xs border rounded-md mono"
+        :class="github().last_sync_status === 'error' ? 'bg-[var(--danger)]/10 border-[var(--danger)]/40 text-[var(--danger)]' : (github().last_sync_status === 'partial' ? 'bg-[#f59e0b]/10 border-[#f59e0b]/40 text-ink' : 'bg-recessed border-subtle text-muted')"
+      >
+        <span :text="github().last_sync_summary || ''"></span>
+        <button :if="canManageGithub() && github().last_sync_status === 'error' && !ghRotateOpen()" type="button" class="shrink-0 px-2 h-6 font-sans text-[11px] btn-primary" @click="ghRotateOpen.set(true)">Update Token</button>
+      </div>
+
+      <form :if="canManageGithub() && ghRotateOpen()" class="flex flex-wrap gap-2 items-end p-3 text-xs bg-recessed border border-line rounded-md" @submit="rotateGitHubToken">
+        <label class="flex flex-1 flex-col gap-1 min-w-[220px] text-muted">
+          New GitHub Personal Access Token (preserves repo mappings and sync settings)
+          <input type="password" required autocomplete="new-password" class="px-2.5 h-8 mono phq-input" placeholder="ghp_... or github_pat_..." :disabled="ghRotateBusy()" :value="ghRotateTokenInput()" @input="ghRotateTokenInput.set(readInputVal($event))">
+        </label>
+        <button type="submit" class="px-3 h-8 btn-primary" :disabled="ghRotateBusy() || !ghRotateTokenInput().trim()" :text="ghRotateBusy() ? 'Updating...' : 'Save Token'"></button>
+        <button type="button" class="px-2.5 h-8 btn-ghost" :disabled="ghRotateBusy()" @click="ghRotateOpen.set(false); ghRotateTokenInput.set('')">Cancel</button>
+      </form>
 
       <div class="flex flex-wrap gap-5 pt-3 text-xs border-subtle border-t">
         <div class="flex gap-2.5 items-center">
@@ -99,7 +117,11 @@
           Sync interval (min)
           <input type="number" min="1" max="1440" required class="px-2.5 h-8 w-28 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghIntervalInput() || String(github().sync_interval_minutes || 5)" @input="ghIntervalInput.set(readInputVal($event))">
         </label>
-        <label class="flex flex-1 flex-col gap-1 text-muted">
+        <label class="flex flex-1 flex-col gap-1 min-w-[210px] text-muted">
+          Watched organizations (blank = all)
+          <input type="text" placeholder="stacksjs, hqorgs, home-lang, zig-utils" class="px-2.5 h-8 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghWatchedOrgsDirty() ? ghWatchedOrgsDraft() : (github().watched_orgs || []).join(', ')" @input="ghWatchedOrgsDirty.set(true); ghWatchedOrgsDraft.set(readInputVal($event))">
+        </label>
+        <label class="flex flex-1 flex-col gap-1 min-w-[200px] text-muted">
           <span :text="github().webhook_configured ? 'Replace webhook secret' : 'Set webhook secret'"></span>
           <input type="password" autocomplete="new-password" placeholder="Leave blank to keep the current secret" class="px-2.5 h-8 phq-input" :disabled="pendingSettings().includes('schedule')" :value="ghWebhookSecretInput()" @input="ghWebhookSecretInput.set(readInputVal($event))">
         </label>

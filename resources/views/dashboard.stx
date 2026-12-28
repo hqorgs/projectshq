@@ -888,8 +888,14 @@ const sseReconnecting = state(false)
 // GitHub Sync Hub state
 const ghTokenInput = state('')
 const ghOrgsInput = state('')
+const ghWatchedOrgsDraft = state('')
+const ghWatchedOrgsDirty = state(false)
+const ghRotateOpen = state(false)
+const ghRotateTokenInput = state('')
+const ghRotateBusy = state(false)
 const ghWebhookSecretInput = state('')
 const ghIntervalInput = state('')
+const githubSyncTrouble = derived(() => ['error', 'partial'].includes(github().last_sync_status ?? ''))
 const disconnectConfirm = state(false)
 const deletingColumn = state<number | null>(null)
 const ghConnectBusy = state(false)
@@ -5247,9 +5253,44 @@ async function disconnectGitHub(): Promise<void> {
     await apiJson('/api/github/disconnect', { method: 'DELETE' })
     ghIntervalInput.set('')
     ghWebhookSecretInput.set('')
+    ghWatchedOrgsDraft.set('')
+    ghWatchedOrgsDirty.set(false)
+    ghRotateOpen.set(false)
+    ghRotateTokenInput.set('')
     await loadWorkspace(true)
     flashNotice('Disconnected GitHub account.')
   })
+}
+
+async function rotateGitHubToken(event: Event): Promise<void> {
+  event.preventDefault()
+  const token = ghRotateTokenInput().trim()
+  if (!token || ghRotateBusy() || !canManageGithub())
+    return
+  ghRotateBusy.set(true)
+  try {
+    const current = github()
+    const res = await apiJson<{ account_login: string, repos: PhqGithubRepo[] }>('/api/github/connect', {
+      method: 'POST',
+      body: JSON.stringify({
+        access_token: token,
+        watched_orgs: current.watched_orgs ?? [],
+        auto_sync_enabled: current.auto_sync_enabled !== false,
+        auto_push_enabled: current.auto_push_enabled !== false,
+        sync_prs: Boolean(current.sync_prs),
+      }),
+    })
+    ghRotateTokenInput.set('')
+    ghRotateOpen.set(false)
+    await loadWorkspace(true)
+    flashNotice(`Updated token for @${res.account_login} and verified ${res.repos.length} repositories.`)
+  }
+  catch (err) {
+    errorBanner.set(err instanceof Error ? err.message : 'Could not update GitHub token')
+  }
+  finally {
+    ghRotateBusy.set(false)
+  }
 }
 
 function saveSyncSettings(event: Event): void {
@@ -5259,14 +5300,36 @@ function saveSyncSettings(event: Event): void {
     const minutes = Number(ghIntervalInput() || github().sync_interval_minutes || 5)
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440)
       throw new Error('Choose an interval between 1 and 1440 minutes.')
-    await apiJson('/api/github/settings', {
+    const orgsChanged = ghWatchedOrgsDirty()
+    const watchedOrgs = orgsChanged
+      ? ghWatchedOrgsDraft().split(',').map(s => s.trim()).filter(Boolean)
+      : undefined
+    const saved = await apiJson<{ ok: boolean, watched_orgs?: string[] }>('/api/github/settings', {
       method: 'PATCH',
-      body: JSON.stringify({ sync_interval_minutes: minutes, webhook_secret: secret || undefined }),
+      body: JSON.stringify({
+        sync_interval_minutes: minutes,
+        webhook_secret: secret || undefined,
+        ...(orgsChanged ? { watched_orgs: watchedOrgs } : {}),
+      }),
     })
-    github.set({ ...github(), sync_interval_minutes: minutes, webhook_configured: Boolean(secret) || github().webhook_configured })
+    github.set({
+      ...github(),
+      sync_interval_minutes: minutes,
+      webhook_configured: Boolean(secret) || github().webhook_configured,
+      ...(saved.watched_orgs !== undefined ? { watched_orgs: saved.watched_orgs } : {}),
+    })
     ghIntervalInput.set('')
     ghWebhookSecretInput.set('')
-    flashNotice(secret ? 'Saved sync interval and webhook secret.' : 'Saved sync interval.')
+    ghWatchedOrgsDirty.set(false)
+    ghWatchedOrgsDraft.set('')
+    if (orgsChanged) {
+      const discovered = await apiJson<{ repos: PhqGithubRepo[] }>('/api/github/discover', { method: 'POST' })
+      github.set({ ...github(), repos: discovered.repos })
+      flashNotice(`Saved settings and discovered ${discovered.repos.length} repositories.`)
+    }
+    else {
+      flashNotice(secret ? 'Saved sync interval and webhook secret.' : 'Saved sync interval.')
+    }
   })
 }
 

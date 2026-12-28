@@ -2,6 +2,7 @@ import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { getWorkspaceConnection } from '../../Services/GitHub/sync'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { invalid } from '../../Support/cards'
 import { encryptSecret } from '../../Support/crypto'
 
@@ -33,8 +34,27 @@ export default new Action({
         return invalid(key, 'Supply a boolean setting.')
     }
 
-    if (body.watched_orgs !== undefined && !Array.isArray(body.watched_orgs))
-      return invalid('watched_orgs', 'Supply a list of organizations.')
+    let watchedOrgs: string[] | null = null
+    if (body.watched_orgs !== undefined) {
+      if (!Array.isArray(body.watched_orgs))
+        return invalid('watched_orgs', 'Supply a list of organizations.')
+      const normalized: string[] = []
+      const seen = new Set<string>()
+      for (const rawOrg of body.watched_orgs) {
+        const cleaned = String(rawOrg ?? '').trim()
+        if (!cleaned)
+          continue
+        const check = await checkInput<{ org: string }>({ org: cleaned }, { org: 'GithubHandle' })
+        if (!check.ok)
+          return invalid('watched_orgs', `Invalid GitHub organization "${cleaned}": ${check.message}`)
+        const login = check.value.org.toLowerCase()
+        if (!seen.has(login)) {
+          seen.add(login)
+          normalized.push(login)
+        }
+      }
+      watchedOrgs = normalized
+    }
 
     const secret = String(body.webhook_secret ?? '').trim()
     const flag = (value?: boolean) => value === undefined ? null : Number(value)
@@ -52,11 +72,11 @@ export default new Action({
           watched_orgs_json = COALESCE(?, watched_orgs_json), sync_interval_minutes = COALESCE(?, sync_interval_minutes),
           webhook_secret = CASE WHEN ? THEN ? ELSE webhook_secret END, updated_at = ? WHERE id = ?`,
         [flag(body.auto_sync_enabled), flag(body.auto_push_enabled), flag(body.sync_prs),
-          body.watched_orgs ? JSON.stringify(body.watched_orgs.map(String).filter(Boolean)) : null,
+          watchedOrgs !== null ? JSON.stringify(watchedOrgs) : null,
           interval ?? null, Number(body.webhook_secret !== undefined), secret ? encryptSecret(secret) : null,
           new Date().toISOString(), conn.id],
       )
     })
-    return jsonResponse({ ok: true })
+    return jsonResponse({ ok: true, ...(watchedOrgs !== null ? { watched_orgs: watchedOrgs } : {}) })
   },
 })
