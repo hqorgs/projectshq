@@ -1,0 +1,16 @@
+{{-- A real screen of the app, in the theme the page is in. Props: `screen` (a
+  name from resources/data/screens.ts), `eager` for one above the fold, and
+  `close` to show the content without the sidebar, as phones always do. --}}
+<script server>
+import { screens } from '~/resources/data/screens'
+
+export const screen = String($props.screen || 'board')
+export const shot = screens[screen as keyof typeof screens] ?? screens.board
+export const frame = $props.close ? 'site-shot site-shot-close' : 'site-shot'
+export const loading = $props.eager ? 'eager' : 'lazy'
+</script>
+
+<div class="{{ frame }}" data-screen="{{ screen }}">
+  <img class="site-shot-light" src="/images/product/{{ screen }}-light.webp" alt="{{ shot.alt }}" width="2000" height="{{ shot.height }}" loading="{{ loading }}" decoding="async">
+  <img class="site-shot-dark" src="/images/product/{{ screen }}-dark.webp" alt="{{ shot.alt }}" width="2000" height="{{ shot.height }}" loading="lazy" decoding="async">
+</div>
