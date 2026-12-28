@@ -48,7 +48,7 @@ export async function decide(request: any, action: 'describe' | 'approve' | 'den
   const code = digest(String(request.params.code))
   const body = action === 'approve' ? await readJsonBody(request) : {}
   return db.transaction(async () => {
-    if (!await canManageWorkspace(user.id, workspace.id))
+    if (!await canManageWorkspace(user.id, workspace.id, user.selectedTeamId))
       return denied()
     const session = await first('SELECT * FROM cli_connect_sessions WHERE code = ?', [code])
     if (!session || session.expires_at <= Date.now())

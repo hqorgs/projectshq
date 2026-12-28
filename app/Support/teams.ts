@@ -103,7 +103,7 @@ export async function transferBoard(request: any, move: boolean) {
   const target = await ensureUserWorkspace(user, request, context)
   const body = move ? await readJsonBody(request) : {}
   const transferred = await db.transaction(async () => {
-    if (!await canManageWorkspace(user.id, target.id))
+    if (!await canManageWorkspace(user.id, target.id, user.selectedTeamId ?? team.id))
       return jsonResponse({ error: 'Team membership changed.' }, 403)
     const candidates = await rows(`SELECT b.id, b.name, COUNT(c.id) AS card_count,
       (b.github_repo_full_name IS NULL AND b.member_user_id IS NULL AND COUNT(c.github_issue_number) = 0
