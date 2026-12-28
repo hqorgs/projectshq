@@ -34,6 +34,8 @@ import type {
   ProjectsSavedView,
   ProjectsSprint,
   ProjectsStreamEvent,
+  ProjectsTeamInvitation,
+  ProjectsTransferPreview,
   ProjectsWorkspaceLabel,
   ProjectsWorkspaceWebhook,
   TeamMemberBoardEntry,
@@ -93,6 +95,7 @@ import {
   createCard,
   createColumn,
   createSprint,
+  createTeamInvitation,
   createTeamWorkspace,
   createWorkspaceLabel,
   DEFAULT_PROJECTSHQ_URL,
@@ -113,6 +116,7 @@ import {
   fetchInbox,
   fetchMyIssues,
   fetchSprintBurndown,
+  fetchTeamInvitations,
   fetchWorkspaceLabels,
   inspectCard,
   fetchTeamBoards,
@@ -131,11 +135,14 @@ import {
   openExternalUrl,
   openProjectsSettings,
   parseDeepLink,
+  previewWorkspaceTransfer,
   pushCardToGitHub,
   removeCardRelation,
+  removeTeamMember,
   reorderBoardColumns,
   resolveMemberAvatar,
   resolveMissingTeamAvatars,
+  revokeTeamInvitation,
   saveCachedBoard,
   searchWorkspaceCards,
   selectTeam,
@@ -146,6 +153,7 @@ import {
   syncSprintMilestone,
   toggleChecklistItem,
   toggleCommentReaction,
+  transferPersonalBoard,
   triggerHaptic,
   updateBoard,
   updateCard,
@@ -156,6 +164,7 @@ import {
   updateGitHubSettings,
   updateProfileBoardId,
   updateSprint,
+  updateTeamMemberRole,
 } from '../projectshq-client'
 import {
   type DockBadgeSource,
@@ -466,8 +475,11 @@ function selectSection(next: Section): void {
       inspectorSection.set(next)
     activeSection.set(next)
     resetMainScroll()
-    if (next === 'team')
+    if (next === 'team') {
       void refreshTeamBoards()
+      if (canManageTeam())
+        void loadDesktopTeamInvitations()
+    }
     else if (next === 'inbox')
       void loadInbox()
     else if (next === 'triage')
@@ -503,6 +515,27 @@ const teamQuickTitle = state('')
 const teamQuickTargetUserId = state<number | null>(null)
 const teamBusyMemberId = state<number | null>(null)
 const teamProvisionAllBusy = state(false)
+const canManageTeam = derived(() => Boolean(workspace()?.team && ['owner', 'admin'].includes(String(workspace()?.team?.role || '').toLowerCase())))
+const teamInvitations = state<ProjectsTeamInvitation[]>([])
+const teamInvitationsLoading = state(false)
+const inviteEmailDraft = state('')
+const inviteRoleDraft = state<'member' | 'admin'>('member')
+const inviteBusy = state(false)
+const lastCreatedInviteUrl = state('')
+const memberActionBusyId = state<number | null>(null)
+const removeMemberConfirmId = state<number | null>(null)
+const transferPreview = state<ProjectsTransferPreview | null>(null)
+const transferSelectedBoardId = state<number | null>(null)
+const transferBusy = state(false)
+const teamInviteRoleOptions = [
+  { label: 'Member', value: 'member' },
+  { label: 'Admin', value: 'admin' },
+]
+const teamMemberRoleOptions = [
+  { label: 'Owner', value: 'owner' },
+  { label: 'Admin', value: 'admin' },
+  { label: 'Member', value: 'member' },
+]
 const dragOverMemberKey = state<string | null>(null)
 let account = new AbortController()
 let teamLoad: AbortController | null = null
@@ -4433,6 +4466,17 @@ function changeAccount(next: ProjectsProfile | null): void {
   focusedTeamMemberId.set(null)
   teamQuickTargetUserId.set(null)
   teamBusyMemberId.set(null)
+  teamInvitations.set([])
+  teamInvitationsLoading.set(false)
+  inviteEmailDraft.set('')
+  inviteRoleDraft.set('member')
+  inviteBusy.set(false)
+  lastCreatedInviteUrl.set('')
+  memberActionBusyId.set(null)
+  removeMemberConfirmId.set(null)
+  transferPreview.set(null)
+  transferSelectedBoardId.set(null)
+  transferBusy.set(false)
   teamQuickTitle.set('')
   memberQuickCardTitle.set('')
   memberSearchQuery.set('')
@@ -4556,6 +4600,8 @@ async function refresh(silent = false): Promise<void> {
     workspace.set(ws)
     syncDockBadge()
     syncTeamAvatarsInBackground(p, ws)
+    if (activeSection() === 'team' && canManageTeam() && !teamInvitationsLoading())
+      void loadDesktopTeamInvitations()
     if (validId != null) {
       const snap = await (validId === likelyId && likelyBoard ? likelyBoard : fetchBoard(p, validId, signal))
       if (signal.aborted)
@@ -4994,6 +5040,188 @@ async function handleCreateTeam(): Promise<void> {
   }
   finally {
     teamCreateBusy.set(false)
+  }
+}
+
+async function loadDesktopTeamInvitations(): Promise<void> {
+  const p = profile()
+  if (!p || !canManageTeam())
+    return
+  const signal = account.signal
+  teamInvitationsLoading.set(true)
+  try {
+    const res = await fetchTeamInvitations(p, signal)
+    if (!signal.aborted)
+      teamInvitations.set(res.invitations ?? [])
+  }
+  catch {
+    // Keep existing invitations if refresh fails
+  }
+  finally {
+    if (!signal.aborted)
+      teamInvitationsLoading.set(false)
+  }
+}
+
+async function handleCreateDesktopInvitation(): Promise<void> {
+  const p = profile()
+  const email = inviteEmailDraft().trim().toLowerCase()
+  if (!p || !email || !canManageTeam() || inviteBusy())
+    return
+  const signal = account.signal
+  inviteBusy.set(true)
+  try {
+    const res = await createTeamInvitation(p, { email, role: inviteRoleDraft() })
+    if (signal.aborted)
+      return
+    inviteEmailDraft.set('')
+    lastCreatedInviteUrl.set(res.invite_url || '')
+    teamInvitations.set([res.invitation, ...teamInvitations().filter(item => item.id !== res.invitation.id)])
+    flashNotice(`Created invite link for ${email}.`)
+    announceForAccessibility(`Created team invitation for ${email}.`)
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not create team invitation.')
+  }
+  finally {
+    if (!signal.aborted)
+      inviteBusy.set(false)
+  }
+}
+
+async function handleRevokeDesktopInvitation(invitationId: number): Promise<void> {
+  const p = profile()
+  if (!p || !canManageTeam())
+    return
+  const signal = account.signal
+  try {
+    await revokeTeamInvitation(p, invitationId)
+    if (signal.aborted)
+      return
+    teamInvitations.set(teamInvitations().map(inv => (inv.id === invitationId ? { ...inv, status: 'revoked' } : inv)))
+    flashNotice('Revoked invitation.')
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not revoke invitation.')
+  }
+}
+
+async function handleCopyDesktopInviteUrl(): Promise<void> {
+  const url = lastCreatedInviteUrl()
+  if (!url)
+    return
+  if (await copyToClipboard(url))
+    flashNotice('Copied invite link.')
+}
+
+async function handleChangeDesktopMemberRole(memberUserId: number, nextRole: string): Promise<void> {
+  const p = profile()
+  if (!p || !canManageTeam())
+    return
+  if (nextRole !== 'owner' && nextRole !== 'admin' && nextRole !== 'member')
+    return
+  const signal = account.signal
+  memberActionBusyId.set(memberUserId)
+  try {
+    await updateTeamMemberRole(p, memberUserId, nextRole)
+    if (signal.aborted)
+      return
+    await refresh()
+    await refreshTeamBoards()
+    flashNotice(`Updated role to ${nextRole}.`)
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not update member role.')
+  }
+  finally {
+    if (!signal.aborted)
+      memberActionBusyId.set(null)
+  }
+}
+
+async function handleRemoveDesktopMember(memberUserId: number, memberName: string): Promise<void> {
+  const p = profile()
+  if (!p || !canManageTeam())
+    return
+  if (Number(removeMemberConfirmId()) !== Number(memberUserId)) {
+    removeMemberConfirmId.set(memberUserId)
+    return
+  }
+  removeMemberConfirmId.set(null)
+  const signal = account.signal
+  memberActionBusyId.set(memberUserId)
+  try {
+    await removeTeamMember(p, memberUserId)
+    if (signal.aborted)
+      return
+    await refresh()
+    await refreshTeamBoards()
+    flashNotice(`Removed ${memberName} from the team.`)
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not remove team member.')
+  }
+  finally {
+    if (!signal.aborted)
+      memberActionBusyId.set(null)
+  }
+}
+
+async function handlePreviewDesktopTransfer(): Promise<void> {
+  const p = profile()
+  const activeTeam = workspace()?.team
+  if (!p || !activeTeam || !canManageTeam() || transferBusy())
+    return
+  const signal = account.signal
+  transferSelectedBoardId.set(null)
+  transferBusy.set(true)
+  try {
+    const preview = await previewWorkspaceTransfer(p, signal)
+    if (!signal.aborted && preview.teamId === activeTeam.id)
+      transferPreview.set(preview)
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not preview personal boards.')
+  }
+  finally {
+    if (!signal.aborted)
+      transferBusy.set(false)
+  }
+}
+
+async function handleConfirmDesktopTransfer(): Promise<void> {
+  const p = profile()
+  const preview = transferPreview()
+  const activeTeam = workspace()?.team
+  const board = preview?.boards.find(entry => entry.id === transferSelectedBoardId() && entry.eligible)
+  if (!p || !preview || !activeTeam || !board || preview.teamId !== activeTeam.id || !canManageTeam() || transferBusy())
+    return
+  const signal = account.signal
+  transferBusy.set(true)
+  try {
+    const res = await transferPersonalBoard(p, { boardId: board.id, teamId: preview.teamId, confirm: true })
+    if (signal.aborted)
+      return
+    if (!res.ok)
+      throw new Error('Board transfer failed.')
+    transferPreview.set(null)
+    transferSelectedBoardId.set(null)
+    await refresh()
+    flashNotice(`Moved ${board.name} to ${preview.teamName}.`)
+    announceForAccessibility(`Moved personal board ${board.name} to ${preview.teamName}.`)
+  }
+  catch (err) {
+    if (!signal.aborted)
+      setError(err instanceof Error ? err.message : 'Could not transfer personal board.')
+  }
+  finally {
+    if (!signal.aborted)
+      transferBusy.set(false)
   }
 }
 
@@ -8519,6 +8747,7 @@ onMount(() => {
     <View class="flex-col gap-[10px] p-[16px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-row gap-[12px] items-center">
         <Text accessibilityRole="header" class="flex-1 font-semibold text-[18px]" :numberOfLines="1" :text="teamName() + ' boards'" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" testID="team-new-team-btn" title="+ New Team" accessibilityLabel="Create new team workspace" @click="openNewTeamSwitcher()" />
         <Picker testID="team-focus" accessibilityLabel="Filter team boards by member" class="h-[26px] w-[196px] text-[12px]" :options="teamFocusOptions()" :value="String(focusedTeamMemberId() ?? 'all')" @change="focusTeamMember($event.value)" />
       </View>
       <View class="flex-row gap-[8px] items-center">
@@ -8538,6 +8767,15 @@ onMount(() => {
           @click="handleProvisionAllMemberBoards()"
         />
       </View>
+    </View>
+
+    <!-- Personal Workspace CTA Banner -->
+    <View :if="!workspace()?.team" testID="team-personal-cta" class="flex-row gap-[12px] items-center justify-between p-[14px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-1 flex-col gap-[3px] min-w-0">
+        <Text class="font-semibold text-[13px]" text="Create a Shared Team Workspace" />
+        <Text class="text-[12px]" :style="theme().secondary" text="You are currently in your personal workspace. Create a team workspace to invite teammates, share boards, and transfer personal projects." />
+      </View>
+      <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" testID="team-create-workspace-cta" title="Create Team Workspace" @click="openNewTeamSwitcher()" />
     </View>
 
     <!-- Quick Assign / Create Card onto a Member's Board -->
@@ -8585,6 +8823,16 @@ onMount(() => {
               :title="Number(teamBusyMemberId()) === Number(lane.member.user_id) ? 'Opening…' : (lane.board ? 'Open Board' : 'Create Board')"
               :accessibilityLabel="(lane.board ? 'Open personal board for ' : 'Create personal board for ') + lane.member.name"
               @click="handleOpenOrCreateMemberBoard(lane.member, true)"
+            />
+          </View>
+          <View :if="canManageTeam() && Number(lane.member.user_id) !== Number(workspace()?.user?.id)" class="flex-row gap-[6px] items-center justify-end">
+            <Picker :testID="'member-role-' + lane.member.user_id" :accessibilityLabel="'Role for ' + lane.member.name" class="h-[24px] w-[96px] text-[11px]" :options="teamMemberRoleOptions" :value="lane.member.role || 'member'" :disabled="Number(memberActionBusyId()) === Number(lane.member.user_id)" @change="void handleChangeDesktopMemberRole(lane.member.user_id, $event.value)" />
+            <Button variant="danger" class="h-[24px] text-[11px]" :style="theme().danger"
+              :testID="'member-remove-' + lane.member.user_id"
+              :disabled="Number(memberActionBusyId()) === Number(lane.member.user_id)"
+              :title="Number(removeMemberConfirmId()) === Number(lane.member.user_id) ? 'Confirm' : 'Remove'"
+              :accessibilityLabel="(Number(removeMemberConfirmId()) === Number(lane.member.user_id) ? 'Confirm removing ' : 'Remove ') + lane.member.name"
+              @click="void handleRemoveDesktopMember(lane.member.user_id, lane.member.name)"
             />
           </View>
         </View>
@@ -8676,6 +8924,60 @@ onMount(() => {
             <Text class="font-medium text-[13px]" :numberOfLines="3" :text="card.title" />
           </Pressable>
           <Button :if="unassignedActiveCards().length > unassignedLimit()" variant="secondary" testID="more-unassigned" class="h-[26px] text-[12px]" :title="'Show more (' + (unassignedActiveCards().length - unassignedLimit()) + ' remaining)'" @click="unassignedLimit.set(unassignedLimit() + 20)" />
+        </View>
+      </View>
+    </View>
+
+    <!-- Team Invitations (Admin/Owner) -->
+    <View :if="canManageTeam()" testID="desktop-team-invitations" class="flex-col gap-[10px] p-[16px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-row gap-[10px] items-center justify-between">
+        <View class="flex-1 flex-col gap-[2px] min-w-0">
+          <Text accessibilityRole="header" class="font-semibold text-[14px]" text="Team Invitations" />
+          <Text class="text-[12px]" :style="theme().secondary" text="Invite teammates to this shared workspace with member or admin permissions." />
+        </View>
+        <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" testID="desktop-invite-refresh" :disabled="teamInvitationsLoading()" title="Refresh" @click="void loadDesktopTeamInvitations()" />
+      </View>
+      <View :if="lastCreatedInviteUrl()" testID="desktop-invite-banner" class="flex-row gap-[8px] items-center justify-between px-[10px] py-[8px] border rounded-[8px]" :style="theme().selected">
+        <Text class="flex-1 font-mono text-[11px]" :numberOfLines="1" :text="lastCreatedInviteUrl()" />
+        <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" testID="desktop-invite-copy" title="Copy Link" @click="void handleCopyDesktopInviteUrl()" />
+        <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().secondary" title="Dismiss" @click="lastCreatedInviteUrl.set('')" />
+      </View>
+      <View class="flex-row gap-[8px] items-center">
+        <TextInput class="flex-1 h-[26px] text-[12px]" type="email" testID="desktop-invite-email" accessibilityLabel="Teammate email address" placeholder="teammate@company.com" :value="inviteEmailDraft()" @input="inviteEmailDraft.set(readEventText($event))" @submit="void handleCreateDesktopInvitation()" />
+        <Picker testID="desktop-invite-role" accessibilityLabel="Invitation role" class="h-[26px] w-[108px] text-[12px]" :options="teamInviteRoleOptions" :value="inviteRoleDraft()" @change="inviteRoleDraft.set($event.value === 'admin' ? 'admin' : 'member')" />
+        <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" testID="desktop-invite-submit" :disabled="inviteBusy() || !inviteEmailDraft().trim()" :title="inviteBusy() ? 'Creating…' : 'Create Invite Link'" @click="void handleCreateDesktopInvitation()" />
+      </View>
+      <Text :if="teamInvitationsLoading()" class="text-[11px]" :style="theme().secondary" text="Loading invitations…" />
+      <Text :if="!teamInvitationsLoading() && !teamInvitations().length" class="text-[11px]" :style="theme().secondary" text="No invitations sent yet." />
+      <View :if="teamInvitations().length" class="flex-col gap-[6px]">
+        <View :for="inv in teamInvitations()" :key="'inv-' + inv.id" class="flex-row gap-[8px] items-center justify-between px-[10px] py-[7px] border rounded-[8px]" :style="theme().row">
+          <Text class="flex-1 font-medium text-[12px]" :numberOfLines="1" :text="inv.email" />
+          <DesktopBadge :theme="theme()" :label="titled(inv.role)" />
+          <DesktopBadge :theme="theme()" :label="titled(inv.status)" />
+          <Button :if="inv.status === 'pending'" variant="danger" class="h-[22px] text-[11px]" :style="theme().danger" :testID="'desktop-revoke-invite-' + inv.id" title="Revoke" @click="void handleRevokeDesktopInvitation(inv.id)" />
+        </View>
+      </View>
+    </View>
+
+    <!-- Transfer Personal Board into Team (Admin/Owner) -->
+    <View :if="canManageTeam()" testID="desktop-team-transfer" class="flex-col gap-[10px] p-[16px] border rounded-[10px]" :style="theme().panel">
+      <View class="flex-row gap-[10px] items-center justify-between">
+        <View class="flex-1 flex-col gap-[2px] min-w-0">
+          <Text accessibilityRole="header" class="font-semibold text-[14px]" text="Transfer Personal Board" />
+          <Text class="text-[12px]" :style="theme().secondary" text="Move an existing personal board into this team workspace so teammates can collaborate on it." />
+        </View>
+        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" testID="desktop-transfer-preview" :disabled="transferBusy()" :title="transferBusy() ? 'Loading…' : 'Preview Personal Boards'" @click="void handlePreviewDesktopTransfer()" />
+      </View>
+      <View :if="transferPreview() && transferPreview()?.teamId === workspace()?.team?.id" class="flex-col gap-[8px] pt-[8px] border-t" :style="theme().line">
+        <Text class="text-[12px]" :style="theme().secondary" :text="'All members of ' + (transferPreview()?.teamName || 'this team') + ' will see the board, cards, comments, checklists, and sprints. Personal credentials stay private.'" />
+        <Text :if="!transferPreview()?.boards.length" class="text-[11px]" :style="theme().secondary" text="No personal boards available to transfer." />
+        <View :for="entry in (transferPreview()?.boards || [])" :key="'xfer-' + entry.id" class="flex-row gap-[8px] items-center justify-between px-[10px] py-[7px] border rounded-[8px]" :style="theme().row">
+          <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="entry.name + ' · ' + entry.card_count + ' cards'" />
+          <Button :if="transferSelectedBoardId() !== entry.id" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :testID="'desktop-transfer-select-' + entry.id" :disabled="!entry.eligible || transferBusy()" :title="entry.eligible ? 'Select Board' : 'Unavailable'" @click="transferSelectedBoardId.set(entry.id)" />
+          <Button :if="transferSelectedBoardId() === entry.id" variant="primary" class="h-[24px] text-[11px]" :style="theme().primaryCta" :testID="'desktop-transfer-confirm-' + entry.id" :disabled="transferBusy()" :title="'Confirm Move to ' + (transferPreview()?.teamName || 'Team')" @click="void handleConfirmDesktopTransfer()" />
+        </View>
+        <View class="flex-row justify-start">
+          <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().secondary" :disabled="transferBusy()" title="Cancel" @click="transferPreview.set(null); transferSelectedBoardId.set(null)" />
         </View>
       </View>
     </View>

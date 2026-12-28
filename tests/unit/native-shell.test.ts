@@ -480,3 +480,110 @@ it('creates a new team workspace from both desktop and mobile switchers and acti
   expect(mobileCalls[0]).toEqual({ path: '/api/teams', body: { name: 'Mobile Squad' } })
   expect(mobile.mutationErrors).toEqual([])
 }, 30000)
+
+it('manages team invitations, member roles, removals, and personal board transfers on desktop', async () => {
+  const teammate = { user_id: 2, name: 'Chris Breuer', email: 'chris@example.test', role: 'member', status: 'active' }
+  const teamWs = {
+    ...workspace,
+    team: { ...workspace.team, members: [member, teammate] },
+  }
+  const calls: Array<{ method: string, path: string, body: unknown }> = []
+  let activeMembers = [member, teammate]
+  const desktop = launch('Main', {
+    teamBoards: () => ({
+      team: { ...workspace.team, members: activeMembers },
+      members: activeMembers.map(m => ({ ...m, board: null, open_count: 0, in_progress_count: 0, urgent_count: 0, done_count: 0, cards: [] })),
+    }),
+    api(path, init) {
+      const method = init?.method || 'GET'
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      if (path.includes('/api/workspace') && !path.includes('/transfer'))
+        return { ...teamWs, team: { ...teamWs.team, members: activeMembers } }
+      if (path === '/api/team/invitations' && method === 'GET') {
+        return {
+          invitations: [{ id: 70, team_id: 1, email: 'pending@example.test', role: 'member', status: 'pending', expires_at: null, created_at: '2026-12-28T00:00:00Z' }],
+        }
+      }
+      if (path === '/api/team/invitations' && method === 'POST') {
+        calls.push({ method, path, body })
+        return {
+          invitation: { id: 71, team_id: 1, email: body.email, role: body.role || 'member', status: 'pending', expires_at: null, created_at: '2026-12-28T00:00:00Z' },
+          invite_token: 'tok-71',
+          invite_url: 'https://example.test/invite?token=tok-71',
+        }
+      }
+      if (path === '/api/team/invitations/70' && method === 'DELETE') {
+        calls.push({ method, path, body })
+        return { ok: true, id: 70 }
+      }
+      if (path === '/api/team/members/2' && method === 'PATCH') {
+        calls.push({ method, path, body })
+        activeMembers = activeMembers.map(m => (m.user_id === 2 ? { ...m, role: body.role } : m))
+        return { ok: true, member: { id: 2, team_id: 1, user_id: 2, role: body.role } }
+      }
+      if (path === '/api/team/members/2' && method === 'DELETE') {
+        calls.push({ method, path, body })
+        activeMembers = activeMembers.filter(m => m.user_id !== 2)
+        return { ok: true, user_id: 2 }
+      }
+      if (path === '/api/workspace/transfer' && method === 'GET') {
+        calls.push({ method, path, body })
+        return {
+          teamId: 1,
+          teamName: 'Acme',
+          boards: [
+            { id: 55, name: 'Personal Roadmap', card_count: 6, eligible: true },
+            { id: 56, name: 'GitHub Linked', card_count: 2, eligible: false },
+          ],
+        }
+      }
+      if (path === '/api/workspace/transfer' && method === 'POST') {
+        calls.push({ method, path, body })
+        return { ok: true, boardId: body.boardId, teamId: body.teamId }
+      }
+      return undefined
+    },
+  })
+
+  await desktop.screen.waitFor(() => !!desktop.node('nav-project-1') && !!desktop.node('nav-team'), 'workspace and nav-team ready')
+  desktop.screen.press(desktop.node('nav-team')!)
+  await desktop.screen.waitFor(() => !!desktop.node('desktop-team-invitations') && !!desktop.node('desktop-revoke-invite-70'), 'invitations panel loaded')
+
+  desktop.screen.type(desktop.node('desktop-invite-email')!, 'glenn@example.test')
+  await desktop.screen.settle()
+  desktop.screen.press(desktop.node('desktop-invite-submit')!)
+  await desktop.screen.waitFor(() => !!desktop.node('desktop-invite-banner'), 'invite link banner shown')
+
+  desktop.screen.press(desktop.node('desktop-revoke-invite-70')!)
+  await desktop.screen.waitFor(() => calls.some(c => c.method === 'DELETE' && c.path === '/api/team/invitations/70'), 'invite revoked')
+
+  await desktop.screen.waitFor(() => !!desktop.node('member-role-2'), 'member role picker rendered')
+  desktop.screen.press(desktop.node('member-role-2')!, 'onValueChange', { value: 'admin' })
+  await desktop.screen.waitFor(() => calls.some(c => c.method === 'PATCH' && c.path === '/api/team/members/2'), 'member role patched')
+  await desktop.screen.settle()
+
+  desktop.screen.press(desktop.node('member-remove-2')!)
+  await desktop.screen.settle()
+  expect(desktop.node('member-remove-2')?.props.title).toBe('Confirm')
+  desktop.screen.press(desktop.node('member-remove-2')!)
+  await desktop.screen.waitFor(() => calls.some(c => c.method === 'DELETE' && c.path === '/api/team/members/2'), 'member removed')
+
+  desktop.screen.press(desktop.node('desktop-transfer-preview')!)
+  await desktop.screen.waitFor(() => !!desktop.node('desktop-transfer-select-55'), 'transfer candidates shown')
+  expect(desktop.node('desktop-transfer-select-56')?.props.disabled).toBe(true)
+  desktop.screen.press(desktop.node('desktop-transfer-select-55')!)
+  await desktop.screen.waitFor(() => !!desktop.node('desktop-transfer-confirm-55'), 'transfer confirm shown')
+  desktop.screen.press(desktop.node('desktop-transfer-confirm-55')!)
+  await desktop.screen.waitFor(() => calls.some(c => c.method === 'POST' && c.path === '/api/workspace/transfer'), 'transfer confirmed')
+  await desktop.screen.settle()
+
+  expect(calls).toEqual([
+    { method: 'POST', path: '/api/team/invitations', body: { email: 'glenn@example.test', role: 'member' } },
+    { method: 'DELETE', path: '/api/team/invitations/70', body: null },
+    { method: 'PATCH', path: '/api/team/members/2', body: { role: 'admin' } },
+    { method: 'DELETE', path: '/api/team/members/2', body: null },
+    { method: 'GET', path: '/api/workspace/transfer', body: null },
+    { method: 'POST', path: '/api/workspace/transfer', body: { boardId: 55, teamId: 1, confirm: true } },
+  ])
+  expect(desktop.screen.mutationErrors).toEqual([])
+}, 30000)

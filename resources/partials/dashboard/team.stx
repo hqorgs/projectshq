@@ -103,4 +103,25 @@
       </div>
     </div>
   </section>
+
+  <!-- Transfer Personal Board into Team (Admin/Owner) -->
+  <section :if="teamAdmin()" class="flex flex-col gap-2 p-4 text-xs panel">
+    <div class="flex flex-wrap gap-2 items-center justify-between">
+      <div>
+        <h3 class="font-semibold text-[13px] text-ink">Transfer Personal Board</h3>
+        <p class="text-muted">Move an existing personal board into this team workspace so teammates can collaborate on it.</p>
+      </div>
+      <button type="button" class="px-2.5 h-7 text-xs btn-ghost" :disabled="transferring()" @click="previewTransfer()">Preview personal boards</button>
+    </div>
+    <div :if="transfer() && transfer()?.teamId === team()?.id" class="flex flex-col gap-2.5 pt-2 border-subtle border-t">
+      <p class="text-muted">All members of <strong class="text-ink" :text="transfer()?.teamName"></strong> will see the board, cards, comments, checklists, and sprints. Personal credentials stay private.</p>
+      <p :if="!transfer()?.boards.length" class="text-subtle">No personal boards available to transfer.</p>
+      <div :for="entry in (transfer()?.boards || [])" :key="entry.id" class="flex flex-wrap gap-2 items-center">
+        <span class="text-ink" :text="entry.name + ' · ' + entry.card_count + ' cards'"></span>
+        <button :if="transferId() !== entry.id" type="button" class="px-2 h-6 text-xs btn-ghost" :disabled="!entry.eligible || transferring()" @click="transferId.set(entry.id)" :text="entry.eligible ? 'Select board' : 'Unavailable'"></button>
+        <button :if="transferId() === entry.id" type="button" class="px-2 h-6 text-xs btn-primary" :disabled="transferring()" @click="confirmTransfer()" :text="'Confirm move to ' + transfer()?.teamName"></button>
+      </div>
+      <button type="button" class="self-start px-2 h-6 text-xs btn-ghost" :disabled="transferring()" @click="transfer.set(null)">Cancel</button>
+    </div>
+  </section>
 </section>

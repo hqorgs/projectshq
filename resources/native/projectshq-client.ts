@@ -2708,6 +2708,19 @@ export interface ProjectsTeamInvitation {
   created_at: string
 }
 
+export interface ProjectsTransferCandidate {
+  id: number
+  name: string
+  card_count: number
+  eligible: boolean
+}
+
+export interface ProjectsTransferPreview {
+  teamId: number
+  teamName: string
+  boards: ProjectsTransferCandidate[]
+}
+
 export interface ProjectsWorkspaceWebhookDelivery {
   id: number
   webhook_id: number
@@ -2773,6 +2786,17 @@ export async function updateTeamMemberRole(
 
 export async function removeTeamMember(profile: ProjectsProfile, userId: number): Promise<{ ok: boolean, user_id: number }> {
   return apiRequest(profile, `/api/team/members/${userId}`, { method: 'DELETE' })
+}
+
+export async function previewWorkspaceTransfer(profile: ProjectsProfile, signal?: AbortSignal): Promise<ProjectsTransferPreview> {
+  return apiRequest(profile, '/api/workspace/transfer', { signal })
+}
+
+export async function transferPersonalBoard(
+  profile: ProjectsProfile,
+  payload: { boardId: number, teamId: number, confirm: true },
+): Promise<{ ok: boolean, boardId?: number, teamId?: number }> {
+  return apiRequest(profile, '/api/workspace/transfer', { method: 'POST', body: payload })
 }
 
 export async function fetchWorkspaceWebhookDeliveries(

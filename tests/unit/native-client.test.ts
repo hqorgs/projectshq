@@ -11,13 +11,16 @@ import {
   activeProfile,
   bulkUpdateCards,
   cancelProfileRequests,
+  createTeamWorkspace,
   ensureMemberPersonalBoard,
   fetchBoard,
   fetchTeamBoards,
   loadCachedBoard,
+  previewWorkspaceTransfer,
   subscribeWorkspaceStream,
   profileScope,
   syncGitHub,
+  transferPersonalBoard,
   updateCard,
   fetchWorkspace,
   loadProfiles,
@@ -694,6 +697,45 @@ it('reopens an ended live stream quietly and only reports one it cannot reopen',
   }
   finally {
     stop()
+    g.fetch = original
+  }
+})
+
+it('creates team workspaces and previews or confirms personal board transfers with team headers', async () => {
+  const g = globalThis as Record<string, unknown>
+  const original = g.fetch
+  const calls: Array<{ url: string, method: string, teamHeader: string | null, body: unknown }> = []
+  const testProfile = { id: 'team-ops', name: 'Ops', url: 'https://example.test', email: 'ops@example.test', token: 'tok', activeTeamId: 7, createdAt: '2026-01-01' }
+  try {
+    g.fetch = async (url: string, options: RequestInit = {}) => {
+      const headers = new Headers(options.headers)
+      calls.push({
+        url,
+        method: options.method || 'GET',
+        teamHeader: headers.get('X-ProjectsHQ-Team'),
+        body: options.body ? JSON.parse(String(options.body)) : null,
+      })
+      if (url.endsWith('/api/teams'))
+        return Response.json({ ok: true, team: { id: 8, name: 'Core', description: 'Shared', role: 'owner', current: true, memberCount: 1 }, workspace: { id: 18, name: 'Core', slug: 'core', team_id: 8 } }, { status: 201 })
+      if (url.endsWith('/api/workspace/transfer') && (!options.method || options.method === 'GET'))
+        return Response.json({ teamId: 7, teamName: 'HQ', boards: [{ id: 12, name: 'Backlog', card_count: 4, eligible: true }] })
+      return Response.json({ ok: true, boardId: 12, teamId: 7 })
+    }
+
+    const created = await createTeamWorkspace(testProfile, { name: 'Core', description: 'Shared' })
+    expect(created.team.id).toBe(8)
+    const preview = await previewWorkspaceTransfer(testProfile)
+    expect(preview.boards).toEqual([{ id: 12, name: 'Backlog', card_count: 4, eligible: true }])
+    const moved = await transferPersonalBoard(testProfile, { boardId: 12, teamId: 7, confirm: true })
+    expect(moved.ok).toBe(true)
+
+    expect(calls).toEqual([
+      { url: 'https://example.test/api/teams', method: 'POST', teamHeader: '7', body: { name: 'Core', description: 'Shared' } },
+      { url: 'https://example.test/api/workspace/transfer', method: 'GET', teamHeader: '7', body: null },
+      { url: 'https://example.test/api/workspace/transfer', method: 'POST', teamHeader: '7', body: { boardId: 12, teamId: 7, confirm: true } },
+    ])
+  }
+  finally {
     g.fetch = original
   }
 })
