@@ -1,0 +1,168 @@
+{{-- The marketing header: three menus (Features, Use cases, Compare), and one
+  panel with the same links on small screens. Hovering opens a menu, its button
+  opens it for keyboards and touch, Escape closes it. Props: `active` (the
+  section whose link is marked) and `signedin` ("1" or ""). --}}
+<script server>
+import { asOf, competitors } from '~/resources/data/competitors'
+import { featureFamilies } from '~/resources/data/features'
+import { useCaseGroups } from '~/resources/data/useCases'
+
+export const active = String($props.active || '')
+export const signedIn = $props.signedin === '1'
+export const families = featureFamilies
+export const groups = useCaseGroups
+export const rivals = competitors
+export const checkedOn = asOf
+export const onFeatures = active === '/features'
+export const onUseCases = active === '/use-cases'
+export const onCompare = active === '/compare'
+</script>
+
+<script client>
+const openMenu = state('')
+const mobileOpen = state(false)
+const colorMode = useColorMode()
+
+function toggleMenu(name: string): void {
+  openMenu.set(openMenu() === name ? '' : name)
+}
+
+function closeOnEscape(event: KeyboardEvent): void {
+  if (event.key !== 'Escape')
+    return
+  const menu = (event.target as HTMLElement).closest('.site-menu')
+  openMenu.set('')
+  mobileOpen.set(false)
+  menu?.querySelector<HTMLElement>('.site-menu-button')?.focus()
+}
+
+function closeOnLeave(event: FocusEvent): void {
+  if (!(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null))
+    openMenu.set('')
+}
+
+function syncThemeColor(mode: string): void {
+  for (const meta of document.querySelectorAll('meta[name="theme-color"]'))
+    meta.setAttribute('content', mode === 'dark' ? '#101114' : '#ffffff')
+}
+
+function toggleTheme(): void {
+  const next = colorMode.mode === 'dark' ? 'light' : 'dark'
+  colorMode.set(next)
+  syncThemeColor(next)
+}
+</script>
+
+<header class="site-header" @keydown="closeOnEscape($event)">
+  <div class="flex relative gap-3 items-center mx-auto px-5 sm:px-6 h-16 max-w-6xl">
+    <BrandLogo />
+
+    <nav aria-label="Main" class="hidden lg:block ml-5">
+      <ul class="flex gap-1 items-center">
+        <li class="site-menu" @focusout="closeOnLeave($event)">
+          <a href="/features" class="site-menu-link" @if(onFeatures)aria-current="true"@endif>Features</a>
+          <button type="button" class="site-menu-button" aria-label="Show all features" aria-controls="menu-features" :aria-expanded="openMenu() === 'features' ? 'true' : 'false'" @click="toggleMenu('features')"><span class="i-hugeicons-arrow-down-01" aria-hidden="true"></span></button>
+          <div id="menu-features" class="site-menu-panel">
+            <div class="site-menu-surface">
+              <div class="grid gap-x-6 grid-cols-4 p-6">
+                @foreach(families as family)
+                  <div class="min-w-0">
+                    <p class="flex gap-2 items-center px-2 font-semibold text-[13px] text-ink"><span class="h-4 w-4 text-[var(--accent-text)] {{ family.icon }}" aria-hidden="true"></span>{{ family.title }}</p>
+                    <ul class="mt-2">
+                      @foreach(family.features as feature)
+                        <li><a href="/features/{{ feature.slug }}" class="site-menu-item"><span>{{ feature.name }}</span><small>{{ feature.short }}</small></a></li>
+                      @endforeach
+                    </ul>
+                  </div>
+                @endforeach
+              </div>
+              <div class="site-menu-foot"><p>Every feature is included. There is no paid plan.</p><a href="/features">See all features</a></div>
+            </div>
+          </div>
+        </li>
+        <li class="site-menu" @focusout="closeOnLeave($event)">
+          <a href="/use-cases" class="site-menu-link" @if(onUseCases)aria-current="true"@endif>Use cases</a>
+          <button type="button" class="site-menu-button" aria-label="Show all use cases" aria-controls="menu-use-cases" :aria-expanded="openMenu() === 'use-cases' ? 'true' : 'false'" @click="toggleMenu('use-cases')"><span class="i-hugeicons-arrow-down-01" aria-hidden="true"></span></button>
+          <div id="menu-use-cases" class="site-menu-panel">
+            <div class="site-menu-surface">
+              <div class="grid gap-x-8 grid-cols-2 p-6">
+                @foreach(groups as group)
+                  <div class="min-w-0">
+                    <p class="px-2 font-semibold text-[13px] text-ink">{{ group.title }}</p>
+                    <ul class="grid gap-x-3 grid-cols-2 mt-2">
+                      @foreach(group.useCases as item)
+                        <li><a href="/use-cases/{{ item.slug }}" class="site-menu-item"><span>{{ item.name }}</span><small>{{ item.short }}</small></a></li>
+                      @endforeach
+                    </ul>
+                  </div>
+                @endforeach
+              </div>
+              <div class="site-menu-foot"><p>Each page has a board setup you can copy.</p><a href="/use-cases">See all use cases</a></div>
+            </div>
+          </div>
+        </li>
+        <li class="site-menu" @focusout="closeOnLeave($event)">
+          <a href="/compare" class="site-menu-link" @if(onCompare)aria-current="true"@endif>Compare</a>
+          <button type="button" class="site-menu-button" aria-label="Show all comparisons" aria-controls="menu-compare" :aria-expanded="openMenu() === 'compare' ? 'true' : 'false'" @click="toggleMenu('compare')"><span class="i-hugeicons-arrow-down-01" aria-hidden="true"></span></button>
+          <div id="menu-compare" class="site-menu-panel">
+            <div class="site-menu-surface">
+              <ul class="grid gap-x-6 gap-y-1 grid-cols-3 p-6">
+                @foreach(rivals as rival)
+                  <li><a href="/compare/{{ rival.slug }}" class="site-menu-item"><span>{{ rival.name }}</span><small>{{ rival.short }}</small></a></li>
+                @endforeach
+              </ul>
+              <div class="site-menu-foot"><p>Facts checked on each company's own pages, {{ checkedOn }}.</p><a href="/compare">See all comparisons</a></div>
+            </div>
+          </div>
+        </li>
+      </ul>
+    </nav>
+
+    <div class="flex gap-2 items-center ml-auto">
+      <button type="button" class="site-icon-button" aria-label="Switch between light and dark" @click="toggleTheme()"><span class="i-hugeicons-moon-02 site-when-light" aria-hidden="true"></span><span class="i-hugeicons-sun-03 site-when-dark" aria-hidden="true"></span></button>
+      @if(signedIn)
+        <a href="/dashboard" class="hidden sm:inline-flex px-3.5 py-2 text-sm whitespace-nowrap btn-primary">Open workspace</a>
+      @else
+        <a href="/login" class="hidden sm:inline-flex px-3.5 py-2 text-sm whitespace-nowrap btn-ghost">Log in</a>
+        <a href="/register" class="hidden sm:inline-flex px-3.5 py-2 text-sm whitespace-nowrap btn-primary">Create workspace</a>
+      @endif
+      <button type="button" class="lg:hidden site-icon-button site-mobile-button" aria-label="Menu" aria-controls="site-mobile" :aria-expanded="mobileOpen() ? 'true' : 'false'" @click="mobileOpen.set(!mobileOpen())"><span class="i-hugeicons-menu-01" aria-hidden="true"></span></button>
+    </div>
+  </div>
+
+  <nav id="site-mobile" class="site-mobile" aria-label="Menu">
+    <details>
+      <summary>Features</summary>
+      <a href="/features">All features</a>
+      @foreach(families as family)
+        <p>{{ family.title }}</p>
+        @foreach(family.features as feature)
+          <a href="/features/{{ feature.slug }}">{{ feature.name }}</a>
+        @endforeach
+      @endforeach
+    </details>
+    <details>
+      <summary>Use cases</summary>
+      <a href="/use-cases">All use cases</a>
+      @foreach(groups as group)
+        <p>{{ group.title }}</p>
+        @foreach(group.useCases as item)
+          <a href="/use-cases/{{ item.slug }}">{{ item.name }}</a>
+        @endforeach
+      @endforeach
+    </details>
+    <details>
+      <summary>Compare</summary>
+      <a href="/compare">All comparisons</a>
+      @foreach(rivals as rival)
+        <a href="/compare/{{ rival.slug }}">{{ rival.name }}</a>
+      @endforeach
+    </details>
+    @if(signedIn)
+      <a href="/dashboard">Open workspace</a>
+    @else
+      <a href="/register">Create workspace</a>
+      <a href="/login">Log in</a>
+    @endif
+  </nav>
+</header>

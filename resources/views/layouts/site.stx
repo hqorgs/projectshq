@@ -1,0 +1,31 @@
+{{-- The marketing layout: header, page, footer. A page names it on its first
+  line and puts its markup in a section called content. It may declare
+  pageTitle, pageDescription, canonicalPath, structuredData and navActive (the
+  header link to mark) in its server script. --}}
+<script server>
+interface InheritedContext {
+  navActive?: string
+}
+
+let signedIn = ''
+try {
+  signedIn = typeof requestContext !== 'undefined' && requestContext.cookie('auth-token') ? '1' : ''
+}
+catch {
+  signedIn = ''
+}
+</script>
+<!DOCTYPE html>
+<html lang="en">
+  @include('head')
+  <body class="flex flex-col min-h-[100dvh] antialiased text-ink bg-canvas site">
+    <a href="#main" class="phq-skip-link">Skip to content</a>
+    <SiteHeader :active="typeof navActive !== 'undefined' ? navActive : ''" :signedin="signedIn" />
+    <main id="main" tabindex="-1" class="flex-1 w-full outline-none">
+      @yield('content')
+    </main>
+    <SiteFooter />
+    @stack('scripts')
+    @include('site-styles')
+  </body>
+</html>

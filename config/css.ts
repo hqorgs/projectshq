@@ -257,6 +257,7 @@ export default {
   content: [
     './resources/views/**/*.{stx,html}',
     './resources/**/*.{stx,html}',
+    './resources/data/*.ts',
     './storage/framework/defaults/resources/views/**/*.{stx,html}',
     './storage/framework/defaults/resources/components/**/*.{stx,html}',
     './node_modules/@stacksjs/error-handling/dist/views/**/*.{stx,html}',

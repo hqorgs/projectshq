@@ -1,0 +1,37 @@
+<script server>
+import { footerGroups, repositoryUrl } from '~/resources/data/navigation'
+
+export const groups = footerGroups
+export const repository = repositoryUrl
+export const year = new Date().getFullYear()
+</script>
+
+<footer class="bg-recessed border-line border-t">
+  <div class="grid gap-x-8 gap-y-10 grid-cols-2 lg:grid-cols-12 mx-auto px-5 py-14 sm:px-6 max-w-6xl">
+    <div class="col-span-2 lg:col-span-4 lg:pr-8">
+      <BrandLogo size="sm" />
+      <p class="mt-4 max-w-[34ch] leading-relaxed text-muted text-sm">Project management for software teams, in step with GitHub. Use it here or run it on your own server.</p>
+      <p class="mt-4 max-w-[40ch] leading-relaxed text-muted text-sm">Part of <a class="site-link" href="https://hqorgs.com">HQ</a>, a family of apps built on <a class="site-link" href="https://stacksjs.com">Stacks</a>.</p>
+    </div>
+    @foreach(groups as group)
+      <nav class="lg:col-span-2" aria-label="{{ group.label }}">
+        <h2 class="font-semibold text-ink text-sm">{{ group.label }}</h2>
+        <ul class="flex flex-col gap-2.5 mt-4">
+          @foreach(group.links as link)
+            <li><a href="{{ link.href }}" class="text-muted text-sm hover:text-ink transition-colors" @if(link.external)rel="noopener"@endif>{{ link.label }}</a></li>
+          @endforeach
+        </ul>
+      </nav>
+    @endforeach
+  </div>
+  <div class="border-line border-t">
+    <div class="flex flex-wrap gap-x-6 gap-y-3 items-center justify-between mx-auto px-5 py-6 sm:px-6 max-w-6xl text-muted text-sm">
+      <p>&copy; {{ year }} ProjectsHQ</p>
+      <ul class="flex flex-wrap gap-x-5 gap-y-2">
+        <li><a class="hover:text-ink" href="/login">Log in</a></li>
+        <li><a class="hover:text-ink" href="/register">Create workspace</a></li>
+        <li><a class="hover:text-ink" href="{{ repository }}" rel="noopener">GitHub</a></li>
+      </ul>
+    </div>
+  </div>
+</footer>

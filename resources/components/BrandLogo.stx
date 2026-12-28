@@ -1,0 +1,13 @@
+{{-- The ProjectsHQ mark with the wordmark every HQ app uses: the name in tight
+  sans, then HQ in a small mono badge. Props: `size` ("sm" or "md"). --}}
+<script server>
+export const small = $props.size === 'sm'
+</script>
+
+<a href="/" class="inline-flex gap-2.5 items-center shrink-0 rounded-md" aria-label="ProjectsHQ home">
+  <img src="/brand-mark.svg" alt="" width="32" height="32" class="{{ small ? 'h-7 w-7' : 'h-8 w-8' }}">
+  <span class="inline-flex gap-1 items-center leading-none">
+    <span class="{{ small ? 'text-[15px]' : 'text-[17px]' }} font-semibold tracking-[-0.04em] text-ink">Projects</span>
+    <span class="{{ small ? 'text-[10px] px-1 py-[1px]' : 'text-[10.5px] px-1.5 py-[2px]' }} mono font-semibold tracking-[0.06em] text-ink bg-recessed border border-line rounded-[5px] leading-none">HQ</span>
+  </span>
+</a>
