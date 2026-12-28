@@ -28,9 +28,12 @@ const workspace = {
 }
 
 let code = ''
+let mobileCode = ''
 beforeAll(async () => {
   const screens = { Main: 'resources/native/desktop/Main.stx', Settings: 'resources/native/desktop/Settings.stx' }
   code = (await compileNativeBundle({ screens, root: process.cwd() })).code
+  const mobileScreens = { Boards: 'resources/native/mobile/Boards.stx', Settings: 'resources/native/mobile/Settings.stx' }
+  mobileCode = (await compileNativeBundle({ screens: mobileScreens, root: process.cwd() })).code
 }, 30000)
 
 const open: Array<() => void> = []
@@ -311,4 +314,90 @@ it('reads the inbox again when leaving its archive, and refreshes the page that 
   expect(before).toBeGreaterThan(0)
   screen.press(node('toolbar-refresh')!)
   await screen.waitFor(() => reads() > before, 'my issues read again')
+}, 30000)
+
+it('persists desktop Rex theme picks across relaunch, syncs Settings to Main, and falls back on unknown IDs', async () => {
+  const main = launch('Main')
+  const settings = launch('Settings')
+  await main.screen.waitFor(() => !!main.node('nav-project-1'), 'main window')
+  const initialPaneBg = main.node('workspace-sheet')!.style.backgroundColor
+
+  settings.screen.press(settings.node('swatch-glacier-mint')!)
+  await settings.screen.settle()
+  expect(settings.screen.stored['projectshq.desktop.theme.light']).toBe('glacier-mint')
+  for (const message of settings.host.sent.splice(0))
+    main.host.message(message)
+  await main.screen.settle()
+  const glacierPaneBg = main.node('workspace-sheet')!.style.backgroundColor
+  expect(glacierPaneBg).not.toBe(initialPaneBg)
+
+  const relaunched = launch('Main', {
+    storage: {
+      'projectshq.desktop.theme.light': settings.screen.stored['projectshq.desktop.theme.light']!,
+    },
+  })
+  await relaunched.screen.waitFor(() => !!relaunched.node('nav-project-1'), 'relaunched main')
+  expect(relaunched.node('workspace-sheet')!.style.backgroundColor).toBe(glacierPaneBg)
+
+  const recovered = launch('Main', {
+    storage: {
+      'projectshq.desktop.theme.light': 'removed-palette-id',
+      'projectshq.desktop.theme.dark': 'removed-dark-id',
+    },
+  })
+  await recovered.screen.waitFor(() => !!recovered.node('nav-project-1'), 'recovered main')
+  expect(recovered.node('workspace-sheet')!.style.backgroundColor).toBe(initialPaneBg)
+  expect(recovered.screen.mutationErrors).toEqual([])
+}, 30000)
+
+it('switches and persists shared Rex themes across mobile Settings and Boards', async () => {
+  const sharedStorage: Record<string, string> = {
+    'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }),
+    'projectshq.mobile.theme': 'dark',
+  }
+  const mountMobile = (name: 'Boards' | 'Settings', storage: Record<string, string>) => {
+    const screen = mountNativeScreen(mobileCode, name, {
+      platform: 'ios',
+      apiBase: profile.url,
+      storage,
+      globals: { AbortController, URL },
+      api(path) {
+        if (path.includes('/api/workspace'))
+          return workspace
+        const project = boards.find(b => path.startsWith(`/api/boards/${b.id}?`))
+        if (project)
+          return { board: project, columns, cards, sprints: [] }
+        return {}
+      },
+    })
+    open.push(() => screen.unmount())
+    return screen
+  }
+
+  const settings = mountMobile('Settings', sharedStorage)
+  await settings.waitFor(() => !!settings.byTestID('mobile-swatch-ink-meridian'), 'mobile settings swatches')
+  expect(selected(settings.byTestID('mobile-appearance-dark'))).toBe(true)
+  expect(selected(settings.byTestID('mobile-swatch-ink-meridian'))).toBe(true)
+
+  settings.press(settings.byTestID('mobile-swatch-abyssal-trench')!)
+  await settings.settle()
+  expect(settings.stored['projectshq.desktop.theme.dark']).toBe('abyssal-trench')
+  expect(selected(settings.byTestID('mobile-swatch-abyssal-trench'))).toBe(true)
+
+  const darkBoards = mountMobile('Boards', { ...sharedStorage, ...settings.stored })
+  await darkBoards.waitFor(() => !!darkBoards.byTestID('mobile-boards-scroll'), 'mobile boards')
+  const abyssalCanvas = darkBoards.byTestID('mobile-boards-scroll')!.style.backgroundColor
+
+  settings.press(settings.byTestID('mobile-appearance-light')!)
+  await settings.settle()
+  settings.press(settings.byTestID('mobile-swatch-glacier-mint')!)
+  await settings.settle()
+  expect(settings.stored['projectshq.desktop.theme.light']).toBe('glacier-mint')
+
+  const lightBoards = mountMobile('Boards', { ...sharedStorage, ...settings.stored })
+  await lightBoards.waitFor(() => !!lightBoards.byTestID('mobile-boards-scroll'), 'light mobile boards')
+  expect(lightBoards.byTestID('mobile-boards-scroll')!.style.backgroundColor).not.toBe(abyssalCanvas)
+  expect(settings.mutationErrors).toEqual([])
+  expect(darkBoards.mutationErrors).toEqual([])
+  expect(lightBoards.mutationErrors).toEqual([])
 }, 30000)

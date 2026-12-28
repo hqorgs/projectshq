@@ -404,7 +404,7 @@ onMount(() => {
       @foreach(themeGroups() as group)
         <view class="gap-2 px-4 py-3 border-t" :style="mTheme().line">
           <text class="font-medium text-xs" :style="mTheme().text" :text="group.header"></text>
-          <scroll-view horizontal class="py-1">
+          <view class="overflow-x-auto py-1">
             <view class="flex-row gap-2.5 items-start">
               @foreach(group.swatches as sw)
                 <a
@@ -448,7 +448,7 @@ onMount(() => {
                 </a>
               @endforeach
             </view>
-          </scroll-view>
+          </view>
           <text class="text-[11px]" :style="mTheme().secondary" :text="group.footer"></text>
         </view>
       @endforeach

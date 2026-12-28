@@ -1,4 +1,5 @@
 <script client>
+import type { DesktopScheme } from '@stacksjs/stx/native/desktop'
 import type { BoardSnapshot, ProjectsCard, ProjectsColumn, ProjectsCycleInsights, ProjectsCycleVelocity, ProjectsProfile, ProjectsSprint, WorkspaceBootstrap } from '../projectshq-client'
 import {
   activeProfile,
@@ -33,10 +34,18 @@ import {
 } from '../projectshq-client'
 
 import {
+  desktopScheme,
   navigateMobileTab,
   onAppLifecycleChange,
+  onDesktopScheme,
   setPendingMobileTarget,
 } from '../desktop-sync'
+import { mobileAppearance, onAppearanceChange, selectedMobileLook } from '../desktop/appearance'
+
+const systemScheme = state<DesktopScheme>(desktopScheme())
+const look = state(selectedMobileLook())
+const activeScheme = derived<DesktopScheme>(() => look().appearanceMode === 'system' ? systemScheme() : look().appearanceMode as DesktopScheme)
+const mTheme = derived(() => mobileAppearance(activeScheme() === 'dark', look()[activeScheme()]))
 
 const profile = state<ProjectsProfile | null>(activeProfile())
 let controller: AbortController | null = null
@@ -149,10 +158,10 @@ function prioritySymbol(priority: string | null | undefined): string {
 function prioritySymbolColor(priority: string | null | undefined): string {
   const p = String(priority || '').toLowerCase()
   if (p === 'urgent')
-    return '#e5484d'
+    return mTheme().dangerHex
   if (p === 'high')
-    return '#f97316'
-  return '#8f95a5'
+    return mTheme().warningHex
+  return mTheme().mutedHex
 }
 
 const selectedSprintId = state<number | null>(null)
@@ -497,11 +506,15 @@ onMount(() => {
     if (!sameAccount(profile(), activeProfile()) || profile()?.activeBoardId !== activeProfile()?.activeBoardId)
       void refresh()
   })
+  const stopScheme = onDesktopScheme(next => systemScheme.set(next))
+  const stopAppearance = onAppearanceChange(() => look.set(selectedMobileLook()))
   const stopLifecycle = onAppLifecycleChange((stateName) => {
     if (stateName === 'active' && profile() && !loading())
       void refresh()
   })
   return () => {
+    stopScheme()
+    stopAppearance()
     stop()
     stopLifecycle()
     controller?.abort()
@@ -509,20 +522,20 @@ onMount(() => {
 })
 </script>
 
-<div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
-<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]" :refreshing="loading()" @refresh="refresh">
-  <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
+<div data-native="KeyboardAvoidingView" class="flex-1" :style="mTheme().canvas">
+<scroll-view class="flex-1" :style="mTheme().canvas" :refreshing="loading()" @refresh="refresh">
+  <view class="pb-4 pt-5 px-4 border-b" :style="mTheme().header">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
-        <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="activeSprint()?.name || 'Cycles'"></text>
-        <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="activeSprint()?.goal || 'Plan cycles and groom your backlog'"></text>
+        <text class="font-semibold text-xl" :style="mTheme().text" :text="activeSprint()?.name || 'Cycles'"></text>
+        <text class="text-xs" :style="mTheme().secondary" :text="activeSprint()?.goal || 'Plan cycles and groom your backlog'"></text>
       </view>
       <view class="flex-row gap-2">
-        <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="newSprintOpen.set(!newSprintOpen())">
-          <text class="font-semibold text-white text-xs">+ Cycle</text>
+        <a class="px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="newSprintOpen.set(!newSprintOpen())">
+          <text class="font-semibold text-xs" :style="mTheme().onPrimary">+ Cycle</text>
         </a>
-        <a class="px-2.5 py-1.5 bg-neutral-100 dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="refresh">
-          <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="loading() ? '...' : 'Sync'"></text>
+        <a class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="refresh">
+          <text class="font-medium text-xs" :style="mTheme().text" :text="loading() ? '...' : 'Sync'"></text>
         </a>
       </view>
     </view>
@@ -530,8 +543,8 @@ onMount(() => {
     @if(boards().length > 1)
       <view class="flex-row flex-wrap gap-1.5 mt-3">
         @foreach(boards() as b)
-          <a class="px-2.5 py-1 border rounded-full" :class="boardData()?.board.id === b.id ? 'bg-[#4a52d6]/15 border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="switchProject(b.id)">
-            <text class="font-medium text-[11px]" :class="boardData()?.board.id === b.id ? 'text-[#4a52d6] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'" :text="b.name"></text>
+          <a class="px-3 py-1.5 border rounded-full" :style="boardData()?.board.id === b.id ? mTheme().accentChip : mTheme().chip" @click="switchProject(b.id)">
+            <text class="font-medium text-[11px]" :style="boardData()?.board.id === b.id ? mTheme().accentText : mTheme().secondary" :text="b.name"></text>
           </a>
         @endforeach
       </view>
@@ -540,76 +553,76 @@ onMount(() => {
     @if(sprints().length > 1)
       <view class="flex-row flex-wrap gap-1.5 mt-3">
         @foreach(sprints() as sprint)
-          <a class="px-2.5 py-1.5 border rounded-lg" :class="activeSprint()?.id === sprint.id ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="selectCycle(sprint.id)">
-            <text class="font-medium text-xs" :class="activeSprint()?.id === sprint.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="sprint.name + ' · ' + sprint.status"></text>
+          <a class="px-3 py-1.5 border rounded-lg" :style="activeSprint()?.id === sprint.id ? mTheme().chipActive : mTheme().chip" @click="selectCycle(sprint.id)">
+            <text class="font-medium text-xs" :style="activeSprint()?.id === sprint.id ? mTheme().onPrimary : mTheme().text" :text="sprint.name + ' · ' + sprint.status"></text>
           </a>
         @endforeach
       </view>
     @endif
     @if(activeSprint())
-      <view class="gap-2 mt-3.5 p-3 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/10">
+      <view class="gap-2 mt-3.5 p-3 border rounded-xl" :style="mTheme().surface">
         <view class="flex-row items-center justify-between">
-          <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300" :text="sprintStats().doneCards + ' of ' + sprintStats().totalCards + ' issues completed'"></text>
-          <text class="font-mono font-semibold text-neutral-900 text-xs dark:text-white" :text="sprintStats().pct + (sprintStats().totalPoints ? '% by points' : '% by cards')"></text>
+          <text class="font-medium text-xs" :style="mTheme().text" :text="sprintStats().doneCards + ' of ' + sprintStats().totalCards + ' issues completed'"></text>
+          <text class="font-mono font-semibold text-xs" :style="mTheme().text" :text="sprintStats().pct + (sprintStats().totalPoints ? '% by points' : '% by cards')"></text>
         </view>
         @if(cycleDateSummary(activeSprint()))
-          <text class="font-mono text-[11px] text-neutral-500 dark:text-neutral-400" :text="cycleDateSummary(activeSprint())"></text>
+          <text class="font-mono text-[11px]" :style="mTheme().secondary" :text="cycleDateSummary(activeSprint())"></text>
         @endif
         @if(activeSprint()?.status === 'completed')
-          <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="sprintStats().donePoints + ' of ' + sprintStats().totalPoints + ' points delivered · ' + (activeSprint()?.carried_cards ?? 0) + ' cards carried over'"></text>
+          <text class="text-xs" :style="mTheme().secondary" :text="sprintStats().donePoints + ' of ' + sprintStats().totalPoints + ' points delivered · ' + (activeSprint()?.carried_cards ?? 0) + ' cards carried over'"></text>
         @endif
-        <view class="overflow-hidden h-1.5 bg-black/10 dark:bg-white/10 rounded-full">
-          <view class="h-1.5 bg-[#4a52d6] rounded-full" :style="'width: ' + sprintStats().pct + '%'"></view>
+        <view class="overflow-hidden h-1.5 border rounded-full" :style="mTheme().line">
+          <view class="h-1.5 rounded-full" :style="{ width: sprintStats().pct + '%', backgroundColor: mTheme().accentHex }"></view>
         </view>
         @if(cycleInsights() || cycleVelocity())
           <view class="flex-row flex-wrap gap-2 pt-0.5">
             @if(cycleInsights())
-              <text class="font-mono text-[10px] text-neutral-500 dark:text-neutral-400" :text="'Completion ' + (cycleInsights()?.completion_rate ?? 0) + '% · Blocked ' + (cycleInsights()?.blocked_cards ?? 0) + ' · Unassigned ' + (cycleInsights()?.unassigned_cards ?? 0)"></text>
+              <text class="font-mono text-[10px]" :style="mTheme().secondary" :text="'Completion ' + (cycleInsights()?.completion_rate ?? 0) + '% · Blocked ' + (cycleInsights()?.blocked_cards ?? 0) + ' · Unassigned ' + (cycleInsights()?.unassigned_cards ?? 0)"></text>
             @endif
             @if(cycleVelocity())
-              <text class="font-mono text-[10px] text-neutral-500 dark:text-neutral-400" :text="'Avg ' + (cycleVelocity()?.average_delivered_points ?? 0) + ' pts/cycle'"></text>
+              <text class="font-mono text-[10px]" :style="mTheme().secondary" :text="'Avg ' + (cycleVelocity()?.average_delivered_points ?? 0) + ' pts/cycle'"></text>
             @endif
           </view>
         @endif
         @if(burndownPoints().length > 0)
           <view class="flex-row gap-0.5 items-end mt-1 h-7">
             @foreach(burndownPoints().slice(-14) as pt)
-              <view class="flex-1 rounded-t-sm" :style="'height: ' + Math.max(3, Math.min(26, Math.round(((pt.completed ?? pt.ideal) / Math.max(1, burndownScope() || 1)) * 26))) + 'px; background-color: ' + (pt.completed != null ? '#4a52d6' : '#64748b44')"></view>
+              <view class="flex-1 rounded-t-sm" :style="{ height: Math.max(3, Math.min(26, Math.round(((pt.completed ?? pt.ideal) / Math.max(1, burndownScope() || 1)) * 26))) + 'px', backgroundColor: pt.completed != null ? mTheme().accentHex : mTheme().mutedHex }"></view>
             @endforeach
           </view>
         @endif
         <view class="flex-row flex-wrap gap-2 mt-1">
           @if(boardData()?.board?.github_repo_full_name && workspace()?.github?.connected)
-            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="handleSyncMilestone">
-              <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="syncingMilestone() ? 'Syncing...' : (activeSprint()?.github_milestone_number ? ('Milestone #' + activeSprint()?.github_milestone_number) : 'Sync Milestone')"></text>
+            <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().card" @click="handleSyncMilestone">
+              <text class="font-medium text-xs" :style="mTheme().text" :text="syncingMilestone() ? 'Syncing...' : (activeSprint()?.github_milestone_number ? ('Milestone #' + activeSprint()?.github_milestone_number) : 'Sync Milestone')"></text>
             </a>
           @endif
           @if(activeSprint()?.status !== 'completed')
-            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditCycle()">
-              <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="editSprintOpen() ? 'Cancel Edit' : 'Edit'"></text>
+            <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().card" @click="editSprintOpen() ? editSprintOpen.set(false) : openEditCycle()">
+              <text class="font-medium text-xs" :style="mTheme().text" :text="editSprintOpen() ? 'Cancel Edit' : 'Edit'"></text>
             </a>
           @endif
           @if(activeSprint()?.status === 'planned')
-            <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="changeSprintStatus">
-              <text class="font-semibold text-white text-xs">Start Cycle</text>
+            <a class="px-3 py-1.5 rounded-lg" :style="mTheme().primaryBtn" @click="changeSprintStatus">
+              <text class="font-semibold text-xs" :style="mTheme().onPrimary">Start Cycle</text>
             </a>
           @endif
           @if(activeSprint()?.status === 'active')
-            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="rolloverSprintId.set(null)">
-              <text class="font-medium text-xs" :class="rolloverSprintId() == null ? 'text-[#4a52d6] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'">Rollover: Backlog</text>
+            <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().card" @click="rolloverSprintId.set(null)">
+              <text class="font-medium text-xs" :style="rolloverSprintId() == null ? mTheme().accentText : mTheme().secondary">Rollover: Backlog</text>
             </a>
             @foreach((boardData()?.sprints ?? []).filter(s => s.status === 'planned') as ps)
-              <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="rolloverSprintId.set(ps.id)">
-                <text class="font-medium text-xs" :class="rolloverSprintId() === ps.id ? 'text-[#4a52d6] dark:text-[#a5b4fc]' : 'text-neutral-600 dark:text-neutral-300'" :text="'→ ' + ps.name"></text>
+              <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().card" @click="rolloverSprintId.set(ps.id)">
+                <text class="font-medium text-xs" :style="rolloverSprintId() === ps.id ? mTheme().accentText : mTheme().secondary" :text="'→ ' + ps.name"></text>
               </a>
             @endforeach
-            <a class="px-3 py-1.5 bg-white dark:bg-[#1f2128] border border-black/10 rounded-lg dark:border-white/10" @click="changeSprintStatus">
-              <text class="font-medium text-neutral-900 text-xs dark:text-white">Complete Cycle</text>
+            <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().card" @click="changeSprintStatus">
+              <text class="font-medium text-xs" :style="mTheme().text">Complete Cycle</text>
             </a>
           @endif
           @if(activeSprint()?.status === 'planned')
-            <a class="px-3 py-1.5 bg-red-500/10 rounded-lg" @click="handleDeleteSprint">
-              <text class="font-medium text-red-500 text-xs" :text="confirmDeleteSprintId() === activeSprint()?.id ? 'Tap to Confirm Delete' : 'Delete Cycle'"></text>
+            <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().dangerTint" @click="handleDeleteSprint">
+              <text class="font-medium text-xs" :style="mTheme().dangerText" :text="confirmDeleteSprintId() === activeSprint()?.id ? 'Tap to Confirm Delete' : 'Delete Cycle'"></text>
             </a>
           @endif
         </view>
@@ -619,93 +632,93 @@ onMount(() => {
 
   <view class="gap-4 pb-8 pt-4 px-4">
     @if(notice())
-      <view class="p-3 bg-[#4a52d6]/10 border border-[#4a52d6]/30 rounded-xl">
-        <text class="text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      <view class="p-3 border rounded-xl" :style="mTheme().accentChip">
+        <text class="text-xs" :style="mTheme().accentText" :text="notice()"></text>
       </view>
     @endif
 
     @if(editSprintOpen() && activeSprint())
-      <view class="gap-2.5 p-3.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Edit Cycle</text>
-        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle name" :value="editSprintName()" @input="editSprintName.set(readEventText($event))"></text-input>
-        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle goal (optional)" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))"></text-input>
+      <view class="gap-2.5 p-3.5 border rounded-xl" :style="mTheme().card">
+        <text class="font-semibold text-sm" :style="mTheme().text">Edit Cycle</text>
+        <text-input class="px-3 py-2 text-sm border rounded-lg" :style="mTheme().field" placeholder="Cycle name" :value="editSprintName()" @input="editSprintName.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-sm border rounded-lg" :style="mTheme().field" placeholder="Cycle goal (optional)" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))"></text-input>
         <view class="flex-row gap-2">
-          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))"></text-input>
-          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))"></text-input>
+          <text-input class="flex-1 px-3 py-2 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="Start YYYY-MM-DD" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))"></text-input>
+          <text-input class="flex-1 px-3 py-2 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="End YYYY-MM-DD" :value="editSprintEnd()" @input="editSprintEnd.set(readEventText($event))"></text-input>
         </view>
-        <a class="items-center py-2 bg-[#4a52d6] rounded-lg" @click="handleSaveEditSprint">
-          <text class="font-semibold text-white text-xs">Save Cycle</text>
+        <a class="items-center py-2.5 rounded-lg" :style="mTheme().primaryBtn" @click="handleSaveEditSprint">
+          <text class="font-semibold text-xs" :style="mTheme().onPrimary">Save Cycle</text>
         </a>
       </view>
     @endif
 
     @if(newSprintOpen())
-      <view class="gap-2.5 p-3.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-        <text class="font-semibold text-neutral-900 text-sm dark:text-white">Create Cycle</text>
-        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))"></text-input>
-        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Cycle goal (optional)" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))"></text-input>
+      <view class="gap-2.5 p-3.5 border rounded-xl" :style="mTheme().card">
+        <text class="font-semibold text-sm" :style="mTheme().text">Create Cycle</text>
+        <text-input class="px-3 py-2 text-sm border rounded-lg" :style="mTheme().field" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-sm border rounded-lg" :style="mTheme().field" placeholder="Cycle goal (optional)" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))"></text-input>
         <view class="flex-row gap-2">
-          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))"></text-input>
-          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))"></text-input>
+          <text-input class="flex-1 px-3 py-2 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="Start YYYY-MM-DD" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))"></text-input>
+          <text-input class="flex-1 px-3 py-2 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="End YYYY-MM-DD" :value="newSprintEnd()" @input="newSprintEnd.set(readEventText($event))"></text-input>
         </view>
-        <a class="items-center py-2 bg-[#4a52d6] rounded-lg" @click="handleCreateSprint">
-          <text class="font-semibold text-white text-xs">Create Cycle</text>
+        <a class="items-center py-2.5 rounded-lg" :style="mTheme().primaryBtn" @click="handleCreateSprint">
+          <text class="font-semibold text-xs" :style="mTheme().onPrimary">Create Cycle</text>
         </a>
       </view>
     @endif
 
     <view class="gap-2">
-      <text class="px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400" :text="'In Cycle (' + sprintCards().length + ')'"></text>
+      <text class="px-1 font-medium text-xs" :style="mTheme().secondary" :text="'In Cycle (' + sprintCards().length + ')'"></text>
       @if(sprintCards().length === 0)
-        <view class="p-4 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-          <text class="text-neutral-500 text-xs dark:text-neutral-400">No issues assigned to this cycle yet.</text>
+        <view class="p-4 border rounded-xl" :style="mTheme().card">
+          <text class="text-xs" :style="mTheme().secondary">No issues assigned to this cycle yet.</text>
         </view>
       @endif
       @foreach(visibleSprintCards() as card)
-        <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <view class="flex-row items-center justify-between p-3 border rounded-xl" :style="mTheme().card">
           <a class="flex-1 flex-row gap-2.5 items-center pr-3" @click="openCycleIssue(card)">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
             <view class="flex-1">
-              <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
-              <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
+              <text class="font-medium text-sm" :style="mTheme().text" :text="card.card_key + ' ' + card.title"></text>
+              <text class="text-xs" :style="mTheme().secondary" :text="columnName(card.column_id) + ' · ' + priorityTone(card.priority).label"></text>
             </view>
           </a>
           @if(activeSprint()?.status !== 'completed')
-          <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="assignSprint(card, null)">
-            <text class="font-medium text-neutral-700 text-xs dark:text-neutral-200">Backlog</text>
+          <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().chip" @click="assignSprint(card, null)">
+            <text class="font-medium text-xs" :style="mTheme().text">Backlog</text>
           </a>
           @endif
         </view>
       @endforeach
       @if(sprintCards().length > sprintCardLimit())
-        <a class="items-center py-2 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="sprintCardLimit.set(sprintCardLimit() + 40)">
-          <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (sprintCards().length - sprintCardLimit()) + ' remaining)'"></text>
+        <a class="items-center py-2.5 border rounded-xl" :style="mTheme().card" @click="sprintCardLimit.set(sprintCardLimit() + 40)">
+          <text class="font-medium text-xs" :style="mTheme().accentText" :text="'Show more (' + (sprintCards().length - sprintCardLimit()) + ' remaining)'"></text>
         </a>
       @endif
     </view>
 
     <view class="gap-2">
-      <text class="px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400" :text="'Backlog (' + backlogCards().length + ')'"></text>
-      <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="Filter backlog issues..." :value="backlogQuery()" @input="backlogQuery.set(readEventText($event))"></text-input>
+      <text class="px-1 font-medium text-xs" :style="mTheme().secondary" :text="'Backlog (' + backlogCards().length + ')'"></text>
+      <text-input class="px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Filter backlog issues..." :value="backlogQuery()" @input="backlogQuery.set(readEventText($event))"></text-input>
       @foreach(visibleBacklogCards() as card)
-        <view class="flex-row items-center justify-between p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+        <view class="flex-row items-center justify-between p-3 border rounded-xl" :style="mTheme().card">
           <a class="flex-1 flex-row gap-2.5 items-center pr-3" @click="openCycleIssue(card)">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
             <view class="flex-1">
-              <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.card_key + ' ' + card.title"></text>
-              <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="priorityTone(card.priority).label"></text>
+              <text class="font-medium text-sm" :style="mTheme().text" :text="card.card_key + ' ' + card.title"></text>
+              <text class="text-xs" :style="mTheme().secondary" :text="priorityTone(card.priority).label"></text>
             </view>
           </a>
           @if(activeSprint() && activeSprint()?.status !== 'completed')
-            <a class="px-2.5 py-1.5 bg-[#4a52d6] rounded-lg" @click="assignSprint(card, activeSprint()?.id ?? null)">
-              <text class="font-semibold text-white text-xs">+ Cycle</text>
+            <a class="px-3 py-1.5 rounded-lg" :style="mTheme().primaryBtn" @click="assignSprint(card, activeSprint()?.id ?? null)">
+              <text class="font-semibold text-xs" :style="mTheme().onPrimary">+ Cycle</text>
             </a>
           @endif
         </view>
       @endforeach
       @if(backlogCards().length > backlogCardLimit())
-        <a class="items-center py-2 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="backlogCardLimit.set(backlogCardLimit() + 40)">
-          <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (backlogCards().length - backlogCardLimit()) + ' remaining)'"></text>
+        <a class="items-center py-2.5 border rounded-xl" :style="mTheme().card" @click="backlogCardLimit.set(backlogCardLimit() + 40)">
+          <text class="font-medium text-xs" :style="mTheme().accentText" :text="'Show more (' + (backlogCards().length - backlogCardLimit()) + ' remaining)'"></text>
         </a>
       @endif
     </view>
