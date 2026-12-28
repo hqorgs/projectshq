@@ -253,4 +253,22 @@ describe('Action validation and static SQL hardening', () => {
     const persisted = ((await db.unsafe('SELECT watched_orgs_json FROM github_connections WHERE workspace_id = ?', [wsRow.id])) as unknown as Array<{ watched_orgs_json: string }>)[0]!
     expect(JSON.parse(persisted.watched_orgs_json)).toEqual(['stacksjs', 'hqorgs', 'home-lang', 'zig-utils'])
   })
+
+  it('rejects malformed snooze dates with 422 and accepts ISO dates, timestamps, or default', async () => {
+    const created = await req(`/api/boards/${boardId}/cards`, 'POST', { title: 'Snooze target' }, 201)
+    const cardId = created.card.id
+
+    await req(`/api/triage/${cardId}/snooze`, 'POST', { until: 'not-a-date' }, 422)
+    await req(`/api/triage/${cardId}/snooze`, 'POST', { until: '2026-02-30' }, 422)
+    await req(`/api/triage/${cardId}/snooze`, 'POST', { until: 12345 }, 422)
+
+    const dateOnly = await req(`/api/triage/${cardId}/snooze`, 'POST', { until: '2026-07-01' }, 200)
+    expect(dateOnly.card.snoozed_until).toBe('2026-07-01T00:00:00.000Z')
+
+    const isoTs = await req(`/api/triage/${cardId}/snooze`, 'POST', { until: '2026-07-02T15:30:00.000Z' }, 200)
+    expect(isoTs.card.snoozed_until).toBe('2026-07-02T15:30:00.000Z')
+
+    const defaulted = await req(`/api/triage/${cardId}/snooze`, 'POST', {}, 200)
+    expect(typeof defaulted.card.snoozed_until).toBe('string')
+  })
 })

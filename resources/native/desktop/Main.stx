@@ -2414,6 +2414,7 @@ function restartSseStream(p: ProjectsProfile | null): void {
         .catch(() => {})
     }
   })
+  let sseDisconnectedSinceLastConnect = false
   stopSseStream = subscribeWorkspaceStream(
     p,
     (ev: ProjectsStreamEvent) => {
@@ -2427,7 +2428,16 @@ function restartSseStream(p: ProjectsProfile | null): void {
       }
       liveRefresh?.push(ev)
     },
-    status => sseStatus.set(status),
+    (status) => {
+      if (status === 'disconnected')
+        sseDisconnectedSinceLastConnect = true
+      sseStatus.set(status)
+      if (status === 'connected' && sseDisconnectedSinceLastConnect) {
+        sseDisconnectedSinceLastConnect = false
+        void refresh(true)
+        void loadInbox(true)
+      }
+    },
     account.signal,
   )
 }
@@ -4110,11 +4120,22 @@ function columnNameById(columnId: number): string {
     ?? 'Column'
 }
 
+function columnOccupancy(columnId: number): number {
+  return columnRawCountMap().get(Number(columnId)) ?? 0
+}
+
 function isColumnOverWip(col: ProjectsColumn): boolean {
   const limit = Number(col.wip_limit || 0)
   if (limit <= 0)
     return false
-  return (columnRawCountMap().get(Number(col.id)) ?? 0) > limit
+  return columnOccupancy(col.id) > limit
+}
+
+function isColumnAtWip(col: ProjectsColumn): boolean {
+  const limit = Number(col.wip_limit || 0)
+  if (limit <= 0)
+    return false
+  return columnOccupancy(col.id) === limit
 }
 
 function isBulkSelected(cardId: number): boolean {
@@ -8215,14 +8236,14 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
         <Text class="font-mono font-semibold text-[9px]" :style="theme().metadata" :numberOfLines="1" :text="col.name.slice(0, 4).toUpperCase()" />
-        <Text class="text-[11px]" :style="theme().metadata" :text="String(cardsInColumn(col.id).length)" />
+        <Text class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : (isColumnAtWip(col) ? theme().warning : theme().metadata)" :text="col.wip_limit ? (columnOccupancy(col.id) + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)" />
         <Icon symbol="chevron.right" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
       </Pressable>
       <View :if="!collapsedBoardColIds().includes(col.id)" class="flex-row gap-[4px] items-center pb-[4px] px-[8px]">
       <Pressable
         :testID="'focus-column-' + col.id"
         accessibilityRole="button"
-        :accessibilityLabel="col.name + ' column, ' + cardsInColumn(col.id).length + ' issues' + (isColumnOverWip(col) ? ', over WIP limit' : '') + '. Click to toggle full-width focus.'"
+        :accessibilityLabel="col.name + ' column, ' + (col.wip_limit ? (columnOccupancy(col.id) + ' of ' + col.wip_limit + ' WIP limit') : (cardsInColumn(col.id).length + ' issues')) + (isColumnOverWip(col) ? ', over WIP limit' : (isColumnAtWip(col) ? ', at WIP limit' : '')) + '. Click to toggle full-width focus.'"
         :accessibilityState="{ expanded: Number(focusedColumnId()) === Number(col.id) }"
         tooltip="Click to focus or unfocus this column"
         class="flex-1 flex-row gap-[6px] items-center"
@@ -8232,7 +8253,7 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
         <Text class="shrink font-medium text-[13px]" :numberOfLines="1" :text="col.name" />
-        <Text class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : theme().metadata" :tooltip="col.wip_limit ? 'Limit of ' + col.wip_limit + (isColumnOverWip(col) ? ', over by ' + (cardsInColumn(col.id).length - col.wip_limit) : '') : undefined" :text="String(cardsInColumn(col.id).length) + (col.wip_limit ? '/' + col.wip_limit : '')" />
+        <Text :testID="'column-wip-' + col.id" class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : (isColumnAtWip(col) ? theme().warning : theme().metadata)" :tooltip="col.wip_limit ? 'Limit of ' + col.wip_limit + (isColumnOverWip(col) ? ', over by ' + (columnOccupancy(col.id) - col.wip_limit) : (isColumnAtWip(col) ? ', at limit' : '')) : undefined" :text="col.wip_limit ? (columnOccupancy(col.id) + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)" />
         <Icon :if="focusedColumnId() === col.id" symbol="arrow.down.right.and.arrow.up.left" class="h-[11px] w-[11px]" :style="theme().link" />
       </Pressable>
       <Button variant="toolbar" iconOnly symbol="ellipsis" :testID="'column-menu-' + col.id" :title="'Options for ' + col.name" :tooltip="'Options for ' + col.name" class="h-[24px] w-[24px] text-[13px]" :style="theme().secondary" @click="void openColumnMenu(col)" />

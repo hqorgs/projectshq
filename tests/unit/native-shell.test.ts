@@ -702,3 +702,49 @@ it('edits watched GitHub orgs and rotates expired tokens on desktop and mobile',
   ])
   expect(mobileGh.mutationErrors).toEqual([])
 }, 30000)
+
+it('preserves full WIP limit occupancy under active filters and refreshes on SSE reconnect', async () => {
+  const wipColumns = [
+    { ...columns[0]!, wip_limit: 1 },
+    { ...columns[1]!, wip_limit: 1 },
+  ]
+  const desktop = launch('Main', {
+    api(path) {
+      if (path.startsWith('/api/boards/1?'))
+        return { board: boards[0], columns: wipColumns, cards, sprints: [] }
+      return undefined
+    },
+  })
+
+  await desktop.screen.waitFor(() => !!desktop.node('nav-board') && !!desktop.node('nav-project-1'), 'board nav ready')
+  desktop.screen.press(desktop.node('nav-board')!)
+  await desktop.screen.waitFor(() => !!desktop.node('column-wip-1') && !!desktop.node('column-wip-2'), 'WIP badges rendered')
+
+  expect(desktop.node('column-wip-1')?.children.join('')).toBe('2/1')
+  expect(desktop.node('column-wip-1')?.props.tooltip).toBe('Limit of 1, over by 1')
+  expect(desktop.node('column-wip-2')?.children.join('')).toBe('1/1')
+  expect(desktop.node('column-wip-2')?.props.tooltip).toBe('Limit of 1, at limit')
+
+  // Filtering down to a single matching card must keep real column occupancy on WIP badges.
+  desktop.screen.type(desktop.node('board-search-input')!, 'Card 10')
+  await desktop.screen.waitFor(() => !desktop.node('board-card-11'), 'search filter applied')
+  expect(desktop.node('column-wip-1')?.children.join('')).toBe('2/1')
+  expect(desktop.node('column-wip-1')?.props.tooltip).toBe('Limit of 1, over by 1')
+  expect(desktop.node('column-wip-2')?.children.join('')).toBe('1/1')
+  expect(desktop.node('column-wip-2')?.props.tooltip).toBe('Limit of 1, at limit')
+
+  // Going offline and back online triggers SSE disconnect -> connected catch-up refresh.
+  const wsBefore = desktop.screen.requests.filter(r => r.includes('/api/workspace')).length
+  desktop.screen.setOnline(false)
+  for (const s of desktop.screen.streams)
+    s.end()
+  await desktop.screen.waitFor(() => desktop.screen.texts().includes('Live updates are off') || desktop.screen.streams.every(s => !s.open), 'stream ended offline')
+  await Bun.sleep(1650)
+  desktop.screen.setOnline(true)
+  await desktop.screen.waitFor(
+    () => desktop.screen.requests.filter(r => r.includes('/api/workspace')).length > wsBefore,
+    'catch-up workspace refresh after SSE reconnect',
+    6000,
+  )
+  expect(desktop.screen.mutationErrors).toEqual([])
+}, 30000)

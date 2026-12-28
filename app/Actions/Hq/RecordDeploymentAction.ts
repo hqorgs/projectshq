@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid, rows } from '../../Support/cards'
 import { credential } from '../../Support/cli-connect'
 import { digest, integrationJson as json, previewUrl } from '../../Support/integration'
@@ -25,9 +26,15 @@ export default new Action({
     if (body.prNumber != null && (!Number.isSafeInteger(body.prNumber) || body.prNumber <= 0))
       return invalid('prNumber', 'Expected a positive PR number.')
 
-    const url = previewUrl(body.previewUrl)
-    if (body.previewUrl != null && !url)
-      return invalid('previewUrl', 'Use a valid HTTPS URL.')
+    let url: string | null = null
+    if (body.previewUrl != null && body.previewUrl !== '') {
+      const urlCheck = await checkInput<{ previewUrl: string }>({ previewUrl: body.previewUrl }, { previewUrl: 'SafeUrl:https' })
+      if (!urlCheck.ok)
+        return invalid('previewUrl', 'Use a valid HTTPS URL.')
+      url = previewUrl(urlCheck.value.previewUrl)
+      if (!url)
+        return invalid('previewUrl', 'Use a valid HTTPS URL.')
+    }
 
     const sha = String(body.commitSha ?? '').trim().toLowerCase()
     if (sha && !/^[a-f0-9]{7,64}$/.test(sha))
