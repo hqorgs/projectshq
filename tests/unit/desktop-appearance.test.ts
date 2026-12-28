@@ -1,6 +1,67 @@
-import { describe, expect, it } from 'bun:test'
-import { defaultThemes, desktopAppearance, desktopTheme, labelDot, paletteFor, projectBadge, sidebarBadge, themeOptions } from '../../resources/native/desktop/appearance'
+import { afterEach, describe, expect, it } from 'bun:test'
+import {
+  defaultThemes,
+  desktopAppearance,
+  desktopTheme,
+  labelDot,
+  mobileAppearance,
+  onAppearanceChange,
+  paletteFor,
+  projectBadge,
+  selectedLook,
+  selectedMobileLook,
+  selectMobileAppearanceMode,
+  selectMobileTheme,
+  selectTheme,
+  sidebarBadge,
+  themeOptions,
+} from '../../resources/native/desktop/appearance'
 import { destinations } from '../../resources/native/desktop/navigation'
+
+function channelLuminance(value: number): number {
+  return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+}
+
+function hexLuminance(hex: string): number {
+  return [1, 3, 5].reduce(
+    (sum, at, i) => sum + channelLuminance(Number.parseInt(hex.slice(at, at + 2), 16) / 255) * [0.2126, 0.7152, 0.0722][i]!,
+    0,
+  )
+}
+
+function contrastRatio(a: string, b: string): number {
+  const [low, high] = [hexLuminance(a), hexLuminance(b)].sort((x, y) => x - y)
+  return (high! + 0.05) / (low! + 0.05)
+}
+
+function installMockStorage(seed: Record<string, string> = {}) {
+  const store = new Map<string, string>(Object.entries(seed))
+  const g = globalThis as Record<string, any>
+  const prevCraft = g.craft
+  const calls: string[] = []
+  g.craft = {
+    storage: {
+      getSync: (key: string) => store.get(key) ?? null,
+      setSync: (key: string, value: string) => { store.set(key, value) },
+    },
+    window: {
+      setAppearance: (mode: string) => { calls.push(`window:${mode}`) },
+    },
+  }
+  return {
+    store,
+    calls,
+    restore() {
+      g.craft = prevCraft
+    },
+  }
+}
+
+let cleanupStorage: (() => void) | null = null
+afterEach(() => {
+  cleanupStorage?.()
+  cleanupStorage = null
+})
 
 describe('ProjectsHQ native desktop appearance', () => {
   it('outlines a label dot only where its color would disappear', () => {
@@ -11,7 +72,7 @@ describe('ProjectsHQ native desktop appearance', () => {
     expect(labelDot('red', false)).toEqual({ backgroundColor: 'red' })
   })
 
-  it('provides all 41 Rex themes (14 light, 27 dark) with Display P3 chrome', () => {
+  it('provides all 41 Rex themes (14 light, 27 dark) with Display P3 chrome and AA foreground contrast', () => {
     const light = themeOptions('light')
     const dark = themeOptions('dark')
     expect(light).toHaveLength(14)
@@ -24,6 +85,8 @@ describe('ProjectsHQ native desktop appearance', () => {
         expect(theme.appearance).toBe(scheme)
         expect(theme.canvas.backgroundColor).toMatch(/^color\(display-p3 /)
         expect(theme.pane.backgroundColor).toMatch(/^color\(display-p3 /)
+        expect(contrastRatio(theme.foregroundHex, theme.backgroundHex), `${option.value} fg/bg`).toBeGreaterThanOrEqual(4.5)
+        expect(contrastRatio(theme.selectionForegroundHex, theme.selectionBackgroundHex), `${option.value} selection`).toBeGreaterThanOrEqual(4.5)
       }
     }
   })
@@ -37,6 +100,40 @@ describe('ProjectsHQ native desktop appearance', () => {
     expect(lightLook.canvas.backgroundColor).toMatch(/^color\(display-p3 /)
     expect(darkLook.pane.backgroundColor).toMatch(/^color\(display-p3 /)
     expect(darkLook.priorities.urgent.fg).toMatch(/^color\(display-p3 /)
+    const mobileLight = mobileAppearance(false, 'merino-light')
+    const mobileDark = mobileAppearance(true, 'ink-meridian')
+    expect(mobileLight.id).toBe('merino-light')
+    expect(mobileDark.id).toBe('ink-meridian')
+    expect(mobileLight.primaryBtn.backgroundColor).toBe('#4a52d6')
+    expect(mobileDark.primaryBtn.backgroundColor).toBe('#5b63e6')
+  })
+
+  it('persists light/dark theme switching, falls back on unknown IDs, and preserves legacy mobile mode on upgrade', () => {
+    const mock = installMockStorage({ 'projectshq.mobile.theme': 'dark' })
+    cleanupStorage = mock.restore
+
+    // First launch after upgrade preserves the legacy mobile dark choice.
+    expect(selectedMobileLook()).toMatchObject({ appearanceMode: 'dark', light: 'merino-light', dark: 'ink-meridian' })
+
+    let notifications = 0
+    const stop = onAppearanceChange(() => { notifications += 1 })
+    try {
+      expect(selectMobileTheme('light', 'glacier-mint')).toBe('glacier-mint')
+      expect(selectMobileTheme('dark', 'abyssal-trench')).toBe('abyssal-trench')
+      expect(selectMobileAppearanceMode('light')).toBe('light')
+      expect(notifications).toBe(3)
+      expect(mock.calls).toContain('window:light')
+      expect(selectedLook()).toMatchObject({ appearanceMode: 'light', light: 'glacier-mint', dark: 'abyssal-trench' })
+
+      // Unknown or removed palette IDs fall back cleanly to ProjectsHQ defaults.
+      mock.store.set('projectshq.desktop.theme.light', 'deleted-theme-id')
+      mock.store.set('projectshq.desktop.theme.dark', 'deleted-dark-id')
+      expect(selectedLook()).toMatchObject({ light: 'merino-light', dark: 'ink-meridian' })
+      expect(selectTheme('dark', 'no-such-palette')).toBe('ink-meridian')
+    }
+    finally {
+      stop()
+    }
   })
 
   it('lights page badges in the app icon\'s indigo on the default themes, and projects in their own color', () => {

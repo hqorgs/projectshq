@@ -1,4 +1,5 @@
 <script client>
+import type { DesktopAppearanceMode, DesktopScheme } from '@stacksjs/stx/native/desktop'
 import type { CardPriority, ProjectsProfile } from '../projectshq-client'
 import {
   activeProfile,
@@ -24,14 +25,22 @@ import {
 } from '../projectshq-client'
 import {
   copyToClipboard,
+  desktopScheme,
   getAppVersionLabel,
   getDefaultCardPriority,
   getDefaultPostToGitHub,
-  readCraftStorage,
+  onDesktopScheme,
   setDefaultCardPriority,
   setDefaultPostToGitHub,
-  writeCraftStorage,
 } from '../desktop-sync'
+import {
+  mobileAppearance,
+  onAppearanceChange,
+  selectedMobileLook,
+  selectMobileAppearanceMode,
+  selectMobileTheme,
+  themeSwatches,
+} from '../desktop/appearance'
 
 const initialProfiles = loadProfiles()
 const profile = state<ProjectsProfile | null>(
@@ -46,8 +55,19 @@ const tokenInput = state('')
 const defaultPushGh = state(getDefaultPostToGitHub())
 const defaultPriority = state<CardPriority>(getDefaultCardPriority())
 const priorityChoices: CardPriority[] = ['urgent', 'high', 'medium', 'low']
-const mobileThemePref = state<'system' | 'light' | 'dark'>((readCraftStorage('projectshq.mobile.theme') as 'system' | 'light' | 'dark') || 'system')
-const themeChoices: Array<'system' | 'light' | 'dark'> = ['system', 'light', 'dark']
+const systemScheme = state<DesktopScheme>(desktopScheme())
+const look = state(selectedMobileLook())
+const activeScheme = derived<DesktopScheme>(() => look().appearanceMode === 'system' ? systemScheme() : look().appearanceMode as DesktopScheme)
+const mTheme = derived(() => mobileAppearance(activeScheme() === 'dark', look()[activeScheme()]))
+const themeChoices: DesktopAppearanceMode[] = ['system', 'light', 'dark']
+const swatches = { light: themeSwatches('light'), dark: themeSwatches('dark') }
+const themeGroups = derived(() => (['light', 'dark'] as const).map(id => ({
+  id,
+  header: (id === 'light' ? 'Light Themes' : 'Dark Themes') + (activeScheme() === id ? ' (Active)' : ''),
+  footer: `${swatches[id].length} shared Rex themes. Default: ${id === 'light' ? 'Merino Light' : 'Ink Meridian'}.`,
+  swatches: swatches[id],
+  selected: look()[id],
+})))
 const confirmSignOutId = state<string | null>(null)
 const profileGhLogin = state('')
 const profileSaving = state(false)
@@ -70,17 +90,17 @@ async function saveMobileProfile(): Promise<void> {
     profileSaving.set(false)
   }
 }
-function chooseMobileTheme(mode: 'system' | 'light' | 'dark'): void {
-  mobileThemePref.set(mode)
-  writeCraftStorage('projectshq.mobile.theme', mode)
-  try {
-    const bridge = (globalThis as any).craft
-    bridge?.window?.setAppearance?.(mode)
-    bridge?.app?.setAppearance?.(mode)
-  }
-  catch {}
+function chooseMobileTheme(mode: DesktopAppearanceMode): void {
+  const next = selectMobileAppearanceMode(mode)
+  look.set({ ...look(), appearanceMode: next })
   triggerHaptic('selection')
-  notice.set(`Appearance preference set to ${mode}.`)
+  notice.set(`Appearance set to ${next}.`)
+}
+function pickMobileSwatch(scheme: DesktopScheme, id: string, label: string): void {
+  const next = selectMobileTheme(scheme, id)
+  look.set({ ...look(), [scheme]: next })
+  triggerHaptic('selection')
+  notice.set(`${scheme === 'light' ? 'Light' : 'Dark'} theme set to ${label}.`)
 }
 const cacheBusy = state(false)
 const appVersion = getAppVersionLabel()
@@ -285,140 +305,209 @@ function hydrateMobileSettings(p: ProjectsProfile | null): void {
 
 onMount(() => {
   hydrateMobileSettings(profile())
+  const stopScheme = onDesktopScheme(next => systemScheme.set(next))
+  const stopAppearance = onAppearanceChange(() => look.set(selectedMobileLook()))
   const stop = onProfileChange(() => {
     const next = activeProfile()
     profile.set(next)
     profiles.set(loadProfiles().profiles)
     hydrateMobileSettings(next)
   })
-  return () => stop()
+  return () => {
+    stopScheme()
+    stopAppearance()
+    stop()
+  }
 })
 </script>
 
-<div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
-  <scroll-view class="flex-1 px-4">
+<div data-native="KeyboardAvoidingView" class="flex-1" :style="mTheme().canvas">
+  <scroll-view class="flex-1 px-4" :style="mTheme().canvas">
     @if(notice())
-      <view class="mt-4 p-3 bg-[#4a52d6]/10 border border-[#4a52d6]/30 rounded-xl">
-        <text class="text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="notice()"></text>
+      <view class="mt-4 p-3 border rounded-xl" :style="mTheme().accentChip">
+        <text class="text-xs" :style="mTheme().accentText" :text="notice()"></text>
       </view>
     @endif
 
     @if(profile())
-      <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Active Workspace</text>
-      <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+      <text class="pb-2 pt-4 px-1 font-medium text-xs" :style="mTheme().secondary">Active Workspace</text>
+      <view class="overflow-hidden border rounded-xl" :style="mTheme().card">
         <view class="flex-row items-center justify-between px-4 py-3">
           <view class="flex-1 pr-3">
-            <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="profile()?.name || ''"></text>
-            <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="(profile()?.email || '') + ' · ' + maskToken(profile()?.token) + (mobileServerVersion() ? ' · ' + mobileServerVersion() : '') + (profile()?.sessionOnly ? ' · Session only' : '')"></text>
+            <text class="font-medium text-sm" :style="mTheme().text" :text="profile()?.name || ''"></text>
+            <text class="text-xs" :style="mTheme().secondary" :text="(profile()?.email || '') + ' · ' + maskToken(profile()?.token) + (mobileServerVersion() ? ' · ' + mobileServerVersion() : '') + (profile()?.sessionOnly ? ' · Session only' : '')"></text>
           </view>
-          <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyToken">
-            <text class="font-medium text-xs" :class="copied() ? 'text-emerald-500' : 'text-neutral-800 dark:text-neutral-200'" :text="copied() ? 'Copied' : 'Copy Token'"></text>
+          <a class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="copyToken">
+            <text class="font-medium text-xs" :style="copied() ? mTheme().successText : mTheme().text" :text="copied() ? 'Copied' : 'Copy Token'"></text>
           </a>
         </view>
-        <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
-          <text class="flex-1 pr-2 font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="pingText() || profile()?.url"></text>
-          <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="pingActive">
-            <text class="font-semibold text-white text-xs">Test</text>
+        <view class="flex-row items-center justify-between px-4 py-3 border-t" :style="mTheme().line">
+          <text class="flex-1 pr-2 font-mono text-xs" :style="mTheme().secondary" :text="pingText() || profile()?.url"></text>
+          <a class="px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="pingActive">
+            <text class="font-semibold text-xs" :style="mTheme().onPrimary">Test</text>
           </a>
         </view>
-        <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
-          <text class="text-neutral-800 text-xs dark:text-neutral-200">Post new issues to GitHub by default</text>
-          <a class="px-2.5 py-1.5 rounded-lg" :class="defaultPushGh() ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="toggleDefaultPush">
-            <text class="font-medium text-xs" :class="defaultPushGh() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="defaultPushGh() ? 'ON' : 'OFF'"></text>
+        <view class="flex-row items-center justify-between px-4 py-3 border-t" :style="mTheme().line">
+          <text class="text-xs" :style="mTheme().text">Post new issues to GitHub by default</text>
+          <a class="px-3 py-2 border rounded-lg" :style="defaultPushGh() ? mTheme().chipActive : mTheme().chip" @click="toggleDefaultPush">
+            <text class="font-medium text-xs" :style="defaultPushGh() ? mTheme().onPrimary : mTheme().text" :text="defaultPushGh() ? 'ON' : 'OFF'"></text>
           </a>
         </view>
-        <view class="gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
-          <text class="text-neutral-800 text-xs dark:text-neutral-200">Default new issue priority</text>
+        <view class="gap-2 px-4 py-3 border-t" :style="mTheme().line">
+          <text class="text-xs" :style="mTheme().text">Default new issue priority</text>
           <view class="flex-row gap-1.5">
             @foreach(priorityChoices as pr)
-              <a class="flex-1 items-center py-1.5 rounded-lg" :class="defaultPriority() === pr ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseDefaultPriority(pr)">
-                <text class="capitalize font-medium text-xs" :class="defaultPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
+              <a class="flex-1 items-center py-2 border rounded-lg" :style="defaultPriority() === pr ? mTheme().chipActive : mTheme().chip" @click="chooseDefaultPriority(pr)">
+                <text class="capitalize font-medium text-xs" :style="defaultPriority() === pr ? mTheme().onPrimary : mTheme().text" :text="pr"></text>
               </a>
             @endforeach
           </view>
         </view>
-        <view class="gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
-          <text class="text-neutral-800 text-xs dark:text-neutral-200">Appearance</text>
-          <view class="flex-row gap-1.5">
-            @foreach(themeChoices as mode)
-              <a class="flex-1 items-center py-1.5 rounded-lg" :class="mobileThemePref() === mode ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="chooseMobileTheme(mode)">
-                <text class="capitalize font-medium text-xs" :class="mobileThemePref() === mode ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="mode"></text>
-              </a>
-            @endforeach
-          </view>
-        </view>
-        <view class="flex-row items-center justify-between px-4 py-3 border-black/8 border-t dark:border-white/10">
-          <text class="text-neutral-800 text-xs dark:text-neutral-200">Cached offline snapshots</text>
-          <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="handleClearCache">
-            <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="cacheBusy() ? 'Clearing...' : 'Clear Cache'"></text>
+        <view class="flex-row items-center justify-between px-4 py-3 border-t" :style="mTheme().line">
+          <text class="text-xs" :style="mTheme().text">Cached offline snapshots</text>
+          <a class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="handleClearCache">
+            <text class="font-medium text-xs" :style="mTheme().text" :text="cacheBusy() ? 'Clearing...' : 'Clear Cache'"></text>
           </a>
         </view>
-        <view class="gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
-          <text class="text-neutral-800 text-xs dark:text-neutral-200">GitHub username (for auto-assignment)</text>
+        <view class="gap-2 px-4 py-3 border-t" :style="mTheme().line">
+          <text class="text-xs" :style="mTheme().text">GitHub username (for auto-assignment)</text>
           <view class="flex-row gap-2">
-            <text-input class="flex-1 px-3 py-1.5 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="@github_login" :value="profileGhLogin()" @input="profileGhLogin.set(readEventText($event))"></text-input>
-            <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="saveMobileProfile">
-              <text class="font-semibold text-white text-xs" :text="profileSaving() ? '...' : 'Save'"></text>
+            <text-input class="flex-1 px-3 py-2 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="@github_login" :value="profileGhLogin()" @input="profileGhLogin.set(readEventText($event))"></text-input>
+            <a class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="saveMobileProfile">
+              <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="profileSaving() ? '...' : 'Save'"></text>
             </a>
           </view>
         </view>
       </view>
     @endif
 
-    <text class="pb-2 pt-4 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Sign In or Create Account</text>
-    <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+    <text class="pb-2 pt-5 px-1 font-medium text-xs" :style="mTheme().secondary">Appearance &amp; Themes</text>
+    <view class="overflow-hidden border rounded-xl" :style="mTheme().card">
+      <view class="gap-2 px-4 py-3">
+        <text class="font-medium text-xs" :style="mTheme().text">Appearance mode</text>
+        <view class="flex-row gap-1.5">
+          @foreach(themeChoices as mode)
+            <a
+              :testID="'mobile-appearance-' + mode"
+              accessibilityRole="button"
+              :accessibilityLabel="'Appearance ' + mode"
+              :accessibilityState="{ selected: look().appearanceMode === mode }"
+              class="flex-1 items-center py-2.5 border rounded-lg"
+              :style="look().appearanceMode === mode ? mTheme().chipActive : mTheme().chip"
+              @click="chooseMobileTheme(mode)"
+            >
+              <text class="capitalize font-medium text-xs" :style="look().appearanceMode === mode ? mTheme().onPrimary : mTheme().text" :text="mode"></text>
+            </a>
+          @endforeach
+        </view>
+      </view>
+      @foreach(themeGroups() as group)
+        <view class="gap-2 px-4 py-3 border-t" :style="mTheme().line">
+          <text class="font-medium text-xs" :style="mTheme().text" :text="group.header"></text>
+          <scroll-view horizontal class="py-1">
+            <view class="flex-row gap-2.5 items-start">
+              @foreach(group.swatches as sw)
+                <a
+                  :testID="'mobile-swatch-' + sw.id"
+                  accessibilityRole="button"
+                  :accessibilityLabel="sw.name"
+                  :accessibilityState="{ selected: group.selected === sw.id }"
+                  class="flex-col gap-1.5 items-center w-[104px]"
+                  @click="pickMobileSwatch(group.id, sw.id, sw.name)"
+                >
+                  <view
+                    class="flex-col justify-between p-2 h-[60px] w-[100px] rounded-[11px]"
+                    :style="{
+                      backgroundColor: sw.backgroundHex,
+                      borderColor: group.selected === sw.id ? mTheme().accentHex : mTheme().line.borderColor,
+                      borderWidth: group.selected === sw.id ? 2.5 : 1,
+                    }"
+                  >
+                    <view class="flex-row items-center justify-between">
+                      <text class="font-bold text-sm" :style="{ color: sw.foregroundHex }" text="Aa"></text>
+                      <view class="flex-row gap-1 items-center">
+                        <view class="px-1.5 py-0.5 rounded" :style="{ backgroundColor: sw.selectionHex }">
+                          <text class="font-semibold text-[9px]" :style="{ color: sw.selectionTextHex }" text="~/"></text>
+                        </view>
+                        <view class="h-3.5 w-2 rounded-sm" :style="{ backgroundColor: sw.cursorHex }"></view>
+                      </view>
+                    </view>
+                    <view class="flex-row gap-1 items-center">
+                      @foreach(sw.ansi as dot)
+                        <view class="h-2 w-2 rounded-full" :style="{ backgroundColor: dot }"></view>
+                      @endforeach
+                    </view>
+                  </view>
+                  <text
+                    class="text-[11px] text-center"
+                    :class="group.selected === sw.id ? 'font-semibold' : ''"
+                    :style="group.selected === sw.id ? mTheme().text : mTheme().secondary"
+                    :numberOfLines="1"
+                    :text="sw.isDefault ? sw.name + ' ★' : sw.name"
+                  ></text>
+                </a>
+              @endforeach
+            </view>
+          </scroll-view>
+          <text class="text-[11px]" :style="mTheme().secondary" :text="group.footer"></text>
+        </view>
+      @endforeach
+    </view>
+
+    <text class="pb-2 pt-5 px-1 font-medium text-xs" :style="mTheme().secondary">Sign In or Create Account</text>
+    <view class="overflow-hidden border rounded-xl" :style="mTheme().card">
       <view class="px-4 py-3">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">ProjectsHQ URL</text>
-        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="https://projectshq.org" :value="hostUrl()" @input="hostUrl.set(readEventText($event))"></text-input>
+        <text class="pb-1 text-xs" :style="mTheme().secondary">ProjectsHQ URL</text>
+        <text-input class="px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="https://projectshq.org" :value="hostUrl()" @input="hostUrl.set(readEventText($event))"></text-input>
       </view>
-      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Name (for new accounts)</text>
-        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Chris Breuer" :value="nameInput()" @input="nameInput.set(readEventText($event))"></text-input>
+      <view class="px-4 py-3 border-t" :style="mTheme().line">
+        <text class="pb-1 text-xs" :style="mTheme().secondary">Name (for new accounts)</text>
+        <text-input class="px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Chris Breuer" :value="nameInput()" @input="nameInput.set(readEventText($event))"></text-input>
       </view>
-      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Email</text>
-        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="you@company.com" :value="emailInput()" @input="emailInput.set(readEventText($event))"></text-input>
+      <view class="px-4 py-3 border-t" :style="mTheme().line">
+        <text class="pb-1 text-xs" :style="mTheme().secondary">Email</text>
+        <text-input class="px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="you@company.com" :value="emailInput()" @input="emailInput.set(readEventText($event))"></text-input>
       </view>
-      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Password</text>
-        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" :secure="true" placeholder="Password" :value="passwordInput()" @input="passwordInput.set(readEventText($event))"></text-input>
+      <view class="px-4 py-3 border-t" :style="mTheme().line">
+        <text class="pb-1 text-xs" :style="mTheme().secondary">Password</text>
+        <text-input class="px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" :secure="true" placeholder="Password" :value="passwordInput()" @input="passwordInput.set(readEventText($event))"></text-input>
       </view>
-      <view class="flex-row gap-2 px-4 py-3 border-black/8 border-t dark:border-white/10">
-        <a class="flex-1 items-center py-2 bg-[#4a52d6] rounded-lg" @click="signIn">
-          <text class="font-semibold text-white text-xs" :text="busy() ? 'Working...' : 'Sign In'"></text>
+      <view class="flex-row gap-2 px-4 py-3 border-t" :style="mTheme().line">
+        <a class="flex-1 items-center py-2.5 rounded-lg" :style="mTheme().primaryBtn" @click="signIn">
+          <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="busy() ? 'Working...' : 'Sign In'"></text>
         </a>
-        <a class="items-center px-3.5 py-2 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="createAccount">
-          <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Register</text>
+        <a class="items-center px-3.5 py-2.5 border rounded-lg" :style="mTheme().chip" @click="createAccount">
+          <text class="font-medium text-xs" :style="mTheme().text">Register</text>
         </a>
       </view>
-      <view class="px-4 py-3 border-black/8 border-t dark:border-white/10">
-        <text class="pb-1 text-neutral-500 text-xs dark:text-neutral-400">Or Connect with Bearer Token</text>
+      <view class="px-4 py-3 border-t" :style="mTheme().line">
+        <text class="pb-1 text-xs" :style="mTheme().secondary">Or Connect with Bearer Token</text>
         <view class="flex-row gap-2">
-          <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" :secure="true" placeholder="Paste bearer token..." :value="tokenInput()" @input="tokenInput.set(readEventText($event))"></text-input>
-          <a class="px-3.5 py-2 bg-[#4a52d6] rounded-lg" @click="connectToken">
-            <text class="font-semibold text-white text-xs">Use</text>
+          <text-input class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" :secure="true" placeholder="Paste bearer token..." :value="tokenInput()" @input="tokenInput.set(readEventText($event))"></text-input>
+          <a class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="connectToken">
+            <text class="font-semibold text-xs" :style="mTheme().onPrimary">Use</text>
           </a>
         </view>
       </view>
     </view>
 
     @if(profiles().length > 0)
-      <text class="pb-2 pt-5 px-1 font-medium text-neutral-500 text-xs dark:text-neutral-400">Saved Accounts</text>
-      <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+      <text class="pb-2 pt-5 px-1 font-medium text-xs" :style="mTheme().secondary">Saved Accounts</text>
+      <view class="overflow-hidden border rounded-xl" :style="mTheme().card">
         @foreach(profiles() as item)
-          <view class="flex-row items-center justify-between px-4 py-3" :class="profiles()[0]?.id === item.id ? '' : 'border-t border-black/8 dark:border-white/10'">
+          <view class="flex-row items-center justify-between px-4 py-3" :class="profiles()[0]?.id === item.id ? '' : 'border-t'" :style="profiles()[0]?.id === item.id ? {} : mTheme().line">
             <view class="flex-1 pr-3">
-              <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="item.name"></text>
-              <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="item.email"></text>
+              <text class="font-medium text-sm" :style="mTheme().text" :text="item.name"></text>
+              <text class="text-xs" :style="mTheme().secondary" :text="item.email"></text>
             </view>
             <view class="flex-row gap-2">
               @if(profile()?.id !== item.id)
-                <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="useProfile(item.id)">
-                  <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Use</text>
+                <a class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="useProfile(item.id)">
+                  <text class="font-medium text-xs" :style="mTheme().text">Use</text>
                 </a>
               @endif
-              <a class="px-2.5 py-1.5 bg-red-500/10 rounded-lg" @click="signOut(item.id)">
-                <text class="font-medium text-red-500 text-xs" :text="confirmSignOutId() === item.id ? 'Confirm Sign Out' : 'Sign Out'"></text>
+              <a class="px-3 py-2 border rounded-lg" :style="mTheme().dangerTint" @click="signOut(item.id)">
+                <text class="font-medium text-xs" :style="mTheme().dangerText" :text="confirmSignOutId() === item.id ? 'Confirm Sign Out' : 'Sign Out'"></text>
               </a>
             </view>
           </view>
@@ -426,10 +515,10 @@ onMount(() => {
       </view>
     @endif
 
-    <view class="flex-row items-center justify-between my-6 px-4 py-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-      <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="'ProjectsHQ ' + appVersion"></text>
-      <a @click="openExternalUrl(hostUrl().replace(/\/+$/, '') + '/dashboard')">
-        <text class="font-medium text-[#4a52d6] dark:text-[#a5b4fc] text-xs">Open Web</text>
+    <view class="flex-row items-center justify-between my-6 px-4 py-3 border rounded-xl" :style="mTheme().card">
+      <text class="font-mono text-xs" :style="mTheme().secondary" :text="'ProjectsHQ ' + appVersion"></text>
+      <a class="py-1" @click="openExternalUrl(hostUrl().replace(/\/+$/, '') + '/dashboard')">
+        <text class="font-medium text-xs" :style="mTheme().accentText">Open Web</text>
       </a>
     </view>
   </scroll-view>

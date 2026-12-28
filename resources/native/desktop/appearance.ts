@@ -46,7 +46,6 @@ export const defaultThemes = appearance.defaults
 export const paletteFor = appearance.paletteFor
 export const themeOptions = appearance.themeOptions
 export const themeSwatches = appearance.themeSwatches
-export const selectTheme = appearance.selectTheme
 export const desktopTheme = appearance.desktopTheme
 export const desktopThemeCss = appearance.cssVariables
 export const interfaceOptions = appearance.interfaceOptions
@@ -58,10 +57,69 @@ export const selectCompactSidebar = appearance.selectCompactSidebar
 export const selectedLook = appearance.look
 export const lookFromMessage = appearance.lookFromMessage
 
+const LEGACY_MOBILE_THEME_KEY = 'projectshq.mobile.theme'
+const APPEARANCE_MODE_STORAGE_KEY = 'projectshq.desktop.appearanceMode'
+const appearanceListeners = new Set<() => void>()
+
+function emitAppearanceChange(): void {
+  for (const listener of appearanceListeners) {
+    try {
+      listener()
+    }
+    catch {}
+  }
+}
+
+/** Subscribe to appearance and Rex theme changes within the same native app process. */
+export function onAppearanceChange(listener: () => void): () => void {
+  appearanceListeners.add(listener)
+  return () => appearanceListeners.delete(listener)
+}
+
+export function selectTheme(scheme: Scheme, value: string): string {
+  const id = appearance.selectTheme(scheme, value)
+  emitAppearanceChange()
+  return id
+}
+
+/**
+ * Reads the shared Rex look for mobile screens, preserving any pre-upgrade
+ * `projectshq.mobile.theme` choice without resetting it on first launch.
+ */
+export function selectedMobileLook() {
+  const savedMode = readCraftStorage(APPEARANCE_MODE_STORAGE_KEY)
+  if (!savedMode) {
+    const legacy = readCraftStorage(LEGACY_MOBILE_THEME_KEY)
+    if (legacy === 'light' || legacy === 'dark' || legacy === 'system')
+      appearance.selectAppearanceMode(legacy)
+  }
+  return appearance.look()
+}
+
+/** Updates system/light/dark mode on mobile, notifies the native host, and syncs open tabs. */
+export function selectMobileAppearanceMode(mode: DesktopAppearanceMode): DesktopAppearanceMode {
+  const next = appearance.selectAppearanceMode(mode)
+  writeCraftStorage(LEGACY_MOBILE_THEME_KEY, next)
+  try {
+    const bridge = (globalThis as Record<string, any>).craft
+    bridge?.window?.setAppearance?.(next)
+    bridge?.app?.setAppearance?.(next)
+  }
+  catch {}
+  emitAppearanceChange()
+  return next
+}
+
+/** Updates the active Rex theme for one scheme on mobile and syncs open tabs. */
+export function selectMobileTheme(scheme: Scheme, id: string): string {
+  return selectTheme(scheme, id)
+}
+
 /** How the window is dressed around its theme. */
 export type WindowDress = Pick<DesktopInterfacePrefs, 'style' | 'paneMaterial'> & { tint: boolean }
 
 const PLAIN_DRESS: WindowDress = { style: 'glass', paneMaterial: 'glass', tint: true }
+const OPAQUE_DRESS: WindowDress = { style: 'classic', paneMaterial: 'regular', tint: true }
 
 const appearanceCache = new Map<string, ReturnType<typeof buildDesktopAppearance>>()
 
@@ -136,6 +194,60 @@ export function desktopAppearance(dark: boolean, id?: string | null, dress: Wind
   if (appearanceCache.size > 48)
     appearanceCache.clear()
   appearanceCache.set(key, built)
+  return built
+}
+
+const mobileAppearanceCache = new Map<string, ReturnType<typeof buildMobileAppearance>>()
+
+function buildMobileAppearance(dark: boolean, id?: string | null) {
+  const rex = desktopAppearance(dark, id, OPAQUE_DRESS)
+  return {
+    id: rex.id,
+    name: rex.name,
+    appearance: rex.appearance,
+    backgroundHex: rex.backgroundHex,
+    foregroundHex: rex.foregroundHex,
+    accentHex: rex.accentSolid,
+    accentTextHex: rex.accent.color,
+    mutedHex: rex.contentSecondary,
+    successHex: rex.success.color,
+    warningHex: rex.warning.color,
+    dangerHex: rex.danger.color,
+    canvas: { backgroundColor: rex.terminalBackground },
+    header: { backgroundColor: rex.surfaceRaised, borderColor: rex.strokeSubtle },
+    card: { backgroundColor: rex.surfaceRaised, borderColor: rex.strokeSubtle },
+    surface: { backgroundColor: rex.surfaceSubtle, borderColor: rex.strokeSubtle },
+    field: { backgroundColor: rex.surfaceSubtle, borderColor: rex.strokeSubtle, color: rex.content },
+    chip: { backgroundColor: rex.surfaceSubtle, borderColor: rex.strokeSubtle },
+    chipActive: { backgroundColor: rex.accentSolid, borderColor: rex.accentSolid },
+    accentChip: { backgroundColor: rex.accentContainer, borderColor: rex.accentRing },
+    primaryBtn: { backgroundColor: rex.accentSolid },
+    onPrimary: { color: rex.accentOnSolid },
+    text: { color: rex.content },
+    secondary: { color: rex.contentSecondary },
+    accentText: { color: rex.accent.color },
+    line: { borderColor: rex.strokeSubtle },
+    dangerTint: { backgroundColor: rex.dangerContainer, borderColor: rex.danger.color },
+    warningTint: { backgroundColor: rex.warningContainer, borderColor: rex.warning.color },
+    dangerText: { color: rex.danger.color },
+    warningText: { color: rex.warning.color },
+    successText: { color: rex.success.color },
+    priorities: rex.priorities,
+  }
+}
+
+/** ProjectsHQ's mobile screen surfaces derived from the shared Rex catalog (memoized). */
+export function mobileAppearance(dark: boolean, id?: string | null) {
+  const scheme: Scheme = dark ? 'dark' : 'light'
+  const resolvedId = id ?? appearance.selectedTheme(scheme)
+  const key = `${scheme}:${resolvedId}`
+  const cached = mobileAppearanceCache.get(key)
+  if (cached)
+    return cached
+  const built = buildMobileAppearance(dark, resolvedId)
+  if (mobileAppearanceCache.size > 48)
+    mobileAppearanceCache.clear()
+  mobileAppearanceCache.set(key, built)
   return built
 }
 

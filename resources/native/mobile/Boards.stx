@@ -1,4 +1,5 @@
 <script client>
+import type { DesktopScheme } from '@stacksjs/stx/native/desktop'
 import type {
   BoardSnapshot,
   CardPriority,
@@ -72,14 +73,22 @@ import {
 } from '../projectshq-client'
 import {
   copyToClipboard,
+  desktopScheme,
   getDefaultCardPriority,
   getDefaultPostToGitHub,
   navigateMobileTab,
   onAppLifecycleChange,
+  onDesktopScheme,
   onNativeOpenUrl,
   shareNativeContent,
   takePendingMobileTarget,
 } from '../desktop-sync'
+import { mobileAppearance, onAppearanceChange, selectedMobileLook } from '../desktop/appearance'
+
+const systemScheme = state<DesktopScheme>(desktopScheme())
+const look = state(selectedMobileLook())
+const activeScheme = derived<DesktopScheme>(() => look().appearanceMode === 'system' ? systemScheme() : look().appearanceMode as DesktopScheme)
+const mTheme = derived(() => mobileAppearance(activeScheme() === 'dark', look()[activeScheme()]))
 
 const profile = state<ProjectsProfile | null>(activeProfile())
 const workspace = state<WorkspaceBootstrap | null>(null)
@@ -354,14 +363,14 @@ function columnSymbolColor(col: ProjectsColumn | undefined): string {
     return '#f97316'
   const text = `${col.slug || ''} ${col.name || ''}`.toLowerCase()
   if (/cancel|wont|duplicate|drop|archive/.test(text))
-    return '#8f95a5'
+    return mTheme().mutedHex
   if (col.github_state_mapping === 'closed' || /\b(done|complete|closed|shipped|resolved)\b/.test(text))
-    return '#4a52d6'
+    return mTheme().accentHex
   if (/review|qa|test|verify/.test(text))
-    return '#10b981'
+    return mTheme().successHex
   if (col.state_category === 'started' || /progress|doing|active|working|dev|build/.test(text))
-    return '#f59e0b'
-  return '#8f95a5'
+    return mTheme().warningHex
+  return mTheme().mutedHex
 }
 
 function prioritySymbol(priority: string | null | undefined): string {
@@ -371,10 +380,10 @@ function prioritySymbol(priority: string | null | undefined): string {
 function prioritySymbolColor(priority: string | null | undefined): string {
   const p = String(priority || '').toLowerCase()
   if (p === 'urgent')
-    return '#e5484d'
+    return mTheme().dangerHex
   if (p === 'high')
-    return '#f97316'
-  return '#8f95a5'
+    return mTheme().warningHex
+  return mTheme().mutedHex
 }
 
 const normalizedLabelsCache = new WeakMap<ProjectsCard, Array<{ name: string, color: string }>>()
@@ -1339,6 +1348,8 @@ onMount(() => {
     }
     void refresh().then(() => consumePendingMobileTarget())
   }
+  const stopScheme = onDesktopScheme(next => systemScheme.set(next))
+  const stopAppearance = onAppearanceChange(() => look.set(selectedMobileLook()))
   const stop = onProfileChange(() => {
     if (!sameAccount(profile(), activeProfile()))
       void refresh()
@@ -1407,6 +1418,8 @@ onMount(() => {
       clearTimeout(globalSearchTimer)
       globalSearchTimer = null
     }
+    stopScheme()
+    stopAppearance()
     stop()
     stopLifecycle()
     stopUrls()
@@ -1414,86 +1427,86 @@ onMount(() => {
 })
 </script>
 
-<div data-native="KeyboardAvoidingView" class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]">
-<scroll-view class="flex-1 bg-[#f6f7f9] dark:bg-[#0b0c0e]" :refreshing="loading()" @refresh="refresh">
-  <view class="pb-4 pt-5 px-4 bg-white dark:bg-[#111215] border-b border-black/10 dark:border-white/10">
+<div data-native="KeyboardAvoidingView" class="flex-1" :style="mTheme().canvas">
+<scroll-view testID="mobile-boards-scroll" class="flex-1" :style="mTheme().canvas" :refreshing="loading()" @refresh="refresh">
+  <view class="pb-4 pt-5 px-4 border-b" :style="mTheme().header">
     <view class="flex-row items-center justify-between">
       <view class="flex-1 pr-3">
-        <a testID="team-switcher" accessibilityLabel="Switch team" class="flex-row gap-1.5 items-center py-1" @click="if (teams().length > 1) switcherOpen.set(!switcherOpen())">
-          <text class="font-semibold text-neutral-900 text-xl dark:text-white" :text="workspace()?.team?.name || workspace()?.workspace.name || 'ProjectsHQ'"></text>
+        <a testID="team-switcher" accessibilityLabel="Switch team" class="flex-row gap-1.5 items-center py-1.5" @click="if (teams().length > 1) switcherOpen.set(!switcherOpen())">
+          <text class="font-semibold text-xl" :style="mTheme().text" :text="workspace()?.team?.name || workspace()?.workspace.name || 'ProjectsHQ'"></text>
           @if(teams().length > 1)
-            <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.down'" class="h-[12px] w-[12px]" style="color: #8f95a5" aria-hidden="true" />
+            <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.down'" class="h-[12px] w-[12px]" :style="mTheme().secondary" aria-hidden="true" />
           @endif
         </a>
-        <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="workspace() ? ('Synced ' + formatRelativeTime(syncedAt() || workspace()?.fetchedAt)) : 'Projects'"></text>
+        <text class="text-xs" :style="mTheme().secondary" :text="workspace() ? ('Synced ' + formatRelativeTime(syncedAt() || workspace()?.fetchedAt)) : 'Projects'"></text>
       </view>
       <view class="flex-row gap-2">
         @if(profile())
-          <a class="px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="const next = !composerOpen(); composerOpen.set(next); const p = profile(); const bId = activeBoardId(); if (next && p && bId) void loadMobileTemplatesAndLabels(p, bId)">
-            <text class="font-semibold text-white text-xs">+ Issue</text>
+          <a class="px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="const next = !composerOpen(); composerOpen.set(next); const p = profile(); const bId = activeBoardId(); if (next && p && bId) void loadMobileTemplatesAndLabels(p, bId)">
+            <text class="font-semibold text-xs" :style="mTheme().onPrimary">+ Issue</text>
           </a>
         @endif
-        <a class="px-3 py-1.5 bg-neutral-100 dark:bg-[#1a1b20] border border-black/10 rounded-lg dark:border-white/10" @click="refresh">
-          <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200" :text="loading() ? '...' : 'Sync'"></text>
+        <a class="px-3.5 py-2 border rounded-lg" :style="mTheme().chip" @click="refresh">
+          <text class="font-medium text-xs" :style="mTheme().text" :text="loading() ? '...' : 'Sync'"></text>
         </a>
       </view>
     </view>
 
     @if(switcherOpen() && teams().length > 1)
-      <view class="gap-1 mt-3 p-1.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+      <view class="gap-1 mt-3 p-1.5 border rounded-xl" :style="mTheme().surface">
         @foreach(teams() as t)
-          <a :testID="'select-team-' + t.id" class="flex-row items-center justify-between px-3 py-2.5 rounded-lg" :class="workspace()?.team?.id === t.id ? 'bg-[#4a52d6]/15' : ''" @click="switchTeam(t.id)">
-            <text class="font-medium text-neutral-900 text-xs dark:text-white" :text="t.name"></text>
-            <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :text="workspace()?.team?.id === t.id ? 'Current' : t.role"></text>
+          <a :testID="'select-team-' + t.id" class="flex-row items-center justify-between px-3 py-2.5 rounded-lg" :style="workspace()?.team?.id === t.id ? mTheme().accentChip : {}" @click="switchTeam(t.id)">
+            <text class="font-medium text-xs" :style="mTheme().text" :text="t.name"></text>
+            <text class="text-[11px]" :style="workspace()?.team?.id === t.id ? mTheme().accentText : mTheme().secondary" :text="workspace()?.team?.id === t.id ? 'Current' : t.role"></text>
           </a>
         @endforeach
         @if(visibleCards().length > visibleCardLimit())
-          <a class="items-center py-2.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
-            <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
+          <a class="items-center py-2.5 border rounded-xl" :style="mTheme().card" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
+            <text class="font-medium text-xs" :style="mTheme().accentText" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
           </a>
         @endif
       </view>
     @endif
     @if(!workspace() && profile()?.activeTeamId && !loading())
-      <a class="py-3" @click="switchTeam()"><text class="text-[#4a52d6] dark:text-[#a5b4fc] text-xs">Reload available teams</text></a>
+      <a class="py-3" @click="switchTeam()"><text class="text-xs" :style="mTheme().accentText">Reload available teams</text></a>
     @endif
     @if(boards().length > 0)
       <view class="flex-row flex-wrap gap-1.5 mt-3">
         @foreach(boards() as b)
-          <a :testID="'project-' + b.id" class="px-2.5 py-1.5 border rounded-lg" :class="activeBoard()?.id === b.id ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="selectBoard(b.id)">
-            <text class="font-medium text-xs" :class="activeBoard()?.id === b.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="b.name"></text>
+          <a :testID="'project-' + b.id" class="px-3 py-2 border rounded-lg" :style="activeBoard()?.id === b.id ? mTheme().chipActive : mTheme().chip" @click="selectBoard(b.id)">
+            <text class="font-medium text-xs" :style="activeBoard()?.id === b.id ? mTheme().onPrimary : mTheme().text" :text="b.name"></text>
           </a>
         @endforeach
-        <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/15 border-dashed rounded-lg dark:border-white/15" @click="newProjectOpen.set(!newProjectOpen())">
-          <text class="font-medium text-neutral-600 text-xs dark:text-neutral-300">+ Project</text>
+        <a class="px-3 py-2 border border-dashed rounded-lg" :style="mTheme().chip" @click="newProjectOpen.set(!newProjectOpen())">
+          <text class="font-medium text-xs" :style="mTheme().secondary">+ Project</text>
         </a>
-        <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" @click="void toggleMobileArchived()">
-          <text class="font-medium text-neutral-600 text-xs dark:text-neutral-300">Archived</text>
+        <a class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="void toggleMobileArchived()">
+          <text class="font-medium text-xs" :style="mTheme().secondary">Archived</text>
         </a>
       </view>
     @endif
     @if(profile() && newProjectOpen())
       <view class="flex-row gap-2 mt-2.5">
-        <text-input class="flex-1 px-3 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="New project name..." :value="newProjectName()" @input="newProjectName.set(readEventText($event))"></text-input>
-        <a class="items-center justify-center px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="void createMobileProject()">
-          <text class="font-semibold text-white text-xs" :text="newProjectBusy() ? '...' : 'Create'"></text>
+        <text-input class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="New project name..." :value="newProjectName()" @input="newProjectName.set(readEventText($event))"></text-input>
+        <a class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="void createMobileProject()">
+          <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="newProjectBusy() ? '...' : 'Create'"></text>
         </a>
       </view>
     @endif
 
     @if(profile())
       <view class="flex-row gap-2 mt-3.5">
-        <view class="flex-1 p-2.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/8 rounded-lg dark:border-white/10">
-          <text class="text-[11px] text-neutral-500 dark:text-neutral-400">Open</text>
-          <text class="mt-0.5 font-mono font-semibold text-lg text-neutral-900 dark:text-white" :text="formatCount(stats().openCards)"></text>
+        <view class="flex-1 p-2.5 border rounded-lg" :style="mTheme().surface">
+          <text class="text-[11px]" :style="mTheme().secondary">Open</text>
+          <text class="mt-0.5 font-mono font-semibold text-lg" :style="mTheme().text" :text="formatCount(stats().openCards)"></text>
         </view>
-        <view class="flex-1 p-2.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/8 rounded-lg dark:border-white/10">
-          <text class="text-[11px] text-neutral-500 dark:text-neutral-400">In Progress</text>
-          <text class="mt-0.5 font-mono font-semibold text-lg text-neutral-900 dark:text-white" :text="formatCount(stats().inProgressCards)"></text>
+        <view class="flex-1 p-2.5 border rounded-lg" :style="mTheme().surface">
+          <text class="text-[11px]" :style="mTheme().secondary">In Progress</text>
+          <text class="mt-0.5 font-mono font-semibold text-lg" :style="mTheme().text" :text="formatCount(stats().inProgressCards)"></text>
         </view>
-        <view class="flex-1 p-2.5 bg-[#f6f7f9] dark:bg-[#16171b] border border-black/8 rounded-lg dark:border-white/10">
-          <text class="text-[11px] text-neutral-500 dark:text-neutral-400">GitHub</text>
-          <text class="mt-0.5 font-mono font-semibold text-lg text-neutral-900 dark:text-white" :text="formatCount(stats().githubSyncedCards)"></text>
+        <view class="flex-1 p-2.5 border rounded-lg" :style="mTheme().surface">
+          <text class="text-[11px]" :style="mTheme().secondary">GitHub</text>
+          <text class="mt-0.5 font-mono font-semibold text-lg" :style="mTheme().text" :text="formatCount(stats().githubSyncedCards)"></text>
         </view>
       </view>
     @endif
@@ -1501,121 +1514,121 @@ onMount(() => {
 
   <view class="pb-8 pt-4 px-4">
     @if(pendingPush().length)
-      <view class="gap-2 mb-3 p-3 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 rounded-xl dark:border-amber-800/60">
-        <text class="text-amber-950 text-xs dark:text-amber-100" :text="pendingPush()[0]?.message"></text>
+      <view class="gap-2 mb-3 p-3 border rounded-xl" :style="mTheme().warningTint">
+        <text class="text-xs" :style="mTheme().text" :text="pendingPush()[0]?.message"></text>
         <view class="flex-row gap-3">
-          <a class="py-1" @click="if (!pushing()) pendingPush.set(pendingPush().slice(1))"><text class="font-medium text-amber-900 text-xs dark:text-amber-200">Dismiss</text></a>
-          <a class="py-1" @click="retryPush"><text class="font-semibold text-amber-950 text-xs dark:text-amber-100" :text="pushing() ? 'Retrying...' : 'Retry GitHub'"></text></a>
+          <a class="py-1.5" @click="if (!pushing()) pendingPush.set(pendingPush().slice(1))"><text class="font-medium text-xs" :style="mTheme().secondary">Dismiss</text></a>
+          <a class="py-1.5" @click="retryPush"><text class="font-semibold text-xs" :style="mTheme().warningText" :text="pushing() ? 'Retrying...' : 'Retry GitHub'"></text></a>
         </view>
       </view>
     @endif
     @if(errorText())
-      <view class="mb-3 p-3 bg-red-50 dark:bg-red-950/60 border border-red-200 rounded-xl dark:border-red-800/60">
-        <text class="text-red-700 text-xs dark:text-red-200" :text="errorText()"></text>
+      <view class="mb-3 p-3 border rounded-xl" :style="mTheme().dangerTint">
+        <text class="text-xs" :style="mTheme().dangerText" :text="errorText()"></text>
       </view>
     @endif
 
     @if(noticeText())
-      <view class="flex-row gap-2 items-center justify-between mb-3 p-3 bg-[#4a52d6]/10 border border-[#4a52d6]/30 rounded-xl">
-        <text class="flex-1 font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="noticeText()"></text>
+      <view class="flex-row gap-2 items-center justify-between mb-3 p-3 border rounded-xl" :style="mTheme().accentChip">
+        <text class="flex-1 font-medium text-xs" :style="mTheme().accentText" :text="noticeText()"></text>
         @if(lastArchivedCard())
-          <a class="px-2.5 py-1 bg-[#4a52d6] rounded-lg" @click="const a = lastArchivedCard(); if (a) void restoreArchivedMobileCard(a.id, a.cardKey)">
-            <text class="font-semibold text-[11px] text-white">Undo</text>
+          <a class="px-2.5 py-1.5 rounded-lg" :style="mTheme().primaryBtn" @click="const a = lastArchivedCard(); if (a) void restoreArchivedMobileCard(a.id, a.cardKey)">
+            <text class="font-semibold text-[11px]" :style="mTheme().onPrimary">Undo</text>
           </a>
         @endif
       </view>
     @endif
     @if(profile() && archivedOpen())
-      <view class="gap-2 mb-3 p-3 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+      <view class="gap-2 mb-3 p-3 border rounded-xl" :style="mTheme().card">
         <view class="flex-row items-center justify-between">
-          <text class="font-semibold text-neutral-900 text-xs dark:text-white" :text="'Archived Issues (' + archivedCards().length + ')'"></text>
-          <a @click="archivedOpen.set(false)"><text class="text-neutral-500 text-xs">Close</text></a>
+          <text class="font-semibold text-xs" :style="mTheme().text" :text="'Archived Issues (' + archivedCards().length + ')'"></text>
+          <a class="py-1" @click="archivedOpen.set(false)"><text class="text-xs" :style="mTheme().secondary">Close</text></a>
         </view>
         @if(archivedLoading())
-          <text class="text-neutral-500 text-xs">Loading archived issues...</text>
+          <text class="text-xs" :style="mTheme().secondary">Loading archived issues...</text>
         @endif
         @if(!archivedLoading() && archivedCards().length === 0)
-          <text class="text-neutral-500 text-xs">No archived issues in this project.</text>
+          <text class="text-xs" :style="mTheme().secondary">No archived issues in this project.</text>
         @endif
         @foreach(archivedCards().slice(0, 15) as ac)
-          <view class="flex-row gap-2 items-center justify-between py-1.5 border-black/8 border-t dark:border-white/10">
-            <text class="font-mono text-[11px] text-neutral-500" :text="ac.card_key"></text>
-            <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="ac.title"></text>
-            <a class="px-2 py-1 bg-[#4a52d6]/15 rounded-lg" @click="void restoreArchivedMobileCard(ac.id, ac.card_key)">
-              <text class="font-medium text-[#4a52d6] text-[11px] dark:text-[#a5b4fc]">Restore</text>
+          <view class="flex-row gap-2 items-center justify-between py-2 border-t" :style="mTheme().line">
+            <text class="font-mono text-[11px]" :style="mTheme().secondary" :text="ac.card_key"></text>
+            <text class="flex-1 text-xs" :style="mTheme().text" :text="ac.title"></text>
+            <a class="px-2.5 py-1 border rounded-lg" :style="mTheme().accentChip" @click="void restoreArchivedMobileCard(ac.id, ac.card_key)">
+              <text class="font-medium text-[11px]" :style="mTheme().accentText">Restore</text>
             </a>
           </view>
         @endforeach
         @if(visibleCards().length > visibleCardLimit())
-          <a class="items-center py-2.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
-            <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
+          <a class="items-center py-2.5 border rounded-xl" :style="mTheme().card" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
+            <text class="font-medium text-xs" :style="mTheme().accentText" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
           </a>
         @endif
       </view>
     @endif
 
     @if(!profile())
-      <view class="gap-2.5 p-5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-        <text class="font-semibold text-base text-neutral-900 dark:text-white">Sign in to ProjectsHQ</text>
-        <text class="text-neutral-500 text-sm dark:text-neutral-400">Open Settings to sign in with your account or paste a bearer token.</text>
-        <a class="items-center mt-2 py-2.5 bg-[#4a52d6] rounded-lg" @click="navigateMobileTab('/settings')">
-          <text class="font-semibold text-sm text-white">Open Settings</text>
+      <view class="gap-2.5 p-5 border rounded-xl" :style="mTheme().card">
+        <text class="font-semibold text-base" :style="mTheme().text">Sign in to ProjectsHQ</text>
+        <text class="text-sm" :style="mTheme().secondary">Open Settings to sign in with your account or paste a bearer token.</text>
+        <a class="items-center mt-2 py-2.5 rounded-lg" :style="mTheme().primaryBtn" @click="navigateMobileTab('/settings')">
+          <text class="font-semibold text-sm" :style="mTheme().onPrimary">Open Settings</text>
         </a>
       </view>
     @endif
 
     @if(profile() && composerOpen())
-      <view class="gap-2.5 mb-4 p-3.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-        <text class="font-semibold text-neutral-900 text-sm dark:text-white">New Issue</text>
+      <view class="gap-2.5 mb-4 p-3.5 border rounded-xl" :style="mTheme().card">
+        <text class="font-semibold text-sm" :style="mTheme().text">New Issue</text>
         @if(boardTemplates().length > 0)
           <view class="flex-row flex-wrap gap-1.5">
             @foreach(boardTemplates() as tpl)
-              <a class="px-2.5 py-1 rounded-full" :class="composerTemplateId() === tpl.id ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="applyMobileTemplate(tpl)">
-                <text class="font-medium text-[11px]" :class="composerTemplateId() === tpl.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="tpl.name"></text>
+              <a class="px-2.5 py-1.5 border rounded-full" :style="composerTemplateId() === tpl.id ? mTheme().chipActive : mTheme().chip" @click="applyMobileTemplate(tpl)">
+                <text class="font-medium text-[11px]" :style="composerTemplateId() === tpl.id ? mTheme().onPrimary : mTheme().text" :text="tpl.name"></text>
               </a>
             @endforeach
           </view>
         @endif
-        <text-input class="px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Issue title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))"></text-input>
-        <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Description (optional)..." :value="composerDescription()" @input="composerDescription.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-sm border rounded-lg" :style="mTheme().field" placeholder="Issue title..." :value="composerTitle()" @input="composerTitle.set(readEventText($event))"></text-input>
+        <text-input class="px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Description (optional)..." :value="composerDescription()" @input="composerDescription.set(readEventText($event))"></text-input>
         <view class="flex-row gap-2">
-          <text-input class="flex-1 px-3 py-2 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Due YYYY-MM-DD" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))"></text-input>
-          <text-input class="px-3 py-2 w-20 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Pts" :value="composerPoints()" @input="composerPoints.set(readEventText($event))"></text-input>
+          <text-input class="flex-1 px-3 py-2 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="Due YYYY-MM-DD" :value="composerDueDate()" @input="composerDueDate.set(readEventText($event))"></text-input>
+          <text-input class="px-3 py-2 w-20 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="Pts" :value="composerPoints()" @input="composerPoints.set(readEventText($event))"></text-input>
         </view>
         <view class="flex-row flex-wrap gap-1.5">
           @foreach(mobileCardTypes as ct)
-            <a class="px-2.5 py-1 rounded-lg" :class="composerType() === ct ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="composerType.set(ct)">
-              <text class="capitalize font-medium text-[11px]" :class="composerType() === ct ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="ct"></text>
+            <a class="px-2.5 py-1.5 border rounded-lg" :style="composerType() === ct ? mTheme().chipActive : mTheme().chip" @click="composerType.set(ct)">
+              <text class="capitalize font-medium text-[11px]" :style="composerType() === ct ? mTheme().onPrimary : mTheme().text" :text="ct"></text>
             </a>
           @endforeach
         </view>
         @if(columns().length > 1)
           <view class="flex-row flex-wrap gap-1.5">
             @foreach(columns() as col)
-              <a class="px-2.5 py-1 rounded-lg" :class="(composerColumnId() ?? columnFilter() ?? columns()[0]?.id) === col.id ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="composerColumnId.set(col.id)">
-                <text class="font-medium text-xs" :class="(composerColumnId() ?? columnFilter() ?? columns()[0]?.id) === col.id ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="col.name"></text>
+              <a class="px-2.5 py-1.5 border rounded-lg" :style="(composerColumnId() ?? columnFilter() ?? columns()[0]?.id) === col.id ? mTheme().chipActive : mTheme().chip" @click="composerColumnId.set(col.id)">
+                <text class="font-medium text-xs" :style="(composerColumnId() ?? columnFilter() ?? columns()[0]?.id) === col.id ? mTheme().onPrimary : mTheme().text" :text="col.name"></text>
               </a>
             @endforeach
           </view>
         @endif
         <view class="flex-row flex-wrap gap-1.5">
           @foreach(priorityOptions() as pr)
-            <a class="px-2.5 py-1.5 rounded-lg" :class="composerPriority() === pr ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="composerPriority.set(pr)">
-              <text class="capitalize font-medium text-xs" :class="composerPriority() === pr ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="pr"></text>
+            <a class="px-2.5 py-1.5 border rounded-lg" :style="composerPriority() === pr ? mTheme().chipActive : mTheme().chip" @click="composerPriority.set(pr)">
+              <text class="capitalize font-medium text-xs" :style="composerPriority() === pr ? mTheme().onPrimary : mTheme().text" :text="pr"></text>
             </a>
           @endforeach
           @if(publishDestination())
-            <a class="px-2.5 py-1.5 rounded-lg" :class="composerPostGitHub() ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="composerPostGitHub.set(!composerPostGitHub())">
-              <text class="font-medium text-xs" :class="composerPostGitHub() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="composerPostGitHub() ? ('Post to ' + publishDestination()) : 'GitHub: OFF'"></text>
+            <a class="px-2.5 py-1.5 border rounded-lg" :style="composerPostGitHub() ? mTheme().chipActive : mTheme().chip" @click="composerPostGitHub.set(!composerPostGitHub())">
+              <text class="font-medium text-xs" :style="composerPostGitHub() ? mTheme().onPrimary : mTheme().text" :text="composerPostGitHub() ? ('Post to ' + publishDestination()) : 'GitHub: OFF'"></text>
             </a>
           @endif
         </view>
         <view class="flex-row gap-2">
-          <a class="flex-1 items-center py-2 bg-[#4a52d6] rounded-lg" @click="createMobileCard">
-            <text class="font-semibold text-white text-xs" :text="composerBusy() ? 'Creating...' : 'Create Issue'"></text>
+          <a class="flex-1 items-center py-2.5 rounded-lg" :style="mTheme().primaryBtn" @click="createMobileCard">
+            <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="composerBusy() ? 'Creating...' : 'Create Issue'"></text>
           </a>
-          <a class="items-center px-3.5 py-2 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="composerOpen.set(false)">
-            <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300">Cancel</text>
+          <a class="items-center px-3.5 py-2.5 border rounded-lg" :style="mTheme().chip" @click="composerOpen.set(false)">
+            <text class="font-medium text-xs" :style="mTheme().text">Cancel</text>
           </a>
         </view>
       </view>
@@ -1625,58 +1638,58 @@ onMount(() => {
       <!-- Search & Controls -->
       <view class="gap-2 mb-3">
         <view class="flex-row gap-2 items-center">
-          <text-input class="flex-1 px-3 py-2 text-neutral-900 text-sm dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" :placeholder="globalSearchMode() ? 'Search across all projects...' : 'Filter issues, #key, or is:github...'" :value="searchQuery()" @input="setMobileSearchInput(readEventText($event))"></text-input>
-          <a class="px-2.5 py-2 border rounded-lg" :class="globalSearchMode() ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="globalSearchMode.set(!globalSearchMode()); setMobileSearchInput(searchQuery())">
-            <text class="font-medium text-xs" :class="globalSearchMode() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="globalSearchMode() ? 'All' : 'Board'"></text>
+          <text-input class="flex-1 px-3 py-2 text-sm border rounded-lg" :style="mTheme().field" :placeholder="globalSearchMode() ? 'Search across all projects...' : 'Filter issues, #key, or is:github...'" :value="searchQuery()" @input="setMobileSearchInput(readEventText($event))"></text-input>
+          <a class="px-3 py-2 border rounded-lg" :style="globalSearchMode() ? mTheme().chipActive : mTheme().card" @click="globalSearchMode.set(!globalSearchMode()); setMobileSearchInput(searchQuery())">
+            <text class="font-medium text-xs" :style="globalSearchMode() ? mTheme().onPrimary : mTheme().text" :text="globalSearchMode() ? 'All' : 'Board'"></text>
           </a>
         </view>
         @if(globalSearchMode() && (globalSearching() || globalResults().length > 0))
-          <view class="gap-1.5 p-2.5 bg-white dark:bg-[#16171b] border border-[#4a52d6]/30 rounded-xl">
-            <text class="font-medium text-[#4a52d6] text-[11px] dark:text-[#a5b4fc]" :text="globalSearching() ? 'Searching workspace...' : ('Workspace matches (' + globalResults().length + ')')"></text>
+          <view class="gap-1.5 p-2.5 border rounded-xl" :style="mTheme().card">
+            <text class="font-medium text-[11px]" :style="mTheme().accentText" :text="globalSearching() ? 'Searching workspace...' : ('Workspace matches (' + globalResults().length + ')')"></text>
             @foreach(globalResults() as hit)
-              <a class="flex-row gap-2 items-center py-1.5 border-black/8 border-t dark:border-white/10" @click="void openGlobalResult(hit)">
-                <text class="font-mono text-[11px] text-neutral-500" :text="hit.card_key"></text>
-                <text class="flex-1 font-medium text-neutral-900 text-xs dark:text-white" :text="hit.title"></text>
+              <a class="flex-row gap-2 items-center py-2 border-t" :style="mTheme().line" @click="void openGlobalResult(hit)">
+                <text class="font-mono text-[11px]" :style="mTheme().secondary" :text="hit.card_key"></text>
+                <text class="flex-1 font-medium text-xs" :style="mTheme().text" :text="hit.title"></text>
               </a>
             @endforeach
           </view>
         @endif
         <view class="flex-row flex-wrap gap-1.5">
-          <a class="px-2.5 py-1 border rounded-full" :class="columnFilter() === null ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="columnFilter.set(null)">
-            <text class="font-medium text-xs" :class="columnFilter() === null ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="'All (' + cards().length + ')'"></text>
+          <a class="px-3 py-1.5 border rounded-full" :style="columnFilter() === null ? mTheme().chipActive : mTheme().card" @click="columnFilter.set(null)">
+            <text class="font-medium text-xs" :style="columnFilter() === null ? mTheme().onPrimary : mTheme().text" :text="'All (' + cards().length + ')'"></text>
           </a>
           @foreach(columns() as col)
-            <a class="px-2.5 py-1 border rounded-full" :class="Number(columnFilter()) === Number(col.id) ? 'bg-[#4a52d6] border-[#4a52d6]' : (col.wip_limit && columnCount(col.id) > col.wip_limit ? 'bg-red-500/10 border-red-500/40' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10')" @click="columnFilter.set(col.id)">
-              <text class="font-medium text-xs" :class="Number(columnFilter()) === Number(col.id) ? 'text-white' : (col.wip_limit && columnCount(col.id) > col.wip_limit ? 'text-red-500' : 'text-neutral-700 dark:text-neutral-300')" :text="col.name + ' (' + columnCount(col.id) + (col.wip_limit ? '/' + col.wip_limit : '') + ')'"></text>
+            <a class="px-3 py-1.5 border rounded-full" :style="Number(columnFilter()) === Number(col.id) ? mTheme().chipActive : (col.wip_limit && columnCount(col.id) > col.wip_limit ? mTheme().dangerTint : mTheme().card)" @click="columnFilter.set(col.id)">
+              <text class="font-medium text-xs" :style="Number(columnFilter()) === Number(col.id) ? mTheme().onPrimary : (col.wip_limit && columnCount(col.id) > col.wip_limit ? mTheme().dangerText : mTheme().text)" :text="col.name + ' (' + columnCount(col.id) + (col.wip_limit ? '/' + col.wip_limit : '') + ')'"></text>
             </a>
           @endforeach
-          <a class="px-2.5 py-1 bg-white dark:bg-[#16171b] border border-black/15 border-dashed rounded-full dark:border-white/15" @click="newColumnOpen.set(!newColumnOpen())">
-            <text class="font-medium text-neutral-600 text-xs dark:text-neutral-300">+ Column</text>
+          <a class="px-3 py-1.5 border border-dashed rounded-full" :style="mTheme().card" @click="newColumnOpen.set(!newColumnOpen())">
+            <text class="font-medium text-xs" :style="mTheme().secondary">+ Column</text>
           </a>
         </view>
         @if(newColumnOpen())
           <view class="flex-row gap-2">
-            <text-input class="flex-1 px-3 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" placeholder="New column name..." :value="newColumnName()" @input="newColumnName.set(readEventText($event))"></text-input>
-            <a class="items-center justify-center px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="void createMobileColumn()">
-              <text class="font-semibold text-white text-xs" :text="newColumnBusy() ? '...' : 'Add'"></text>
+            <text-input class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="New column name..." :value="newColumnName()" @input="newColumnName.set(readEventText($event))"></text-input>
+            <a class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="void createMobileColumn()">
+              <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="newColumnBusy() ? '...' : 'Add'"></text>
             </a>
           </view>
         @endif
         <view class="flex-row flex-wrap gap-1.5">
-          <a class="px-2.5 py-1 border rounded-full" :class="myIssuesOnly() ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="void toggleMobileMyIssues()">
-            <text class="font-medium text-xs" :class="myIssuesOnly() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="myIssuesLoading() ? 'My Issues…' : 'My Issues'"></text>
+          <a class="px-3 py-1.5 border rounded-full" :style="myIssuesOnly() ? mTheme().chipActive : mTheme().card" @click="void toggleMobileMyIssues()">
+            <text class="font-medium text-xs" :style="myIssuesOnly() ? mTheme().onPrimary : mTheme().text" :text="myIssuesLoading() ? 'My Issues…' : 'My Issues'"></text>
           </a>
-          <a testID="mobile-priority-filter" class="px-2.5 py-1 border rounded-full" :class="priorityFilter() !== 'all' ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="cyclePriorityFilter">
-            <text class="font-medium text-xs" :class="priorityFilter() !== 'all' ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'" :text="priorityFilter() === 'all' ? 'Priority: All' : ('Priority: ' + priorityTone(priorityFilter()).label)"></text>
+          <a testID="mobile-priority-filter" class="px-3 py-1.5 border rounded-full" :style="priorityFilter() !== 'all' ? mTheme().chipActive : mTheme().card" @click="cyclePriorityFilter">
+            <text class="font-medium text-xs" :style="priorityFilter() !== 'all' ? mTheme().onPrimary : mTheme().text" :text="priorityFilter() === 'all' ? 'Priority: All' : ('Priority: ' + priorityTone(priorityFilter()).label)"></text>
           </a>
-          <a class="px-2.5 py-1 border rounded-full" :class="githubOnly() ? 'bg-[#4a52d6] border-[#4a52d6]' : 'bg-white dark:bg-[#16171b] border-black/10 dark:border-white/10'" @click="triggerHaptic('selection'); githubOnly.set(!githubOnly())">
-            <text class="font-medium text-xs" :class="githubOnly() ? 'text-white' : 'text-neutral-700 dark:text-neutral-300'">GitHub Only</text>
+          <a class="px-3 py-1.5 border rounded-full" :style="githubOnly() ? mTheme().chipActive : mTheme().card" @click="triggerHaptic('selection'); githubOnly.set(!githubOnly())">
+            <text class="font-medium text-xs" :style="githubOnly() ? mTheme().onPrimary : mTheme().text">GitHub Only</text>
           </a>
-          <a class="px-2.5 py-1 bg-white dark:bg-[#16171b] border border-black/10 rounded-full dark:border-white/10" @click="cycleSort">
-            <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300" :text="sortLabel()"></text>
+          <a class="px-3 py-1.5 border rounded-full" :style="mTheme().card" @click="cycleSort">
+            <text class="font-medium text-xs" :style="mTheme().text" :text="sortLabel()"></text>
           </a>
-          <a class="px-2.5 py-1 bg-white dark:bg-[#16171b] border border-black/10 rounded-full dark:border-white/10" @click="copyMobileDigest">
-            <text class="font-medium text-xs" :class="digestCopied() ? 'text-emerald-500' : 'text-neutral-700 dark:text-neutral-300'" :text="digestCopied() ? 'Digest Copied' : 'Copy Digest'"></text>
+          <a class="px-3 py-1.5 border rounded-full" :style="mTheme().card" @click="copyMobileDigest">
+            <text class="font-medium text-xs" :style="digestCopied() ? mTheme().successText : mTheme().text" :text="digestCopied() ? 'Digest Copied' : 'Copy Digest'"></text>
           </a>
         </view>
       </view>
@@ -1684,20 +1697,20 @@ onMount(() => {
       <!-- Loading Skeleton -->
       @if(loading() && !boardData())
         <view class="gap-2">
-          <view class="h-16 bg-white dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/8"></view>
-          <view class="h-16 bg-white dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/8"></view>
-          <view class="h-16 bg-white dark:bg-[#16171b] border border-black/8 rounded-xl dark:border-white/8"></view>
+          <view class="h-16 border rounded-xl" :style="mTheme().card"></view>
+          <view class="h-16 border rounded-xl" :style="mTheme().card"></view>
+          <view class="h-16 border rounded-xl" :style="mTheme().card"></view>
         </view>
       @endif
 
       <!-- Cards List -->
       @if(!loading() && visibleCards().length === 0)
-        <view class="gap-2 items-center p-6 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
-          <text class="font-medium text-neutral-900 text-sm dark:text-white">No issues match this filter</text>
-          <text class="text-center text-neutral-500 text-xs dark:text-neutral-400">Tap + Issue above, sync GitHub, or reset active filters.</text>
+        <view class="gap-2 items-center p-6 border rounded-xl" :style="mTheme().card">
+          <text class="font-medium text-sm" :style="mTheme().text">No issues match this filter</text>
+          <text class="text-center text-xs" :style="mTheme().secondary">Tap + Issue above, sync GitHub, or reset active filters.</text>
           @if(columnFilter() !== null || priorityFilter() !== 'all' || myIssuesOnly() || githubOnly() || searchQuery().trim())
-            <a class="mt-1 px-3 py-1.5 bg-[#4a52d6]/15 rounded-lg" @click="clearMobileFilters()">
-              <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]">Clear All Filters</text>
+            <a class="mt-1 px-3 py-2 border rounded-lg" :style="mTheme().accentChip" @click="clearMobileFilters()">
+              <text class="font-medium text-xs" :style="mTheme().accentText">Clear All Filters</text>
             </a>
           @endif
         </view>
@@ -1705,123 +1718,123 @@ onMount(() => {
 
       <view class="gap-2 pb-16">
         @foreach(displayedCards() as card)
-          <view class="overflow-hidden bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10">
+          <view class="overflow-hidden border rounded-xl" :style="mTheme().card">
             <a :testID="'card-' + card.id" class="gap-1.5 p-3.5" @click="toggleCardDetail(card)">
               <view class="flex-row items-center justify-between">
                 <view class="flex-row gap-1.5 items-center">
                   <Icon :symbol="prioritySymbol(card.priority)" class="h-[13px] w-[13px]" :style="{ color: prioritySymbolColor(card.priority) }" aria-hidden="true" />
-                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.card_key"></text>
+                  <text class="font-mono text-xs" :style="mTheme().secondary" :text="card.card_key"></text>
                   <Icon :symbol="columnSymbol(columnById(card.column_id))" class="h-[13px] w-[13px]" :style="{ color: columnSymbolColor(columnById(card.column_id)) }" aria-hidden="true" />
-                  <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="card.column_name || columnName(card.column_id)"></text>
+                  <text class="text-xs" :style="mTheme().secondary" :text="card.column_name || columnName(card.column_id)"></text>
                 </view>
                 <view class="flex-row gap-1.5 items-center">
                   @if(card.github_issue_number)
-                    <view class="px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/8 rounded-full dark:border-white/10">
-                      <text class="font-mono text-[10px] text-neutral-600 dark:text-neutral-300" :text="(card.github_is_pr ? 'PR #' : '#') + card.github_issue_number"></text>
+                    <view class="px-2 py-0.5 border rounded-full" :style="mTheme().chip">
+                      <text class="font-mono text-[10px]" :style="mTheme().secondary" :text="(card.github_is_pr ? 'PR #' : '#') + card.github_issue_number"></text>
                     </view>
                   @endif
                   @if(card.github_pr_review_state === 'approved' || card.github_ci_status)
-                    <view class="px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/8 rounded-full dark:border-white/10">
-                      <text class="font-mono text-[10px]" :class="card.github_ci_status === 'failure' ? 'text-red-500' : 'text-emerald-500'" :text="(card.github_pr_review_state === 'approved' ? '✓ ' : '') + (card.github_ci_status ? ('CI ' + card.github_ci_status) : 'Approved')"></text>
+                    <view class="px-2 py-0.5 border rounded-full" :style="mTheme().chip">
+                      <text class="font-mono text-[10px]" :style="card.github_ci_status === 'failure' ? mTheme().dangerText : mTheme().successText" :text="(card.github_pr_review_state === 'approved' ? '✓ ' : '') + (card.github_ci_status ? ('CI ' + card.github_ci_status) : 'Approved')"></text>
                     </view>
                   @endif
                   @if(card.assignee_name)
-                    <view class="items-center justify-center h-[18px] w-[18px] bg-[#4a52d6] rounded-full">
-                      <text class="font-semibold text-[9px] text-white" :text="memberInitials(card.assignee_name)"></text>
+                    <view class="items-center justify-center h-[18px] w-[18px] rounded-full" :style="mTheme().primaryBtn">
+                      <text class="font-semibold text-[9px]" :style="mTheme().onPrimary" :text="memberInitials(card.assignee_name)"></text>
                     </view>
                   @endif
                 </view>
               </view>
-              <text class="font-medium text-neutral-900 text-sm dark:text-white" :text="card.title"></text>
+              <text class="font-medium text-sm" :style="mTheme().text" :text="card.title"></text>
               @if(normalizedLabels(card).length > 0)
                 <view class="flex-row flex-wrap gap-1">
                   @foreach(normalizedLabels(card) as lbl)
-                    <view class="flex-row gap-1 items-center px-2 py-0.5 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/8 rounded-full dark:border-white/10">
+                    <view class="flex-row gap-1 items-center px-2 py-0.5 border rounded-full" :style="mTheme().chip">
                       <view class="h-[5px] w-[5px] rounded-full" :style="{ backgroundColor: lbl.color }"></view>
-                      <text class="text-[10px] text-neutral-600 dark:text-neutral-300" :text="lbl.name"></text>
+                      <text class="text-[10px]" :style="mTheme().secondary" :text="lbl.name"></text>
                     </view>
                   @endforeach
                 </view>
               @endif
               <view class="flex-row flex-wrap gap-3 items-center">
-                <text class="text-neutral-500 text-xs dark:text-neutral-400" :text="cardTypeLabel(card.card_type)"></text>
+                <text class="text-xs" :style="mTheme().secondary" :text="cardTypeLabel(card.card_type)"></text>
                 @if(card.due_date)
-                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="'Due ' + card.due_date.slice(0, 10)"></text>
+                  <text class="font-mono text-xs" :style="mTheme().secondary" :text="'Due ' + card.due_date.slice(0, 10)"></text>
                 @endif
                 @if(card.story_points)
-                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.story_points + ' pts'"></text>
+                  <text class="font-mono text-xs" :style="mTheme().secondary" :text="card.story_points + ' pts'"></text>
                 @endif
                 @if((card.checklist_total ?? 0) > 0)
-                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total + ' checks'"></text>
+                  <text class="font-mono text-xs" :style="mTheme().secondary" :text="(card.checklist_done ?? 0) + '/' + card.checklist_total + ' checks'"></text>
                 @endif
                 @if((card.comment_count ?? 0) > 0)
-                  <text class="font-mono text-neutral-500 text-xs dark:text-neutral-400" :text="card.comment_count + ' comments'"></text>
+                  <text class="font-mono text-xs" :style="mTheme().secondary" :text="card.comment_count + ' comments'"></text>
                 @endif
               </view>
             </a>
 
             @if(Number(expandedCardId()) === Number(card.id))
-              <view class="gap-3 p-3.5 border-black/8 border-t dark:border-white/10">
+              <view class="gap-3 p-3.5 border-t" :style="mTheme().line">
                 @if(detailLoading())
-                  <text class="text-neutral-500 text-xs dark:text-neutral-400">Loading issue...</text>
+                  <text class="text-xs" :style="mTheme().secondary">Loading issue...</text>
                 @endif
                 @if(detailError())
-                  <text class="text-red-500 text-xs" :text="detailError()"></text>
-                  <a class="py-1.5" @click="toggleCardDetail(card, true)"><text class="font-medium text-[#4a52d6] dark:text-[#a5b4fc] text-xs">Retry loading issue</text></a>
+                  <text class="text-xs" :style="mTheme().dangerText" :text="detailError()"></text>
+                  <a class="py-1.5" @click="toggleCardDetail(card, true)"><text class="font-medium text-xs" :style="mTheme().accentText">Retry loading issue</text></a>
                 @endif
                 @if(!detailLoading() && !detailError())
                 @if(detailActionError())
-                  <view class="p-2 bg-red-50 dark:bg-red-950/60 border border-red-200 rounded-lg dark:border-red-800/60">
-                    <text class="text-red-600 text-xs dark:text-red-200" :text="detailActionError()"></text>
+                  <view class="p-2 border rounded-lg" :style="mTheme().dangerTint">
+                    <text class="text-xs" :style="mTheme().dangerText" :text="detailActionError()"></text>
                   </view>
                 @endif
                 <view class="gap-2">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Details</text>
-                  <text-input class="px-3 py-2 font-medium text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Issue title" :value="editTitle()" @input="editTitle.set(readEventText($event))"></text-input>
-                  <text-input class="px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Description..." :value="editDescription()" @input="editDescription.set(readEventText($event))"></text-input>
+                  <text class="font-medium text-[11px]" :style="mTheme().secondary">Details</text>
+                  <text-input class="px-3 py-2 font-medium text-xs border rounded-lg" :style="mTheme().field" placeholder="Issue title" :value="editTitle()" @input="editTitle.set(readEventText($event))"></text-input>
+                  <text-input class="px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Description..." :value="editDescription()" @input="editDescription.set(readEventText($event))"></text-input>
                   <view class="flex-row gap-2">
-                    <text-input class="flex-1 px-3 py-1.5 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Due YYYY-MM-DD" :value="editDueDate()" @input="editDueDate.set(readEventText($event))"></text-input>
-                    <text-input class="px-3 py-1.5 w-20 font-mono text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Pts" :value="editPoints()" @input="editPoints.set(readEventText($event))"></text-input>
-                    <a class="items-center justify-center px-3 py-1.5 bg-[#4a52d6] rounded-lg" @click="saveMobileCardEdits(card)">
-                      <text class="font-semibold text-white text-xs" :text="savingDetail() ? '...' : 'Save'"></text>
+                    <text-input class="flex-1 px-3 py-2 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="Due YYYY-MM-DD" :value="editDueDate()" @input="editDueDate.set(readEventText($event))"></text-input>
+                    <text-input class="px-3 py-2 w-20 font-mono text-xs border rounded-lg" :style="mTheme().field" placeholder="Pts" :value="editPoints()" @input="editPoints.set(readEventText($event))"></text-input>
+                    <a class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="saveMobileCardEdits(card)">
+                      <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="savingDetail() ? '...' : 'Save'"></text>
                     </a>
                   </view>
                 </view>
 
                 <view class="gap-1.5">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Status</text>
+                  <text class="font-medium text-[11px]" :style="mTheme().secondary">Status</text>
                   @if(Number(card.board_id) === Number(activeBoardId()))
                     <view class="flex-row flex-wrap gap-1.5">
                       @foreach(columns() as col)
-                        <a class="px-2.5 py-1.5 rounded-lg" :class="Number(card.column_id) === Number(col.id) ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="moveMobileCard(card, col.id)">
-                          <text class="font-medium text-xs" :class="Number(card.column_id) === Number(col.id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="col.name"></text>
+                        <a class="px-2.5 py-1.5 border rounded-lg" :style="Number(card.column_id) === Number(col.id) ? mTheme().chipActive : mTheme().chip" @click="moveMobileCard(card, col.id)">
+                          <text class="font-medium text-xs" :style="Number(card.column_id) === Number(col.id) ? mTheme().onPrimary : mTheme().text" :text="col.name"></text>
                         </a>
                       @endforeach
                     </view>
                   @else
-                    <a class="self-start px-3 py-1.5 bg-[#4a52d6]/10 rounded-lg" @click="myIssuesOnly.set(false); void openGlobalResult(card)">
-                      <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Open in ' + (card.board_name || 'its project') + ' to change status'"></text>
+                    <a class="self-start px-3 py-1.5 border rounded-lg" :style="mTheme().accentChip" @click="myIssuesOnly.set(false); void openGlobalResult(card)">
+                      <text class="font-medium text-xs" :style="mTheme().accentText" :text="'Open in ' + (card.board_name || 'its project') + ' to change status'"></text>
                     </a>
                   @endif
                 </view>
 
                 <view class="gap-1.5">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Priority</text>
+                  <text class="font-medium text-[11px]" :style="mTheme().secondary">Priority</text>
                   <view class="flex-row gap-1.5">
                     @foreach(priorityOptions() as pr)
-                      <a class="flex-1 items-center py-1.5 rounded-lg" :class="card.priority === pr ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="setMobilePriority(card, pr)">
-                        <text class="capitalize font-medium text-xs" :class="card.priority === pr ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="pr"></text>
+                      <a class="flex-1 items-center py-2 border rounded-lg" :style="card.priority === pr ? mTheme().chipActive : mTheme().chip" @click="setMobilePriority(card, pr)">
+                        <text class="capitalize font-medium text-xs" :style="card.priority === pr ? mTheme().onPrimary : mTheme().text" :text="pr"></text>
                       </a>
                     @endforeach
                   </view>
                 </view>
 
                 <view class="gap-1.5">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Type</text>
+                  <text class="font-medium text-[11px]" :style="mTheme().secondary">Type</text>
                   <view class="flex-row flex-wrap gap-1.5">
                     @foreach(mobileCardTypes as ct)
-                      <a class="px-2.5 py-1 rounded-lg" :class="(card.card_type || 'task') === ct ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { card_type: ct }, 'Set type to ' + cardTypeLabel(ct))">
-                        <text class="font-medium text-xs" :class="(card.card_type || 'task') === ct ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="cardTypeLabel(ct)"></text>
+                      <a class="px-2.5 py-1.5 border rounded-lg" :style="(card.card_type || 'task') === ct ? mTheme().chipActive : mTheme().chip" @click="updateMobileField(card, { card_type: ct }, 'Set type to ' + cardTypeLabel(ct))">
+                        <text class="font-medium text-xs" :style="(card.card_type || 'task') === ct ? mTheme().onPrimary : mTheme().text" :text="cardTypeLabel(ct)"></text>
                       </a>
                     @endforeach
                   </view>
@@ -1829,14 +1842,14 @@ onMount(() => {
 
                 @if(teamMembers().length > 0)
                   <view class="gap-1.5">
-                    <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Assignee</text>
+                    <text class="font-medium text-[11px]" :style="mTheme().secondary">Assignee</text>
                     <view class="flex-row flex-wrap gap-1.5">
-                      <a class="px-2.5 py-1 rounded-lg" :class="!card.assignee_user_id ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { assignee_user_id: null, assignee_name: null }, 'Unassigned issue')">
-                        <text class="font-medium text-xs" :class="!card.assignee_user_id ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Unassigned</text>
+                      <a class="px-2.5 py-1.5 border rounded-lg" :style="!card.assignee_user_id ? mTheme().chipActive : mTheme().chip" @click="updateMobileField(card, { assignee_user_id: null, assignee_name: null }, 'Unassigned issue')">
+                        <text class="font-medium text-xs" :style="!card.assignee_user_id ? mTheme().onPrimary : mTheme().text">Unassigned</text>
                       </a>
                       @foreach(teamMembers() as member)
-                        <a class="px-2.5 py-1 rounded-lg" :class="Number(card.assignee_user_id) === Number(member.user_id) ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { assignee_user_id: member.user_id, assignee_name: member.name }, 'Assigned to ' + member.name)">
-                          <text class="font-medium text-xs" :class="Number(card.assignee_user_id) === Number(member.user_id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="member.name"></text>
+                        <a class="px-2.5 py-1.5 border rounded-lg" :style="Number(card.assignee_user_id) === Number(member.user_id) ? mTheme().chipActive : mTheme().chip" @click="updateMobileField(card, { assignee_user_id: member.user_id, assignee_name: member.name }, 'Assigned to ' + member.name)">
+                          <text class="font-medium text-xs" :style="Number(card.assignee_user_id) === Number(member.user_id) ? mTheme().onPrimary : mTheme().text" :text="member.name"></text>
                         </a>
                       @endforeach
                     </view>
@@ -1845,14 +1858,14 @@ onMount(() => {
 
                 @if(sprints().length > 0)
                   <view class="gap-1.5">
-                    <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Cycle</text>
+                    <text class="font-medium text-[11px]" :style="mTheme().secondary">Cycle</text>
                     <view class="flex-row flex-wrap gap-1.5">
-                      <a class="px-2.5 py-1 rounded-lg" :class="!card.sprint_id ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { sprint_id: null }, 'Moved to Backlog')">
-                        <text class="font-medium text-xs" :class="!card.sprint_id ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'">Backlog</text>
+                      <a class="px-2.5 py-1.5 border rounded-lg" :style="!card.sprint_id ? mTheme().chipActive : mTheme().chip" @click="updateMobileField(card, { sprint_id: null }, 'Moved to Backlog')">
+                        <text class="font-medium text-xs" :style="!card.sprint_id ? mTheme().onPrimary : mTheme().text">Backlog</text>
                       </a>
                       @foreach(sprints() as sp)
-                        <a class="px-2.5 py-1 rounded-lg" :class="Number(card.sprint_id) === Number(sp.id) ? 'bg-[#4a52d6]' : 'bg-[#f6f7f9] dark:bg-[#1f2128]'" @click="updateMobileField(card, { sprint_id: sp.id }, 'Assigned to ' + sp.name)">
-                          <text class="font-medium text-xs" :class="Number(card.sprint_id) === Number(sp.id) ? 'text-white' : 'text-neutral-800 dark:text-neutral-200'" :text="sp.name"></text>
+                        <a class="px-2.5 py-1.5 border rounded-lg" :style="Number(card.sprint_id) === Number(sp.id) ? mTheme().chipActive : mTheme().chip" @click="updateMobileField(card, { sprint_id: sp.id }, 'Assigned to ' + sp.name)">
+                          <text class="font-medium text-xs" :style="Number(card.sprint_id) === Number(sp.id) ? mTheme().onPrimary : mTheme().text" :text="sp.name"></text>
                         </a>
                       @endforeach
                     </view>
@@ -1861,13 +1874,13 @@ onMount(() => {
 
                 <!-- Labels -->
                 <view class="gap-1.5">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Labels</text>
+                  <text class="font-medium text-[11px]" :style="mTheme().secondary">Labels</text>
                   @if(normalizedLabels(card).length > 0)
                     <view class="flex-row flex-wrap gap-1.5">
                       @foreach(normalizedLabels(card) as lbl)
-                        <a class="flex-row gap-1 items-center px-2.5 py-1 bg-[#f6f7f9] dark:bg-[#1f2128] border border-black/10 rounded-full dark:border-white/10" @click="removeMobileLabel(card, lbl.name)">
+                        <a class="flex-row gap-1 items-center px-2.5 py-1 border rounded-full" :style="mTheme().chip" @click="removeMobileLabel(card, lbl.name)">
                           <view class="h-[6px] w-[6px] rounded-full" :style="{ backgroundColor: lbl.color }"></view>
-                          <text class="text-neutral-800 text-xs dark:text-neutral-200" :text="lbl.name + ' ×'"></text>
+                          <text class="text-xs" :style="mTheme().text" :text="lbl.name + ' ×'"></text>
                         </a>
                       @endforeach
                     </view>
@@ -1875,109 +1888,109 @@ onMount(() => {
                   @if(workspaceLabels().length > 0)
                     <view class="flex-row flex-wrap gap-1">
                       @foreach(workspaceLabels().slice(0, 8) as wl)
-                        <a class="flex-row gap-1 items-center px-2 py-0.5 border border-black/10 rounded-full dark:border-white/10" @click="updateMobileField(card, { labels: [...normalizedLabels(card).filter(x => x.name.toLowerCase() !== wl.name.toLowerCase()), { name: wl.name, color: wl.color }] }, 'Added ' + wl.name)">
+                        <a class="flex-row gap-1 items-center px-2 py-1 border rounded-full" :style="mTheme().chip" @click="updateMobileField(card, { labels: [...normalizedLabels(card).filter(x => x.name.toLowerCase() !== wl.name.toLowerCase()), { name: wl.name, color: wl.color }] }, 'Added ' + wl.name)">
                           <view class="h-1.5 w-1.5 rounded-full" :style="'background-color: ' + wl.color"></view>
-                          <text class="text-[10px] text-neutral-600 dark:text-neutral-300" :text="'+ ' + wl.name"></text>
+                          <text class="text-[10px]" :style="mTheme().secondary" :text="'+ ' + wl.name"></text>
                         </a>
                       @endforeach
                     </view>
                   @endif
                   <view class="flex-row gap-2">
-                    <text-input class="flex-1 px-3 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Add label..." :value="newLabelText()" @input="newLabelText.set(readEventText($event))"></text-input>
-                    <a class="items-center justify-center px-3 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="addMobileLabel(card)">
-                      <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Add</text>
+                    <text-input class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Add label..." :value="newLabelText()" @input="newLabelText.set(readEventText($event))"></text-input>
+                    <a class="items-center justify-center px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="addMobileLabel(card)">
+                      <text class="font-medium text-xs" :style="mTheme().text">Add</text>
                     </a>
                   </view>
                 </view>
 
                 <view class="flex-row flex-wrap gap-1.5">
                   @if(publishDestination(card))
-                    <a class="px-2.5 py-1.5 bg-[#4a52d6] rounded-lg" @click="pushMobileGitHub(card)">
-                      <text class="font-semibold text-white text-xs" :text="card.github_issue_number ? 'Sync GitHub' : 'Post GitHub'"></text>
+                    <a class="px-2.5 py-1.5 rounded-lg" :style="mTheme().primaryBtn" @click="pushMobileGitHub(card)">
+                      <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="card.github_issue_number ? 'Sync GitHub' : 'Post GitHub'"></text>
                     </a>
                   @endif
                   @if(card.github_url)
-                    <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="openExternalUrl(card.github_url || '')">
-                      <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">GitHub</text>
+                    <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="openExternalUrl(card.github_url || '')">
+                      <text class="font-medium text-xs" :style="mTheme().text">GitHub</text>
                     </a>
                   @endif
-                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="void shareMobileCard(card)">
-                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Share</text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="void shareMobileCard(card)">
+                    <text class="font-medium text-xs" :style="mTheme().text">Share</text>
                   </a>
-                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(card.card_key, card.card_key)">
-                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy ID</text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="copyMobileText(card.card_key, card.card_key)">
+                    <text class="font-medium text-xs" :style="mTheme().text">Copy ID</text>
                   </a>
-                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(mobileCardUrl(card), 'issue link')">
-                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy Link</text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="copyMobileText(mobileCardUrl(card), 'issue link')">
+                    <text class="font-medium text-xs" :style="mTheme().text">Copy Link</text>
                   </a>
-                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyMobileText(mobileBranchName(card), 'branch name')">
-                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Copy Branch</text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="copyMobileText(mobileBranchName(card), 'branch name')">
+                    <text class="font-medium text-xs" :style="mTheme().text">Copy Branch</text>
                   </a>
                   @if(card.github_pr_number)
-                    <a class="px-2.5 py-1.5 bg-[#4a52d6]/15 rounded-lg" @click="if (card.github_pr_url) openExternalUrl(card.github_pr_url)">
-                      <text class="font-medium font-mono text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'PR #' + card.github_pr_number + ' · ' + (card.github_pr_state || 'open')"></text>
+                    <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().accentChip" @click="if (card.github_pr_url) openExternalUrl(card.github_pr_url)">
+                      <text class="font-medium font-mono text-xs" :style="mTheme().accentText" :text="'PR #' + card.github_pr_number + ' · ' + (card.github_pr_state || 'open')"></text>
                     </a>
                   @endif
-                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="copyCardPrompt(card)">
-                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">AI Prompt</text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="copyCardPrompt(card)">
+                    <text class="font-medium text-xs" :style="mTheme().text">AI Prompt</text>
                   </a>
-                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="const p = profile(); if (p) void cloneCard(p, card.id, { include_checklists: true }).then((r) => { showToast('Cloned → ' + r.card.card_key); triggerHaptic('success'); void refresh() }).catch(() => {})">
-                    <text class="font-medium text-neutral-800 text-xs dark:text-neutral-200">Clone</text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="const p = profile(); if (p) void cloneCard(p, card.id, { include_checklists: true }).then((r) => { showToast('Cloned → ' + r.card.card_key); triggerHaptic('success'); void refresh() }).catch(() => {})">
+                    <text class="font-medium text-xs" :style="mTheme().text">Clone</text>
                   </a>
-                  <a class="px-2.5 py-1.5 bg-[#f6f7f9] dark:bg-[#1f2128] rounded-lg" @click="archiveMobileCard(card)">
-                    <text class="font-medium text-neutral-700 text-xs dark:text-neutral-300">Archive</text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().chip" @click="archiveMobileCard(card)">
+                    <text class="font-medium text-xs" :style="mTheme().secondary">Archive</text>
                   </a>
-                  <a class="px-2.5 py-1.5 bg-red-500/10 rounded-lg" @click="deleteMobileCard(card)">
-                    <text class="font-medium text-red-500 text-xs" :text="confirmDeleteCardId() === card.id ? 'Confirm Delete' : 'Delete'"></text>
+                  <a class="px-2.5 py-1.5 border rounded-lg" :style="mTheme().dangerTint" @click="deleteMobileCard(card)">
+                    <text class="font-medium text-xs" :style="mTheme().dangerText" :text="confirmDeleteCardId() === card.id ? 'Confirm Delete' : 'Delete'"></text>
                   </a>
                 </view>
 
                 <!-- Checklists -->
-                <view class="gap-1.5 pt-2 border-black/8 border-t dark:border-white/10">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Sub-tasks (' + detailChecklists().length + ')'"></text>
+                <view class="gap-1.5 pt-2 border-t" :style="mTheme().line">
+                  <text class="font-medium text-[11px]" :style="mTheme().secondary" :text="'Sub-tasks (' + detailChecklists().length + ')'"></text>
                   @if(failedCheck())
                     <a class="py-1.5" @click="toggleMobileCheck(failedCheck())">
-                      <text class="text-red-500 text-xs">Checklist change failed. Tap to retry.</text>
+                      <text class="text-xs" :style="mTheme().dangerText">Checklist change failed. Tap to retry.</text>
                     </a>
                   @endif
                   @foreach(detailChecklists() as chk)
                     <view class="flex-row gap-2 items-center py-1">
                       <a :testID="'check-' + chk.id" :accessibilityState="{ checked: Boolean(chk.is_completed) }" class="flex-1 flex-row gap-2 items-center" @click="toggleMobileCheck(chk)">
-                        <Icon :testID="'check-icon-' + chk.id" :symbol="chk.is_completed ? 'checkmark.circle.fill' : 'circle'" class="h-[15px] w-[15px]" :style="{ color: chk.is_completed ? '#4a52d6' : '#8f95a5' }" aria-hidden="true" />
-                        <text class="flex-1 text-xs" :class="chk.is_completed ? 'line-through text-neutral-400 dark:text-neutral-500' : 'text-neutral-800 dark:text-neutral-200'" :text="chk.title"></text>
+                        <Icon :testID="'check-icon-' + chk.id" :symbol="chk.is_completed ? 'checkmark.circle.fill' : 'circle'" class="h-[15px] w-[15px]" :style="{ color: chk.is_completed ? mTheme().accentHex : mTheme().mutedHex }" aria-hidden="true" />
+                        <text class="flex-1 text-xs" :class="chk.is_completed ? 'line-through' : ''" :style="chk.is_completed ? mTheme().secondary : mTheme().text" :text="chk.title"></text>
                       </a>
-                      <a class="px-1.5 py-0.5" @click="removeMobileCheck(chk)">
-                        <text class="text-neutral-400 text-xs">×</text>
+                      <a class="px-2 py-1" @click="removeMobileCheck(chk)">
+                        <text class="text-xs" :style="mTheme().secondary">×</text>
                       </a>
                     </view>
                   @endforeach
                   <view class="flex-row gap-2 mt-1">
-                    <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Add sub-task..." :value="newChecklistText()" @input="newChecklistText.set(readEventText($event))"></text-input>
-                    <a class="items-center justify-center px-3 py-2 bg-[#4a52d6] rounded-lg" @click="addMobileCheck(card)">
-                      <text class="font-semibold text-white text-xs">Add</text>
+                    <text-input class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Add sub-task..." :value="newChecklistText()" @input="newChecklistText.set(readEventText($event))"></text-input>
+                    <a class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="addMobileCheck(card)">
+                      <text class="font-semibold text-xs" :style="mTheme().onPrimary">Add</text>
                     </a>
                   </view>
                 </view>
 
                 <!-- Sub-issues & Relations -->
                 @if(detailSubIssues().length > 0 || detailRelations().length > 0)
-                  <view class="gap-1.5 pt-2 border-black/8 border-t dark:border-white/10">
+                  <view class="gap-1.5 pt-2 border-t" :style="mTheme().line">
                     @if(detailSubIssues().length > 0)
-                      <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Sub-issues (' + detailSubIssues().length + ')'"></text>
+                      <text class="font-medium text-[11px]" :style="mTheme().secondary" :text="'Sub-issues (' + detailSubIssues().length + ')'"></text>
                       @foreach(detailSubIssues() as sub)
-                        <a class="flex-row gap-2 items-center py-1" @click="void openGlobalResult(sub)">
-                          <text class="font-mono text-[11px] text-neutral-500" :text="sub.card_key"></text>
-                          <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="sub.title"></text>
+                        <a class="flex-row gap-2 items-center py-1.5" @click="void openGlobalResult(sub)">
+                          <text class="font-mono text-[11px]" :style="mTheme().secondary" :text="sub.card_key"></text>
+                          <text class="flex-1 text-xs" :style="mTheme().text" :text="sub.title"></text>
                         </a>
                       @endforeach
                     @endif
                     @if(detailRelations().length > 0)
-                      <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Relations (' + detailRelations().length + ')'"></text>
+                      <text class="font-medium text-[11px]" :style="mTheme().secondary" :text="'Relations (' + detailRelations().length + ')'"></text>
                       @foreach(detailRelations() as rel)
                         <view class="flex-row gap-1.5 items-center py-0.5">
-                          <text class="text-[10px] text-neutral-500 uppercase" :text="rel.relation_type.replace('_', ' ')"></text>
-                          <text class="font-mono text-[#4a52d6] text-[11px] dark:text-[#a5b4fc]" :text="rel.card_key"></text>
-                          <text class="flex-1 text-neutral-800 text-xs dark:text-neutral-200" :text="rel.title"></text>
+                          <text class="text-[10px] uppercase" :style="mTheme().secondary" :text="rel.relation_type.replace('_', ' ')"></text>
+                          <text class="font-mono text-[11px]" :style="mTheme().accentText" :text="rel.card_key"></text>
+                          <text class="flex-1 text-xs" :style="mTheme().text" :text="rel.title"></text>
                         </view>
                       @endforeach
                     @endif
@@ -1986,59 +1999,59 @@ onMount(() => {
 
                 <!-- Recent Activity -->
                 @if(detailActivities().length > 0)
-                  <view class="gap-1 pt-2 border-black/8 border-t dark:border-white/10">
-                    <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400">Activity</text>
+                  <view class="gap-1 pt-2 border-t" :style="mTheme().line">
+                    <text class="font-medium text-[11px]" :style="mTheme().secondary">Activity</text>
                     @foreach(detailActivities().slice(0, 6) as act)
-                      <text class="text-[11px] text-neutral-500 dark:text-neutral-400" :text="act.actor_name + ' · ' + (act.summary || act.action) + ' · ' + formatRelativeTime(act.created_at)"></text>
+                      <text class="text-[11px]" :style="mTheme().secondary" :text="act.actor_name + ' · ' + (act.summary || act.action) + ' · ' + formatRelativeTime(act.created_at)"></text>
                     @endforeach
                   </view>
                 @endif
 
                 <!-- Comments -->
-                <view class="gap-1.5 pt-2 border-black/8 border-t dark:border-white/10">
-                  <text class="font-medium text-[11px] text-neutral-500 dark:text-neutral-400" :text="'Comments (' + detailComments().length + ')'"></text>
+                <view class="gap-1.5 pt-2 border-t" :style="mTheme().line">
+                  <text class="font-medium text-[11px]" :style="mTheme().secondary" :text="'Comments (' + detailComments().length + ')'"></text>
                   @if(card.github_issue_number)
                     <a class="py-1.5" @click="commentPostGitHub.set(!commentPostGitHub())">
-                      <text class="text-neutral-700 text-xs dark:text-neutral-300" :text="commentPostGitHub() ? 'Also post to GitHub' : 'Comment locally only'"></text>
+                      <text class="text-xs" :style="mTheme().text" :text="commentPostGitHub() ? 'Also post to GitHub' : 'Comment locally only'"></text>
                     </a>
                   @endif
                   @foreach(detailComments() as cm)
-                    <view class="gap-1 p-2.5 bg-[#f6f7f9] dark:bg-[#111215] border border-black/8 rounded-lg dark:border-white/10">
+                    <view class="gap-1 p-2.5 border rounded-lg" :style="mTheme().surface">
                       <view class="flex-row items-center justify-between">
-                        <text class="font-medium text-[11px] text-neutral-900 dark:text-white" :text="cm.author_name + ' · ' + formatRelativeTime(cm.created_at)"></text>
+                        <text class="font-medium text-[11px]" :style="mTheme().text" :text="cm.author_name + ' · ' + formatRelativeTime(cm.created_at)"></text>
                         <view class="flex-row gap-2">
-                          <a @click="editingCommentId.set(cm.id); editingCommentBody.set(cm.body)">
-                            <text class="text-[11px] text-neutral-500">Edit</text>
+                          <a class="py-0.5" @click="editingCommentId.set(cm.id); editingCommentBody.set(cm.body)">
+                            <text class="text-[11px]" :style="mTheme().secondary">Edit</text>
                           </a>
-                          <a @click="deleteMobileComment(card, cm)">
-                            <text class="text-[11px] text-red-500">Delete</text>
+                          <a class="py-0.5" @click="deleteMobileComment(card, cm)">
+                            <text class="text-[11px]" :style="mTheme().dangerText">Delete</text>
                           </a>
                         </view>
                       </view>
                       @if(editingCommentId() !== cm.id)
-                        <text class="text-neutral-700 text-xs dark:text-neutral-300" :text="cm.body"></text>
+                        <text class="text-xs" :style="mTheme().text" :text="cm.body"></text>
                         <view class="flex-row flex-wrap gap-1 pt-1">
                           @foreach((cm.reactions || []) as rx)
-                            <a class="flex-row gap-1 items-center px-1.5 py-0.5 border rounded-full" :class="rx.reacted ? 'bg-[#4a52d6]/15 border-[#4a52d6]' : 'border-black/10 dark:border-white/10'" @click="void toggleMobileCommentReaction(cm, rx.emoji)">
-                              <text class="text-[11px]" :text="rx.emoji + ' ' + rx.count"></text>
+                            <a class="flex-row gap-1 items-center px-2 py-0.5 border rounded-full" :style="rx.reacted ? mTheme().accentChip : mTheme().chip" @click="void toggleMobileCommentReaction(cm, rx.emoji)">
+                              <text class="text-[11px]" :style="rx.reacted ? mTheme().accentText : mTheme().text" :text="rx.emoji + ' ' + rx.count"></text>
                             </a>
                           @endforeach
                           @foreach(MOBILE_REACTION_EMOJIS as em)
                             <a class="px-1.5 py-0.5 rounded-full" @click="void toggleMobileCommentReaction(cm, em)">
-                              <text class="text-[11px] text-neutral-400" :text="em"></text>
+                              <text class="text-[11px]" :style="mTheme().secondary" :text="em"></text>
                             </a>
                           @endforeach
                         </view>
                       @endif
                       @if(editingCommentId() === cm.id)
                         <view class="gap-1.5">
-                          <text-input class="px-2.5 py-1.5 text-neutral-900 text-xs dark:text-neutral-100 bg-white dark:bg-[#16171b] border border-black/10 rounded-lg dark:border-white/10" :value="editingCommentBody()" @input="editingCommentBody.set(readEventText($event))"></text-input>
+                          <text-input class="px-2.5 py-1.5 text-xs border rounded-lg" :style="mTheme().field" :value="editingCommentBody()" @input="editingCommentBody.set(readEventText($event))"></text-input>
                           <view class="flex-row gap-1.5 justify-end">
-                            <a class="px-2 py-1 bg-neutral-200 dark:bg-[#1f2128] rounded" @click="editingCommentId.set(null)">
-                              <text class="text-[11px] text-neutral-700 dark:text-neutral-200">Cancel</text>
+                            <a class="px-2.5 py-1 border rounded" :style="mTheme().chip" @click="editingCommentId.set(null)">
+                              <text class="text-[11px]" :style="mTheme().text">Cancel</text>
                             </a>
-                            <a class="px-2.5 py-1 bg-[#4a52d6] rounded" @click="saveMobileCommentEdit(cm)">
-                              <text class="font-semibold text-[11px] text-white">Save</text>
+                            <a class="px-2.5 py-1 rounded" :style="mTheme().primaryBtn" @click="saveMobileCommentEdit(cm)">
+                              <text class="font-semibold text-[11px]" :style="mTheme().onPrimary">Save</text>
                             </a>
                           </view>
                         </view>
@@ -2046,9 +2059,9 @@ onMount(() => {
                     </view>
                   @endforeach
                   <view class="flex-row gap-2 mt-1">
-                    <text-input class="flex-1 px-3 py-2 text-neutral-900 text-xs dark:text-neutral-100 bg-[#f6f7f9] dark:bg-[#111215] border border-black/10 rounded-lg dark:border-white/10" placeholder="Add comment..." :value="newCommentText()" @input="newCommentText.set(readEventText($event))"></text-input>
-                    <a class="items-center justify-center px-3 py-2 bg-[#4a52d6] rounded-lg" @click="addMobileComment(card)">
-                      <text class="font-semibold text-white text-xs">Post</text>
+                    <text-input class="flex-1 px-3 py-2 text-xs border rounded-lg" :style="mTheme().field" placeholder="Add comment..." :value="newCommentText()" @input="newCommentText.set(readEventText($event))"></text-input>
+                    <a class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="addMobileComment(card)">
+                      <text class="font-semibold text-xs" :style="mTheme().onPrimary">Post</text>
                     </a>
                   </view>
                 </view>
@@ -2058,8 +2071,8 @@ onMount(() => {
           </view>
         @endforeach
         @if(visibleCards().length > visibleCardLimit())
-          <a class="items-center py-2.5 bg-white dark:bg-[#16171b] border border-black/10 rounded-xl dark:border-white/10" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
-            <text class="font-medium text-[#4a52d6] text-xs dark:text-[#a5b4fc]" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
+          <a class="items-center py-2.5 border rounded-xl" :style="mTheme().card" @click="visibleCardLimit.set(visibleCardLimit() + 50)">
+            <text class="font-medium text-xs" :style="mTheme().accentText" :text="'Show more (' + (visibleCards().length - visibleCardLimit()) + ' remaining)'"></text>
           </a>
         @endif
       </view>
@@ -2067,8 +2080,8 @@ onMount(() => {
   </view>
 </scroll-view>
 @if(profile() && !composerOpen())
-  <a testID="mobile-fab" accessibilityLabel="Create new issue" class="absolute bottom-5 right-5 items-center justify-center h-12 w-12 bg-[#4a52d6] rounded-full shadow-lg" @click="triggerHaptic('impact'); composerOpen.set(true); const p = profile(); const bId = activeBoardId(); if (p && bId) void loadMobileTemplatesAndLabels(p, bId)">
-    <Icon symbol="plus" class="h-[20px] w-[20px]" style="color: #ffffff" aria-hidden="true" />
+  <a testID="mobile-fab" accessibilityLabel="Create new issue" class="absolute bottom-5 right-5 items-center justify-center h-12 w-12 rounded-full shadow-lg" :style="mTheme().primaryBtn" @click="triggerHaptic('impact'); composerOpen.set(true); const p = profile(); const bId = activeBoardId(); if (p && bId) void loadMobileTemplatesAndLabels(p, bId)">
+    <Icon symbol="plus" class="h-[20px] w-[20px]" :style="mTheme().onPrimary" aria-hidden="true" />
   </a>
 @endif
 </div>
