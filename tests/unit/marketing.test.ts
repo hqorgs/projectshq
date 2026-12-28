@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'bun:test'
 import { competitors } from '../../resources/data/competitors'
 import { features } from '../../resources/data/features'
@@ -58,5 +58,34 @@ describe('marketing content', () => {
 
   it('cannot close its script tag from inside structured data', () => {
     expect(jsonLdDocument([{ name: '</script>' }])).not.toContain('</script>')
+  })
+})
+
+describe('brand icons', () => {
+  /** Width, height and colour type of a PNG, from its header. */
+  function png(path: string): { width: number, height: number, alpha: boolean } {
+    const head = readFileSync(path).subarray(0, 26)
+    return { width: head.readUInt32BE(16), height: head.readUInt32BE(20), alpha: head[25] === 4 || head[25] === 6 }
+  }
+
+  it('ships every icon the manifest names at the size it says', () => {
+    const { icons } = JSON.parse(readFileSync('public/site.webmanifest', 'utf8')) as { icons: { src: string, sizes: string }[] }
+    for (const icon of icons.filter(item => item.src.endsWith('.png'))) {
+      const { width, height } = png(`public${icon.src}`)
+      expect(`${width}x${height}`).toBe(icon.sizes)
+    }
+    expect(icons.every(icon => existsSync(`public${icon.src}`))).toBe(true)
+  })
+
+  it('keeps the app icon square and opaque, which the App Store requires', () => {
+    expect(png('resources/desktop/icon.png')).toEqual({ width: 1024, height: 1024, alpha: false })
+    expect(png('public/apple-touch-icon.png')).toEqual({ width: 180, height: 180, alpha: false })
+  })
+
+  it('draws the same mark in the component and in the files', () => {
+    const shapes = (path: string) => [...readFileSync(path, 'utf8').matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="([\d.]+)"/g)].map(match => match.slice(1).join(' ')).slice(-2)
+    const mark = ['17.5 15 9 34 4.5', '29.5 15 18 20 6.5']
+    for (const path of ['resources/components/BrandMark.stx', 'public/brand-mark.svg', 'public/favicon.svg', 'public/brand-glyph.svg'])
+      expect({ path, shapes: shapes(path) }).toEqual({ path, shapes: mark })
   })
 })
