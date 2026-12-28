@@ -1,5 +1,6 @@
 import type { AppConfig } from '@stacksjs/types'
 import { env } from '@stacksjs/env'
+import { dynamicPages } from '../resources/data/navigation'
 
 /**
  * **Application Configuration**
@@ -38,7 +39,7 @@ export default {
   seo: {
     sitemap: {
       // Concrete URLs for dynamic routes, e.g. '/products/blue-mug'.
-      include: [],
+      include: dynamicPages,
       exclude: [],
     },
     robots: {
