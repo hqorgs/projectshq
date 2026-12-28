@@ -7943,15 +7943,15 @@ onMount(() => {
             </View>
             <!-- Three fixed slots rather than a loop: a loop inside a list row makes stx build every card the slow way. -->
             <View :if="chipLabel(card, 0)" class="flex-row gap-[4px] items-center px-[6px] h-[18px] max-w-[116px] rounded-full" :style="theme().chip">
-              <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(chipLabel(card, 0)?.color, scheme() === 'dark')" aria-hidden="true" />
+              <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(chipLabel(card, 0)?.color ?? '', scheme() === 'dark')" aria-hidden="true" />
               <Text class="text-[10px]" :numberOfLines="1" :tooltip="chipLabel(card, 0)?.name" :style="theme().metadata" :text="chipLabel(card, 0)?.name" />
             </View>
             <View :if="chipLabel(card, 1)" class="flex-row gap-[4px] items-center px-[6px] h-[18px] max-w-[116px] rounded-full" :style="theme().chip">
-              <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(chipLabel(card, 1)?.color, scheme() === 'dark')" aria-hidden="true" />
+              <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(chipLabel(card, 1)?.color ?? '', scheme() === 'dark')" aria-hidden="true" />
               <Text class="text-[10px]" :numberOfLines="1" :tooltip="chipLabel(card, 1)?.name" :style="theme().metadata" :text="chipLabel(card, 1)?.name" />
             </View>
             <View :if="chipLabel(card, 2)" class="flex-row gap-[4px] items-center px-[6px] h-[18px] max-w-[116px] rounded-full" :style="theme().chip">
-              <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(chipLabel(card, 2)?.color, scheme() === 'dark')" aria-hidden="true" />
+              <View class="h-[5px] w-[5px] rounded-full" :style="labelDot(chipLabel(card, 2)?.color ?? '', scheme() === 'dark')" aria-hidden="true" />
               <Text class="text-[10px]" :numberOfLines="1" :tooltip="chipLabel(card, 2)?.name" :style="theme().metadata" :text="chipLabel(card, 2)?.name" />
             </View>
             <Text :if="showBoardLabels() && !compactCards() && !wideCards() && normalizedCardLabels(card).length > 3" class="text-[10px]" :style="theme().metadata" :text="'+' + (normalizedCardLabels(card).length - 3)" />
