@@ -1,0 +1,44 @@
+@extends('site')
+@section('content')
+<script server>
+import type { StructuredData } from '~/resources/data/structuredData'
+import { breadcrumbs } from '~/resources/data/structuredData'
+import { useCaseGroups } from '~/resources/data/useCases'
+
+const pageTitle = 'Use cases'
+const pageDescription = 'How engineering teams, maintainers, agencies and solo developers use ProjectsHQ, with a board setup to copy for each.'
+const canonicalPath = '/use-cases'
+const navActive = '/use-cases'
+const structuredData = (siteUrl: string): StructuredData[] => [breadcrumbs(siteUrl, [['Use cases', '/use-cases']])]
+const groups = useCaseGroups
+let signedIn = ''
+try {
+  signedIn = typeof requestContext !== 'undefined' && requestContext.cookie('auth-token') ? '1' : ''
+}
+catch {
+  signedIn = ''
+}
+</script>
+
+<section class="mx-auto pt-14 px-5 sm:pt-20 sm:px-6 max-w-6xl">
+  <h1 class="site-title">Find the setup closest to yours</h1>
+  <p class="mt-6 site-lead">Every page walks through the work step by step, suggests columns and says who should use something else.</p>
+</section>
+
+@foreach(groups as group)
+  <section class="mx-auto pt-16 px-5 sm:pt-20 sm:px-6 max-w-6xl">
+    <h2 class="font-semibold text-2xl text-ink tracking-tight">{{ group.title }}</h2>
+    <ul class="grid gap-5 md:grid-cols-2 mt-7">
+      @foreach(group.useCases as item)
+        <li class="flex"><a href="/use-cases/{{ item.slug }}" class="flex flex-col p-7 w-full bg-recessed border border-line rounded-xl site-row">
+          <span class="h-5 w-5 text-[var(--accent-text)] {{ item.icon }}" aria-hidden="true"></span>
+          <span class="block mt-5 font-semibold text-ink text-xl tracking-tight">{{ item.name }}</span>
+          <span class="block mt-2 leading-relaxed text-muted">{{ item.summary }}</span>
+        </a></li>
+      @endforeach
+    </ul>
+  </section>
+@endforeach
+
+<div class="pt-20 sm:pt-28"><SiteCta :signedin="signedIn" /></div>
+@endsection
