@@ -14,7 +14,7 @@ export default new Action({
       return jsonResponse({ error: 'Unauthorized' }, 401)
 
     const workspace = await ensureUserWorkspace(user, request)
-    if (!await canManageWorkspace(user.id, workspace.id))
+    if (!await canManageWorkspace(user.id, workspace.id, user.selectedTeamId))
       return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
 
     const conn = await getWorkspaceConnection(workspace.id)

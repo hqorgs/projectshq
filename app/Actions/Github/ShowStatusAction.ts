@@ -17,7 +17,7 @@ export default new Action({
       return jsonResponse({ error: 'Unauthorized' }, 401)
 
     const workspace = await ensureUserWorkspace(user, request)
-    const manager = await canManageWorkspace(user.id, workspace.id)
+    const manager = await canManageWorkspace(user.id, workspace.id, user.selectedTeamId)
     const conn = await getWorkspaceConnection(workspace.id)
     if (!conn)
       return jsonResponse({ connected: false, has_env_token: Boolean(manager && process.env.GITHUB_TOKEN && process.env.PROJECTSHQ_GITHUB_WORKSPACE === workspace.slug), repos: [] })
