@@ -104,7 +104,6 @@ export default new Action({
         const moved = !archive && col !== card.column_id
         if (!connCache.has(card.workspace_id))
           connCache.set(card.workspace_id, await getWorkspaceConnection(card.workspace_id))
-        const push = moved && card.github_issue_number && connCache.get(card.workspace_id)?.auto_push_enabled
         // A restored card joins the end of its lane, as it does when restored on its own.
         const placed = moved || (!archive && Boolean(card.is_archived))
         let nextPos = card.position
@@ -127,10 +126,14 @@ export default new Action({
           destColCache.set(col, await first('SELECT state_category, github_state_mapping FROM board_columns WHERE id = ?', [col]))
         const destCol = destColCache.get(col)
         const nextCompletedAt = moved ? resolveCompletedAt(destCol, card.completed_at, now) : (card.completed_at ?? null)
-        const nextAssigneeId = body.assignee_user_id !== undefined ? body.assignee_user_id : card.assignee_user_id
         const nextAssigneeName = body.assignee_name !== undefined
           ? (String(body.assignee_name ?? '').trim().slice(0, 120) || null)
           : (body.assignee_user_id === null ? null : card.assignee_name)
+        // A new name without its account must not stay linked to the previous person.
+        const nextAssigneeId = body.assignee_user_id !== undefined
+          ? body.assignee_user_id
+          : (nextAssigneeName ?? null) !== (card.assignee_name ?? null) ? null : card.assignee_user_id
+        const reassigned = (nextAssigneeId ?? null) !== (card.assignee_user_id ?? null) || (nextAssigneeName ?? null) !== (card.assignee_name ?? null)
         let nextLabelsJson = card.labels_json || '[]'
 
         if (addLabels.length || removeLabelSet.size) {
@@ -150,6 +153,9 @@ export default new Action({
         const nextDueDate = body.due_date === undefined ? card.due_date : (body.due_date || null)
         const nextPriority = ['urgent', 'high', 'medium', 'low'].includes(body.priority) ? body.priority : card.priority
         const nextSprintId = body.sprint_id === undefined ? card.sprint_id : body.sprint_id || null
+        // Whatever the issue on GitHub shows: its state and labels, assignee and milestone.
+        const visibleOnGitHub = moved || reassigned || nextLabelsJson !== (card.labels_json || '[]') || (nextSprintId ?? null) !== (card.sprint_id ?? null)
+        const push = !archive && visibleOnGitHub && Boolean(card.github_issue_number && connCache.get(card.workspace_id)?.auto_push_enabled)
         const nextSyncStatus = push ? 'pending_push' : card.github_sync_status
         if (labelsTouched) {
           await db.unsafe(`UPDATE cards SET column_id = ?, position = ?, is_archived = ?, priority = ?, sprint_id = ?, assignee_user_id = ?, assignee_name = ?,
@@ -173,7 +179,7 @@ export default new Action({
         if (push)
           pushes.push({ id: card.id, revision: card.revision + 1 })
 
-        if (body.assignee_user_id !== undefined && body.assignee_user_id !== card.assignee_user_id) {
+        if (reassigned) {
           await recordActivity({
             workspaceId: card.workspace_id,
             boardId: card.board_id,

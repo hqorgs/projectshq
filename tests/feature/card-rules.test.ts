@@ -123,3 +123,36 @@ it('treats a malformed session cookie as signed out', async () => {
   const res = await route.handleRequest(new Request(`${origin}/api/workspace`, { headers: { accept: 'application/json', cookie: 'auth-token=%E0%A4%A' } }))
   expect(res.status).toBe(401)
 })
+
+it('sends bulk changes that GitHub shows to the linked issue, and no others', async () => {
+  const { encryptSecret } = await import('../../app/Support/crypto')
+  const card = (await request(`/api/boards/${boardId}/cards`, 'POST', { title: 'Linked' }, 201)).card
+  const [{ workspace_id: workspaceId }] = await rows('SELECT workspace_id FROM boards WHERE id = ?', [boardId])
+  await db.unsafe('INSERT INTO github_connections (id, workspace_id, user_id, github_user_id, account_login, access_token, auto_push_enabled) VALUES (7, ?, 1, \'7\', \'org\', ?, 1)', [workspaceId, encryptSecret('test-token')])
+  await db.unsafe('INSERT INTO github_repos (id, connection_id, github_repo_id, full_name, owner, name, sync_enabled) VALUES (7, 7, \'72\', \'org/demo\', \'org\', \'demo\', 1)')
+  await db.unsafe('UPDATE cards SET github_issue_number = 5, github_issue_id = \'50\', github_repo = \'org/demo\', github_repo_id = \'72\', github_workspace_id = ?, assignee_user_id = 1, assignee_name = \'Alex\' WHERE id = ?', [workspaceId, card.id])
+
+  const sent: any[] = []
+  const realFetch = globalThis.fetch
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    expect(String(url)).toContain('/repos/org/demo/issues/5')
+    sent.push(JSON.parse(String(init?.body)))
+    return Response.json({ id: 50, number: 5, title: 'Linked', body: '', state: 'open', labels: [], html_url: 'https://github.com/org/demo/issues/5', updated_at: new Date().toISOString() })
+  }) as unknown as typeof fetch
+  try {
+    const labeled = await request('/api/cards/bulk', 'POST', { ids: [card.id], add_labels: [{ name: 'perf', color: '#22c55e' }] })
+    expect(labeled.errors).toEqual([])
+    expect(sent).toHaveLength(1)
+    expect(sent[0].labels).toContain('perf')
+
+    await request('/api/cards/bulk', 'POST', { ids: [card.id], assignee_name: 'Someone else' })
+    expect(sent).toHaveLength(2)
+    expect(await rows('SELECT assignee_user_id, assignee_name FROM cards WHERE id = ?', [card.id])).toEqual([{ assignee_user_id: null, assignee_name: 'Someone else' }])
+
+    await request('/api/cards/bulk', 'POST', { ids: [card.id], priority: 'urgent' })
+    expect(sent).toHaveLength(2)
+  }
+  finally {
+    globalThis.fetch = realFetch
+  }
+})
