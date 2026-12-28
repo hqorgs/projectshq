@@ -1,7 +1,8 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
-import { first, rows } from '../../Support/cards'
+import { checkInput } from '../../Support/action-input'
+import { first, invalid, rows } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 import { safeJsonArray } from '../../Support/presenters'
 
@@ -22,7 +23,13 @@ export default new Action({
 
     const body = await readJsonBody(request)
     const nextName = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 80) : existing.name
-    const nextColor = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color.toLowerCase() : existing.color
+    let nextColor = existing.color
+    if (body.color !== undefined && body.color !== null && body.color !== '') {
+      const colorCheck = await checkInput<{ color: string }>({ color: body.color }, { color: 'HexColor:6' })
+      if (!colorCheck.ok)
+        return invalid('color', 'Use a six-digit hex color (e.g. #4a52d6).')
+      nextColor = colorCheck.value.color
+    }
     const nextDesc = body.description !== undefined ? (String(body.description || '').trim().slice(0, 200) || null) : existing.description
 
     if (nextName.toLowerCase() !== String(existing.name).toLowerCase()) {

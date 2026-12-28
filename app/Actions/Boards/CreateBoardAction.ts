@@ -1,6 +1,8 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { availableKeyPrefix, canManageWorkspace, createDefaultColumns, currentUser, deriveKeyPrefix, ensureUserWorkspace, jsonResponse, readJsonBody, recordActivity, slugify } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
+import { invalid } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
@@ -19,6 +21,14 @@ export default new Action({
     if (!name)
       return jsonResponse({ error: 'Board name is required' }, 400)
 
+    let color = '#2563eb'
+    if (body.color !== undefined && body.color !== null && body.color !== '') {
+      const colorCheck = await checkInput<{ color: string }>({ color: body.color }, { color: 'HexColor:6' })
+      if (!colorCheck.ok)
+        return invalid('color', 'Use a six-digit hex color (e.g. #2563eb).')
+      color = colorCheck.value.color
+    }
+
     const txResult = await db.transaction(async () => {
       if (body.github_repo_full_name && !await canManageWorkspace(user.id, workspace.id, user.selectedTeamId))
         return { response: jsonResponse({ error: 'Workspace administrator access required.' }, 403), boardId: null as number | null }
@@ -33,7 +43,6 @@ export default new Action({
 
       const chosenPrefix = String(body.key_prefix || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8)
       const keyPrefix = chosenPrefix || await availableKeyPrefix(workspace.id, deriveKeyPrefix(name))
-      const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : '#2563eb'
       const icon = typeof body.icon === 'string' && body.icon.startsWith('i-') ? body.icon.slice(0, 80) : 'i-hugeicons-kanban'
       const githubRepo = typeof body.github_repo_full_name === 'string' && body.github_repo_full_name.trim()
         ? body.github_repo_full_name.trim().slice(0, 255)

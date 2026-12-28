@@ -1,5 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
@@ -19,7 +20,13 @@ export default new Action({
     if (!name)
       return invalid('name', 'Label name is required.')
 
-    const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color.toLowerCase() : '#4a52d6'
+    let color = '#4a52d6'
+    if (body.color !== undefined && body.color !== null && body.color !== '') {
+      const colorCheck = await checkInput<{ color: string }>({ color: body.color }, { color: 'HexColor:6' })
+      if (!colorCheck.ok)
+        return invalid('color', 'Use a six-digit hex color (e.g. #4a52d6).')
+      color = colorCheck.value.color
+    }
     const description = typeof body.description === 'string' ? body.description.trim().slice(0, 200) || null : null
     const now = new Date().toISOString()
     const label = await first(

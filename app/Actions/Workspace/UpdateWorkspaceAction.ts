@@ -1,6 +1,8 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
+import { invalid } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
 export default new Action({
@@ -20,9 +22,13 @@ export default new Action({
     const body = await readJsonBody(request)
     const name = typeof body.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 120) : workspace.name
     const description = typeof body.description === 'string' ? body.description.trim().slice(0, 500) : workspace.description
-    const accent = typeof body.accent_color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.accent_color.trim())
-      ? body.accent_color.trim()
-      : workspace.accent_color
+    let accent = workspace.accent_color
+    if (body.accent_color !== undefined && body.accent_color !== null && body.accent_color !== '') {
+      const colorCheck = await checkInput<{ accent_color: string }>({ accent_color: body.accent_color }, { accent_color: 'HexColor:6' })
+      if (!colorCheck.ok)
+        return invalid('accent_color', 'Use a six-digit hex color (e.g. #4a52d6).')
+      accent = colorCheck.value.accent_color
+    }
     const now = new Date().toISOString()
 
     await db.unsafe(
