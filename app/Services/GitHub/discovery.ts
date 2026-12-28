@@ -1,7 +1,7 @@
 import { db } from '@stacksjs/database/runtime'
 import { recordActivity } from '../../Support/access'
 import { decryptSecret, encryptSecret } from '../../Support/crypto'
-import { type FetchLike, getAuthenticatedUser, type GitHubRepository, listAccessibleRepos, listOrgRepos, listUserOrgs } from './client'
+import { type FetchLike, getAuthenticatedUser, type GitHubRepository, GitHubRequestError, listAccessibleRepos, listOrgRepos, listUserOrgs } from './client'
 import { concurrently, connection, getWorkspaceConnection, type GithubConnectionRow, type GithubRepoRow, rows } from './repository'
 
 interface Discovery {
@@ -13,15 +13,24 @@ async function discover(token: string, watched: string[], fetcher?: FetchLike): 
   const repos = new Map<string, GitHubRepository>()
   const failed: string[] = []
   const orgs = [...new Set(watched.map(o => o.trim().toLowerCase()).filter(Boolean))]
+  let fatalError: GitHubRequestError | null = null
   await concurrently(orgs, 3, async (org) => {
+    if (fatalError)
+      return
     try {
       for (const repo of await listOrgRepos(token, org, { fetcher }))
         repos.set(String(repo.id), repo)
     }
-    catch {
+    catch (err) {
+      if (err instanceof GitHubRequestError && (err.unauthorized || err.limited)) {
+        fatalError ??= err
+        return
+      }
       failed.push(org)
     }
   })
+  if (fatalError)
+    throw fatalError
 
   if (!orgs.length || failed.length) {
     // A user's accessible list can recover repositories from a failed org
@@ -33,7 +42,7 @@ async function discover(token: string, watched: string[], fetcher?: FetchLike): 
       }
     }
     catch (err) {
-      if (!failed.length)
+      if ((err instanceof GitHubRequestError && (err.unauthorized || err.limited)) || !failed.length)
         throw err
     }
   }
@@ -171,7 +180,19 @@ export async function discoverRepositories(
 ): Promise<GithubRepoRow[]> {
   const conn = await connection(connectionId)
   const watched = JSON.parse(conn.watched_orgs_json || '[]')
-  const discovery = await discover(decryptSecret(conn.access_token), watched, options.fetcher)
+  let discovery: Discovery
+  try {
+    discovery = await discover(decryptSecret(conn.access_token), watched, options.fetcher)
+  }
+  catch (err) {
+    if (err instanceof GitHubRequestError && (err.unauthorized || err.limited)) {
+      await db.unsafe(
+        "UPDATE github_connections SET last_sync_status = 'error', last_sync_summary = ?, updated_at = ? WHERE id = ? AND access_token = ?",
+        [err.message.slice(0, 500), new Date().toISOString(), connectionId, conn.access_token],
+      )
+    }
+    throw err
+  }
   const repos = await db.transaction(async () => {
     const latest = await connection(connectionId)
     if (latest.access_token !== conn.access_token || latest.watched_orgs_json !== conn.watched_orgs_json)

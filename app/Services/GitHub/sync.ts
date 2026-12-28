@@ -82,6 +82,7 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
     // An ETag describes the issues endpoint only. Keep incomplete comment work
     // independently, including after a crash between the pull and final commit.
     let commentsSince = full && !remote.notModified ? null : repo.comments_since
+    let abortError: GitHubRequestError | null = null
     if (discussed || repo.comments_pending) {
       await lease.commit(async () => {
         await db.unsafe('UPDATE github_repos SET comments_pending = 1 WHERE id = ?', [repo.id])
@@ -114,6 +115,8 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
       catch (err) {
         result.failed++
         result.errors.push(`${repo.full_name} comments: ${message(err)}`)
+        if (isLimited(err) || isUnauthorized(err))
+          abortError = err as GitHubRequestError
       }
     }
 
@@ -130,6 +133,8 @@ export async function syncSingleRepo(connectionId: number, repoId: number, optio
         issues_since = ?, comments_since = ?, comments_pending = ?, last_synced_at = ?, updated_at = ? WHERE id = ?`,
       [conn.id, conn.sync_prs, remote.etag, issuesSince, commentsSince, result.failed ? 1 : 0, now, now, repo.id])
     })
+    if (abortError)
+      throw abortError
     return result
   })
 }
@@ -147,14 +152,20 @@ async function unchangedRepos(conn: GithubConnectionRow, repos: GithubRepoRow[],
     }).map(repo => repo.id))
   }
   catch (err) {
+    if (isLimited(err) || isUnauthorized(err))
+      throw err
     // Only a shortcut: without it every repository is asked for its own changes.
     log.warn(`[ProjectsHQ] GitHub connection ${conn.id} could not check for changes at once: ${message(err)}`)
     return new Set()
   }
 }
 
-function isLimited(error: unknown): boolean {
+function isLimited(error: unknown): error is GitHubRequestError {
   return error instanceof GitHubRequestError && error.limited
+}
+
+function isUnauthorized(error: unknown): error is GitHubRequestError {
+  return error instanceof GitHubRequestError && error.unauthorized
 }
 
 function count(value: number, noun: string): string {
@@ -162,11 +173,20 @@ function count(value: number, noun: string): string {
 }
 
 /** What a sync did, in the words the apps show under the account name. */
-function describeSync(total: SyncSummary, repos: number, limited: boolean): string {
+function describeSync(
+  total: SyncSummary,
+  repos: number,
+  stop: { limited: boolean, unauthorized: boolean, resetAt: string | null },
+): string {
   const all = repos === 1 ? '1 repository' : `${repos} repositories`
   const reach = total.reposSynced === repos ? `Synced ${all}.` : `Synced ${total.reposSynced} of ${all}.`
-  if (limited)
-    return `${reach} GitHub's request limit was reached, so the rest will sync when it resets, within the hour.`
+  if (stop.unauthorized)
+    return `${reach} GitHub token expired or revoked. Reconnect your GitHub account in Settings.`
+  if (stop.limited) {
+    return stop.resetAt
+      ? `${reach} GitHub's request limit was reached, so the rest will sync when it resets at ${stop.resetAt}.`
+      : `${reach} GitHub's request limit was reached, so the rest will sync when it resets, within the hour.`
+  }
   const parts = [
     total.created && `${count(total.created, 'issue')} added`,
     total.updated && `${count(total.updated, 'issue')} updated`,
@@ -195,35 +215,67 @@ export async function syncAllEnabledRepos(
     changed: 0, skipped: 0, failed: 0, errors: [], results: [],
   }
 
-  const unchanged = options.forceFull ? new Set<number>() : await unchangedRepos(conn, repos, options.fetcher)
+  // Once GitHub refuses requests (rate limit or expired token), stop immediately instead of hammering every repo.
+  let limited = false
+  let unauthorized = false
+  let resetAt: string | null = null
+  let unchanged = new Set<number>()
+
+  if (!options.forceFull) {
+    try {
+      unchanged = await unchangedRepos(conn, repos, options.fetcher)
+    }
+    catch (err) {
+      if (isUnauthorized(err)) {
+        unauthorized = true
+        total.failed++
+        total.errors.push(message(err))
+      }
+      else if (isLimited(err)) {
+        limited = true
+        resetAt = err.resetAt
+        total.failed++
+        total.errors.push(message(err))
+      }
+      else {
+        throw err
+      }
+    }
+  }
+
   if (unchanged.size) {
     await db.unsafe(`UPDATE github_repos SET last_synced_at = ? WHERE id IN (SELECT value FROM json_each(?))`,
       [new Date().toISOString(), JSON.stringify([...unchanged])])
     total.reposSynced += unchanged.size
   }
 
-  // Once GitHub refuses requests it refuses them all, and asking again only prolongs it.
-  let limited = false
-  await concurrently(repos.filter(repo => !unchanged.has(repo.id)), 3, async (repo) => {
-    if (limited)
-      return
-    try {
-      const result = await syncSingleRepo(connectionId, repo.id, options)
-      total.results.push(result)
-      total.errors.push(...result.errors)
-      if (!result.failed)
-        total.reposSynced++
-      for (const key of ['created', 'updated', 'commentsSynced', 'checked', 'changed', 'skipped', 'failed'] as const)
-        total[key] += result[key]
-    }
-    catch (err) {
-      limited ||= isLimited(err)
-      total.failed++
-      total.errors.push(`${repo.full_name}: ${message(err)}`)
-    }
-  })
+  if (!limited && !unauthorized) {
+    await concurrently(repos.filter(repo => !unchanged.has(repo.id)), 3, async (repo) => {
+      if (limited || unauthorized)
+        return
+      try {
+        const result = await syncSingleRepo(connectionId, repo.id, options)
+        total.results.push(result)
+        total.errors.push(...result.errors)
+        if (!result.failed)
+          total.reposSynced++
+        for (const key of ['created', 'updated', 'commentsSynced', 'checked', 'changed', 'skipped', 'failed'] as const)
+          total[key] += result[key]
+      }
+      catch (err) {
+        if (isUnauthorized(err))
+          unauthorized = true
+        if (isLimited(err)) {
+          limited = true
+          resetAt ??= err.resetAt
+        }
+        total.failed++
+        total.errors.push(`${repo.full_name}: ${message(err)}`)
+      }
+    })
+  }
   const now = new Date().toISOString()
-  const summary = describeSync(total, repos.length, limited)
+  const summary = describeSync(total, repos.length, { limited, unauthorized, resetAt })
   const status = total.failed ? total.reposSynced || total.results.length ? 'partial' : 'error' : 'ok'
   await db.unsafe(
     `UPDATE github_connections SET last_synced_at = ?, last_sync_status = ?, last_sync_summary = ?, updated_at = ?

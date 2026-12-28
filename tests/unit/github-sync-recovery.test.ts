@@ -622,3 +622,100 @@ it('clears the assignee on GitHub once nobody is assigned here', async () => {
   expect(sent[1].assignees).toEqual([])
   expect(await card()).toMatchObject({ github_assignee: null, assignee_name: null })
 })
+
+it('stops immediately on expired GitHub tokens during multi-repo sync and GraphQL checks', async () => {
+  await fixture(1)
+  for (let id = 2; id <= 15; id++)
+    await db.unsafe("INSERT INTO github_repos (id, connection_id, github_repo_id, full_name, owner, name, sync_enabled) VALUES (?, 1, ?, ?, 'org', ?, 1)", [id, String(200 + id), `org/exp-${id}`, `exp-${id}`])
+
+  let restRequests = 0
+  const expiredFetcher: FetchLike = async () => {
+    restRequests++
+    return Response.json({ message: 'Bad credentials' }, { status: 401 })
+  }
+  const restResult = await syncAllEnabledRepos(1, { fetcher: expiredFetcher })
+  expect(restRequests).toBeLessThanOrEqual(3)
+  expect(restResult.failed).toBeGreaterThan(0)
+  const [afterRest] = await db.unsafe('SELECT last_sync_status, last_sync_summary FROM github_connections') as Array<{ last_sync_status: string, last_sync_summary: string }>
+  expect(afterRest).toEqual({
+    last_sync_status: 'error',
+    last_sync_summary: 'Synced 0 of 15 repositories. GitHub token expired or revoked. Reconnect your GitHub account in Settings.',
+  })
+
+  // When repos have cached etags, a 401 on the GraphQL change check must NOT fall back to hammering every REST repo.
+  await db.unsafe("UPDATE github_repos SET etag = '\"v1\"', issues_since = '2026-01-01T00:00:00Z'")
+  const paths: string[] = []
+  const gql401Fetcher: FetchLike = async (input) => {
+    paths.push(new URL(String(input)).pathname)
+    return Response.json({ message: 'Bad credentials' }, { status: 401 })
+  }
+  const gqlResult = await syncAllEnabledRepos(1, { fetcher: gql401Fetcher })
+  expect(paths).toEqual(['/graphql'])
+  expect(gqlResult.failed).toBe(1)
+  const [afterGql] = await db.unsafe('SELECT last_sync_status, last_sync_summary FROM github_connections') as Array<{ last_sync_status: string, last_sync_summary: string }>
+  expect(afterGql?.last_sync_status).toBe('error')
+  expect(afterGql?.last_sync_summary).toContain('GitHub token expired or revoked')
+})
+
+it('reports the exact rate-limit reset time and does not burn retries on 429 without a short retry-after', async () => {
+  await fixture(1)
+  for (let id = 2; id <= 10; id++)
+    await db.unsafe("INSERT INTO github_repos (id, connection_id, github_repo_id, full_name, owner, name, sync_enabled) VALUES (?, 1, ?, ?, 'org', ?, 1)", [id, String(300 + id), `org/rl-${id}`, `rl-${id}`])
+
+  const resetEpoch = 1_800_000_000
+  const expectedIso = new Date(resetEpoch * 1000).toISOString()
+  let attempts = 0
+  const fetcher: FetchLike = async () => {
+    attempts++
+    return Response.json(
+      { message: 'API rate limit exceeded' },
+      { status: 429, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(resetEpoch) } },
+    )
+  }
+  const total = await syncAllEnabledRepos(1, { fetcher })
+  expect(attempts).toBeLessThanOrEqual(3)
+  expect(total.reposSynced).toBe(0)
+  const [conn] = await db.unsafe('SELECT last_sync_status, last_sync_summary FROM github_connections') as Array<{ last_sync_status: string, last_sync_summary: string }>
+  expect(conn).toEqual({
+    last_sync_status: 'error',
+    last_sync_summary: `Synced 0 of 10 repositories. GitHub's request limit was reached, so the rest will sync when it resets at ${expectedIso}.`,
+  })
+})
+
+it('discovers across stacksjs, hqorgs, home-lang, and zig-utils and fails fast on expired tokens', async () => {
+  await fixture(1)
+  const watched = ['stacksjs', 'hqorgs', 'home-lang', 'zig-utils']
+  await db.unsafe('UPDATE github_connections SET watched_orgs_json = ?', [JSON.stringify(watched)])
+
+  const byOrg: Record<string, Array<{ id: number, owner: { login: string }, name: string, full_name: string }>> = {
+    'stacksjs': [{ id: 101, owner: { login: 'stacksjs' }, name: 'stacks', full_name: 'stacksjs/stacks' }],
+    'hqorgs': [{ id: 102, owner: { login: 'hqorgs' }, name: 'projectshq', full_name: 'hqorgs/projectshq' }],
+    'home-lang': [{ id: 103, owner: { login: 'home-lang' }, name: 'home', full_name: 'home-lang/home' }],
+    'zig-utils': [{ id: 104, owner: { login: 'zig-utils' }, name: 'zutils', full_name: 'zig-utils/zutils' }],
+  }
+  const discovered = await discoverRepositories(1, {
+    fetcher: async (input) => {
+      const m = String(input).match(/\/orgs\/([^/]+)\/repos/)
+      return Response.json(m && byOrg[m[1]!] ? byOrg[m[1]!] : [])
+    },
+  })
+  expect(discovered.map(r => r.full_name).sort()).toEqual([
+    'home-lang/home',
+    'hqorgs/projectshq',
+    'stacksjs/stacks',
+    'zig-utils/zutils',
+  ])
+
+  // Expired token during org discovery fails fast with reconnect guidance and records error status.
+  let calls = 0
+  await expect(discoverRepositories(1, {
+    fetcher: async () => {
+      calls++
+      return Response.json({ message: 'Bad credentials' }, { status: 401 })
+    },
+  })).rejects.toThrow('GitHub token expired or revoked')
+  expect(calls).toBeLessThanOrEqual(3)
+  const [conn] = await db.unsafe('SELECT last_sync_status, last_sync_summary FROM github_connections') as Array<{ last_sync_status: string, last_sync_summary: string }>
+  expect(conn?.last_sync_status).toBe('error')
+  expect(conn?.last_sync_summary).toContain('Reconnect your GitHub account in Settings.')
+})

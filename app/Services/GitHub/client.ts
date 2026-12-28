@@ -122,21 +122,64 @@ async function githubRequest<T>(
     if (res.ok)
       return { status: res.status, data: text ? JSON.parse(text) as T : null, headers: res.headers }
 
-    const retryAfter = Number(res.headers.get('retry-after')) * 1000
-    if (retry && [408, 429, 500, 502, 503, 504].includes(res.status) && retryAfter <= 2000) {
-      await Bun.sleep(Math.max(delay, retryAfter))
+    const hasRetryAfter = res.headers.has('retry-after')
+    const retryAfterRaw = res.headers.get('retry-after')?.trim() ?? ''
+    const retryAfterSec = retryAfterRaw && /^\d+(?:\.\d+)?$/.test(retryAfterRaw) ? Number(retryAfterRaw) : Number.NaN
+    const retryAfterMs = Number.isFinite(retryAfterSec) ? retryAfterSec * 1000 : Number.NaN
+    const exhausted = res.headers.get('x-ratelimit-remaining') === '0'
+    const transient = [408, 500, 502, 503, 504].includes(res.status)
+      || (res.status === 429 && !exhausted && hasRetryAfter && retryAfterMs <= 2000)
+    if (retry && transient && (!Number.isFinite(retryAfterMs) || retryAfterMs <= 2000)) {
+      await Bun.sleep(Number.isFinite(retryAfterMs) ? Math.max(delay, retryAfterMs) : delay)
       continue
     }
-    throw new GitHubRequestError(res.status, method, path, res.status === 429 || (res.status === 403 && (res.headers.get('x-ratelimit-remaining') === '0' || res.headers.has('retry-after'))))
+    const limited = res.status === 429
+      || (res.status === 403 && (exhausted || hasRetryAfter || /rate limit/i.test(text)))
+    throw new GitHubRequestError(res.status, method, path, limited, limited ? parseResetAt(res.headers) : null)
   }
 }
 
+function parseResetAt(headers: Headers): string | null {
+  const retryAfterRaw = headers.get('retry-after')?.trim()
+  if (retryAfterRaw) {
+    if (/^\d+(?:\.\d+)?$/.test(retryAfterRaw)) {
+      const seconds = Number(retryAfterRaw)
+      if (Number.isFinite(seconds) && seconds > 0)
+        return new Date(Date.now() + seconds * 1000).toISOString()
+    }
+    const parsedDate = Date.parse(retryAfterRaw)
+    if (Number.isFinite(parsedDate))
+      return new Date(parsedDate).toISOString()
+  }
+  const resetRaw = headers.get('x-ratelimit-reset')?.trim()
+  if (resetRaw && /^\d+$/.test(resetRaw)) {
+    const epochSec = Number(resetRaw)
+    if (Number.isFinite(epochSec) && epochSec > 0)
+      return new Date(epochSec * 1000).toISOString()
+  }
+  return null
+}
+
 export class GitHubRequestError extends Error {
+  readonly unauthorized: boolean
+
   /** `limited` is GitHub refusing every request for now, not something wrong with this one. */
-  constructor(readonly status: number, method: string, path: string, readonly limited = false) {
-    super(limited
-      ? 'GitHub is refusing requests because its request limit was reached. Try again within the hour.'
-      : `GitHub API ${status} on ${method} ${path}`)
+  constructor(
+    readonly status: number,
+    method: string,
+    path: string,
+    readonly limited = false,
+    readonly resetAt: string | null = null,
+  ) {
+    const unauthorized = status === 401
+    super(unauthorized
+      ? 'GitHub token expired or revoked. Reconnect your GitHub account in Settings.'
+      : limited
+        ? (resetAt
+            ? `GitHub is refusing requests because its request limit was reached. Try again after ${resetAt}.`
+            : 'GitHub is refusing requests because its request limit was reached. Try again within the hour.')
+        : `GitHub API ${status} on ${method} ${path}`)
+    this.unauthorized = unauthorized
   }
 
   get rejected(): boolean {
