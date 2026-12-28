@@ -3,12 +3,15 @@ import { db } from '@stacksjs/database'
 import { Schedule, schedule } from '@stacksjs/scheduler'
 import { syncDueConnections } from './Services/GitHub/sync'
 import { assertGitHubKey } from './Support/crypto'
-import { drainWorkspaceStreams } from './Support/events'
-import { drainWorkspaceWebhooks } from './Support/webhooks'
+import { drainWorkspaceStreams, setWorkspaceWebhookFanout } from './Support/events'
+import { sweepExpiredRows } from './Support/maintenance'
+import { dispatchWorkspaceWebhooks, drainWorkspaceWebhooks } from './Support/webhooks'
 
 export default function (): void {
   if (process.env.APP_ENV === 'production' || process.env.NODE_ENV === 'production')
     assertGitHubKey()
+  // This is a process of its own: without this, a sync it runs reaches no workspace webhook.
+  setWorkspaceWebhookFanout(dispatchWorkspaceWebhooks)
   new Schedule(async () => {
     const result = await syncDueConnections()
     if (!result.ok)
@@ -20,16 +23,7 @@ export default function (): void {
   }).withName('expire-cli-connect-sessions').withoutOverlapping().everyFiveMinutes()
 
   new Schedule(async () => {
-    const now = new Date().toISOString()
-    const cutoff30d = new Date(Date.now() - 30 * 86400_000).toISOString()
-    try {
-      await db.unsafe('DELETE FROM github_webhook_deliveries WHERE received_at < ?', [cutoff30d])
-      await db.unsafe('DELETE FROM workspace_webhook_deliveries WHERE delivered_at < ?', [cutoff30d])
-      await db.unsafe('DELETE FROM magic_link_tokens WHERE expires_at < ?', [now])
-      await db.unsafe('UPDATE cards SET snoozed_until = NULL WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?', [now])
-      await db.unsafe('UPDATE inbox_item_states SET snoozed_until = NULL WHERE snoozed_until IS NOT NULL AND snoozed_until <= ?', [now])
-    }
-    catch {}
+    await sweepExpiredRows()
   }).withName('projectshq-maintenance-sweep').withoutOverlapping().hourly()
 
   new Schedule(async () => {
