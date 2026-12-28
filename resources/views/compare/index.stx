@@ -1,0 +1,43 @@
+@extends('site')
+@section('content')
+<script server>
+import { asOf, competitors } from '~/resources/data/competitors'
+import type { StructuredData } from '~/resources/data/structuredData'
+import { breadcrumbs } from '~/resources/data/structuredData'
+
+const pageTitle = 'Compare'
+const pageDescription = 'ProjectsHQ next to Linear, GitHub Projects, Jira, Trello, Asana and ClickUp, with sources and reasons to choose each one.'
+const canonicalPath = '/compare'
+const navActive = '/compare'
+const structuredData = (siteUrl: string): StructuredData[] => [breadcrumbs(siteUrl, [['Compare', '/compare']])]
+const rivals = competitors
+const checkedOn = asOf
+let signedIn = ''
+try {
+  signedIn = typeof requestContext !== 'undefined' && requestContext.cookie('auth-token') ? '1' : ''
+}
+catch {
+  signedIn = ''
+}
+</script>
+
+<section class="mx-auto pt-14 px-5 sm:pt-20 sm:px-6 max-w-6xl">
+  <h1 class="site-title">Honest comparisons, sources included</h1>
+  <p class="mt-6 site-lead">We read each company's own pricing and documentation pages on {{ checkedOn }}. Every page starts with who should choose the other product.</p>
+</section>
+
+<section class="mx-auto px-5 py-16 sm:px-6 sm:py-20 max-w-6xl">
+  <ul>
+    @foreach(rivals as rival)
+      <li class="border-line border-t">
+        <a href="/compare/{{ rival.slug }}" class="grid gap-2 lg:gap-10 lg:grid-cols-12 px-3 py-8 rounded-lg site-row">
+          <span class="lg:col-span-4 font-semibold text-2xl text-ink tracking-tight">{{ rival.name }}</span>
+          <span class="lg:col-span-8 max-w-[64ch] leading-relaxed text-muted">{{ rival.summary }}</span>
+        </a>
+      </li>
+    @endforeach
+  </ul>
+</section>
+
+<SiteCta :signedin="signedIn" />
+@endsection

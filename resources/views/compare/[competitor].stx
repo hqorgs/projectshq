@@ -1,0 +1,108 @@
+@extends('site')
+@section('content')
+<script server>
+import { asOf, competitors, findCompetitor } from '~/resources/data/competitors'
+import type { StructuredData } from '~/resources/data/structuredData'
+import { breadcrumbs } from '~/resources/data/structuredData'
+
+const rival = findCompetitor(String(params.competitor ?? ''))
+if (!rival)
+  notFound()
+
+const name = rival?.name ?? ''
+const pageTitle = rival ? `ProjectsHQ vs ${name}` : 'Page not found'
+const pageDescription = rival?.summary ?? 'There is no comparison at this address.'
+const noindex = !rival
+const canonicalPath = rival ? `/compare/${rival.slug}` : '/compare'
+const navActive = '/compare'
+const structuredData = (siteUrl: string): StructuredData[] => rival ? [breadcrumbs(siteUrl, [['Compare', '/compare'], [name, canonicalPath]])] : []
+const checkedOn = asOf
+const chooseThem = rival?.chooseThem ?? []
+const chooseUs = rival?.chooseUs ?? []
+const rows = rival?.rows ?? []
+const steps = rival?.moving.steps ?? []
+const sources = rival?.sources ?? []
+const others = competitors.filter(item => item.slug !== rival?.slug)
+let signedIn = ''
+try {
+  signedIn = typeof requestContext !== 'undefined' && requestContext.cookie('auth-token') ? '1' : ''
+}
+catch {
+  signedIn = ''
+}
+</script>
+
+@if(rival)
+<article>
+  <header class="mx-auto pt-8 px-5 sm:px-6 max-w-6xl">
+    <nav aria-label="Breadcrumb" class="text-muted text-sm"><ol class="flex flex-wrap gap-2"><li><a class="hover:text-ink" href="/compare">Compare</a></li><li aria-hidden="true">/</li><li class="text-ink" aria-current="page">{{ name }}</li></ol></nav>
+    <h1 class="mt-10 site-title">{{ rival.headline }}</h1>
+    <p class="mt-6 site-lead">{{ rival.summary }}</p>
+  </header>
+
+  <section class="grid gap-5 md:grid-cols-2 mx-auto pt-14 px-5 sm:px-6 max-w-6xl">
+    <div class="p-7 sm:p-9 border border-line rounded-xl">
+      <h2 class="font-semibold text-ink text-xl tracking-tight">Choose {{ name }} if</h2>
+      <ul class="flex flex-col gap-3 mt-5">
+        @foreach(chooseThem as reason)
+          <li class="flex gap-3 leading-relaxed text-muted"><span class="shrink-0 mt-1 h-4 w-4 text-subtle i-hugeicons-tick-02" aria-hidden="true"></span><span>{{ reason }}</span></li>
+        @endforeach
+      </ul>
+    </div>
+    <div class="p-7 sm:p-9 bg-recessed border border-line rounded-xl">
+      <h2 class="font-semibold text-ink text-xl tracking-tight">Choose ProjectsHQ if</h2>
+      <ul class="flex flex-col gap-3 mt-5">
+        @foreach(chooseUs as reason)
+          <li class="flex gap-3 leading-relaxed text-ink"><span class="shrink-0 mt-1 h-4 w-4 text-[var(--accent-text)] i-hugeicons-tick-02" aria-hidden="true"></span><span>{{ reason }}</span></li>
+        @endforeach
+      </ul>
+    </div>
+  </section>
+
+  <section class="mx-auto px-5 py-16 sm:px-6 sm:py-24 max-w-6xl">
+    <h2 class="site-h2">Side by side</h2>
+    <table class="mt-10 site-table">
+      <thead><tr><th scope="col"><span class="sr-only">Topic</span></th><th scope="col">ProjectsHQ</th><th scope="col">{{ name }}</th></tr></thead>
+      <tbody>
+        @foreach(rows as row)
+          <tr><th scope="row">{{ row.topic }}</th><td data-label="ProjectsHQ">{{ row.us }}</td><td data-label="{{ name }}">{{ row.them }}</td></tr>
+        @endforeach
+      </tbody>
+    </table>
+    <p class="mt-8 text-muted text-sm">{{ name }} facts checked on {{ checkedOn }}. Prices are in US dollars and can change. Sources:
+      @foreach(sources as source)
+        <a class="ml-1 mr-2 site-link" href="{{ source.href }}" rel="noopener nofollow">{{ source.label }}</a>
+      @endforeach
+    </p>
+  </section>
+
+  <section class="bg-recessed border-line border-y">
+    <div class="grid gap-14 lg:grid-cols-2 mx-auto px-5 py-16 sm:px-6 sm:py-24 max-w-6xl">
+      <div>
+        <h2 class="site-h2">{{ rival.difference.title }}</h2>
+        <p class="mt-5 site-body">{{ rival.difference.body }}</p>
+      </div>
+      <div>
+        <h2 class="site-h2">Trying it with real work</h2>
+        <p class="mt-5 site-body">{{ rival.moving.intro }}</p>
+        <ol class="mt-6">
+          @foreach(steps as step)
+            <li class="py-3.5 border-line border-t leading-relaxed text-ink">{{ step }}</li>
+          @endforeach
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="mx-auto px-5 py-16 sm:px-6 sm:py-20 max-w-6xl">
+    <h2 class="font-semibold text-2xl text-ink tracking-tight">Other comparisons</h2>
+    <ul class="flex flex-wrap gap-3 mt-6">
+      @foreach(others as other)
+        <li><a href="/compare/{{ other.slug }}" class="inline-flex px-4 py-2.5 text-[15px] btn-ghost">{{ other.name }}</a></li>
+      @endforeach
+    </ul>
+  </section>
+</article>
+<SiteCta title="Try it with one repository" :signedin="signedIn" />
+@endif
+@endsection
