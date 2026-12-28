@@ -61,5 +61,5 @@ function toggleAuthTheme(): void {
   <i :if="isDark()" class="h-4 w-4 i-hugeicons-sun-03"></i>
   <i :if="!isDark()" class="h-4 w-4 i-hugeicons-moon-02"></i>
 </button>
-<LoginDashboard icon="i-hugeicons-kanban" eyebrow="ProjectsHQ" defaultRedirect="/dashboard" />
+<LoginDashboard icon="phq-mark" eyebrow="ProjectsHQ" defaultRedirect="/dashboard" />
 @endsection

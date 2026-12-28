@@ -84,5 +84,5 @@ function toggleAuthTheme(): void {
   <span class="text-muted" :text="' as ' + (inviteInfo()?.role || 'member') + (inviteInfo()?.masked_email ? ' (' + inviteInfo()?.masked_email + ')' : '') + '. Create your account below to accept.'"></span>
 </div>
 <div :if="inviteError()" class="fixed left-1/2 top-14 z-20 px-3.5 py-2 max-w-md w-[92vw] text-[#ef4444] text-center text-xs bg-surface border border-[#ef4444]/40 rounded-lg shadow-sm -translate-x-1/2" :text="inviteError()"></div>
-<RegisterDashboard icon="i-hugeicons-kanban" eyebrow="ProjectsHQ" defaultRedirect="/dashboard" />
+<RegisterDashboard icon="phq-mark" eyebrow="ProjectsHQ" defaultRedirect="/dashboard" />
 @endsection

@@ -119,6 +119,8 @@ const themeCss = [
   `@media (prefers-color-scheme: dark) { :root { ${vars(dark)}; color-scheme: dark; accent-color: var(--accent); } }`,
   `:root[data-theme="dark"] { ${vars(dark)}; color-scheme: dark; accent-color: var(--accent); }`,
   `:root[data-theme="light"] { ${vars(light)}; color-scheme: light; accent-color: var(--accent); }`,
+  // The brand glyph where a shared Stacks component takes an icon class.
+  `.phq-mark { display: inline-block; background-color: currentColor; mask: url(/brand-glyph.svg) center / contain no-repeat; -webkit-mask: url(/brand-glyph.svg) center / contain no-repeat; }`,
   `[data-stx-auth-card] { --stx-accent: var(--accent); --stx-accent-solid: var(--accent); --stx-accent-solid-hover: var(--accent-hover); --stx-accent-ink: var(--accent-ink); --stx-accent-soft: var(--accent-soft); --stx-accent-soft-ink: var(--accent-text); --stx-link: var(--accent-text); --stx-link-hover: var(--accent-hover); }`,
   `body { background: var(--bg); color: var(--text); font-family: var(--sans); font-feature-settings: "cv01", "ss03", "cv11"; font-variant-numeric: tabular-nums; -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }`,
   `[data-stx-auth-card] input, [data-stx-auth-card] select { background: var(--panel-2) !important; color: var(--text) !important; border-color: var(--border) !important; }`,
