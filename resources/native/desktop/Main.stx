@@ -391,6 +391,7 @@ function resetMainScroll(): void {
   leftmostColumn.set(0)
   workspacePosition.set({ key: workspacePosition().key + 1, x: 0, y: 0 })
   columnLimits.set({})
+  stageBoard()
   listCardLimit.set(LIST_ROWS)
   backlogLimit.set(BACKLOG_ROWS)
   swimlaneCellLimit.set(12)
@@ -417,8 +418,36 @@ function nearsEnd(key: string, event: ScrollEvent): boolean {
 function columnRows(): number {
   return compactCards() ? 26 : 16
 }
+// Opening a board draws what the window can show, then fills one column at a time, so a click answers at once.
+const filledLanes = state(Number.POSITIVE_INFINITY)
+let boardFillTimer: ReturnType<typeof setTimeout> | null = null
+function stageBoard(): void {
+  if (boardFillTimer)
+    clearTimeout(boardFillTimer)
+  boardFillTimer = null
+  if (activeSection() !== 'board') {
+    filledLanes.set(Number.POSITIVE_INFINITY)
+    return
+  }
+  filledLanes.set(0)
+  boardFillTimer = setTimeout(fillNextLane, 32)
+}
+function fillNextLane(): void {
+  const next = filledLanes() + 1
+  const done = next >= visibleColumns().length
+  filledLanes.set(done ? Number.POSITIVE_INFINITY : next)
+  boardFillTimer = done ? null : setTimeout(fillNextLane, 8)
+}
+function firstRows(colId: number): number {
+  const lane = visibleColumns().findIndex(col => Number(col.id) === Number(colId))
+  if (lane < filledLanes())
+    return columnRows()
+  if (lane >= lanesPerPage())
+    return 0
+  return Math.min(columnRows(), Math.max(4, Math.ceil((Number(globalThis.innerHeight || 800) - 130) / (compactCards() ? 58 : 88))))
+}
 function columnLimit(colId: number): number {
-  return columnLimits()[colId] ?? columnRows()
+  return columnLimits()[colId] ?? firstRows(colId)
 }
 function growColumn(colId: number): void {
   if (remainingCardsInColumn(colId) > 0)
@@ -1068,6 +1097,10 @@ function visibleCardsInColumn(colId: number): ProjectsCard[] {
   return list.length <= limit ? list : list.slice(0, limit)
 }
 
+function chipLabel(card: ProjectsCard, slot: number) {
+  return showBoardLabels() && !compactCards() && !wideCards() ? normalizedCardLabels(card)[slot] : undefined
+}
+
 function remainingCardsInColumn(colId: number): number {
   return Math.max(0, cardsInColumn(colId).length - columnLimit(colId))
 }
@@ -1095,10 +1128,6 @@ function findCardInTeamLanes(id: number): ProjectsCard | null {
     }
   }
   return null
-}
-
-function chipLabel(card: ProjectsCard, slot: number) {
-  return showBoardLabels() && !compactCards() && !wideCards() ? normalizedCardLabels(card)[slot] : undefined
 }
 
 const selectedCard = derived<ProjectsCard | null>(() => {
@@ -1570,30 +1599,21 @@ function cardDeadline(card: ProjectsCard, today?: { key: string, time: number, y
   }
 }
 
-// Formatting the same date at every template binding is costly on large boards.
+// Formatting the same date at every template binding is costly on large boards, so each drawn card formats its date once.
 const boardDeadlines = derived(() => {
-  const map = new Map<number, ReturnType<typeof cardDeadline>>()
-  const all = cards()
+  const known = new Map<ProjectsCard, ReturnType<typeof cardDeadline>>()
   const today = todayMidnightInfo()
-  const cols = columnByIdMap()
-  const palette = theme()
-  for (const card of all) {
-    const raw = card.due_date
-    if (!raw)
-      continue
-    const meta = resolveDueDateMeta(raw, today)
-    if (!meta)
-      continue
-    const open = !isColumnClosed(cols.get(Number(card.column_id)))
-    const overdue = open && meta.overdue
-    const dueToday = open && meta.dueToday
-    map.set(card.id, {
-      label: meta.label,
-      hint: (overdue ? 'Overdue ' : 'Due ') + meta.dateStr,
-      tone: overdue ? palette.danger : dueToday ? palette.warning : palette.metadata,
-    })
+  columnByIdMap()
+  theme()
+  return {
+    get(card: ProjectsCard): ReturnType<typeof cardDeadline> {
+      if (!card.due_date)
+        return null
+      if (!known.has(card))
+        known.set(card, cardDeadline(card, today))
+      return known.get(card) ?? null
+    },
   }
-  return map
 })
 
 function columnSymbol(col?: ProjectsColumn): string {
@@ -7883,9 +7903,9 @@ onMount(() => {
           :drag-data="String(card.id)"
           :drag-url="card.github_url || ''"
           accessibilityRole="button"
-          :accessibilityLabel="card.card_key + ', ' + card.title + (hasCardDraft(card.id) ? ', unsaved draft' : '') + (boardDeadlines().get(card.id) ? ', ' + boardDeadlines().get(card.id)?.hint : '') + ', ' + priorityTone(card.priority).label + ' priority, ' + cardTypeLabel(card.card_type) + (card.github_issue_number ? (', GitHub issue ' + card.github_issue_number) : '') + (card.assignee_name ? (', assigned to ' + card.assignee_name) : '') + '. Drag to move column, click to inspect, right-click for actions.'"
+          :accessibilityLabel="card.card_key + ', ' + card.title + (hasCardDraft(card.id) ? ', unsaved draft' : '') + (boardDeadlines().get(card) ? ', ' + boardDeadlines().get(card)?.hint : '') + ', ' + priorityTone(card.priority).label + ' priority, ' + cardTypeLabel(card.card_type) + (card.github_issue_number ? (', GitHub issue ' + card.github_issue_number) : '') + (card.assignee_name ? (', assigned to ' + card.assignee_name) : '') + '. Drag to move column, click to inspect, right-click for actions.'"
           :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
-          :tooltip="card.title + (cardLabels(card) ? ' · ' + cardLabels(card) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '') + (boardDeadlines().get(card.id) ? ' · ' + boardDeadlines().get(card.id)?.hint : '')"
+          :tooltip="card.title + (cardLabels(card) ? ' · ' + cardLabels(card) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '') + (boardDeadlines().get(card) ? ' · ' + boardDeadlines().get(card)?.hint : '')"
           :class="wideCards() ? 'flex-row gap-[12px] items-center px-[11px] py-[8px] rounded-[7px]' : compactCards() ? 'flex-col gap-[4px] px-[9px] py-[7px] rounded-[7px]' : compactBoardGrid() ? 'flex-col gap-[6px] px-[10px] py-[8px] rounded-[7px]' : 'flex-col gap-[7px] p-[11px] rounded-[7px]'"
           :style="selectedBulkIds().includes(card.id) ? theme().selected : kanbanCardStyle(card.id)"
           @click="handleBoardCardClick(card, $event)"
@@ -7910,9 +7930,9 @@ onMount(() => {
           <!-- Row 2: Crisp 13px Medium Title -->
           <View :class="wideCards() ? 'flex-1 flex-col gap-[2px]' : 'flex-col'">
             <Text class="font-medium text-[13px]" :numberOfLines="compactCards() ? 2 : 3" :text="card.title" />
-            <View :if="stackedDeadline() && boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[4px] items-center mt-[2px]" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
-              <Icon symbol="calendar" class="h-[11px] w-[11px]" :style="boardDeadlines().get(card.id)?.tone" />
-              <Text class="font-medium text-[11px]" :text="boardDeadlines().get(card.id)?.label" :style="boardDeadlines().get(card.id)?.tone" />
+            <View :if="stackedDeadline() && boardDeadlines().get(card)" :testID="'card-due-' + card.id" class="flex-row gap-[4px] items-center mt-[2px]" :accessibilityLabel="boardDeadlines().get(card)?.hint" :tooltip="boardDeadlines().get(card)?.hint">
+              <Icon symbol="calendar" class="h-[11px] w-[11px]" :style="boardDeadlines().get(card)?.tone" />
+              <Text class="font-medium text-[11px]" :text="boardDeadlines().get(card)?.label" :style="boardDeadlines().get(card)?.tone" />
             </View>
             <Text :if="wideCards() && !compactCards() && cardLabels(card)" class="text-[11px]" :numberOfLines="1" :tooltip="cardLabels(card)" :style="theme().metadata" :text="cardLabels(card)" />
           </View>
@@ -7939,9 +7959,9 @@ onMount(() => {
               <Icon symbol="arrow.triangle.pull" class="h-[10px] w-[10px]" :style="pullRequestStyle(card.github_pr_state)" />
               <Text class="font-mono text-[10px]" :style="theme().metadata" :text="'PR #' + card.github_pr_number" />
             </View>
-            <View :if="showBoardDue() && !stackedDeadline() && boardDeadlines().get(card.id)" :testID="'card-due-' + card.id" class="flex-row gap-[3px] items-center" :accessibilityLabel="boardDeadlines().get(card.id)?.hint" :tooltip="boardDeadlines().get(card.id)?.hint">
-              <Icon symbol="calendar" class="h-[11px] w-[11px]" :style="boardDeadlines().get(card.id)?.tone" />
-              <Text class="font-medium text-[10px]" :text="boardDeadlines().get(card.id)?.label" :style="boardDeadlines().get(card.id)?.tone" />
+            <View :if="showBoardDue() && !stackedDeadline() && boardDeadlines().get(card)" :testID="'card-due-' + card.id" class="flex-row gap-[3px] items-center" :accessibilityLabel="boardDeadlines().get(card)?.hint" :tooltip="boardDeadlines().get(card)?.hint">
+              <Icon symbol="calendar" class="h-[11px] w-[11px]" :style="boardDeadlines().get(card)?.tone" />
+              <Text class="font-medium text-[10px]" :text="boardDeadlines().get(card)?.label" :style="boardDeadlines().get(card)?.tone" />
             </View>
             <View :if="!compactCards() && separateIssueNumber(card)" class="flex-row gap-[3px] items-center">
               <Icon symbol="arrow.triangle.branch" class="h-[11px] w-[11px]" :style="theme().metadata" />
@@ -8099,7 +8119,7 @@ onMount(() => {
           </View>
           <Text :if="!stackedBoard() && separateIssueNumber(card)" class="font-mono text-[11px]" :style="theme().metadata" :text="separateIssueNumber(card)" />
           <Text :if="!stackedBoard() && card.story_points != null" class="text-[11px]" :style="theme().metadata" :text="pointsLabel(card.story_points)" />
-          <Text :if="showBoardDue() && !stackedBoard() && boardDeadlines().get(card.id)" class="text-[11px]" :style="boardDeadlines().get(card.id)?.tone" :text="boardDeadlines().get(card.id)?.label" />
+          <Text :if="showBoardDue() && !stackedBoard() && boardDeadlines().get(card)" class="text-[11px]" :style="boardDeadlines().get(card)?.tone" :text="boardDeadlines().get(card)?.label" />
           <View :if="stackedBoard()" class="flex-row flex-wrap gap-[6px] items-center">
             <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
             <Text class="font-mono text-[11px]" :style="theme().metadata" :text="card.card_key" />

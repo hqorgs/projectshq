@@ -880,7 +880,12 @@ it('draws a long list and column as they are scrolled, and counts every issue in
     await screen.waitFor(() => rows() === 72, 'more rows near the end')
     expect(screen.texts()).toContain('120')
     expect(screen.texts()).not.toContain('#1')
+    // The click draws what the window can show; the rest of each column follows.
     screen.press(screen.byTestID('nav-board')!)
+    const laneCards = () => many.filter(card => screen.byTestID('board-card-' + card.id)).length
+    while (!laneCards())
+      await new Promise(resolve => setImmediate(resolve))
+    expect(laneCards()).toBeLessThan(16)
     await screen.waitFor(() => rows() === 16, 'first cards')
     screen.press(screen.byTestID('lane-scroll-1')!, 'onScroll', { nativeEvent: { contentOffset: { x: 0, y: 900 }, contentSize: { width: 230, height: 1600 }, layoutMeasurement: { width: 230, height: 600 } } })
     await screen.waitFor(() => rows() === 32, 'more cards near the end')
@@ -888,4 +893,14 @@ it('draws a long list and column as they are scrolled, and counts every issue in
   finally {
     screen.unmount()
   }
+})
+
+// A loop inside a list row makes stx build every row the slow way, which made a full board several times slower to open.
+it('desktop board cards hold no nested loop', async () => {
+  const source = await Bun.file('resources/native/desktop/Main.stx').text()
+  const start = source.indexOf(':for="card in visibleCardsInColumn(col.id)"')
+  const card = source.slice(start, source.indexOf('remainingCardsInColumn(col.id) > 0', start))
+  expect(start).toBeGreaterThan(0)
+  expect(card).toContain('chipLabel(card, 2)')
+  expect(card.slice(10)).not.toContain(':for=')
 })
