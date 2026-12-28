@@ -152,6 +152,7 @@ route.get('/workspace/activity', 'Actions/Workspace/ListActivityAction')
 route.get('/workspace/analytics', 'Actions/Workspace/ShowAnalyticsAction')
 
 // Team Member Invitations & Role Management
+route.post('/teams', 'Actions/Team/CreateTeamAction').rateLimit(10, 'minute')
 route.get('/team/invitations/preview', 'Actions/Team/PreviewInvitationAction').rateLimit(30, 'minute')
 route.post('/team/invitations/accept', 'Actions/Team/AcceptInvitationAction').rateLimit(20, 'minute')
 route.get('/team/invitations', 'Actions/Team/ListInvitationsAction')
