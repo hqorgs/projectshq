@@ -24,7 +24,7 @@ export default new Action({
     if (!card)
       return jsonResponse({ error: 'Comment not found' }, 404)
 
-    const manager = await canManageWorkspace(user.id, card.workspace_id)
+    const manager = await canManageWorkspace(user.id, card.workspace_id, user.selectedTeamId)
     if (Number(comment.user_id) !== Number(user.id) && !manager)
       return jsonResponse({ error: 'Forbidden' }, 403)
 
@@ -33,11 +33,24 @@ export default new Action({
     if (!text)
       return jsonResponse({ error: 'Comment text is required' }, 400)
 
+    const expectedUpdatedAt = body.expected_updated_at
+    if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== comment.updated_at)
+      return jsonResponse({ error: 'This comment has changed. Reload it before saving.', updated_at: comment.updated_at }, 409)
+
     const now = new Date().toISOString()
-    const updated = await first(
-      'UPDATE card_comments SET body = ?, updated_at = ?, github_updated_at = COALESCE(github_updated_at, ?) WHERE id = ? RETURNING *',
-      [text, now, now, comment.id],
-    )
+    const updated = expectedUpdatedAt !== undefined
+      ? await first(
+          'UPDATE card_comments SET body = ?, updated_at = ?, github_updated_at = COALESCE(github_updated_at, ?) WHERE id = ? AND updated_at IS ? RETURNING *',
+          [text, now, now, comment.id, expectedUpdatedAt],
+        )
+      : await first(
+          'UPDATE card_comments SET body = ?, updated_at = ?, github_updated_at = COALESCE(github_updated_at, ?) WHERE id = ? RETURNING *',
+          [text, now, now, comment.id],
+        )
+    if (!updated) {
+      const latest = await first<{ updated_at: string | null }>('SELECT updated_at FROM card_comments WHERE id = ?', [comment.id])
+      return jsonResponse({ error: 'This comment has changed. Reload it before saving.', updated_at: latest?.updated_at ?? null }, 409)
+    }
     let finalComment = updated
     let githubError: string | null = null
 

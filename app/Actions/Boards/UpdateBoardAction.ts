@@ -24,7 +24,7 @@ export default new Action({
     const color = typeof body.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(body.color) ? body.color : board.color
     const icon = typeof body.icon === 'string' && body.icon.trim().startsWith('i-') ? body.icon.trim().slice(0, 80) : board.icon
     const defaultView = ['board', 'list', 'sprints', 'roadmap'].includes(String(body.default_view)) ? String(body.default_view) : (board.default_view || 'board')
-    if (body.github_repo_full_name !== undefined && !await canManageWorkspace(user.id, board.workspace_id))
+    if (body.github_repo_full_name !== undefined && !await canManageWorkspace(user.id, board.workspace_id, user.selectedTeamId))
       return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
 
     const githubRepo = body.github_repo_full_name !== undefined
@@ -32,11 +32,24 @@ export default new Action({
       : board.github_repo_full_name
     const now = new Date().toISOString()
 
-    await db.unsafe(
-      'UPDATE boards SET name = ?, description = ?, color = ?, icon = ?, default_view = ?, github_repo_full_name = ?, updated_at = ? WHERE id = ?',
-      [name, description, color, icon, defaultView, githubRepo, now, board.id],
-    )
-    const updated = ((await db.unsafe('SELECT * FROM boards WHERE id = ? LIMIT 1', [board.id])) as unknown as any[])[0]
+    const expectedUpdatedAt = body.expected_updated_at
+    if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== board.updated_at)
+      return jsonResponse({ error: 'This board has changed. Reload it before saving.', updated_at: board.updated_at }, 409)
+
+    const updatedRows = expectedUpdatedAt !== undefined
+      ? ((await db.unsafe(
+          'UPDATE boards SET name = ?, description = ?, color = ?, icon = ?, default_view = ?, github_repo_full_name = ?, updated_at = ? WHERE id = ? AND updated_at IS ? RETURNING *',
+          [name, description, color, icon, defaultView, githubRepo, now, board.id, expectedUpdatedAt],
+        )) as unknown as any[])
+      : ((await db.unsafe(
+          'UPDATE boards SET name = ?, description = ?, color = ?, icon = ?, default_view = ?, github_repo_full_name = ?, updated_at = ? WHERE id = ? RETURNING *',
+          [name, description, color, icon, defaultView, githubRepo, now, board.id],
+        )) as unknown as any[])
+    const updated = updatedRows[0]
+    if (!updated) {
+      const latest = ((await db.unsafe('SELECT updated_at FROM boards WHERE id = ? LIMIT 1', [board.id])) as unknown as Array<{ updated_at: string | null }>)[0]
+      return jsonResponse({ error: 'This board has changed. Reload it before saving.', updated_at: latest?.updated_at ?? null }, 409)
+    }
     publishWorkspaceEvent({ type: 'board.updated', workspaceId: board.workspace_id, boardId: board.id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ board: updated })
   },

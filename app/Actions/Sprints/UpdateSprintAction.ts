@@ -54,10 +54,25 @@ export default new Action({
     if (startDate && endDate && endDate < startDate)
       return invalid('end_date', 'Enter an end date on or after the start date.')
 
-    const updated = await first(
-      'UPDATE sprints SET name = ?, goal = ?, start_date = ?, end_date = ?, updated_at = ? WHERE id = ? RETURNING *',
-      [name, goal, startDate, endDate, new Date().toISOString(), sprint.id],
-    )
+    const expectedUpdatedAt = body.expected_updated_at
+    if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== sprint.updated_at)
+      return jsonResponse({ error: 'This cycle has changed. Reload it before saving.', updated_at: sprint.updated_at }, 409)
+
+    const updated = expectedUpdatedAt !== undefined
+      ? await first(
+          'UPDATE sprints SET name = ?, goal = ?, start_date = ?, end_date = ?, updated_at = ? WHERE id = ? AND status != \'completed\' AND updated_at IS ? RETURNING *',
+          [name, goal, startDate, endDate, new Date().toISOString(), sprint.id, expectedUpdatedAt],
+        )
+      : await first(
+          'UPDATE sprints SET name = ?, goal = ?, start_date = ?, end_date = ?, updated_at = ? WHERE id = ? AND status != \'completed\' RETURNING *',
+          [name, goal, startDate, endDate, new Date().toISOString(), sprint.id],
+        )
+    if (!updated) {
+      const latest = await first<{ status: string, updated_at: string | null }>('SELECT status, updated_at FROM sprints WHERE id = ?', [sprint.id])
+      if (latest?.status === 'completed')
+        return jsonResponse({ error: 'Completed cycles are read-only.' }, 409)
+      return jsonResponse({ error: 'This cycle has changed. Reload it before saving.', updated_at: latest?.updated_at ?? null }, 409)
+    }
     publishWorkspaceEvent({ type: 'sprint.updated', workspaceId: board.workspace_id, boardId: sprint.board_id, actorUserId: user.id, actorName: user.name })
     return jsonResponse({ sprint: updated })
   },

@@ -22,7 +22,7 @@ export default new Action({
     if (!card)
       return jsonResponse({ error: 'Comment not found' }, 404)
 
-    const manager = await canManageWorkspace(user.id, card.workspace_id)
+    const manager = await canManageWorkspace(user.id, card.workspace_id, user.selectedTeamId)
     if (Number(comment.user_id) !== Number(user.id) && !manager)
       return jsonResponse({ error: 'Forbidden' }, 403)
 
