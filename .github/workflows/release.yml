@@ -91,7 +91,7 @@ jobs:
   macos:
     name: macOS Desktop (.dmg + .zip + Pantry Registry)
     needs: meta
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
@@ -136,9 +136,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/craft
-          key: projectshq-craft-host-macos15-${{ hashFiles('bun.lock') }}
+          key: projectshq-craft-host-macos26-${{ hashFiles('bun.lock') }}
           restore-keys: |
-            projectshq-craft-host-macos15-
+            projectshq-craft-host-macos26-
 
       - name: Build native macOS app
         env:
