@@ -1,5 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { encryptSecret, maskSecret } from '../../Support/crypto'
 import { invalidateWorkspaceWebhookCache, MAX_WORKSPACE_WEBHOOKS, sanitizeWebhookEvents, validateWebhookUrl } from '../../Support/webhooks'
@@ -27,7 +28,12 @@ export default new Action({
     if (!name)
       return invalid('name', 'Webhook name is required.')
 
-    const checked = validateWebhookUrl(String(body.url || ''))
+    const urlCheck = await checkInput<{ url: string }>({ url: body.url }, { url: 'SafeUrl:https,public' })
+    if (!urlCheck.ok)
+      return invalid('url', urlCheck.message)
+
+    // Keep extra SSRF checks (embedded credentials, IPv6 transition ranges) until stacksjs/stacks#3764 lands upstream.
+    const checked = validateWebhookUrl(urlCheck.value.url)
     if (!checked.ok)
       return invalid('url', checked.error)
 

@@ -1,5 +1,6 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { canManageWorkspace, currentUser, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { encryptSecret, maskSecret } from '../../Support/crypto'
 import { safeJsonArray } from '../../Support/presenters'
@@ -24,7 +25,11 @@ export default new Action({
     let url = hook.url
 
     if (body.url !== undefined) {
-      const checked = validateWebhookUrl(String(body.url || ''))
+      const urlCheck = await checkInput<{ url: string }>({ url: body.url }, { url: 'SafeUrl:https,public' })
+      if (!urlCheck.ok)
+        return invalid('url', urlCheck.message)
+
+      const checked = validateWebhookUrl(urlCheck.value.url)
       if (!checked.ok)
         return invalid('url', checked.error)
 

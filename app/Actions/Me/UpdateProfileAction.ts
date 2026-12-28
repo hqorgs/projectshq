@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { currentUser, jsonResponse, readJsonBody } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 
 export default new Action({
@@ -18,11 +19,16 @@ export default new Action({
     let githubLogin: string | null | undefined
 
     if (body.github_login !== undefined) {
-      const cleaned = String(body.github_login ?? '').trim().replace(/^@/, '')
-      if (cleaned && !/^[a-z\d](?:[a-z\d]|-(?=[a-z\d])){0,38}$/i.test(cleaned))
-        return invalid('github_login', 'Enter a valid GitHub username (letters, numbers, single hyphens, max 39 chars).')
-
-      githubLogin = cleaned || null
+      const cleaned = String(body.github_login ?? '').trim()
+      if (cleaned) {
+        const checked = await checkInput<{ github_login: string }>({ github_login: cleaned }, { github_login: 'GithubHandle' })
+        if (!checked.ok)
+          return invalid('github_login', checked.message)
+        githubLogin = checked.value.github_login
+      }
+      else {
+        githubLogin = null
+      }
     }
 
     let avatar: string | null | undefined
@@ -31,19 +37,13 @@ export default new Action({
       const cleaned = String(body.avatar ?? '').trim()
 
       if (cleaned) {
-        let parsed: URL
-
-        try {
-          parsed = new URL(cleaned)
-        }
-        catch {
-          return invalid('avatar', 'Avatar must be a valid https:// URL.')
-        }
-
-        if (parsed.protocol !== 'https:' || cleaned.length > 500)
+        const checked = await checkInput<{ avatar: string }>({ avatar: cleaned }, { avatar: 'SafeUrl:https' })
+        if (!checked.ok)
+          return invalid('avatar', checked.message)
+        if (checked.value.avatar.length > 500)
           return invalid('avatar', 'Avatar must be an https:// URL up to 500 characters.')
 
-        avatar = parsed.toString()
+        avatar = new URL(checked.value.avatar).toString()
       }
       else {
         avatar = null
@@ -52,21 +52,23 @@ export default new Action({
 
     const now = new Date().toISOString()
     await db.transaction(async () => {
-      const sets = ['name = ?', 'updated_at = ?']
-      const params: unknown[] = [name, now]
-
-      if (githubLogin !== undefined) {
-        sets.push('github_login = ?')
-        params.push(githubLogin)
-      }
-
-      if (avatar !== undefined) {
-        sets.push('avatar = ?')
-        params.push(avatar)
-      }
-
-      params.push(user.id)
-      await db.unsafe(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`, params)
+      await db.unsafe(
+        `UPDATE users
+            SET name = ?,
+                github_login = CASE WHEN ? = 1 THEN ? ELSE github_login END,
+                avatar = CASE WHEN ? = 1 THEN ? ELSE avatar END,
+                updated_at = ?
+          WHERE id = ?`,
+        [
+          name,
+          githubLogin !== undefined ? 1 : 0,
+          githubLogin ?? null,
+          avatar !== undefined ? 1 : 0,
+          avatar ?? null,
+          now,
+          user.id,
+        ],
+      )
 
       if (name !== user.name) {
         await db.unsafe('UPDATE cards SET assignee_name = ? WHERE assignee_user_id = ?', [name, user.id])

@@ -3,6 +3,7 @@ import { db } from '@stacksjs/database'
 import { createHash } from 'node:crypto'
 import process from 'node:process'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 
 export default new Action({
@@ -24,9 +25,11 @@ export default new Action({
       return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
 
     const body = await readJsonBody(request)
-    const email = String(body.email || '').trim().toLowerCase()
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255)
-      return invalid('email', 'Enter a valid email address.')
+    const emailCheck = await checkInput<{ email: string }>({ email: body.email }, { email: 'ContactEmail' })
+    if (!emailCheck.ok)
+      return invalid('email', emailCheck.message)
+
+    const email = emailCheck.value.email
 
     const alreadyMember = await first(
       `SELECT tm.id FROM team_members tm JOIN users u ON u.id = tm.user_id

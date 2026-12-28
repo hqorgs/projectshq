@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
 import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from '../../Support/access'
+import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 
@@ -31,9 +32,11 @@ export default new Action({
       return jsonResponse({ error: 'Team member not found' }, 404)
 
     const body = await readJsonBody(request)
-    const role = String(body.role || '').trim().toLowerCase()
-    if (!['owner', 'admin', 'member'].includes(role))
-      return invalid('role', 'Role must be owner, admin, or member.')
+    const roleCheck = await checkInput<{ role: string }>({ role: body.role }, { role: 'TeamRole' })
+    if (!roleCheck.ok)
+      return invalid('role', roleCheck.message)
+
+    const role = roleCheck.value.role
 
     const callerRole = teamContext.activeTeam.role
     if ((role === 'owner' || member.role === 'owner') && callerRole !== 'owner')
