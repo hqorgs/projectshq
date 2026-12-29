@@ -1,13 +1,17 @@
 <script client>
-import type { DesktopInterfacePrefs, DesktopNavItemContent } from '@stacksjs/stx/native/desktop'
+import type { DesktopInterfacePrefs } from '@stacksjs/stx/native/desktop'
 import { createDesktopToolbarController, desktopInterfaceCommand, desktopInterfaceMenu, desktopPaneInsets, desktopPopoverPosition, desktopTabIconMode, desktopToolbarStyle, isHorizontalToolbar, useLaunchSplash } from '@stacksjs/stx/native/desktop'
+import type { ProjectBadge, SidebarRowItem } from './appearance'
 import { desktopAppearance, labelDot, lookFromMessage, projectBadge, selectedLook, settleAppearanceMode, shell, sidebarBadge } from './appearance'
+import type { CommandEntry } from './command-menu'
+import { rankCommands } from './command-menu'
 import type { Destination } from './navigation'
 import { destinationCommand, destinationFor, destinationGroups, destinationMenu, destinations } from './navigation'
 import type { AuthMode } from './auth'
 import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
 import { isoDay, parseDay } from '../../shared/dates'
+import { rowKeeper } from '../../shared/keep-rows'
 import { coalesce } from '../../shared/revalidate'
 import type {
   BoardSnapshot,
@@ -44,6 +48,7 @@ import type {
 } from '../projectshq-client'
 import {
   activeProfile,
+  boardCardCount,
   profileScope,
   sameAccount,
   cancelProfileRequests,
@@ -219,6 +224,7 @@ const themeId = derived(() => look()[scheme()])
 const theme = derived(() => desktopAppearance(darkMode(), themeId(), { style: prefs().style, paneMaterial: prefs().paneMaterial, tint: look().tintWindow }))
 
 const switcherOpen = state(false)
+const commandMenuOpen = state(false)
 const toolbarShown = state(prefs().behavior === 'always')
 const toolbar = createDesktopToolbarController({ prefs, shown: toolbarShown, setShown: shown => toolbarShown.set(shown), held: switcherOpen })
 const horizontal = derived(() => isHorizontalToolbar(prefs().layout))
@@ -228,7 +234,8 @@ const lightsOverPage = derived(() => !toolbarDocked() || prefs().layout === 'rig
 const toolbarStyle = derived(() => desktopToolbarStyle(theme(), scheme(), prefs()))
 const paneStyle = derived(() => ({ ...theme().pane, ...desktopPaneInsets(toolbarDocked() ? prefs().layout : null) }))
 const commandHeld = state(false)
-const showShortcutHints = derived(() => look().shortcutHintMode === 'always' || (look().shortcutHintMode === 'command' && commandHeld()))
+// The command menu lists the same shortcuts beside its own rows. Only one of the two shows them at a time.
+const showShortcutHints = derived(() => !commandMenuOpen() && !switcherOpen() && (look().shortcutHintMode === 'always' || (look().shortcutHintMode === 'command' && commandHeld())))
 const profile = state<ProjectsProfile | null>(activeProfile())
 
 const workspace = state<WorkspaceBootstrap | null>(null)
@@ -444,7 +451,10 @@ function stageBoard(): void {
     return
   }
   filledLanes.set(0)
-  boardFillTimer = setTimeout(fillNextLane, 32)
+  // Counted from the first drawing, not the click, so the rest never lands in the same frame.
+  boardFillTimer = setTimeout(() => {
+    boardFillTimer = setTimeout(fillNextLane, 32)
+  }, 0)
 }
 function fillNextLane(): void {
   const next = filledLanes() + 1
@@ -470,11 +480,14 @@ function growColumn(colId: number): void {
 
 function selectSection(next: Section): void {
   closeSwitcher()
+  closeCommandMenu()
   if (activeSection() !== next) {
-    if (inspecting() && ['board', 'list'].includes(next) && ['board', 'list'].includes(activeSection()))
-      inspectorSection.set(next)
-    activeSection.set(next)
-    resetMainScroll()
+    batch(() => {
+      if (inspecting() && ['board', 'list'].includes(next) && ['board', 'list'].includes(activeSection()))
+        inspectorSection.set(next)
+      activeSection.set(next)
+      resetMainScroll()
+    })
     if (next === 'team') {
       void refreshTeamBoards()
       if (canManageTeam())
@@ -756,7 +769,6 @@ type CardFieldPatch = Partial<Pick<ProjectsCard, 'priority' | 'card_type' | 'spr
 const pendingCardFields = state<CardFieldPatch | null>(null)
 const editDueDate = state('')
 const newLabelInput = state('')
-const commandMenuOpen = state(false)
 const commandMenuQuery = state('')
 const selectedSprintId = state<number | null>(null)
 const detailBase = state<ProjectsCard | null>(null)
@@ -1033,6 +1045,13 @@ const columnByIdMap = derived<Map<number, ProjectsColumn>>(() => {
 
 const columnRawCountMap = derived<Map<number, number>>(() => {
   const map = new Map<number, number>()
+  // A saved copy holds the top of each column and says how many there are in all.
+  const saved = boardData()?.columnCounts
+  if (saved) {
+    for (const [colId, count] of Object.entries(saved))
+      map.set(Number(colId), count)
+    return map
+  }
   for (const card of cards()) {
     if (card.is_archived)
       continue
@@ -1368,7 +1387,9 @@ const inspectorSequence = derived(() => {
 const inspectorIndex = derived(() => inspectorSequence().findIndex(card => card.id === selectedCardId()))
 const resultCount = derived(() => {
   const count = activeSection() === 'board' ? boardSequence().length : filteredCards().length
-  return (hasActiveFilters() ? count + ' of ' + cards().length : count) + (cards().length === 1 ? ' issue' : ' issues')
+  const snapshot = boardData()
+  const total = snapshot ? boardCardCount(snapshot) : 0
+  return (hasActiveFilters() ? count + ' of ' + total : snapshot?.columnCounts ? total : count) + (total === 1 ? ' issue' : ' issues')
 })
 const filterCount = derived(() => Number(priorityFilter() !== 'all') + Number(typeFilter() !== 'all') + Number(githubOnly()) + Number(assigneeFilter() !== 'all') + Number(activeSection() === 'board' && focusedColumnId() !== null))
 const destinationOptions = derived(() => columns().map(col => ({ label: col.name, value: String(col.id) })))
@@ -1763,13 +1784,13 @@ const sprintSelectorOptions = derived(() => sprints().map(sp => ({
   value: String(sp.id),
 })))
 
-interface DesktopCommandEntry {
-  id: string
-  group: string
-  label: string
-  meta?: string
+interface DesktopCommandEntry extends CommandEntry {
   symbol: string
   color?: string
+  /** A project's icon, in place of the symbol. */
+  badge?: ProjectBadge
+  /** The meta is a shortcut, drawn as a key. */
+  shortcut?: boolean
   run: () => void
 }
 
@@ -1946,16 +1967,19 @@ async function runDesktopUndo(): Promise<void> {
   }
 }
 
+// Once read, a list stays on screen while it is read again.
+let inboxRead = false
 async function loadInbox(silent = false): Promise<void> {
   const p = profile()
   if (!p)
     return
-  if (!silent)
+  if (!silent && !inboxRead)
     inboxLoading.set(true)
   try {
     const data = await fetchInbox(p, 60, account.signal, inboxFilter() === 'archived')
     if (account.signal.aborted)
       return
+    inboxRead = true
     inboxItems.set(data.items ?? [])
     syncDockBadge()
   }
@@ -1969,8 +1993,10 @@ async function loadInbox(silent = false): Promise<void> {
 function filterInbox(next: ReturnType<typeof inboxFilter>): void {
   const reload = (next === 'archived') !== (inboxFilter() === 'archived')
   inboxFilter.set(next)
-  if (reload)
+  if (reload) {
+    inboxRead = false
     void loadInbox()
+  }
 }
 
 async function handleDesktopInboxState(itemId: number, patch: { read?: boolean, archive?: boolean, snooze_until?: string | null }): Promise<void> {
@@ -2265,26 +2291,32 @@ function markAllInboxRead(): void {
   flashNotice('Marked all inbox notifications read.')
 }
 
-async function loadMyIssues(tab?: MyIssuesTab): Promise<void> {
+const myIssuesRead = new Map<MyIssuesTab, ProjectsCard[]>()
+async function loadMyIssues(tab?: MyIssuesTab, quiet = false): Promise<void> {
   const p = profile()
   if (!p)
     return
   const targetTab = tab ?? myIssuesTab()
   if (targetTab !== myIssuesTab()) {
-    myIssuesTab.set(targetTab)
-    myIssuesCards.set([])
+    batch(() => {
+      myIssuesTab.set(targetTab)
+      myIssuesCards.set(myIssuesRead.get(targetTab) ?? [])
+    })
   }
-  myIssuesLoading.set(true)
+  myIssuesLoading.set(!myIssuesRead.has(targetTab))
   try {
     const data = await fetchMyIssues(p, targetTab, account.signal)
-    if (account.signal.aborted || myIssuesTab() !== targetTab)
+    if (account.signal.aborted)
+      return
+    myIssuesRead.set(targetTab, data.cards ?? [])
+    if (myIssuesTab() !== targetTab)
       return
     myIssuesCards.set(data.cards ?? [])
     if (data.counts)
       myIssuesCounts.set(data.counts)
   }
   catch (err) {
-    if (!account.signal.aborted)
+    if (!account.signal.aborted && !quiet)
       setError(err instanceof Error ? err.message : 'Could not load My Issues.')
   }
   finally {
@@ -2356,6 +2388,12 @@ function restartSseStream(p: ProjectsProfile | null): void {
       if (ev.cardId != null)
         cardIds.add(Number(ev.cardId))
     }
+    for (const id of boardIds) {
+      if (id !== curBoardId)
+        staleBoards.add(id)
+    }
+    if (staleBoards.size)
+      warmProjects()
     const touchesActiveBoard = curBoardId != null && (boardIds.size === 0 || boardIds.has(curBoardId))
     const singleCardOnly = cardIds.size === 1
       && [...eventTypes].every(t => t === 'card.updated' || t === 'card.moved' || t === 'comment.created' || t === 'comment.updated' || t === 'comment.deleted' || t === 'checklist.updated')
@@ -3115,114 +3153,124 @@ function toggleCollapsedListGroup(groupId: string): void {
   collapsedListGroupIds.set(cur.includes(groupId) ? cur.filter(id => id !== groupId) : [...cur, groupId])
 }
 
-const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
+// What the menu can do, whatever is typed. Kept apart from the query, so typing only ranks it again.
+const desktopCommands = derived<DesktopCommandEntry[]>(() => {
   if (!commandMenuOpen())
     return []
-  const q = commandMenuQuery().trim().toLowerCase()
-  const items: DesktopCommandEntry[] = []
   const current = selectedCard()
-
-  const actions: DesktopCommandEntry[] = [
+  const board = activeBoard()
+  const teams = workspace()?.teams ?? []
+  const bar = isHorizontalToolbar(prefs().layout) ? 'Toolbar' : 'Sidebar'
+  const shortcut = (meta: string) => ({ meta, shortcut: true })
+  return [
     ...(current
       ? [
-          { id: 'cmd-copy-id', group: 'Issue', label: `Copy ID (${current.card_key})`, symbol: 'number', run: () => { void copyToClipboard(current.card_key).then((ok) => { if (ok) flashNotice(`Copied ${current.card_key}.`) }) } },
-          { id: 'cmd-copy-link', group: 'Issue', label: `Copy Issue URL (${current.card_key})`, meta: '⇧⌘L', symbol: 'link', run: () => { void copyCardLink(current) } },
-          { id: 'cmd-copy-branch', group: 'Issue', label: 'Copy Git Branch Name', symbol: 'arrow.triangle.branch', run: () => { void copyToClipboard(desktopBranchName(current)).then((ok) => { if (ok) flashNotice(`Copied branch for ${current.card_key}.`) }) } },
-          { id: 'cmd-dup', group: 'Issue', label: `Duplicate ${current.card_key}`, symbol: 'doc.on.doc', run: () => { void duplicateDesktopCard(current) } },
+          { id: 'cmd-copy-id', group: current.card_key, label: 'Copy ID', symbol: 'number', run: () => { void copyToClipboard(current.card_key).then((ok) => { if (ok) flashNotice(`Copied ${current.card_key}.`) }) } },
+          { id: 'cmd-copy-link', group: current.card_key, label: 'Copy Issue Link', ...shortcut('⇧⌘L'), symbol: 'link', run: () => { void copyCardLink(current) } },
+          { id: 'cmd-copy-branch', group: current.card_key, label: 'Copy Git Branch Name', symbol: 'arrow.triangle.branch', run: () => { void copyToClipboard(desktopBranchName(current)).then((ok) => { if (ok) flashNotice(`Copied branch for ${current.card_key}.`) }) } },
+          { id: 'cmd-dup', group: current.card_key, label: 'Duplicate Issue', symbol: 'doc.on.doc', run: () => { void duplicateDesktopCard(current) } },
         ]
       : []),
-    { id: 'cmd-new', group: 'Actions', label: 'Create New Issue', meta: '⌘N', symbol: 'plus.circle', run: () => { selectSection('board'); openComposer() } },
-    { id: 'cmd-toggle-sidebar', group: 'View', label: toolbarShown() ? 'Hide Toolbar' : 'Show Toolbar', meta: '⌃⌘S', symbol: 'sidebar.left', run: () => toggleToolbar() },
-    ...destinations.map(page => ({ id: 'cmd-' + page.id, group: 'Navigation', label: 'Go to ' + page.label, meta: '⌘' + page.key, symbol: page.icon, run: () => selectSection(page.id) })),
-    ...(activeBoard()
+    ...destinations.map(page => ({ id: 'cmd-' + page.id, group: 'Go to', label: page.label, keywords: 'open page', ...shortcut('⌘' + page.key), symbol: page.icon, run: () => selectSection(page.id) })),
+    ...projects().map(project => ({
+      id: 'proj-' + project.id,
+      group: 'Projects',
+      label: project.name,
+      keywords: `open board ${project.github_repo_full_name ?? ''}`,
+      meta: project.key_prefix || '',
+      symbol: 'folder',
+      badge: projectBadge(project, scheme(), themeId()),
+      run: () => chooseNavigation('project-' + project.id),
+    })),
+    { id: 'cmd-new', group: 'Actions', label: 'New Issue', keywords: 'create add card', ...shortcut('⌘N'), symbol: 'square.and.pencil', run: () => { selectSection('board'); openComposer() } },
+    { id: 'cmd-new-project', group: 'Actions', label: 'New Project…', keywords: 'create add board', symbol: 'plus', run: () => openSwitcher(true) },
+    ...(board
       ? [
-          { id: 'cmd-proj-settings', group: 'Actions', label: `Project Settings (${activeBoard()?.name || ''})`, symbol: 'slider.horizontal.3', run: () => openDesktopProjectSettings() },
+          { id: 'cmd-proj-settings', group: 'Actions', label: 'Project Settings', keywords: `rename ${board.name}`, symbol: 'slider.horizontal.3', run: () => openDesktopProjectSettings() },
           { id: 'cmd-archived', group: 'Actions', label: 'Show Archived Issues', symbol: 'archivebox', run: () => { void toggleArchivedDrawer() } },
           { id: 'cmd-add-col', group: 'Actions', label: 'Add Board Column', symbol: 'plus.rectangle.on.rectangle', run: () => { selectSection('board'); newColumnOpen.set(true) } },
-          { id: 'cmd-export-csv', group: 'Actions', label: 'Export Board as CSV', symbol: 'doc.text', run: () => { void handleExportDesktopFormat('csv') } },
+        ]
+      : []),
+    ...(githubInfo().connected
+      ? [{ id: 'cmd-sync', group: 'Actions', label: 'Sync All GitHub Repositories', ...shortcut('⇧⌘G'), symbol: 'arrow.triangle.2.circlepath', run: () => { void handleSyncAllGitHub(false) } }]
+      : []),
+    { id: 'cmd-refresh', group: 'Actions', label: 'Refresh Workspace', keywords: 'reload', ...shortcut('⌘R'), symbol: 'arrow.clockwise', run: () => { void refresh() } },
+    ...(board
+      ? [
+          { id: 'cmd-export-csv', group: 'Actions', label: 'Export Board as CSV', symbol: 'tablecells', run: () => { void handleExportDesktopFormat('csv') } },
           { id: 'cmd-export-json', group: 'Actions', label: 'Export Board as JSON', symbol: 'curlybraces', run: () => { void handleExportDesktopFormat('json') } },
           { id: 'cmd-export-md', group: 'Actions', label: 'Export Board as Markdown', symbol: 'doc.plaintext', run: () => { void handleExportDesktopFormat('md') } },
         ]
       : []),
-    { id: 'cmd-compact', group: 'View', label: compactCards() ? 'Switch to Full Cards' : 'Switch to Compact Cards', symbol: 'rectangle.compress.vertical', run: toggleCompactCards },
-    ...(githubInfo().connected
-      ? [{ id: 'cmd-sync', group: 'Actions', label: 'Sync All GitHub Repositories', meta: '⌘⇧G', symbol: 'arrow.triangle.2.circlepath', run: () => { void handleSyncAllGitHub(false) } }]
-      : []),
-    { id: 'cmd-refresh', group: 'Actions', label: 'Refresh Workspace', meta: '⌘R', symbol: 'arrow.clockwise', run: () => { void refresh() } },
-    { id: 'cmd-new-team', group: 'Actions', label: 'Create New Team Workspace', symbol: 'person.2.badge.plus', run: () => openNewTeamSwitcher() },
-    { id: 'cmd-settings', group: 'Actions', label: 'Open Settings', meta: '⌘,', symbol: 'gearshape', run: () => openProjectsSettings('workspaces') },
+    { id: 'cmd-toggle-sidebar', group: 'View', label: `${toolbarShown() ? 'Hide' : 'Show'} ${bar}`, keywords: 'sidebar toolbar', ...shortcut('⌃⌘S'), symbol: 'sidebar.left', run: () => toggleToolbar() },
+    { id: 'cmd-compact', group: 'View', label: compactCards() ? 'Show Full Cards' : 'Show Compact Cards', keywords: 'density', symbol: 'rectangle.compress.vertical', run: toggleCompactCards },
+    { id: 'cmd-settings', group: 'View', label: 'Settings', keywords: 'preferences appearance theme accounts', ...shortcut('⌘,'), symbol: 'gearshape', run: () => openProjectsSettings('interface') },
+    ...teams.map(team => ({
+      id: 'team-' + team.id,
+      group: 'Teams',
+      label: team.name,
+      keywords: 'switch team workspace',
+      meta: workspace()?.team?.id === team.id ? 'Current' : titled(team.role),
+      symbol: 'person.2',
+      run: () => { void switchTeam(team.id) },
+    })),
+    { id: 'cmd-new-team', group: 'Teams', label: 'New Team…', keywords: 'create workspace', symbol: 'person.2.badge.plus', run: () => openNewTeamSwitcher() },
   ]
-  for (const act of actions) {
-    if (!q || `${act.label} ${act.group}`.toLowerCase().includes(q))
-      items.push(act)
-  }
-  for (const t of (workspace()?.teams ?? [])) {
-    if (!q || `${t.name} team switch`.toLowerCase().includes(q)) {
-      items.push({
-        id: 'team-' + t.id,
-        group: 'Teams',
-        label: `Switch team: ${t.name}`,
-        meta: workspace()?.team?.id === t.id ? 'Current' : titled(t.role),
-        symbol: 'person.2.fill',
-        run: () => { void switchTeam(t.id) },
-      })
-    }
-  }
-  for (const proj of projects()) {
-    if (!q || `${proj.name} ${proj.key_prefix || ''}`.toLowerCase().includes(q)) {
-      items.push({
-        id: 'proj-' + proj.id,
-        group: 'Projects',
-        label: proj.name,
-        meta: proj.key_prefix || '',
-        symbol: 'folder.fill',
-        color: proj.color || theme().accent.color,
-        run: () => chooseNavigation('project-' + proj.id),
-      })
-    }
-  }
-  const seenCardIds = new Set<number>()
-  let addedCards = 0
+})
+
+const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
+  if (!commandMenuOpen())
+    return []
+  const query = commandMenuQuery().trim()
+  if (!query)
+    return desktopCommands()
+  const needle = query.toLowerCase()
+  const seen = new Set<number>()
+  const issues: DesktopCommandEntry[] = []
   for (const card of cards()) {
-    if (addedCards >= 8)
+    if (issues.length >= 8)
       break
-    if (!q || `${card.card_key} ${card.title}`.toLowerCase().includes(q)) {
-      addedCards++
-      seenCardIds.add(card.id)
-      const col = columnByIdMap().get(Number(card.column_id))
-      items.push({
-        id: 'card-' + card.id,
-        group: 'Issues',
-        label: card.title,
-        meta: card.card_key,
-        symbol: columnSymbol(col),
-        color: columnSymbolColor(col),
-        run: () => { void openCardInspector(card) },
-      })
-    }
-  }
-  for (const rCard of cmdRemoteResults()) {
-    if (seenCardIds.has(rCard.id))
+    if (!`${card.card_key} ${card.title}`.toLowerCase().includes(needle))
       continue
-    seenCardIds.add(rCard.id)
-    const boardName = boards().find(b => b.id === rCard.board_id)?.name || ''
-    items.push({
-      id: 'rcard-' + rCard.id,
-      group: 'Workspace Issues',
-      label: rCard.title,
-      meta: boardName ? `${rCard.card_key} · ${boardName}` : rCard.card_key,
-      symbol: 'magnifyingglass',
-      color: theme().accent.color,
-      run: () => { void openLinkedCard(rCard.id) },
+    seen.add(card.id)
+    const column = columnByIdMap().get(Number(card.column_id))
+    issues.push({
+      id: 'card-' + card.id,
+      group: 'Issues in this project',
+      label: card.title,
+      meta: card.card_key,
+      symbol: columnSymbol(column),
+      color: columnSymbolColor(column),
+      run: () => { void openCardInspector(card) },
     })
   }
-  return items
+  const names = boardNames()
+  const elsewhere = cmdRemoteResults().filter(card => !seen.has(card.id)).map((card): DesktopCommandEntry => {
+    const board = names.get(Number(card.board_id))
+    return {
+      id: 'rcard-' + card.id,
+      group: 'All issues',
+      label: card.title,
+      meta: board ? `${board} · ${card.card_key}` : card.card_key,
+      found: true,
+      symbol: 'circle.dashed',
+      run: () => { void openLinkedCard(card.id) },
+    }
+  })
+  return rankCommands([...desktopCommands(), ...issues, ...elsewhere], query)
+})
+
+const COMMAND_ROW = 32
+const COMMAND_HEADING = 26
+/** Tall enough for its rows, up to the point where it scrolls. */
+const commandListHeight = derived(() => {
+  const items = desktopCommandItems()
+  const headings = new Set(items.map(item => item.group)).size
+  return Math.min(396, items.length * COMMAND_ROW + headings * COMMAND_HEADING + 8)
 })
 
 function runDesktopCommandItem(item: DesktopCommandEntry): void {
-  commandMenuOpen.set(false)
-  commandMenuQuery.set('')
-  commandMenuIndex.set(0)
+  closeCommandMenu()
   item.run()
 }
 
@@ -3735,17 +3783,11 @@ const memberCrossBoardCards = derived<ProjectsCard[]>(() => {
   return cards().filter(c => !c.is_archived && Number(c.board_id) !== Number(personalBoardId) && cardBelongsToMember(c, lane.member, null))
 })
 
-const profileHost = derived(() => {
-  const p = profile()
-  return p ? p.url.replace(/^https?:\/\//, '') : 'projectshq.org'
-})
-
 const profileDashboardUrl = derived(() => {
   const p = profile()
   const team = workspace()?.team?.id
   return `${(p?.url || DEFAULT_PROJECTSHQ_URL).replace(/\/+$/, '')}/dashboard${team ? `?team=${team}` : ''}`
 })
-
 
 // Overview Dashboard rich derived metrics
 const doneColumnIdSet = derived<Set<number>>(() => {
@@ -4124,6 +4166,11 @@ function columnOccupancy(columnId: number): number {
   return columnRawCountMap().get(Number(columnId)) ?? 0
 }
 
+/** What a column's header says it holds: every match, or all of it on a copy saved in part. */
+function columnTotal(columnId: number): number {
+  return boardData()?.columnCounts && !hasActiveFilters() ? columnOccupancy(columnId) : cardsInColumn(columnId).length
+}
+
 function isColumnOverWip(col: ProjectsColumn): boolean {
   const limit = Number(col.wip_limit || 0)
   if (limit <= 0)
@@ -4479,6 +4526,11 @@ function changeAccount(next: ProjectsProfile | null): void {
   memberBoardAbortController?.abort()
   teamLoad?.abort()
   deepLinkLoad?.abort()
+  staleBoards.clear()
+  triedBoards.clear()
+  pagesWarmed = false
+  inboxRead = false
+  myIssuesRead.clear()
   refreshInFlight = false
   avatarResolveInFlight = false
   resetBoard()
@@ -4547,14 +4599,30 @@ function beginBoardLoad(): AbortSignal {
 }
 
 function applyBoard(p: ProjectsProfile, snap: BoardSnapshot): void {
-  if (activeBoardId() !== snap.board.id)
-    resetBoard()
-  boardData.set(snap)
-  activeBoardId.set(snap.board.id)
-  updateProfileBoardId(p.id, snap.board.id)
-  if (composerColumnId() == null && snap.columns[0])
-    composerColumnId.set(snap.columns[0].id)
+  // Together, so the page is drawn once with the new board and never empty in between.
+  batch(() => {
+    if (activeBoardId() !== snap.board.id)
+      resetBoard()
+    boardData.set(snap)
+    activeBoardId.set(snap.board.id)
+    if (composerColumnId() == null && snap.columns[0])
+      composerColumnId.set(snap.columns[0].id)
+  })
+  // Remembering the choice writes to disk, which the click does not wait for.
+  setTimeout(() => updateProfileBoardId(p.id, snap.board.id), 0)
 }
+
+/** Names the project at once when nothing of it has been read yet, and shows its board as loading. */
+function openUnreadBoard(boardId: number): void {
+  batch(() => {
+    resetBoard()
+    activeBoardId.set(boardId)
+  })
+}
+const boardUnread = derived(() => activeBoardId() != null && !boardData())
+const unreadLanes = derived(() => boardUnread()
+  ? [3, 2, 1, 1].slice(0, lanesPerPage()).map((rows, lane) => ({ id: 'unread-' + lane, cards: Array.from({ length: rows }, (_, row) => 'unread-' + lane + '-' + row) }))
+  : [])
 
 async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void> {
   const p = profile()
@@ -4570,12 +4638,11 @@ async function loadBoardById(boardId: number, viaDeepLink = false): Promise<void
   refreshInFlight = false
   const cached = loadCachedBoard(profileScope(p), boardId)
   if (cached) {
-    // 0ms instant SWR switch from in-memory/local cache without blanking the board first.
     applyBoard(p, cached)
   }
   else {
     loading.set(true)
-    resetBoard()
+    openUnreadBoard(boardId)
   }
   try {
     const snap = await fetchBoard(p, boardId, signal)
@@ -4657,6 +4724,7 @@ async function refresh(silent = false): Promise<void> {
       void loadMyIssues()
     lastRefreshAt = Date.now()
     loadSucceeded()
+    warmProjects()
   }
   catch (err) {
     if (!signal.aborted) {
@@ -4915,15 +4983,23 @@ function toggleToolbar(): void {
   toolbar.toggle()
 }
 
-function toggleCommandMenu(): void {
-  const opening = !commandMenuOpen()
+function closeCommandMenu(): void {
+  if (!commandMenuOpen())
+    return
   batch(() => {
-    commandMenuOpen.set(opening)
-    commandMenuQuery.set('')
-    commandMenuIndex.set(0)
+    commandMenuOpen.set(false)
+    setCommandMenuQueryInput('')
   })
-  if (opening)
-    setTimeout(() => focusNativeControl('command-menu-input'), 30)
+}
+
+function toggleCommandMenu(): void {
+  if (commandMenuOpen()) {
+    closeCommandMenu()
+    return
+  }
+  closeSwitcher()
+  commandMenuOpen.set(true)
+  setTimeout(() => focusNativeControl('command-menu-input'), 30)
 }
 
 function applyInterface(next: DesktopInterfacePrefs): void {
@@ -4945,9 +5021,7 @@ function handleEscapeDismiss(): void {
     return
   }
   if (commandMenuOpen()) {
-    commandMenuOpen.set(false)
-    commandMenuQuery.set('')
-    commandMenuIndex.set(0)
+    closeCommandMenu()
     return
   }
   if (displayOptionsOpen()) {
@@ -6946,7 +7020,7 @@ const currentPage = derived(() => destinationFor(activeDestination())!)
 
 function destinationCount(id: Destination): string {
   const counts: Partial<Record<Destination, number>> = {
-    'board': cards().length,
+    'board': Number(activeBoard()?.open_count ?? 0),
     'team': teamRoster().length,
     'github': stats().syncedReposCount,
     'inbox': inboxUnreadCount(),
@@ -6956,9 +7030,11 @@ function destinationCount(id: Destination): string {
   return counts[id] ? formatCount(counts[id]) : ''
 }
 
-const navigation = derived(() => destinationGroups.map(group => ({
-  header: group.header,
-  items: group.items.map((page): DesktopNavItemContent => {
+// A row that says the same as before stays the same object, and is not drawn again.
+const keepPageRows = rowKeeper<SidebarRowItem>()
+const keepProjectRows = rowKeeper<SidebarRowItem>()
+
+const pageRows = derived(() => keepPageRows(destinations.map((page): SidebarRowItem => {
     const selected = activeDestination() === page.id
     return {
       id: page.id,
@@ -6970,20 +7046,27 @@ const navigation = derived(() => destinationGroups.map(group => ({
       compact: look().compactSidebar,
       fill: prefs().fillTabs,
     }
-  }),
+})))
+
+const navigation = derived(() => destinationGroups.map(group => ({
+  id: group.header,
+  header: group.header,
+  items: pageRows().filter(row => group.items.some(page => page.id === row.id)),
 })))
 
 // Ten tabs share one bar: it names the pages and leaves the counts to the sidebar.
-const tabs = derived(() => navigation().flatMap(group => group.items).map(item => ({ ...item, count: '' })))
+const tabs = derived(() => pageRows().map(item => ({ ...item, count: '' })))
 
-const projectItems = derived(() => projects().map((project): DesktopNavItemContent => ({
+const projectItems = derived(() => keepProjectRows(projects().map((project): SidebarRowItem => ({
   id: 'project-' + project.id,
   label: project.name,
   current: activeBoardId() === project.id,
-  badge: prefs().showIcons ? projectBadge(project.color, scheme(), themeId()) : null,
+  badge: prefs().showIcons ? projectBadge(project, scheme(), themeId()) : null,
   count: project.open_count ? formatCount(project.open_count) : '',
   compact: look().compactSidebar,
-})))
+}))))
+
+const teamBadge = derived(() => projectBadge({ name: teamName() }, scheme(), themeId()))
 
 const connection = derived(() => {
   if (sseStatus() === 'connected')
@@ -7198,10 +7281,65 @@ async function switchTeam(id?: number): Promise<void> {
 function openProject(id: number): void {
   if (!projects().some(project => project.id === id))
     return
-  clearAllFilters()
-  selectSection('board')
-  if (activeBoardId() !== id)
-    void loadBoardById(id)
+  batch(() => {
+    if (hasActiveFilters())
+      clearAllFilters()
+    selectSection('board')
+    if (activeBoardId() !== id)
+      void loadBoardById(id)
+  })
+}
+
+// Reads the projects nobody has opened yet, one at a time and out of the way, so that the first
+// visit to each is as quick as the next.
+let warmTimer: ReturnType<typeof setTimeout> | null = null
+const staleBoards = new Set<number>()
+const triedBoards = new Set<number>()
+let pagesWarmed = false
+function warmProjects(delay = 1200): void {
+  if (warmTimer)
+    clearTimeout(warmTimer)
+  warmTimer = setTimeout(() => void warmNextProject(), delay)
+}
+async function warmNextProject(): Promise<void> {
+  warmTimer = null
+  const p = profile()
+  if (!p || offline())
+    return
+  // What the person is waiting for goes first.
+  if (!appIsActive || loading() || refreshInFlight) {
+    warmProjects(3000)
+    return
+  }
+  // The pages that read lists of their own come first: there are few, and all are one key away.
+  if (!pagesWarmed) {
+    pagesWarmed = true
+    await Promise.all([loadInbox(true), loadMyIssues(undefined, true), refreshTeamBoards(false, 0, true), loadDesktopWebhooks(), loadDesktopGhDeliveries()])
+    if (sameAccount(profile(), p))
+      warmProjects(150)
+    return
+  }
+  const scope = profileScope(p)
+  const next = projects().find((project) => {
+    if (project.id === activeBoardId())
+      return false
+    if (staleBoards.has(project.id))
+      return true
+    if (triedBoards.has(project.id))
+      return false
+    const kept = loadCachedBoard(scope, project.id)
+    return !kept || (project.card_count != null && boardCardCount(kept) !== Number(project.card_count))
+  })
+  if (!next)
+    return
+  staleBoards.delete(next.id)
+  triedBoards.add(next.id)
+  try {
+    await fetchBoard(p, next.id, account.signal)
+  }
+  catch {}
+  if (sameAccount(profile(), p))
+    warmProjects(150)
 }
 
 
@@ -7483,6 +7621,8 @@ onMount(() => {
       clearTimeout(cmdSearchTimer)
     if (layoutTimer)
       clearTimeout(layoutTimer)
+    if (warmTimer)
+      clearTimeout(warmTimer)
     liveRefresh?.cancel()
     stopSseStream?.()
     stopSseStream = null
@@ -7569,37 +7709,38 @@ onMount(() => {
       <DesktopToolbarButton testID="toggle-sidebar" size="large" title="Hide Sidebar" tooltip="Hide Sidebar (⌃⌘S)" :symbol="prefs().layout === 'right' ? 'sidebar.right' : 'sidebar.left'" :style="theme().sidebarText" @click="toggleToolbar()" />
       <View class="flex-1" />
       <DesktopToolbarButton testID="sidebar-command-menu" size="large" title="Command Menu" tooltip="Command Menu (⌘K)" accessibilityLabel="Open Command Menu" symbol="magnifyingglass" :style="theme().sidebarText" @click="toggleCommandMenu()" />
-      <DesktopToolbarButton testID="sidebar-new-card" size="large" title="New Issue" tooltip="New Issue (⌘N)" accessibilityLabel="Create new issue" symbol="square.and.pencil" :style="theme().sidebarText" @click="selectSection('board'); openComposer()" />
+      <DesktopToolbarButton testID="sidebar-new-card" size="large" class="mr-[2px]" title="New Issue" tooltip="New Issue (⌘N)" accessibilityLabel="Create new issue" symbol="square.and.pencil" :style="theme().sidebarText" @click="selectSection('board'); openComposer()" />
     </DesktopSidebarHeader>
-    <DesktopSidebarSwitcher testID="team-switcher" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" tooltip="Switch team (⇧⌘T)" :style="theme().plain" @click="toggleSwitcher()">
+    <DesktopSidebarSwitcher testID="team-switcher" class="px-[10px] gap-[7px]" :accessibilityLabel="'Switch team, current team ' + teamName()" :accessibilityState="{ expanded: switcherOpen() }" tooltip="Switch team (⇧⌘T)" :style="theme().plain" @click="toggleSwitcher()">
+      <ProjectBadge :if="prefs().showIcons" :badge="teamBadge()" />
+      <Text class="shrink min-w-0 font-semibold text-[13px]" :style="theme().text" :numberOfLines="1" :text="teamName()" />
       <View testID="connection-dot" class="shrink-0 h-[6px] w-[6px] rounded-full" :tooltip="connection().label" :style="connection().style" />
-      <Text class="flex-1 font-medium text-[11px]" :style="theme().caption" :numberOfLines="1" :text="teamName()" />
-      <Text :if="showShortcutHints()" class="text-[11px]" :style="theme().secondary" text="⇧⌘T" />
-      <Icon :symbol="switcherOpen() ? 'chevron.up' : 'chevron.up.chevron.down'" class="h-[9px] w-[9px]" :style="theme().caption" aria-hidden="true" />
+      <View class="flex-1" />
+      <Text :if="showShortcutHints()" class="shrink-0 font-medium text-[11px]" :style="theme().secondary" text="⇧⌘T" />
+      <Icon :if="!showShortcutHints()" symbol="chevron.up.chevron.down" class="shrink-0 h-[9px] w-[9px]" :style="theme().caption" aria-hidden="true" />
     </DesktopSidebarSwitcher>
     <ScrollView testID="workspace-navigation" class="flex-1 min-h-0">
       <View class="flex-col pb-[8px]">
         <View :for="group in navigation()" :key="group.header" class="flex-col">
           <DesktopSidebarHeading :style="theme().caption" :text="group.header" />
           <DesktopSidebarList>
-            <DesktopNavItem :for="page in group.items" :key="page.id" :item="page" :theme="theme()" @select="chooseNavigation(page.id)" />
+            <SidebarRow :for="page in group.items" :key="page.id" :item="page" :theme="theme()" @select="chooseNavigation(page.id)" />
           </DesktopSidebarList>
         </View>
         <View class="flex-row items-center">
           <DesktopSidebarHeading class="flex-1" :style="theme().caption" text="Projects" />
-          <DesktopToolbarButton testID="add-project" title="New Project" symbol="plus" class="mt-[6px]" :style="theme().caption" @click="openSwitcher(true)" />
+          <DesktopToolbarButton testID="add-project" title="New Project" tooltip="New Project" symbol="plus" class="mt-[6px] mr-[4px]" :style="theme().caption" @click="openSwitcher(true)" />
         </View>
         <DesktopSidebarList>
-          <DesktopNavItem :for="project in projectItems()" :key="project.id" :item="project" :theme="theme()" @select="chooseNavigation(project.id)" />
+          <SidebarRow :for="project in projectItems()" :key="project.id" :item="project" :theme="theme()" @select="chooseNavigation(project.id)" />
         </DesktopSidebarList>
       </View>
     </ScrollView>
     <DesktopSidebarFooter>
-      <DesktopToolbarButton testID="nav-settings" size="large" title="Settings" tooltip="Settings (⌘,)" symbol="line.3.horizontal.circle" :style="theme().sidebarText" @click="openProjectsSettings('interface')" />
+      <DesktopToolbarButton testID="nav-settings" size="large" class="ml-[4px]" title="Settings" tooltip="Settings (⌘,)" symbol="gearshape" :style="theme().sidebarText" @click="openProjectsSettings('interface')" />
       <Text :if="showShortcutHints()" class="text-[11px]" :style="theme().secondary" text="⌘," />
       <View class="flex-1" />
-      <Text testID="sidebar-host" class="mr-[4px] text-[11px]" :style="theme().caption" :numberOfLines="1" :tooltip="profile()?.url" :text="profileHost()" />
-      <DesktopToolbarButton testID="manage-accounts" size="large" title="Accounts" tooltip="Manage accounts" symbol="person.crop.circle" :style="theme().sidebarText" @click="openProjectsSettings('workspaces')" />
+      <DesktopToolbarButton testID="manage-accounts" size="large" class="mr-[2px]" title="Accounts" tooltip="Manage Accounts" symbol="person.crop.circle" :style="theme().sidebarText" @click="openProjectsSettings('workspaces')" />
     </DesktopSidebarFooter>
   </DesktopSidebar>
 
@@ -7612,7 +7753,7 @@ onMount(() => {
     </DesktopSidebarSwitcher>
     <DesktopTabStrip testID="topbar-navigation" :items="tabs()" :theme="theme()" @select="chooseNavigation($event)" />
     <DesktopToolbarButton size="large" title="Command Menu" tooltip="Command Menu (⌘K)" symbol="magnifyingglass" :style="theme().sidebarText" @click="toggleCommandMenu()" />
-    <DesktopToolbarButton testID="topbar-settings" size="large" title="Settings" tooltip="Settings (⌘,)" symbol="line.3.horizontal.circle" :style="theme().sidebarText" @click="openProjectsSettings('interface')" />
+    <DesktopToolbarButton testID="topbar-settings" size="large" title="Settings" tooltip="Settings (⌘,)" symbol="gearshape" :style="theme().sidebarText" @click="openProjectsSettings('interface')" />
   </DesktopTopbar>
 
   <DesktopPane testID="workspace-sheet" :class="profile() ? '' : 'hidden'" :style="paneStyle()">
@@ -7631,34 +7772,6 @@ onMount(() => {
     <DesktopToolbarButton testID="toolbar-open-web" symbol="safari" title="Open in Browser" accessibilityLabel="Open ProjectsHQ in Web Browser" tooltip="Open in Web Browser (⇧⌘O)" :style="theme().secondary" @click="openExternalUrl(selectedCard()?.github_url || profileDashboardUrl())" />
     <DesktopToolbarButton :if="inspecting() && inspectorCollapsed()" testID="show-inspector" symbol="sidebar.right" title="Show Inspector" :style="theme().secondary" @click="inspectorCollapsed.set(false)" />
   </DesktopToolbar>
-
-    <!-- Floating Linear Command Menu (⌘K / ⇧⌘P) -->
-    <View :if="commandMenuOpen()" testID="desktop-command-menu" animationType="fade-scale" class="flex-col gap-[8px] shrink-0 mt-[8px] mx-[14px] p-[10px] rounded-[8px]" :style="theme().popover">
-      <View class="flex-row gap-[8px] items-center">
-        <TextInput testID="command-menu-input" :autoFocus="true" class="flex-1 h-[26px] text-[13px]" type="search" accessibilityLabel="Command menu search" placeholder="Type a command, team, project, or issue key…" :value="commandMenuQuery()" @input="setCommandMenuQueryInput(readEventText($event))" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
-        <Text :if="cmdRemoteSearching()" class="text-[11px]" :style="theme().metadata" text="Searching…" />
-        <Button variant="ghost" symbol="xmark" iconOnly title="Close command menu" class="h-[24px] w-[24px] text-[12px]" :style="theme().secondary" @click="commandMenuOpen.set(false); commandMenuQuery.set(''); commandMenuIndex.set(0)" />
-      </View>
-      <ScrollView :if="desktopCommandItems().length" :scrollTarget="desktopCommandItems()[commandMenuIndex()] ? 'cmd-item-' + desktopCommandItems()[commandMenuIndex()]?.id : null" :style="'height: ' + Math.min(260, desktopCommandItems().length * 32) + 'px'">
-        <View class="flex-col gap-[2px]">
-          <View :for="(item, idx) in desktopCommandItems()" :key="item.id" class="flex-col">
-            <Text :if="idx === 0 || desktopCommandItems()[idx - 1]?.group !== item.group" class="pb-[2px] pt-[6px] px-[8px] font-medium text-[10px] uppercase" :style="theme().metadata" :text="item.group" />
-            <Pressable
-              :testID="'cmd-item-' + item.id"
-              class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[6px]"
-              :style="commandMenuIndex() === idx ? theme().selected : theme().plain"
-              @click="runDesktopCommandItem(item)"
-            >
-              <Icon :symbol="item.symbol" class="h-[13px] w-[13px]" :style="{ color: item.color || theme().metadata.color }" aria-hidden="true" />
-              <Text :if="item.meta && item.group === 'Issues'" class="font-mono text-[11px]" :style="theme().metadata" :text="item.meta" />
-              <Text class="flex-1 text-[12px]" :numberOfLines="1" :text="item.label" />
-              <Text :if="item.meta && item.group !== 'Issues'" class="text-[11px]" :style="theme().metadata" :text="item.meta" />
-            </Pressable>
-          </View>
-        </View>
-      </ScrollView>
-      <Text :if="!desktopCommandItems().length" class="py-[8px] text-[12px] text-center" :style="theme().metadata" text="No matching commands, teams, projects, or issues." />
-    </View>
 
     <View :if="pendingGitHub().length" class="flex-row gap-[8px] items-center mt-[6px] mx-[14px] p-[8px] rounded-[8px]" :style="theme().notice">
       <Text class="flex-1 text-[12px]" :text="pendingGitHub()[0]?.message" />
@@ -8205,6 +8318,12 @@ onMount(() => {
   </View>
 
   <!-- SECTION 2: KANBAN BOARD (native drag-and-drop between columns) -->
+  <View :if="profile() && activeSection() === 'board' && boardUnread()" testID="board-loading" accessibilityLabel="Loading project" class="flex-1 flex-row gap-[10px] items-stretch">
+    <View :for="lane in unreadLanes()" :key="lane.id" class="flex-1 flex-col gap-[8px] min-w-0 p-[8px] rounded-[8px]" :style="theme().panel">
+      <View class="mb-[4px] ml-[2px] mt-[6px] h-[10px] w-[88px] rounded-[5px]" :style="theme().track" />
+      <View :for="card in lane.cards" :key="card" class="h-[64px] rounded-[7px]" :style="theme().row" />
+    </View>
+  </View>
   <View :if="profile() && (activeSection() === 'board' || activeSection() === 'list') && noMatches()" testID="no-matches" class="flex-col gap-[10px] items-center justify-center px-[12px] py-[58px]">
     <Icon symbol="magnifyingglass" class="h-[30px] w-[30px]" :style="theme().metadata" />
     <Text class="font-semibold text-[16px]" text="No matching issues" />
@@ -8236,14 +8355,14 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
         <Text class="font-mono font-semibold text-[9px]" :style="theme().metadata" :numberOfLines="1" :text="col.name.slice(0, 4).toUpperCase()" />
-        <Text class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : (isColumnAtWip(col) ? theme().warning : theme().metadata)" :text="col.wip_limit ? (columnOccupancy(col.id) + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)" />
+        <Text class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : (isColumnAtWip(col) ? theme().warning : theme().metadata)" :text="col.wip_limit ? (columnOccupancy(col.id) + '/' + col.wip_limit) : String(columnTotal(col.id))" />
         <Icon symbol="chevron.right" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
       </Pressable>
       <View :if="!collapsedBoardColIds().includes(col.id)" class="flex-row gap-[4px] items-center pb-[4px] px-[8px]">
       <Pressable
         :testID="'focus-column-' + col.id"
         accessibilityRole="button"
-        :accessibilityLabel="col.name + ' column, ' + (col.wip_limit ? (columnOccupancy(col.id) + ' of ' + col.wip_limit + ' WIP limit') : (cardsInColumn(col.id).length + ' issues')) + (isColumnOverWip(col) ? ', over WIP limit' : (isColumnAtWip(col) ? ', at WIP limit' : '')) + '. Click to toggle full-width focus.'"
+        :accessibilityLabel="col.name + ' column, ' + (col.wip_limit ? (columnOccupancy(col.id) + ' of ' + col.wip_limit + ' WIP limit') : (columnTotal(col.id) + ' issues')) + (isColumnOverWip(col) ? ', over WIP limit' : (isColumnAtWip(col) ? ', at WIP limit' : '')) + '. Click to toggle full-width focus.'"
         :accessibilityState="{ expanded: Number(focusedColumnId()) === Number(col.id) }"
         tooltip="Click to focus or unfocus this column"
         class="flex-1 flex-row gap-[6px] items-center"
@@ -8253,7 +8372,7 @@ onMount(() => {
       >
         <Icon :symbol="columnSymbol(col)" class="h-[14px] w-[14px]" :style="{ color: columnSymbolColor(col) }" aria-hidden="true" />
         <Text class="shrink font-medium text-[13px]" :numberOfLines="1" :text="col.name" />
-        <Text :testID="'column-wip-' + col.id" class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : (isColumnAtWip(col) ? theme().warning : theme().metadata)" :tooltip="col.wip_limit ? 'Limit of ' + col.wip_limit + (isColumnOverWip(col) ? ', over by ' + (columnOccupancy(col.id) - col.wip_limit) : (isColumnAtWip(col) ? ', at limit' : '')) : undefined" :text="col.wip_limit ? (columnOccupancy(col.id) + '/' + col.wip_limit) : String(cardsInColumn(col.id).length)" />
+        <Text :testID="'column-wip-' + col.id" class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : (isColumnAtWip(col) ? theme().warning : theme().metadata)" :tooltip="col.wip_limit ? 'Limit of ' + col.wip_limit + (isColumnOverWip(col) ? ', over by ' + (columnOccupancy(col.id) - col.wip_limit) : (isColumnAtWip(col) ? ', at limit' : '')) : undefined" :text="col.wip_limit ? (columnOccupancy(col.id) + '/' + col.wip_limit) : String(columnTotal(col.id))" />
         <Icon :if="focusedColumnId() === col.id" symbol="arrow.down.right.and.arrow.up.left" class="h-[11px] w-[11px]" :style="theme().link" />
       </Pressable>
       <Button variant="toolbar" iconOnly symbol="ellipsis" :testID="'column-menu-' + col.id" :title="'Options for ' + col.name" :tooltip="'Options for ' + col.name" class="h-[24px] w-[24px] text-[13px]" :style="theme().secondary" @click="void openColumnMenu(col)" />
@@ -9779,35 +9898,85 @@ onMount(() => {
   </div>
   </DesktopPane>
 
+  <DesktopDismissLayer :if="profile() && commandMenuOpen()" testID="command-menu-dismiss" accessibilityLabel="Close command menu" @click="closeCommandMenu()" />
+  <View :if="profile() && commandMenuOpen()" class="absolute left-0 right-0 top-[84px] z-20 flex-row justify-center">
+    <View testID="desktop-command-menu" animationType="fade-scale" class="flex-col w-[600px] border rounded-[14px]" :style="theme().popover">
+      <View class="flex-row gap-[10px] items-center px-[16px] h-[48px]">
+        <Icon symbol="magnifyingglass" class="shrink-0 h-[16px] w-[16px]" :style="theme().secondary" aria-hidden="true" />
+        <TextInput testID="command-menu-input" :autoFocus="true" :bordered="false" class="flex-1 h-[28px] text-[15px]" :style="theme().text" accessibilityLabel="Search projects, issues and commands" returnKeyType="go" placeholder="Search projects, issues and commands" :value="commandMenuQuery()" @input="setCommandMenuQueryInput(readEventText($event))" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
+        <Text :if="cmdRemoteSearching()" class="shrink-0 text-[11px]" :style="theme().secondary" text="Searching…" />
+        <Pressable testID="command-menu-close" accessibilityRole="button" accessibilityLabel="Close command menu" class="shrink-0 items-center justify-center px-[7px] h-[20px] rounded-[5px]" :style="theme().track" @click="closeCommandMenu()">
+          <Text class="font-medium text-[10px]" :style="theme().secondary" text="esc" />
+        </Pressable>
+      </View>
+      <View class="h-[1px]" :style="theme().track" />
+      <ScrollView :if="desktopCommandItems().length" :scrollTarget="desktopCommandItems()[commandMenuIndex()] ? 'cmd-item-' + desktopCommandItems()[commandMenuIndex()]?.id : null" :style="{ height: commandListHeight() }">
+        <View class="flex-col pb-[8px] px-[8px]">
+          <View :for="(item, idx) in desktopCommandItems()" :key="item.id" class="flex-col">
+            <Text :if="idx === 0 || desktopCommandItems()[idx - 1]?.group !== item.group" accessibilityRole="header" class="pt-[8px] px-[8px] h-[26px] font-medium text-[11px]" :style="theme().secondary" :text="item.group" />
+            <Pressable
+              :testID="'cmd-item-' + item.id"
+              accessibilityRole="button"
+              :accessibilityLabel="[item.label, item.meta].filter(Boolean).join(', ')"
+              :accessibilityState="{ selected: commandMenuIndex() === idx }"
+              class="flex-row gap-[10px] items-center px-[8px] h-[32px] rounded-[8px]"
+              :style="commandMenuIndex() === idx ? theme().tint : theme().plain"
+              @click="runDesktopCommandItem(item)"
+            >
+              <ProjectBadge :if="Boolean(item.badge)" :badge="item.badge" />
+              <View :if="!item.badge" class="items-center justify-center shrink-0 h-[16px] w-[20px]">
+                <Icon :symbol="item.symbol" class="h-[14px] w-[14px]" :style="{ color: item.color || theme().secondary.color }" aria-hidden="true" />
+              </View>
+              <Text class="flex-1 min-w-0 text-[13px]" :style="theme().text" :numberOfLines="1" :text="item.label" />
+              <View :if="Boolean(item.shortcut)" class="shrink-0 items-center justify-center px-[6px] h-[20px] rounded-[5px]" :style="theme().track">
+                <Text class="font-medium text-[11px]" :style="theme().secondary" :text="item.meta" />
+              </View>
+              <Text :if="Boolean(item.meta && !item.shortcut)" class="shrink-0 max-w-[190px] text-[11px]" :numberOfLines="1" :style="theme().secondary" :text="item.meta" />
+            </Pressable>
+          </View>
+        </View>
+      </ScrollView>
+      <Text :if="!desktopCommandItems().length" class="px-[16px] py-[22px] text-[13px] text-center" :style="theme().secondary" :text="cmdRemoteSearching() ? 'Searching every project…' : 'Nothing matches “' + commandMenuQuery().trim() + '”.'" />
+      <View class="h-[1px]" :style="theme().track" />
+      <View class="flex-row gap-[14px] items-center px-[16px] h-[32px]">
+        <Text class="text-[11px]" :style="theme().secondary" text="↑↓ Move" />
+        <Text class="text-[11px]" :style="theme().secondary" text="↩ Open" />
+        <View class="flex-1" />
+        <Text class="text-[11px]" :style="theme().secondary" :text="desktopCommandItems().length === 1 ? '1 result' : desktopCommandItems().length + ' results'" />
+      </View>
+    </View>
+  </View>
+
   <DesktopDismissLayer :if="profile() && switcherOpen()" testID="team-switcher-dismiss" accessibilityLabel="Close team menu" @click="closeSwitcher()" />
   <DesktopSidebarPopover :if="profile() && switcherOpen()" testID="team-switcher-panel" class="gap-[6px]" :style="{ ...theme().popover, ...desktopPopoverPosition(prefs().layout) }">
     <View :if="!newBoardOpen() && !newTeamOpen()" class="flex-col gap-[4px]">
-      <TextInput class="h-[26px] text-[12px]" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
+      <TextInput :if="(workspace()?.teams?.length ?? 0) > 5" class="h-[26px] text-[12px]" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
       <ScrollView :if="filteredTeams().length" :style="{ height: Math.min(180, filteredTeams().length * 30) }">
         <View class="flex-col gap-[2px]">
           <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" accessibilityRole="button" :accessibilityLabel="'Select team ' + t.name" :accessibilityState="{ selected: workspace()?.team?.id === t.id }" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="workspace()?.team?.id === t.id ? theme().track : theme().plain" @click="switchTeam(t.id)">
-            <Icon :symbol="workspace()?.team?.id === t.id ? 'checkmark' : 'person.2'" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+            <ProjectBadge :badge="projectBadge({ name: t.name }, scheme(), themeId())" />
             <Text class="flex-1 font-medium text-[12px]" :style="theme().text" :numberOfLines="1" :text="t.name" />
             <Text class="text-[11px]" :style="theme().secondary" :text="titled(t.role)" />
+            <Icon :if="workspace()?.team?.id === t.id" symbol="checkmark" class="h-[10px] w-[11px]" :style="theme().link" aria-hidden="true" />
           </Pressable>
         </View>
       </ScrollView>
       <Text :if="!filteredTeams().length" class="p-[8px] text-[12px]" :style="theme().secondary" :text="switcherSearch() ? 'No matching teams' : (workspace() ? 'Personal workspace' : 'Team unavailable')" />
       <Pressable :if="!workspace()" testID="reload-teams" accessibilityRole="button" accessibilityLabel="Reload available teams" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="switchTeam()">
-        <Icon symbol="arrow.clockwise" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Icon symbol="arrow.clockwise" class="h-[12px] w-[20px]" :style="theme().secondary" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="Reload available teams" />
       </Pressable>
       <View class="my-[2px] h-[1px]" :style="theme().track" />
       <Pressable testID="switcher-new-team" accessibilityRole="button" accessibilityLabel="New team workspace" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="openNewTeamSwitcher()">
-        <Icon symbol="person.2.badge.plus" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Icon symbol="person.2.badge.plus" class="h-[12px] w-[20px]" :style="theme().secondary" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="New Team…" />
       </Pressable>
       <Pressable testID="switcher-new-project" accessibilityRole="button" accessibilityLabel="New project" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="openSwitcher(true)">
-        <Icon symbol="plus" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Icon symbol="plus" class="h-[12px] w-[20px]" :style="theme().secondary" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="New Project…" />
       </Pressable>
       <Pressable testID="switcher-accounts" accessibilityRole="button" accessibilityLabel="Manage accounts" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="theme().plain" @click="closeSwitcher(); openProjectsSettings('workspaces')">
-        <Icon symbol="gearshape" class="h-[11px] w-[13px]" :style="theme().secondary" aria-hidden="true" />
+        <Icon symbol="gearshape" class="h-[12px] w-[20px]" :style="theme().secondary" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[12px]" :style="theme().text" text="Manage Accounts…" />
       </Pressable>
     </View>

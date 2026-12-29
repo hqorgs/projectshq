@@ -119,9 +119,70 @@ it('shows shortcuts while Command is held, in place of the counts', async () => 
   host.modifiers({ command: true })
   await screen.settle()
   expect(screen.texts()).toEqual(expect.arrayContaining(['⌘1', '⌘2', '⌘0', '⌘,']))
+  // The command menu lists the same shortcuts, so the sidebar puts its own away.
+  screen.press(node('sidebar-command-menu')!)
+  await screen.settle()
+  expect(screen.texts().filter(text => text === '⌘2')).toHaveLength(1)
+  screen.press(node('command-menu-dismiss')!)
+  await screen.settle()
+  expect(node('desktop-command-menu')).toBeUndefined()
   host.modifiers({})
   await screen.settle()
   expect(screen.texts()).not.toContain('⌘2')
+}, 30000)
+
+const website = { board: boards[1], columns: [{ ...columns[0], id: 21, board_id: 2 }], cards: [{ ...cards[0], id: 20, board_id: 2, column_id: 21, card_key: 'WEB-20', title: 'Launch page' }], sprints: [] }
+
+it('finds a project from the command menu and opens it with Return', async () => {
+  const { screen, host, node } = launch('Main', { api: path => path.startsWith('/api/boards/2?') ? website : undefined })
+  await screen.waitFor(() => !!node('nav-project-2'), 'projects')
+  screen.press(node('sidebar-command-menu')!)
+  await screen.waitFor(() => !!node('command-menu-input'), 'the menu')
+  expect(node('cmd-item-cmd-board')?.props.accessibilityState).toEqual({ selected: false })
+  screen.type(node('command-menu-input')!, 'web site')
+  await screen.settle()
+  expect(selected(node('cmd-item-proj-2'))).toBe(true)
+  screen.press(node('command-menu-input')!, 'onSubmitEditing', {})
+  await screen.settle()
+  expect(node('desktop-command-menu')).toBeUndefined()
+  expect(selected(node('nav-board'))).toBe(true)
+  expect(node('nav-project-2')?.props.accessibilityLabel).toBe('Website, current')
+  host.command('command-menu')
+  await screen.settle()
+  screen.type(node('command-menu-input')!, 'zzzz')
+  await screen.settle()
+  expect(node('cmd-item-proj-2')).toBeUndefined()
+  // A page's shortcut works with the menu open, and closes it.
+  host.command('nav-list')
+  await screen.settle()
+  expect(node('desktop-command-menu')).toBeUndefined()
+}, 30000)
+
+it('opens a project without waiting for the server', async () => {
+  const answer = Promise.withResolvers<unknown>()
+  const first = launch('Main', { api: path => path.startsWith('/api/boards/2?') ? answer.promise : undefined })
+  await first.screen.waitFor(() => !!first.node('nav-project-2'), 'projects')
+  first.screen.press(first.node('nav-project-2')!)
+  await first.screen.settle()
+  // Never read before: the project opens at once with its columns drawn empty, not the last project's issues.
+  expect(first.node('nav-project-2')?.props.accessibilityLabel).toBe('Website, current')
+  expect(first.node('board-loading')).toBeDefined()
+  expect(first.screen.texts()).not.toContain('Card 10')
+  answer.resolve(website)
+  await first.screen.waitFor(() => first.screen.texts().includes('Launch page'), 'its issues')
+  expect(first.node('board-loading')).toBeUndefined()
+  await first.screen.waitFor(() => Object.keys(first.screen.stored).some(key => key.endsWith('.2')), 'its saved copy')
+
+  // On the next launch the saved copy is there before the server has said anything.
+  const saved = Object.fromEntries(Object.entries(first.screen.stored).filter(([key]) => key.startsWith('projectshq.native.cache')))
+  const next = launch('Main', { storage: saved as Record<string, string>, api: path => path.startsWith('/api/boards/2?') ? new Promise(() => {}) : undefined })
+  await next.screen.waitFor(() => !!next.node('nav-project-2'), 'projects')
+  next.screen.press(next.node('nav-project-1')!)
+  await next.screen.settle()
+  next.screen.press(next.node('nav-project-2')!)
+  await next.screen.settle()
+  expect(next.screen.texts()).toContain('Launch page')
+  expect(next.node('board-loading')).toBeUndefined()
 }, 30000)
 
 it('follows every choice made in Settings', async () => {

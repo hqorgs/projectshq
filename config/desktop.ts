@@ -32,7 +32,7 @@ const config: DesktopConfig = {
       minWidth: 940,
       minHeight: 600,
       titlebarStyle: 'transparent',
-      trafficLights: [16, 16],
+      trafficLights: [18, 18],
     },
     icon: 'resources/desktop/icon.png',
     assets: { sidebar: 'resources/desktop/sidebar', 'launch-lockup.png': 'resources/desktop/launch-lockup.png' },
