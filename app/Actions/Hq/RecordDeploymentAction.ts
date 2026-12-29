@@ -4,7 +4,7 @@ import { readJsonBody } from '../../Support/access'
 import { checkInput } from '../../Support/action-input'
 import { first, invalid, rows } from '../../Support/cards'
 import { credential } from '../../Support/cli-connect'
-import { digest, integrationJson as json, previewUrl } from '../../Support/integration'
+import { digest, integrationJson as json } from '../../Support/integration'
 
 export default new Action({
   name: 'RecordDeploymentAction',
@@ -29,11 +29,9 @@ export default new Action({
     let url: string | null = null
     if (body.previewUrl != null && body.previewUrl !== '') {
       const urlCheck = await checkInput<{ previewUrl: string }>({ previewUrl: body.previewUrl }, { previewUrl: 'SafeUrl:https' })
-      if (!urlCheck.ok)
+      if (!urlCheck.ok || urlCheck.value.previewUrl.length > 2048)
         return invalid('previewUrl', 'Use a valid HTTPS URL.')
-      url = previewUrl(urlCheck.value.previewUrl)
-      if (!url)
-        return invalid('previewUrl', 'Use a valid HTTPS URL.')
+      url = new URL(urlCheck.value.previewUrl).href
     }
 
     const sha = String(body.commitSha ?? '').trim().toLowerCase()

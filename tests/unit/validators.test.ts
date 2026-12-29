@@ -75,7 +75,19 @@ describe('Stacks built-in and ProjectsHQ custom validators', () => {
     expect((await checkInput({ url: 'https://localhost/hook' }, { url: 'SafeUrl:https,public' })).ok).toBe(false)
     expect((await checkInput({ url: 'https://127.0.0.1/hook' }, { url: 'SafeUrl:https,public' })).ok).toBe(false)
     expect((await checkInput({ url: 'https://169.254.169.254/latest' }, { url: 'SafeUrl:https,public' })).ok).toBe(false)
+    for (const ssrfUrl of [
+      'https://user:pass@hooks.example.com/hook',
+      'https://[::127.0.0.1]/hook',
+      'https://[::7f00:1]/hook',
+      'https://[2002:7f00:1::]/hook',
+      'https://[2001:0:4136:e378::1]/hook',
+      'https://[64:ff9b::127.0.0.1]/hook',
+      'https://[fec0::1]/hook',
+    ]) {
+      expect((await checkInput({ url: ssrfUrl }, { url: 'SafeUrl:https,public' })).ok, ssrfUrl).toBe(false)
+    }
     expect((await checkInput({ avatar: 'javascript:alert(1)' }, { avatar: 'SafeUrl:https' })).ok).toBe(false)
+    expect((await checkInput({ avatar: 'https://user:pass@avatars.githubusercontent.com/u/1' }, { avatar: 'SafeUrl:https' })).ok).toBe(false)
     expect((await checkInput({ date: '2026-02-29' }, { date: 'IsoDate' })).ok).toBe(false)
     expect((await checkInput({ date: '2026-04-31' }, { date: 'IsoDate' })).ok).toBe(false)
     expect((await checkInput({ color: '#fff' }, { color: 'HexColor:6' })).ok).toBe(false)
@@ -270,5 +282,14 @@ describe('Action validation and static SQL hardening', () => {
 
     const defaulted = await req(`/api/triage/${cardId}/snooze`, 'POST', {}, 200)
     expect(typeof defaulted.card.snoozed_until).toBe('string')
+  })
+
+  it('validates team name and description on POST /api/teams aligned with upstream #3765', async () => {
+    await req('/api/teams', 'POST', { name: 'Bad <script> Team' }, 422)
+    await req('/api/teams', 'POST', { name: 'Valid Team', description: '<b>no html</b>' }, 422)
+    await req('/api/teams', 'POST', { name: 'Valid Team', description: 'a'.repeat(501) }, 422)
+    const created = await req('/api/teams', 'POST', { name: 'HQ Upstream', description: 'Clean description' }, 201)
+    expect(created.team).toMatchObject({ name: 'HQ Upstream', description: 'Clean description', role: 'owner' })
+    expect(created.workspace?.team_id).toBe(created.team.id)
   })
 })

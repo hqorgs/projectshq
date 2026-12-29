@@ -4,7 +4,7 @@ import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { encryptSecret, maskSecret } from '../../Support/crypto'
 import { safeJsonArray } from '../../Support/presenters'
-import { invalidateWorkspaceWebhookCache, sanitizeWebhookEvents, validateWebhookUrl } from '../../Support/webhooks'
+import { invalidateWorkspaceWebhookCache, sanitizeWebhookEvents } from '../../Support/webhooks'
 
 export default new Action({
   name: 'UpdateWebhookAction',
@@ -28,12 +28,10 @@ export default new Action({
       const urlCheck = await checkInput<{ url: string }>({ url: body.url }, { url: 'SafeUrl:https,public' })
       if (!urlCheck.ok)
         return invalid('url', urlCheck.message)
+      if (urlCheck.value.url.length > 2048)
+        return invalid('url', 'Webhook URL is too long.')
 
-      const checked = validateWebhookUrl(urlCheck.value.url)
-      if (!checked.ok)
-        return invalid('url', checked.error)
-
-      url = checked.url
+      url = new URL(urlCheck.value.url).toString()
     }
 
     const eventsJson = Array.isArray(body.events) ? JSON.stringify(sanitizeWebhookEvents(body.events)) : hook.events_json

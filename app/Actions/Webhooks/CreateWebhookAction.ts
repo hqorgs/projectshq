@@ -3,7 +3,7 @@ import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, rea
 import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { encryptSecret, maskSecret } from '../../Support/crypto'
-import { invalidateWorkspaceWebhookCache, MAX_WORKSPACE_WEBHOOKS, sanitizeWebhookEvents, validateWebhookUrl } from '../../Support/webhooks'
+import { invalidateWorkspaceWebhookCache, MAX_WORKSPACE_WEBHOOKS, sanitizeWebhookEvents } from '../../Support/webhooks'
 
 export default new Action({
   name: 'CreateWebhookAction',
@@ -31,19 +31,17 @@ export default new Action({
     const urlCheck = await checkInput<{ url: string }>({ url: body.url }, { url: 'SafeUrl:https,public' })
     if (!urlCheck.ok)
       return invalid('url', urlCheck.message)
+    if (urlCheck.value.url.length > 2048)
+      return invalid('url', 'Webhook URL is too long.')
 
-    // Keep extra SSRF checks (embedded credentials, IPv6 transition ranges) until stacksjs/stacks#3764 lands upstream.
-    const checked = validateWebhookUrl(urlCheck.value.url)
-    if (!checked.ok)
-      return invalid('url', checked.error)
-
+    const normalizedUrl = new URL(urlCheck.value.url).toString()
     const rawSecret = typeof body.secret === 'string' && body.secret.trim() ? body.secret.trim().slice(0, 200) : crypto.randomUUID().replace(/-/g, '')
     const events = sanitizeWebhookEvents(body.events)
     const now = new Date().toISOString()
     const hook = await first(
       `INSERT INTO workspace_webhooks (workspace_id, name, url, secret_encrypted, events_json, is_enabled, created_by, created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?) RETURNING id, workspace_id, name, url, events_json, is_enabled, last_delivery_status, last_delivered_at, created_at, updated_at`,
-      [workspace.id, name, checked.url, encryptSecret(rawSecret), JSON.stringify(events), user.id, now, now],
+      [workspace.id, name, normalizedUrl, encryptSecret(rawSecret), JSON.stringify(events), user.id, now, now],
     )
     invalidateWorkspaceWebhookCache(workspace.id)
     return new Response(
