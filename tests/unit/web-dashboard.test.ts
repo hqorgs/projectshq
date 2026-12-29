@@ -259,4 +259,21 @@ describe('web dashboard', () => {
     expect(statusIconSvg({ name: 'Incoming', slug: 'incoming', github_state_mapping: 'open', state_category: 'triage' })).toContain('#f97316')
     expect(columnStatusKind({ name: 'Shipped', slug: 'shipped', github_state_mapping: 'open', state_category: 'completed' })).toBe('done')
   })
+
+  test('loads both light and dark ProductShot hero images eagerly and installs Pantry unconditionally in release iOS job', async () => {
+    const productShot = await Bun.file('resources/components/ProductShot.stx').text()
+    expect(productShot).toContain('class="site-shot-light"')
+    expect(productShot).toContain('class="site-shot-dark"')
+    expect(productShot).not.toContain('loading="lazy"')
+    expect((productShot.match(/loading="\{\{ loading \}\}"/g) ?? []).length).toBe(2)
+
+    const { YAML } = await import('bun')
+    const workflow = YAML.parse(await Bun.file('.github/workflows/release.yml').text()) as {
+      jobs: { ios: { steps: Array<Record<string, any>> } }
+    }
+    const pantryStep = workflow.jobs.ios.steps.find(step => step.id === 'pantry_ios')
+    expect(pantryStep).toBeDefined()
+    expect(pantryStep?.if).toBeUndefined()
+    expect(pantryStep?.with?.['apple-signing']).toBe('${{ steps.flags.outputs.has_ios_signing }}')
+  })
 })

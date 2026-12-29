@@ -12,5 +12,5 @@ export const loading = $props.eager ? 'eager' : 'lazy'
 
 <div class="{{ frame }}" data-screen="{{ screen }}">
   <img class="site-shot-light" src="/images/product/{{ screen }}-light.webp" alt="{{ shot.alt }}" width="2000" height="{{ shot.height }}" loading="{{ loading }}" decoding="async">
-  <img class="site-shot-dark" src="/images/product/{{ screen }}-dark.webp" alt="{{ shot.alt }}" width="2000" height="{{ shot.height }}" loading="lazy" decoding="async">
+  <img class="site-shot-dark" src="/images/product/{{ screen }}-dark.webp" alt="{{ shot.alt }}" width="2000" height="{{ shot.height }}" loading="{{ loading }}" decoding="async">
 </div>

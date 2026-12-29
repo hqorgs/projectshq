@@ -314,15 +314,14 @@ jobs:
 
       - name: Setup Pantry and iOS signing
         id: pantry_ios
-        if: steps.flags.outputs.has_ios_signing == 'true'
         uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
         with:
           install: 'false'
-          apple-signing: 'true'
+          apple-signing: ${{ steps.flags.outputs.has_ios_signing }}
           apple-signing-application-certificate: ${{ secrets.APPLE_IOS_CERTIFICATE_BASE64 || secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 }}
           apple-signing-certificate-password: ${{ secrets.APPLE_IOS_CERTIFICATE_PASSWORD || secrets.APPLE_CERTIFICATE_PASSWORD }}
           apple-signing-provisioning-profile: ${{ secrets.APPLE_IOS_PROVISIONING_PROFILE_BASE64 }}
-          apple-signing-install-profile: 'true'
+          apple-signing-install-profile: ${{ steps.flags.outputs.has_ios_signing }}
 
       - name: Install XcodeGen via Pantry
         run: ./buddy setup:ios
