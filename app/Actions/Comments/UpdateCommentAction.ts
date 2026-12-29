@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
+import { response } from '@stacksjs/router'
 import { pushCommentEditToGitHub } from '../../Services/GitHub/sync'
-import { canManageWorkspace, currentUser, findOwnedCard, jsonResponse, readJsonBody } from '../../Support/access'
+import { canManageWorkspace, currentUser, findOwnedCard, readJsonBody } from '../../Support/access'
 import { first } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
 import { MAX_TEXT_FIELD } from '../../Support/input'
@@ -14,28 +15,28 @@ export default new Action({
   async handle(request) {
     const user = await currentUser(request)
     if (!user)
-      return jsonResponse({ error: 'Unauthorized' }, 401)
+      return response.json({ error: 'Unauthorized' }, 401)
 
     const comment = await first('SELECT * FROM card_comments WHERE id = ?', [Number(request.params?.commentId)])
     if (!comment)
-      return jsonResponse({ error: 'Comment not found' }, 404)
+      return response.json({ error: 'Comment not found' }, 404)
 
     const card = await findOwnedCard(user, comment.card_id)
     if (!card)
-      return jsonResponse({ error: 'Comment not found' }, 404)
+      return response.json({ error: 'Comment not found' }, 404)
 
     const manager = await canManageWorkspace(user.id, card.workspace_id, user.selectedTeamId)
     if (Number(comment.user_id) !== Number(user.id) && !manager)
-      return jsonResponse({ error: 'Forbidden' }, 403)
+      return response.json({ error: 'Forbidden' }, 403)
 
     const body = await readJsonBody(request)
     const text = String(body.body || '').trim().slice(0, MAX_TEXT_FIELD)
     if (!text)
-      return jsonResponse({ error: 'Comment text is required' }, 400)
+      return response.json({ error: 'Comment text is required' }, 400)
 
     const expectedUpdatedAt = body.expected_updated_at
     if (expectedUpdatedAt !== undefined && expectedUpdatedAt !== comment.updated_at)
-      return jsonResponse({ error: 'This comment has changed. Reload it before saving.', updated_at: comment.updated_at }, 409)
+      return response.json({ error: 'This comment has changed. Reload it before saving.', updated_at: comment.updated_at }, 409)
 
     const now = new Date().toISOString()
     const updated = expectedUpdatedAt !== undefined
@@ -49,7 +50,7 @@ export default new Action({
         )
     if (!updated) {
       const latest = await first<{ updated_at: string | null }>('SELECT updated_at FROM card_comments WHERE id = ?', [comment.id])
-      return jsonResponse({ error: 'This comment has changed. Reload it before saving.', updated_at: latest?.updated_at ?? null }, 409)
+      return response.json({ error: 'This comment has changed. Reload it before saving.', updated_at: latest?.updated_at ?? null }, 409)
     }
     let finalComment = updated
     let githubError: string | null = null
@@ -64,6 +65,6 @@ export default new Action({
     }
 
     publishWorkspaceEvent({ type: 'comment.updated', workspaceId: card.workspace_id, boardId: card.board_id, cardId: card.id, actorUserId: user.id, actorName: user.name })
-    return jsonResponse({ comment: publicComment(finalComment), ...(githubError ? { githubError } : {}) })
+    return response.json({ comment: publicComment(finalComment), ...(githubError ? { githubError } : {}) })
   },
 })
