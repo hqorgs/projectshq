@@ -37,6 +37,9 @@ const busyRepoId = state<number | null>(null)
 const notice = state('')
 const patInput = state('')
 const orgsInput = state('')
+const watchedOrgsDraft = state('')
+const watchedOrgsDirty = state(false)
+const savingOrgs = state(false)
 const rotateOpen = state(false)
 const rotateTokenInput = state('')
 const search = state('')
@@ -94,6 +97,8 @@ async function refresh(): Promise<void> {
     notice.set('')
     patInput.set('')
     orgsInput.set('')
+    watchedOrgsDraft.set('')
+    watchedOrgsDirty.set(false)
     rotateOpen.set(false)
     rotateTokenInput.set('')
     search.set('')
@@ -171,6 +176,33 @@ async function handleRotateToken(): Promise<void> {
   }
   finally {
     busy.set(false)
+  }
+}
+
+async function handleSaveWatchedOrgs(): Promise<void> {
+  const p = profile()
+  if (!p || !github().connected || savingOrgs() || busy())
+    return
+  triggerHaptic('selection')
+  savingOrgs.set(true)
+  notice.set('')
+  try {
+    const raw = watchedOrgsDirty() ? watchedOrgsDraft() : (github().watched_orgs ?? []).join(', ')
+    const nextOrgs = raw.split(',').map(s => s.trim().replace(/^@/, '')).filter(Boolean)
+    await updateGitHubSettings(p, { watched_orgs: nextOrgs })
+    patchGitHubLocally({ watched_orgs: nextOrgs })
+    watchedOrgsDirty.set(false)
+    watchedOrgsDraft.set('')
+    await refresh()
+    notice.set(nextOrgs.length > 0 ? `Watching ${nextOrgs.join(', ')}. Tap Discover to fetch repositories.` : 'Cleared watched organizations filter.')
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not update watched organizations.')
+    triggerHaptic('error')
+  }
+  finally {
+    savingOrgs.set(false)
   }
 }
 
@@ -405,6 +437,22 @@ onMount(() => {
         <a class="px-3 py-1.5 border rounded-full" :style="github().sync_prs ? mTheme().accentChip : mTheme().chip" @click="toggleSetting('sync_prs')">
           <text class="font-medium text-[11px]" :style="github().sync_prs ? mTheme().accentText : mTheme().secondary" :text="'Sync PRs: ' + (github().sync_prs ? 'On' : 'Off')"></text>
         </a>
+      </view>
+      <view class="gap-1.5 mt-3">
+        <text class="text-[11px]" :style="mTheme().secondary">Watched organizations (comma-separated, blank = all)</text>
+        <view class="flex-row gap-2 items-center">
+          <text-input
+            testID="mobile-gh-watched-orgs-input"
+            class="flex-1 px-3 py-2 text-xs border rounded-lg"
+            :style="mTheme().field"
+            placeholder="stacksjs, hqorgs, home-lang, zig-utils"
+            :value="watchedOrgsDirty() ? watchedOrgsDraft() : (github().watched_orgs || []).join(', ')"
+            @input="watchedOrgsDirty.set(true); watchedOrgsDraft.set(readEventText($event))"
+          ></text-input>
+          <a testID="mobile-gh-save-orgs" class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="void handleSaveWatchedOrgs()">
+            <text class="font-medium text-xs" :style="mTheme().text" :text="savingOrgs() ? '...' : 'Save Orgs'"></text>
+          </a>
+        </view>
       </view>
     @endif
   </view>

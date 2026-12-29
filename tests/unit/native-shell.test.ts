@@ -811,3 +811,151 @@ it('switches Rex themes via macOS Settings pickers and drives Software Update vi
   expect(updaterCalls).toEqual(['check', 'install', 'relaunch'])
   expect(settings.screen.mutationErrors).toEqual([])
 }, 30000)
+
+it('edits watched GitHub orgs on mobile and manages PATs, team invitations, and board transfers in mobile Settings', async () => {
+  const ghCalls: Array<{ method: string, path: string, body: unknown }> = []
+  let watchedOrgs = ['stacksjs', 'hqorgs']
+  const mobileGh = mountNativeScreen(mobileCode, 'GitHub', {
+    platform: 'ios',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    api(path, init) {
+      const method = init?.method || 'GET'
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      if (path.includes('/api/workspace')) {
+        return {
+          ...workspace,
+          github: {
+            connected: true,
+            account_login: 'glennmichael123',
+            auto_sync_enabled: true,
+            auto_push_enabled: true,
+            sync_prs: false,
+            watched_orgs: watchedOrgs,
+            repos: [],
+          },
+        }
+      }
+      if (path === '/api/github/settings' && method === 'PATCH') {
+        ghCalls.push({ method, path, body })
+        watchedOrgs = Array.isArray((body as { watched_orgs?: string[] })?.watched_orgs) ? (body as { watched_orgs: string[] }).watched_orgs : watchedOrgs
+        return { ok: true }
+      }
+      return {}
+    },
+  })
+  open.push(() => mobileGh.unmount())
+  await mobileGh.waitFor(() => !!mobileGh.byTestID('mobile-gh-watched-orgs-input') && !!mobileGh.byTestID('mobile-gh-save-orgs'), 'mobile watched orgs ready')
+  mobileGh.type(mobileGh.byTestID('mobile-gh-watched-orgs-input')!, 'stacksjs, hqorgs, home-lang, zig-utils')
+  await mobileGh.settle()
+  mobileGh.press(mobileGh.byTestID('mobile-gh-save-orgs')!)
+  await mobileGh.waitFor(() => ghCalls.length === 1, 'mobile watched orgs saved')
+  await mobileGh.settle()
+  expect(ghCalls).toEqual([
+    {
+      method: 'PATCH',
+      path: '/api/github/settings',
+      body: { watched_orgs: ['stacksjs', 'hqorgs', 'home-lang', 'zig-utils'] },
+    },
+  ])
+  expect(mobileGh.mutationErrors).toEqual([])
+
+  const settingsCalls: Array<{ method: string, path: string, body: unknown }> = []
+  let tokens = [{ id: 10, name: 'CLI Token', scopes: ['read', 'write'], expires_at: null, created_at: '2026-12-28T00:00:00Z' }]
+  let invitations = [{ id: 20, team_id: 1, email: 'pending@example.test', role: 'member', status: 'pending', expires_at: null, created_at: '2026-12-28T00:00:00Z' }]
+  const copied: string[] = []
+  const mobileSettings = mountNativeScreen(mobileCode, 'Settings', {
+    platform: 'ios',
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL },
+    capabilities: ['clipboard'],
+    native(mod, method, args) {
+      if (mod === 'Clipboard' && method === 'write') {
+        copied.push(String(args[0] ?? ''))
+        return true
+      }
+      return undefined
+    },
+    api(path, init) {
+      const method = init?.method || 'GET'
+      const body = init?.body ? JSON.parse(String(init.body)) : null
+      if (path === '/api/workspace' || path.startsWith('/api/workspace?'))
+        return workspace
+      if (path === '/api/version')
+        return { name: 'ProjectsHQ', version: '1.0.0', releaseSha: '58d48dc', environment: 'production', minDesktopVersion: '1.0.0' }
+      if (path === '/api/me/tokens' && method === 'GET')
+        return { tokens }
+      if (path === '/api/me/tokens' && method === 'POST') {
+        settingsCalls.push({ method, path, body })
+        tokens = [...tokens, { id: 11, name: (body as { name: string }).name, scopes: ['read', 'write'], expires_at: '2027-03-29', created_at: '2026-12-29T00:00:00Z' }]
+        return { token: { id: 11, name: (body as { name: string }).name, scopes: ['read', 'write'], expires_at: '2027-03-29', access_token: 'phq_mobile_secret', token_type: 'Bearer' } }
+      }
+      if (path === '/api/me/tokens/10' && method === 'DELETE') {
+        settingsCalls.push({ method, path, body })
+        tokens = tokens.filter(t => t.id !== 10)
+        return { ok: true, id: 10 }
+      }
+      if (path === '/api/team/invitations' && method === 'GET')
+        return { invitations }
+      if (path === '/api/team/invitations' && method === 'POST') {
+        settingsCalls.push({ method, path, body })
+        const created = { id: 21, team_id: 1, email: (body as { email: string }).email, role: (body as { role: string }).role, status: 'pending', expires_at: null, created_at: '2026-12-29T00:00:00Z' }
+        invitations = [...invitations, created]
+        return { invitation: created, invite_token: 'tok_mobile', invite_url: 'https://projectshq.org/invite/tok_mobile' }
+      }
+      if (path === '/api/team/invitations/20' && method === 'DELETE') {
+        settingsCalls.push({ method, path, body })
+        invitations = invitations.filter(i => i.id !== 20)
+        return { ok: true, id: 20 }
+      }
+      if (path === '/api/workspace/transfer' && method === 'GET')
+        return { teamId: 1, teamName: 'Acme', boards: [{ id: 88, name: 'Personal Backlog', card_count: 5, eligible: true }] }
+      if (path === '/api/workspace/transfer' && method === 'POST') {
+        settingsCalls.push({ method, path, body })
+        return { ok: true, boardId: 88, teamId: 1 }
+      }
+      return {}
+    },
+  })
+  open.push(() => mobileSettings.unmount())
+
+  await mobileSettings.waitFor(() => !!mobileSettings.byTestID('mobile-pat-revoke-10') && !!mobileSettings.byTestID('mobile-invite-revoke-20'), 'mobile PAT and Team Admin hydrated')
+
+  // Mint PAT and revoke old PAT (two-tap confirm).
+  mobileSettings.type(mobileSettings.byTestID('mobile-pat-name')!, 'iOS Dogfood')
+  await mobileSettings.settle()
+  mobileSettings.press(mobileSettings.byTestID('mobile-pat-mint')!)
+  await mobileSettings.waitFor(() => !!mobileSettings.byTestID('mobile-pat-revoke-11'), 'new mobile PAT minted')
+  mobileSettings.press(mobileSettings.byTestID('mobile-pat-revoke-10')!)
+  await mobileSettings.settle()
+  mobileSettings.press(mobileSettings.byTestID('mobile-pat-revoke-10')!)
+  await mobileSettings.waitFor(() => !mobileSettings.byTestID('mobile-pat-revoke-10'), 'old mobile PAT revoked')
+
+  // Create admin invite and revoke pending invite.
+  mobileSettings.type(mobileSettings.byTestID('mobile-invite-email')!, 'chris@stacksjs.com')
+  mobileSettings.press(mobileSettings.byTestID('mobile-invite-role-admin')!)
+  await mobileSettings.settle()
+  mobileSettings.press(mobileSettings.byTestID('mobile-invite-submit')!)
+  await mobileSettings.waitFor(() => !!mobileSettings.byTestID('mobile-invite-banner') && !!mobileSettings.byTestID('mobile-invite-revoke-21'), 'mobile invite banner and refreshed list shown')
+  mobileSettings.press(mobileSettings.byTestID('mobile-invite-revoke-20')!)
+  await mobileSettings.waitFor(() => !mobileSettings.byTestID('mobile-invite-revoke-20'), 'old mobile invite revoked')
+
+  // Preview and confirm personal board transfer.
+  mobileSettings.press(mobileSettings.byTestID('mobile-transfer-preview')!)
+  await mobileSettings.waitFor(() => !!mobileSettings.byTestID('mobile-transfer-confirm-88'), 'mobile transfer preview loaded')
+  mobileSettings.press(mobileSettings.byTestID('mobile-transfer-confirm-88')!)
+  await mobileSettings.waitFor(() => settingsCalls.some(c => c.path === '/api/workspace/transfer' && c.method === 'POST'), 'mobile transfer confirmed')
+  await mobileSettings.settle()
+
+  expect(copied).toEqual(['phq_mobile_secret', 'https://projectshq.org/invite/tok_mobile'])
+  expect(settingsCalls).toEqual([
+    { method: 'POST', path: '/api/me/tokens', body: { name: 'iOS Dogfood', expires_in_days: 90 } },
+    { method: 'DELETE', path: '/api/me/tokens/10', body: null },
+    { method: 'POST', path: '/api/team/invitations', body: { email: 'chris@stacksjs.com', role: 'admin' } },
+    { method: 'DELETE', path: '/api/team/invitations/20', body: null },
+    { method: 'POST', path: '/api/workspace/transfer', body: { boardId: 88, teamId: 1, confirm: true } },
+  ])
+  expect(mobileSettings.mutationErrors).toEqual([])
+}, 30000)

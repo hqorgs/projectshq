@@ -1,26 +1,41 @@
 <script client>
 import type { DesktopAppearanceMode, DesktopScheme } from '@stacksjs/stx/native/desktop'
-import type { CardPriority, ProjectsProfile } from '../projectshq-client'
+import type {
+  CardPriority,
+  ProjectsPersonalAccessToken,
+  ProjectsProfile,
+  ProjectsTeamInvitation,
+  ProjectsTransferPreview,
+  WorkspaceBootstrap,
+} from '../projectshq-client'
 import {
   activeProfile,
   clearProfileCaches,
   connectWithBearerToken,
+  createMyToken,
+  createTeamInvitation,
   DEFAULT_PROJECTSHQ_URL,
+  fetchMyTokens,
+  fetchServerVersion,
+  fetchTeamInvitations,
+  fetchWorkspace,
+  loadCachedWorkspace,
   loadProfiles,
   maskToken,
   onProfileChange,
   openExternalUrl,
+  previewWorkspaceTransfer,
+  profileScope,
   readEventText,
   registerAccount,
   removeProfile,
+  revokeMyToken,
+  revokeTeamInvitation,
   selectProfile,
   signInWithCredentials,
   testConnection,
+  transferPersonalBoard,
   triggerHaptic,
-  fetchServerVersion,
-  fetchWorkspace,
-  loadCachedWorkspace,
-  profileScope,
   updateMyProfile,
 } from '../projectshq-client'
 import {
@@ -71,6 +86,182 @@ const themeGroups = derived(() => (['light', 'dark'] as const).map(id => ({
 const confirmSignOutId = state<string | null>(null)
 const profileGhLogin = state('')
 const profileSaving = state(false)
+const activeWorkspace = state<WorkspaceBootstrap | null>(null)
+const canManageTeam = derived(() => ['owner', 'admin'].includes(activeWorkspace()?.team?.role ?? ''))
+
+const myTokens = state<ProjectsPersonalAccessToken[]>([])
+const newTokenName = state('')
+const tokenBusy = state(false)
+const confirmRevokeTokenId = state<number | null>(null)
+
+const teamInvitations = state<ProjectsTeamInvitation[]>([])
+const inviteEmailDraft = state('')
+const inviteRoleDraft = state<'member' | 'admin'>('member')
+const inviteBusy = state(false)
+const revokingInviteId = state<number | null>(null)
+const lastCreatedInviteUrl = state('')
+const transferPreview = state<ProjectsTransferPreview | null>(null)
+const transferSelectedBoardId = state<number | null>(null)
+const transferBusy = state(false)
+
+async function handleCreateMobileToken(): Promise<void> {
+  const p = profile()
+  const name = newTokenName().trim()
+  if (!p || !name || tokenBusy())
+    return
+  triggerHaptic('selection')
+  tokenBusy.set(true)
+  try {
+    const res = await createMyToken(p, { name, expires_in_days: 90 })
+    newTokenName.set('')
+    await copyToClipboard(res.token.access_token)
+    notice.set(`Minted API token "${res.token.name}" and copied it to your clipboard.`)
+    const list = await fetchMyTokens(p)
+    myTokens.set(list.tokens ?? [])
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not create API token.')
+    triggerHaptic('error')
+  }
+  finally {
+    tokenBusy.set(false)
+  }
+}
+
+async function handleRevokeMobileToken(id: number): Promise<void> {
+  const p = profile()
+  if (!p || tokenBusy())
+    return
+  if (confirmRevokeTokenId() !== id) {
+    confirmRevokeTokenId.set(id)
+    triggerHaptic('warning')
+    notice.set('Tap Revoke again to confirm removing this token.')
+    return
+  }
+  confirmRevokeTokenId.set(null)
+  tokenBusy.set(true)
+  try {
+    await revokeMyToken(p, id)
+    myTokens.set(myTokens().filter(t => t.id !== id))
+    notice.set(`Revoked API token #${id}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not revoke API token.')
+    triggerHaptic('error')
+  }
+  finally {
+    tokenBusy.set(false)
+  }
+}
+
+async function handleCreateMobileInvitation(): Promise<void> {
+  const p = profile()
+  const email = inviteEmailDraft().trim().toLowerCase()
+  if (!p || !email || inviteBusy())
+    return
+  triggerHaptic('selection')
+  inviteBusy.set(true)
+  try {
+    const res = await createTeamInvitation(p, { email, role: inviteRoleDraft() })
+    inviteEmailDraft.set('')
+    lastCreatedInviteUrl.set(res.invite_url || '')
+    if (res.invite_url)
+      await copyToClipboard(res.invite_url)
+    const list = await fetchTeamInvitations(p)
+    teamInvitations.set(list.invitations ?? [])
+    notice.set(`Created invite link for ${email}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not create team invitation.')
+    triggerHaptic('error')
+  }
+  finally {
+    inviteBusy.set(false)
+  }
+}
+
+async function handleCopyMobileInviteUrl(): Promise<void> {
+  const url = lastCreatedInviteUrl()
+  if (!url)
+    return
+  if (await copyToClipboard(url)) {
+    notice.set('Copied invite link to clipboard.')
+    triggerHaptic('success')
+  }
+}
+
+async function handleRevokeMobileInvitation(id: number): Promise<void> {
+  const p = profile()
+  if (!p || revokingInviteId() === id)
+    return
+  triggerHaptic('selection')
+  revokingInviteId.set(id)
+  try {
+    await revokeTeamInvitation(p, id)
+    teamInvitations.set(teamInvitations().filter(inv => inv.id !== id))
+    notice.set(`Revoked invitation #${id}.`)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not revoke invitation.')
+    triggerHaptic('error')
+  }
+  finally {
+    revokingInviteId.set(null)
+  }
+}
+
+async function handlePreviewMobileTransfer(): Promise<void> {
+  const p = profile()
+  if (!p || transferBusy())
+    return
+  triggerHaptic('selection')
+  transferBusy.set(true)
+  try {
+    const preview = await previewWorkspaceTransfer(p)
+    transferPreview.set(preview)
+    const firstEligible = preview.boards.find(b => b.eligible)
+    transferSelectedBoardId.set(firstEligible?.id ?? null)
+    if (preview.boards.length === 0)
+      notice.set('No personal boards available to transfer.')
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not load personal boards.')
+    triggerHaptic('error')
+  }
+  finally {
+    transferBusy.set(false)
+  }
+}
+
+async function handleConfirmMobileTransfer(): Promise<void> {
+  const p = profile()
+  const preview = transferPreview()
+  const boardId = transferSelectedBoardId()
+  if (!p || !preview || !boardId || transferBusy())
+    return
+  triggerHaptic('selection')
+  transferBusy.set(true)
+  try {
+    await transferPersonalBoard(p, { boardId, teamId: preview.teamId, confirm: true })
+    transferPreview.set(null)
+    transferSelectedBoardId.set(null)
+    notice.set(`Moved personal board into ${preview.teamName}.`)
+    hydrateMobileSettings(p)
+    triggerHaptic('success')
+  }
+  catch (err) {
+    notice.set(err instanceof Error ? err.message : 'Could not transfer board.')
+    triggerHaptic('error')
+  }
+  finally {
+    transferBusy.set(false)
+  }
+}
 
 async function saveMobileProfile(): Promise<void> {
   const p = profile()
@@ -286,16 +477,40 @@ const mobileServerVersion = state('')
 
 function hydrateMobileSettings(p: ProjectsProfile | null): void {
   if (!p) {
+    activeWorkspace.set(null)
     profileGhLogin.set('')
     mobileServerVersion.set('')
+    myTokens.set([])
+    teamInvitations.set([])
+    lastCreatedInviteUrl.set('')
+    transferPreview.set(null)
+    transferSelectedBoardId.set(null)
     return
   }
   const cached = loadCachedWorkspace(profileScope(p))
+  if (cached)
+    activeWorkspace.set(cached)
   if (cached?.user?.github_login)
     profileGhLogin.set(cached.user.github_login)
   void fetchWorkspace(p).then((ws) => {
-    if (profile()?.id === p.id && ws.user?.github_login !== undefined)
+    if (profile()?.id !== p.id)
+      return
+    activeWorkspace.set(ws)
+    if (ws.user?.github_login !== undefined)
       profileGhLogin.set(ws.user.github_login || '')
+    if (['owner', 'admin'].includes(ws.team?.role ?? '')) {
+      void fetchTeamInvitations(p).then((res) => {
+        if (profile()?.id === p.id)
+          teamInvitations.set(res.invitations ?? [])
+      }).catch(() => {})
+    }
+    else {
+      teamInvitations.set([])
+    }
+  }).catch(() => {})
+  void fetchMyTokens(p).then((res) => {
+    if (profile()?.id === p.id)
+      myTokens.set(res.tokens ?? [])
   }).catch(() => {})
   void fetchServerVersion(p).then((v) => {
     if (profile()?.id === p.id)
@@ -379,6 +594,116 @@ onMount(() => {
           </view>
         </view>
       </view>
+
+      <text class="pb-2 pt-5 px-1 font-medium text-xs" :style="mTheme().secondary">API Tokens (PAT)</text>
+      <view class="overflow-hidden border rounded-xl" :style="mTheme().card">
+        <view class="gap-2 px-4 py-3">
+          <text class="text-xs" :style="mTheme().secondary" :text="myTokens().length + ' active token' + (myTokens().length === 1 ? '' : 's') + ' · Minting copies the token to your clipboard'"></text>
+          <view class="flex-row gap-2">
+            <text-input
+              testID="mobile-pat-name"
+              class="flex-1 px-3 py-2 text-xs border rounded-lg"
+              :style="mTheme().field"
+              placeholder="New token name"
+              :value="newTokenName()"
+              @input="newTokenName.set(readEventText($event))"
+            ></text-input>
+            <a testID="mobile-pat-mint" class="items-center justify-center px-3.5 py-2 rounded-lg" :style="mTheme().primaryBtn" @click="void handleCreateMobileToken()">
+              <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="tokenBusy() ? '...' : 'Mint'"></text>
+            </a>
+          </view>
+        </view>
+        @foreach(myTokens().slice(0, 6) as tok)
+          <view class="flex-row items-center justify-between px-4 py-3 border-t" :style="mTheme().line">
+            <view class="flex-1 pr-3">
+              <text class="font-medium text-xs" :style="mTheme().text" :text="tok.name || ('Token #' + tok.id)"></text>
+              <text class="text-[11px]" :style="mTheme().secondary" :text="tok.expires_at ? ('Expires ' + String(tok.expires_at).slice(0, 10)) : 'No expiry'"></text>
+            </view>
+            <a :testID="'mobile-pat-revoke-' + tok.id" class="px-3 py-1.5 border rounded-lg" :style="mTheme().dangerTint" @click="void handleRevokeMobileToken(tok.id)">
+              <text class="font-medium text-xs" :style="mTheme().dangerText" :text="confirmRevokeTokenId() === tok.id ? 'Confirm' : 'Revoke'"></text>
+            </a>
+          </view>
+        @endforeach
+      </view>
+
+      @if(canManageTeam())
+        <text class="pb-2 pt-5 px-1 font-medium text-xs" :style="mTheme().secondary" :text="'Team Admin · ' + (activeWorkspace()?.team?.name || 'Team')"></text>
+        <view class="overflow-hidden border rounded-xl" :style="mTheme().card">
+          <view class="gap-2.5 px-4 py-3">
+            <text class="font-medium text-xs" :style="mTheme().text">Team Invitations</text>
+            <text class="text-[11px]" :style="mTheme().secondary">Invite teammates to this shared workspace as member or admin.</text>
+            @if(lastCreatedInviteUrl())
+              <view testID="mobile-invite-banner" class="gap-2 p-2.5 border rounded-lg" :style="mTheme().accentChip">
+                <text class="font-mono text-[11px]" :style="mTheme().accentText" :numberOfLines="1" :text="lastCreatedInviteUrl()"></text>
+                <view class="flex-row gap-2">
+                  <a testID="mobile-invite-copy" class="px-3 py-1.5 border rounded-lg" :style="mTheme().chip" @click="void handleCopyMobileInviteUrl()">
+                    <text class="font-medium text-xs" :style="mTheme().text">Copy Link</text>
+                  </a>
+                  <a class="px-3 py-1.5 border rounded-lg" :style="mTheme().chip" @click="lastCreatedInviteUrl.set('')">
+                    <text class="font-medium text-xs" :style="mTheme().secondary">Dismiss</text>
+                  </a>
+                </view>
+              </view>
+            @endif
+            <text-input
+              testID="mobile-invite-email"
+              class="px-3 py-2 text-xs border rounded-lg"
+              :style="mTheme().field"
+              placeholder="teammate@company.com"
+              :value="inviteEmailDraft()"
+              @input="inviteEmailDraft.set(readEventText($event))"
+            ></text-input>
+            <view class="flex-row gap-2 items-center">
+              <a testID="mobile-invite-role-member" class="px-3 py-2 border rounded-lg" :style="inviteRoleDraft() === 'member' ? mTheme().chipActive : mTheme().chip" @click="inviteRoleDraft.set('member')">
+                <text class="font-medium text-xs" :style="inviteRoleDraft() === 'member' ? mTheme().onPrimary : mTheme().text">Member</text>
+              </a>
+              <a testID="mobile-invite-role-admin" class="px-3 py-2 border rounded-lg" :style="inviteRoleDraft() === 'admin' ? mTheme().chipActive : mTheme().chip" @click="inviteRoleDraft.set('admin')">
+                <text class="font-medium text-xs" :style="inviteRoleDraft() === 'admin' ? mTheme().onPrimary : mTheme().text">Admin</text>
+              </a>
+              <a testID="mobile-invite-submit" class="flex-1 items-center py-2 rounded-lg" :style="mTheme().primaryBtn" @click="void handleCreateMobileInvitation()">
+                <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="inviteBusy() ? '...' : 'Create Invite'"></text>
+              </a>
+            </view>
+          </view>
+          @foreach(teamInvitations() as inv)
+            <view class="flex-row items-center justify-between px-4 py-2.5 border-t" :style="mTheme().line">
+              <view class="flex-1 pr-3">
+                <text class="font-medium text-xs" :style="mTheme().text" :text="inv.email"></text>
+                <text class="text-[11px]" :style="mTheme().secondary" :text="inv.role + ' · ' + inv.status"></text>
+              </view>
+              <a :testID="'mobile-invite-revoke-' + inv.id" class="px-3 py-1.5 border rounded-lg" :style="mTheme().dangerTint" @click="void handleRevokeMobileInvitation(inv.id)">
+                <text class="font-medium text-xs" :style="mTheme().dangerText">Revoke</text>
+              </a>
+            </view>
+          @endforeach
+          <view class="gap-2.5 px-4 py-3 border-t" :style="mTheme().line">
+            <view class="flex-row items-center justify-between">
+              <view class="flex-1 pr-2">
+                <text class="font-medium text-xs" :style="mTheme().text">Transfer Personal Board</text>
+                <text class="text-[11px]" :style="mTheme().secondary">Move a personal board into this team workspace.</text>
+              </view>
+              <a testID="mobile-transfer-preview" class="px-3 py-2 border rounded-lg" :style="mTheme().chip" @click="void handlePreviewMobileTransfer()">
+                <text class="font-medium text-xs" :style="mTheme().text" :text="transferBusy() ? '...' : 'Preview'"></text>
+              </a>
+            </view>
+            @if(transferPreview())
+              @foreach(transferPreview()?.boards || [] as entry)
+                <view class="flex-row items-center justify-between p-2.5 border rounded-lg" :style="transferSelectedBoardId() === entry.id ? mTheme().accentChip : mTheme().surface">
+                  <a :testID="'mobile-transfer-select-' + entry.id" class="flex-1 pr-2" @click="if (entry.eligible) transferSelectedBoardId.set(entry.id)">
+                    <text class="font-medium text-xs" :style="mTheme().text" :text="entry.name"></text>
+                    <text class="text-[11px]" :style="mTheme().secondary" :text="entry.card_count + ' issues' + (entry.eligible ? '' : ' · ineligible')"></text>
+                  </a>
+                  @if(transferSelectedBoardId() === entry.id)
+                    <a :testID="'mobile-transfer-confirm-' + entry.id" class="px-3 py-1.5 rounded-lg" :style="mTheme().primaryBtn" @click="void handleConfirmMobileTransfer()">
+                      <text class="font-semibold text-xs" :style="mTheme().onPrimary" :text="transferBusy() ? '...' : ('Move to ' + (transferPreview()?.teamName || 'Team'))"></text>
+                    </a>
+                  @endif
+                </view>
+              @endforeach
+            @endif
+          </view>
+        </view>
+      @endif
     @endif
 
     <text class="pb-2 pt-5 px-1 font-medium text-xs" :style="mTheme().secondary">Appearance &amp; Themes</text>
