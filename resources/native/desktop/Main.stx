@@ -1204,8 +1204,7 @@ function laneCards(lane: number): ProjectsCard[] {
 // The list's groups are numbered after the board's columns, so the two never share rows.
 const LIST_LANES = 1000
 function listRows(at: number): ProjectsCard[] {
-  const group = listGroups()[at]
-  const list = !group || collapsedListGroupSet().has(group.id) ? EMPTY_CARDS : group.cards
+  const list = listGroups()[at]?.cards ?? EMPTY_CARDS
   boardRows.place(LIST_LANES + at, list.map(card => card.id))
   return list
 }
@@ -1218,12 +1217,10 @@ function remainingCardsInColumn(colId: number): number {
   return Math.max(0, cardsInColumn(colId).length - columnLimit(colId))
 }
 
-const visibleListCards = derived<ProjectsCard[]>(() => {
-  const list = filteredCards()
-  const limit = listCardLimit()
-  return list.length <= limit ? list : list.slice(0, limit)
-})
-const remainingListCards = derived<number>(() => Math.max(0, filteredCards().length - listCardLimit()))
+// The list reads group by group, so its rows load, step and select in that order too.
+const listSequence = derived<ProjectsCard[]>(() => allListGroups().flatMap(group => collapsedListGroupSet().has(group.id) ? EMPTY_CARDS : group.cards))
+const visibleListCards = derived<ProjectsCard[]>(() => listGroups().flatMap(group => group.cards))
+const remainingListCards = derived<number>(() => Math.max(0, listSequence().length - listCardLimit()))
 
 const cardByIdMap = derived(() => {
   const map = new Map<number, ProjectsCard>()
@@ -1431,7 +1428,7 @@ const inspectorSequence = derived(() => {
   if (activeSection() === 'board')
     return boardSequence()
   if (activeSection() === 'list')
-    return filteredCards()
+    return listSequence()
   return nearbyCards()
 })
 const inspectorIndex = derived(() => inspectorSequence().findIndex(card => card.id === selectedCardId()))
@@ -4056,31 +4053,22 @@ interface DesktopListGroup {
   color: string
   colId: number | null
   cards: ProjectsCard[]
+  total: number
 }
+type ListGroupHeading = Omit<DesktopListGroup, 'cards' | 'total'>
 
 /** The group an issue is listed under, for the grouping in use. */
 function listGroupId(card: ProjectsCard, mode = listGroupBy()): string {
   if (mode === 'none')
     return 'all'
   if (mode === 'priority')
-    return `prio-${card.priority}`
+    return `prio-${card.priority || 'medium'}`
   if (mode === 'assignee')
     return `assignee-${card.assignee_name || 'Unassigned'}`
   if (mode === 'sprint')
     return card.sprint_id == null ? 'sprint-backlog' : `sprint-${card.sprint_id}`
   return `col-${card.column_id}`
 }
-
-// The rows load a page at a time, so a group's size is counted from every matching issue.
-const listGroupTotals = derived<Map<string, number>>(() => {
-  const mode = listGroupBy()
-  const totals = new Map<string, number>()
-  for (const card of filteredCards()) {
-    const id = listGroupId(card, mode)
-    totals.set(id, (totals.get(id) ?? 0) + 1)
-  }
-  return totals
-})
 
 /** Wide enough for the longest key shown: a key cut short loses its number. */
 function keyColumnWidth(list: Array<{ card_key?: string | null }>): number {
@@ -4099,12 +4087,10 @@ function separateIssueNumber(card: ProjectsCard): string {
   return number && !String(card.card_key || '').endsWith(`#${number}`) ? `#${number}` : ''
 }
 
-const listGroups = whileOn<DesktopListGroup[]>('list', [], () => {
-  const visible = visibleListCards()
-  const mode = listGroupBy()
-  if (mode === 'none') {
-    return [{ id: 'all', label: 'All Issues', symbol: 'list.bullet', color: theme().metadata.color, colId: columns()[0]?.id ?? null, cards: visible }]
-  }
+function listGroupHeadings(mode: DisplayChoices['group'], ids: Iterable<string>): ListGroupHeading[] {
+  const muted = theme().metadata.color
+  if (mode === 'none')
+    return [{ id: 'all', label: 'All Issues', symbol: 'list.bullet', color: muted, colId: columns()[0]?.id ?? null }]
   if (mode === 'priority') {
     const order: Array<{ key: CardPriority, label: string }> = [
       { key: 'urgent', label: 'Urgent' },
@@ -4112,88 +4098,53 @@ const listGroups = whileOn<DesktopListGroup[]>('list', [], () => {
       { key: 'medium', label: 'Medium' },
       { key: 'low', label: 'Low' },
     ]
-    const byPrio = new Map<string, ProjectsCard[]>()
-    for (const c of visible) {
-      const k = String(c.priority || 'medium')
-      const bucket = byPrio.get(k)
-      if (bucket) bucket.push(c)
-      else byPrio.set(k, [c])
-    }
-    return order
-      .map(p => ({
-        id: `prio-${p.key}`,
-        label: p.label,
-        symbol: prioritySymbol(p.key),
-        color: prioritySymbolStyle(p.key).color,
-        colId: null,
-        cards: byPrio.get(p.key) ?? EMPTY_CARDS,
-      }))
-      .filter(g => g.cards.length > 0)
+    return order.map(({ key, label }) => ({ id: `prio-${key}`, label, symbol: prioritySymbol(key), color: prioritySymbolStyle(key).color, colId: null }))
   }
   if (mode === 'assignee') {
-    const byName = new Map<string, ProjectsCard[]>()
-    for (const card of visible) {
-      const name = card.assignee_name || 'Unassigned'
-      const bucket = byName.get(name)
-      if (bucket) bucket.push(card)
-      else byName.set(name, [card])
-    }
-    return [...byName.entries()]
-      .sort(([a], [b]) => (a === 'Unassigned' ? 1 : b === 'Unassigned' ? -1 : a.localeCompare(b)))
-      .map(([name, groupCards]) => ({
-        id: `assignee-${name}`,
-        label: name,
-        symbol: name === 'Unassigned' ? 'person.crop.circle.dashed' : 'person.circle.fill',
-        color: theme().metadata.color,
-        colId: null,
-        cards: groupCards,
-      }))
+    return [...ids]
+      .map(id => id.slice('assignee-'.length))
+      .sort((a, b) => (a === 'Unassigned' ? 1 : b === 'Unassigned' ? -1 : a.localeCompare(b)))
+      .map(name => ({ id: `assignee-${name}`, label: name, symbol: name === 'Unassigned' ? 'person.crop.circle.dashed' : 'person.circle.fill', color: muted, colId: null }))
   }
   if (mode === 'sprint') {
-    const bySprint = new Map<number | null, ProjectsCard[]>()
-    for (const c of visible) {
-      const sid = c.sprint_id == null ? null : Number(c.sprint_id)
-      const bucket = bySprint.get(sid)
-      if (bucket) bucket.push(c)
-      else bySprint.set(sid, [c])
-    }
-    const groups: DesktopListGroup[] = sprints().map(sp => ({
-      id: `sprint-${sp.id}`,
-      label: sp.name,
-      symbol: 'flag.checkered',
-      color: theme().accent.color,
-      colId: null,
-      cards: bySprint.get(Number(sp.id)) ?? EMPTY_CARDS,
-    }))
-    groups.push({
-      id: 'sprint-backlog',
-      label: 'No Cycle (Backlog)',
-      symbol: 'tray',
-      color: theme().metadata.color,
-      colId: null,
-      cards: bySprint.get(null) ?? EMPTY_CARDS,
-    })
-    return groups.filter(g => g.cards.length > 0)
+    return [
+      ...sprints().map(sp => ({ id: `sprint-${sp.id}`, label: sp.name, symbol: 'flag.checkered', color: theme().accent.color, colId: null })),
+      { id: 'sprint-backlog', label: 'No Cycle (Backlog)', symbol: 'tray', color: muted, colId: null },
+    ]
   }
-  const byCol = new Map<number, ProjectsCard[]>()
-  for (const card of visible) {
-    const colId = Number(card.column_id)
-    const bucket = byCol.get(colId)
+  return columns().map(col => ({ id: `col-${col.id}`, label: col.name, symbol: columnSymbol(col), color: columnSymbolColor(col), colId: col.id }))
+}
+
+const allListGroups = whileOn<DesktopListGroup[]>('list', [], () => {
+  const mode = listGroupBy()
+  const byGroup = new Map<string, ProjectsCard[]>()
+  for (const card of filteredCards()) {
+    const id = listGroupId(card, mode)
+    const bucket = byGroup.get(id)
     if (bucket)
       bucket.push(card)
     else
-      byCol.set(colId, [card])
+      byGroup.set(id, [card])
   }
-  return columns()
-    .map(col => ({
-      id: `col-${col.id}`,
-      label: col.name,
-      symbol: columnSymbol(col),
-      color: columnSymbolColor(col),
-      colId: col.id,
-      cards: byCol.get(Number(col.id)) ?? EMPTY_CARDS,
-    }))
-    .filter(group => group.cards.length > 0)
+  return listGroupHeadings(mode, byGroup.keys()).flatMap((heading) => {
+    const list = byGroup.get(heading.id)
+    return list ? [{ ...heading, cards: list, total: list.length }] : []
+  })
+})
+
+/** The groups with the rows loaded so far. A group fills up before the next one starts. */
+const listGroups = derived<DesktopListGroup[]>(() => {
+  const collapsed = collapsedListGroupSet()
+  const shown: DesktopListGroup[] = []
+  let left = listCardLimit()
+  for (const group of allListGroups()) {
+    if (left <= 0)
+      break
+    const list = collapsed.has(group.id) ? EMPTY_CARDS : group.cards.slice(0, left)
+    left -= list.length
+    shown.push({ ...group, cards: list })
+  }
+  return shown
 })
 
 const activeFilterChips = derived(() => {
@@ -4255,7 +4206,9 @@ function toggleBulkSelect(cardId: number): void {
   const cur = selectedBulkIds()
   const anchor = lastBulkAnchorId()
   if (shiftKeyHeld && anchor !== null && anchor !== cardId) {
-    const orderedIds = visibleListCards().map(c => c.id)
+    // Only what is on screen: a range must not pick issues that were never shown.
+    const shown = activeSection() === 'list' ? visibleListCards() : visibleColumns().flatMap(col => visibleCardsInColumn(col.id))
+    const orderedIds = shown.map(c => c.id)
     const start = orderedIds.indexOf(anchor)
     const end = orderedIds.indexOf(cardId)
     if (start !== -1 && end !== -1) {
@@ -8633,11 +8586,11 @@ onMount(() => {
     <View :for="(group, at) in listGroups()" :key="'lgrp-' + at" class="flex-col">
       <!-- Slim Collapsible Group Header -->
       <View class="flex-row gap-[8px] items-center px-[12px] h-[30px] border-b" :style="{ ...theme().column, ...theme().lineSubtle }">
-        <Pressable class="flex-1 flex-row gap-[7px] items-center" @click="toggleCollapsedListGroup(group.id)">
+        <Pressable :testID="'list-group-' + group.id" accessibilityRole="button" :accessibilityLabel="(collapsedListGroupSet().has(group.id) ? 'Show ' : 'Hide ') + group.label + ' issues'" class="flex-1 flex-row gap-[7px] items-center" @click="toggleCollapsedListGroup(group.id)">
           <Icon :symbol="collapsedListGroupSet().has(group.id) ? 'chevron.right' : 'chevron.down'" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
           <Icon :symbol="group.symbol" class="h-[13px] w-[13px]" :style="{ color: group.color }" aria-hidden="true" />
           <Text class="font-medium text-[12px]" :text="group.label" />
-          <Text class="text-[11px]" :style="theme().metadata" :text="String(listGroupTotals().get(group.id) ?? group.cards.length)" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="String(group.total)" />
         </Pressable>
         <Button variant="toolbar" iconOnly symbol="plus" :title="'Add issue to ' + group.label" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="openComposer(group.colId ?? undefined)" />
       </View>

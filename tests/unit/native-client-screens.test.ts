@@ -944,6 +944,40 @@ it('draws a long list and column as they are scrolled, and counts every issue in
   }
 })
 
+it('fills one list group before the next, and reaches the next when a group is closed', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const lanes = [columns[0]!, { ...columns[0]!, id: 2, name: 'Doing', slug: 'doing', position: 2 }]
+  // Every other issue sits in the second column, as on a synced board.
+  const many = Array.from({ length: 120 }, (_, i) => ({ ...cards[0], id: i + 1, position: i, column_id: lanes[i % 2]!.id, card_key: `K-${i + 1}` }))
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    viewportWidth: 1260,
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL, console: { ...console, warn() {} } },
+    craft: { desktop: { onCommand() {}, onMessage() {} } },
+    async api(path) {
+      if (path.includes('/api/workspace'))
+        return workspace
+      return path.includes('/api/boards/') ? { board, columns: lanes, cards: many, sprints: [] } : {}
+    },
+  })
+  try {
+    await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
+    screen.press(screen.byTestID('nav-list')!)
+    const shown = (column: number) => many.filter(card => card.column_id === lanes[column]!.id && screen.byTestID('list-card-' + card.id)).length
+    await screen.waitFor(() => shown(0) === 36, 'the first group')
+    expect(shown(1)).toBe(0)
+    screen.press(screen.byTestID('list-group-col-' + columns[0]!.id)!)
+    await screen.waitFor(() => shown(1) === 36, 'the second group')
+    expect(shown(0)).toBe(0)
+    expect(screen.byTestID('list-group-col-' + columns[0]!.id)).toBeTruthy()
+  }
+  finally {
+    screen.unmount()
+  }
+}, 30000)
+
 // A loop inside a list row makes stx build every row the slow way, which made a full board several times slower to open.
 it('desktop board cards hold no nested loop', async () => {
   const source = await Bun.file('resources/native/desktop/Main.stx').text()
