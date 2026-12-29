@@ -1,4 +1,5 @@
 import type { CssOptions } from '@stacksjs/ts-css/engine'
+import { HOME_CSS } from '../resources/data/home-css'
 
 interface Palette {
   bg: string
@@ -286,6 +287,8 @@ export default {
     {
       getCSS: () => themeCss,
     },
+    // The homepage's cinema-bento sheet, scoped to the page that renders it.
+    { getCSS: () => HOME_CSS },
   ],
   safelist: [
     'i-hugeicons-kanban',
