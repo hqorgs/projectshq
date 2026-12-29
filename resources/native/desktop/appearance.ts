@@ -7,6 +7,8 @@ import type {
   DesktopSidebarIconMode,
 } from '@stacksjs/stx/native/desktop'
 import { createDesktopAppearance, createDesktopInterface, dressDesktopTheme } from '@stacksjs/stx/native/desktop'
+import type { MarkedProject, ProjectMark } from '../../shared/project-marks'
+import { projectMark } from '../../shared/project-marks'
 import { appAppearance, notifyOtherWindows, readCraftStorage, writeCraftStorage } from '../desktop-sync'
 
 export type Scheme = DesktopScheme
@@ -282,36 +284,68 @@ const SIDEBAR_ICON_PATHS: Readonly<Record<string, string>> = {
   'triage': 'M10 1v9 M6 6l4 4 4-4 M2 12v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4',
 }
 
-/** A page's badge, in the brand's indigo on the default themes. */
+const pageBadges = new Map<string, DesktopSidebarBadge>()
+
+/** A page's badge, in the brand's indigo on the default themes. The same page gives the same object. */
 export function sidebarBadge(page: string, scheme: Scheme, themeId: string, mode: DesktopSidebarIconMode): DesktopSidebarBadge {
-  return appearance.sidebarBadge(SIDEBAR_ICON_PATHS[page] ?? SIDEBAR_ICON_PATHS.project!, scheme, themeId, { mode, viewBox: ICON_VIEW_BOX, strokeWidth: 2 })
-}
-
-/** The lightest part of the graphite badge behind most of an icon, as relative luminance. */
-const BADGE_LUMINANCE = 0.04
-
-/** A project's color, lightened only when it falls under the 3:1 contrast an icon needs on the graphite badge. */
-function readableOnBadge(color: string): string {
-  const hex = /^#([\da-f]{2})([\da-f]{2})([\da-f]{2})$/i.exec(color.trim())
-  if (!hex)
-    return color
-  const channels = hex.slice(1).map(part => Number.parseInt(part, 16))
-  for (let white = 0; white < 1; white += 0.05) {
-    const mixed = channels.map(channel => Math.round(channel + (255 - channel) * white))
-    const [red, green, blue] = mixed.map((channel) => {
-      const part = channel / 255
-      return part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4
-    }) as [number, number, number]
-    if ((0.2126 * red + 0.7152 * green + 0.0722 * blue + 0.05) / (BADGE_LUMINANCE + 0.05) >= 3)
-      return `#${mixed.map(channel => channel.toString(16).padStart(2, '0')).join('')}`
+  const key = `${page}:${scheme}:${themeId}:${mode}`
+  let badge = pageBadges.get(key)
+  if (!badge) {
+    badge = appearance.sidebarBadge(SIDEBAR_ICON_PATHS[page] ?? SIDEBAR_ICON_PATHS.project!, scheme, themeId, { mode, viewBox: ICON_VIEW_BOX, strokeWidth: 2 })
+    pageBadges.set(key, badge)
   }
-  return '#ffffff'
+  return badge
 }
 
-/** A project's badge: a graphite folder in the project's own color. */
-export function projectBadge(color: string | null | undefined, scheme: Scheme, themeId: string): DesktopSidebarBadge {
-  const badge = sidebarBadge('project', scheme, themeId, 'monochrome')
-  return color ? { ...badge, stroke: readableOnBadge(color) } : badge
+/** A project's icon on its plate. */
+export interface ProjectBadge extends DesktopSidebarBadge {
+  markup: string
+}
+
+/** One page or project of the sidebar. */
+export interface SidebarRowItem {
+  id: string
+  label: string
+  /** On the page being shown. */
+  selected?: boolean
+  /** The project the pages are about. */
+  current?: boolean
+  badge: DesktopSidebarBadge | ProjectBadge | null
+  hint?: string
+  count: string
+  compact: boolean
+  fill?: boolean
+}
+
+const projectBadges = new Map<ProjectMark, Map<string, ProjectBadge>>()
+
+/** A project's badge: its own icon on a plate in the icon's colors. The same project gives the same object. */
+export function projectBadge(project: MarkedProject, scheme: Scheme, themeId: string): ProjectBadge {
+  const mark = projectMark(project)
+  const look = `${scheme}:${themeId}`
+  const drawn = projectBadges.get(mark) ?? new Map<string, ProjectBadge>()
+  projectBadges.set(mark, drawn)
+  const kept = drawn.get(look)
+  if (kept)
+    return kept
+  const base = sidebarBadge('project', scheme, themeId, 'monochrome')
+  const { top, middle, bottom, edge } = mark.tones
+  const shadows = (base.screen.boxShadow ?? []) as Array<{ color: string }>
+  const badge: ProjectBadge = {
+    ...base,
+    viewBox: mark.viewBox,
+    markup: mark.markup,
+    screen: {
+      ...base.screen,
+      gradientFrom: top,
+      gradientVia: middle,
+      gradientTo: bottom,
+      // The rim keeps its strength and takes the plate's color. The white sheen stays white.
+      boxShadow: shadows.map(shadow => /^#(?!ffffff)[\da-f]{8}$/i.test(shadow.color) ? { ...shadow, color: edge + shadow.color.slice(7) } : shadow),
+    },
+  }
+  drawn.set(look, badge)
+  return badge
 }
 
 /** Pins the whole app, its menus and materials included, to Light or Dark, or follows macOS again. */

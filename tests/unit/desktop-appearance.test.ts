@@ -17,6 +17,7 @@ import {
   themeOptions,
 } from '../../resources/native/desktop/appearance'
 import { destinations } from '../../resources/native/desktop/navigation'
+import { projectMark } from '../../resources/shared/project-marks'
 
 function channelLuminance(value: number): number {
   return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
@@ -136,16 +137,20 @@ describe('ProjectsHQ native desktop appearance', () => {
     }
   })
 
-  it('lights page badges in the app icon\'s indigo on the default themes, and projects in their own color', () => {
+  it('lights page badges in the app icon\'s indigo on the default themes, and projects as their own icons', () => {
     expect(sidebarBadge('board', 'light', 'merino-light', 'theme')).toMatchObject({ stroke: '#ffffff', screen: { gradientFrom: '#636bff', gradientTo: '#3e46bf' } })
     expect(sidebarBadge('board', 'light', 'peach-veranda', 'theme').screen.gradientFrom).not.toBe('#636bff')
     expect(sidebarBadge('board', 'light', 'merino-light', 'monochrome').screen.gradientFrom).not.toBe('#636bff')
-    expect(projectBadge('#10b981', 'dark', 'ink-meridian').stroke).toBe('#10b981')
-    expect(projectBadge(null, 'dark', 'ink-meridian').stroke).toBe('#f1f5f9')
-    expect(projectBadge('#1d4ed8', 'light', 'merino-light').stroke).toMatch(/^#(?!1d4ed8)[\da-f]{6}$/)
-    expect(projectBadge('#ef4444', 'light', 'merino-light').stroke).toBe('#ef4444')
-    expect(projectBadge('tomato', 'light', 'merino-light').stroke).toBe('tomato')
+    const bughq = { name: 'BugHQ', color: '#10b981', github_repo_full_name: 'hqorgs/bughq' }
+    const badge = projectBadge(bughq, 'light', 'merino-light')
+    expect(badge.screen.gradientFrom).toBe(projectMark(bughq).tones.top)
+    expect(badge.markup).toBe(projectMark(bughq).markup)
+    expect(JSON.stringify(badge.screen.boxShadow)).toContain(projectMark(bughq).tones.edge)
+    // The same object each time, so a row that has not changed is not drawn again.
+    expect(projectBadge({ ...bughq }, 'light', 'merino-light')).toBe(badge)
+    expect(projectBadge(bughq, 'dark', 'ink-meridian')).not.toBe(badge)
+    expect(sidebarBadge('board', 'light', 'merino-light', 'theme')).toBe(sidebarBadge('board', 'light', 'merino-light', 'theme'))
     for (const page of destinations)
-      expect(sidebarBadge(page.id, 'dark', 'ink-meridian', 'theme').path, page.id).not.toBe(projectBadge(null, 'dark', 'ink-meridian').path)
+      expect(sidebarBadge(page.id, 'dark', 'ink-meridian', 'theme').path, page.id).not.toBe(sidebarBadge('project', 'dark', 'ink-meridian', 'theme').path)
   })
 })
