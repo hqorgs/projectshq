@@ -12,6 +12,7 @@ import { authOptions, connectAccount, submitLabel } from './auth'
 import { cardTypes } from '../../shared/contracts'
 import { isoDay, parseDay } from '../../shared/dates'
 import { rowKeeper } from '../../shared/keep-rows'
+import { rowSlots } from '../../shared/row-slots'
 import { coalesce } from '../../shared/revalidate'
 import type {
   BoardSnapshot,
@@ -413,7 +414,7 @@ function resetMainScroll(): void {
   workspacePosition.set({ key: workspacePosition().key + 1, x: 0, y: 0 })
   columnLimits.set({})
   stageBoard()
-  listCardLimit.set(LIST_ROWS)
+  stageList()
   backlogLimit.set(BACKLOG_ROWS)
   swimlaneCellLimit.set(12)
   grownAt.clear()
@@ -430,7 +431,7 @@ function nearsEnd(key: string, event: ScrollEvent): boolean {
   const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent ?? event
   const height = contentSize?.height ?? 0
   const left = height - (contentOffset?.y ?? 0) - (layoutMeasurement?.height ?? 0)
-  if (!height || left > 700 || grownAt.get(key) === height)
+  if (!height || left > 400 || grownAt.get(key) === height)
     return false
   grownAt.set(key, height)
   return true
@@ -468,7 +469,33 @@ function firstRows(colId: number): number {
     return columnRows()
   if (lane >= lanesPerPage())
     return 0
-  return Math.min(columnRows(), Math.max(4, Math.ceil((Number(globalThis.innerHeight || 800) - 130) / (compactCards() ? 58 : 88))))
+  // Rows that are already there cost next to nothing to fill in again.
+  return Math.min(columnRows(), Math.max(4, boardRows.size(lane), Math.ceil((Number(globalThis.innerHeight || 800) - 130) / (compactCards() ? 58 : 88))))
+}
+// The list opens the same way: a first screenful with the click, and the rest right behind it.
+const LIST_STEP = 12
+let listFillTimer: ReturnType<typeof setTimeout> | null = null
+function stageList(): void {
+  if (listFillTimer)
+    clearTimeout(listFillTimer)
+  listFillTimer = null
+  let drawn = 0
+  for (let at = 0; boardRows.size(LIST_LANES + at); at++)
+    drawn += boardRows.size(LIST_LANES + at)
+  if (activeSection() !== 'list' || drawn >= LIST_ROWS) {
+    listCardLimit.set(LIST_ROWS)
+    return
+  }
+  listCardLimit.set(Math.max(LIST_STEP, drawn))
+  listFillTimer = setTimeout(() => {
+    listFillTimer = setTimeout(fillList, 16)
+  }, 0)
+}
+function fillList(): void {
+  const next = Math.min(LIST_ROWS, listCardLimit() + LIST_STEP)
+  listFillTimer = next < LIST_ROWS ? setTimeout(fillList, 8) : null
+  if (next > listCardLimit())
+    listCardLimit.set(next)
 }
 function columnLimit(colId: number): number {
   return columnLimits()[colId] ?? firstRows(colId)
@@ -791,10 +818,17 @@ const inspectorTab = state<InspectorTab>('details')
 const expandedDescription = state(false)
 const addedStepId = state<number | null>(null)
 const completedChecklistCount = derived(() => detailChecklists().filter(i => i.is_completed).length)
+/** Works out a page's rows only while that page is open. Elsewhere it keeps the last answer, so coming back builds nothing again. */
+function whileOn<T>(section: Section, empty: T, compute: () => T) {
+  let last = empty
+  return derived<T>(() => {
+    if (activeSection() === section)
+      last = compute()
+    return last
+  })
+}
 const roadmapScheduledLimit = state(40)
-const roadmapScheduledCards = derived(() => {
-  if (activeSection() !== 'roadmap')
-    return EMPTY_CARDS
+const roadmapScheduledCards = whileOn('roadmap', EMPTY_CARDS, () => {
   const cols = columnByIdMap()
   return cards()
     .filter(c => Boolean(c.due_date) && !c.is_archived && !isColumnClosed(cols.get(Number(c.column_id))))
@@ -832,9 +866,7 @@ const sprintProgressById = derived(() => {
   return map
 })
 const roadmapUnscheduledLimit = state(20)
-const roadmapAllUnscheduledCards = derived(() => {
-  if (activeSection() !== 'roadmap')
-    return EMPTY_CARDS
+const roadmapAllUnscheduledCards = whileOn('roadmap', EMPTY_CARDS, () => {
   const cols = columnByIdMap()
   return cards().filter(c => !c.is_archived && !c.due_date && !isColumnClosed(cols.get(Number(c.column_id))))
 })
@@ -1158,6 +1190,24 @@ function visibleCardsInColumn(colId: number): ProjectsCard[] {
   const list = cardsInColumn(colId)
   const limit = columnLimit(colId)
   return list.length <= limit ? list : list.slice(0, limit)
+}
+
+// Columns and cards are drawn by place, so opening another project fills in the rows already on screen.
+const boardRows = rowSlots()
+function laneCards(lane: number): ProjectsCard[] {
+  const col = visibleColumns()[lane]
+  const list = col ? visibleCardsInColumn(col.id) : EMPTY_CARDS
+  boardRows.place(lane, list.map(card => card.id))
+  return list
+}
+
+// The list's groups are numbered after the board's columns, so the two never share rows.
+const LIST_LANES = 1000
+function listRows(at: number): ProjectsCard[] {
+  const group = listGroups()[at]
+  const list = !group || collapsedListGroupSet().has(group.id) ? EMPTY_CARDS : group.cards
+  boardRows.place(LIST_LANES + at, list.map(card => card.id))
+  return list
 }
 
 function chipLabel(card: ProjectsCard, slot: number) {
@@ -2924,13 +2974,27 @@ async function handleDeleteColumn(col: ProjectsColumn): Promise<void> {
   }
 }
 
+// A synced workspace can hold hundreds of labels, so settings shows a few and finds the rest.
+const LABEL_STEP = 24
+const labelQuery = state('')
+const labelLimit = state(LABEL_STEP)
+const matchingLabels = derived(() => {
+  const query = labelQuery().trim().toLowerCase()
+  return query ? workspaceLabels().filter(label => label.name.toLowerCase().includes(query)) : workspaceLabels()
+})
+const shownLabels = derived(() => projectSettingsOpen() ? matchingLabels().slice(0, labelLimit()) : [])
+
 function openDesktopProjectSettings(): void {
   const b = activeBoard()
   if (!b)
     return
+  if (activeSection() !== 'board' && activeSection() !== 'list')
+    selectSection('board')
   editProjectName.set(b.name)
   editProjectDesc.set(b.description || '')
   editProjectColor.set(b.color || '#4a52d6')
+  labelQuery.set('')
+  labelLimit.set(LABEL_STEP)
   projectSettingsOpen.set(true)
 }
 
@@ -2942,10 +3006,15 @@ async function handleSaveProjectSettings(): Promise<void> {
     return
   editProjectBusy.set(true)
   try {
-    await updateBoard(p, b.id, { name, description: editProjectDesc().trim() || null, color: editProjectColor() })
+    const changes = { name, description: editProjectDesc().trim() || null, color: editProjectColor() }
+    await updateBoard(p, b.id, changes)
+    // Shown from here, because opening another project cancels the refresh below.
+    const ws = workspace()
+    if (ws && !account.signal.aborted)
+      workspace.set({ ...ws, boards: ws.boards.map(board => board.id === b.id ? { ...board, ...changes } : board) })
     projectSettingsOpen.set(false)
-    await refresh(true)
     flashNotice(`Updated project "${name}".`)
+    await refresh(true)
   }
   catch (err) {
     setError(err instanceof Error ? err.message : 'Could not update project.')
@@ -2985,7 +3054,10 @@ async function handleArchiveCurrentProject(): Promise<void> {
 }
 
 async function toggleArchivedDrawer(): Promise<void> {
-  const next = !archivedOpen()
+  const away = activeSection() !== 'board' && activeSection() !== 'list'
+  const next = away || !archivedOpen()
+  if (away)
+    selectSection('board')
   archivedOpen.set(next)
   if (!next)
     return
@@ -3377,9 +3449,7 @@ const sprintCompletion = derived(() => {
   return `${doneCards} of ${totalCards} ${totalCards === 1 ? 'issue' : 'issues'}`
 })
 
-const sprintBuckets = derived(() => {
-  if (activeSection() !== 'sprints')
-    return { scope: EMPTY_CARDS, backlog: EMPTY_CARDS }
+const sprintBuckets = whileOn('sprints', { scope: EMPTY_CARDS, backlog: EMPTY_CARDS }, () => {
   const sp = activeSprint()
   const spId = sp ? Number(sp.id) : null
   const cols = columnByIdMap()
@@ -3661,9 +3731,7 @@ function focusTeamMember(value: string): void {
 }
 
 const unassignedLimit = state(20)
-const unassignedActiveCards = derived<ProjectsCard[]>(() => {
-  if (activeSection() !== 'team')
-    return EMPTY_CARDS
+const unassignedActiveCards = whileOn<ProjectsCard[]>('team', EMPTY_CARDS, () => {
   const rosterIds = new Set(teamRoster().map(m => Number(m.user_id)))
   const unassigned: ProjectsCard[] = []
   for (const c of cards()) {
@@ -3824,9 +3892,7 @@ interface OverviewPipelineRow {
   isDone: boolean
 }
 
-const overviewColumnPipeline = derived<OverviewPipelineRow[]>(() => {
-  if (activeSection() !== 'overview')
-    return []
+const overviewColumnPipeline = whileOn<OverviewPipelineRow[]>('overview', [], () => {
   const cols = columns()
   const counts = columnRawCountMap()
   const maxCount = Math.max(1, ...cols.map(c => counts.get(Number(c.id)) ?? 0))
@@ -3855,9 +3921,7 @@ interface OverviewPriorityChip {
   background: string
 }
 
-const overviewPriorityMix = derived<OverviewPriorityChip[]>(() => {
-  if (activeSection() !== 'overview')
-    return []
+const overviewPriorityMix = whileOn<OverviewPriorityChip[]>('overview', [], () => {
   const doneIds = doneColumnIdSet()
   const counts: Record<CardPriority, number> = { urgent: 0, high: 0, medium: 0, low: 0 }
   for (const c of cards()) {
@@ -3877,9 +3941,7 @@ const overviewPriorityMix = derived<OverviewPriorityChip[]>(() => {
 
 const priorityRows = derived(() => layoutRows(overviewPriorityMix(), narrowWindow() ? 2 : 4))
 
-const overviewAttentionCards = derived<ProjectsCard[]>(() => {
-  if (activeSection() !== 'overview')
-    return EMPTY_CARDS
+const overviewAttentionCards = whileOn<ProjectsCard[]>('overview', EMPTY_CARDS, () => {
   const doneIds = doneColumnIdSet()
   const urgent: ProjectsCard[] = []
   const high: ProjectsCard[] = []
@@ -3908,6 +3970,7 @@ const overviewAttentionCards = derived<ProjectsCard[]>(() => {
 })
 
 interface OverviewBoardRow {
+  id: string
   board: ProjectsBoard
   isActive: boolean
   openCount: number
@@ -3917,16 +3980,16 @@ interface OverviewBoardRow {
   color: string
 }
 
-const overviewBoardRows = derived<OverviewBoardRow[]>(() => {
-  if (activeSection() !== 'overview')
-    return []
+const keepOverviewRows = rowKeeper<OverviewBoardRow>()
+const overviewBoardRows = whileOn<OverviewBoardRow[]>('overview', [], () => {
   const activeId = activeBoard()?.id
-  return projects().map((b) => {
+  return keepOverviewRows(projects().map((b) => {
     const openCount = Number(b.open_count ?? 0)
     const totalCount = Math.max(openCount, Number(b.card_count ?? openCount))
     const doneCount = Math.max(0, totalCount - openCount)
     const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0
     return {
+      id: String(b.id),
       board: b,
       isActive: Number(activeId) === Number(b.id),
       openCount,
@@ -3935,7 +3998,7 @@ const overviewBoardRows = derived<OverviewBoardRow[]>(() => {
       progressPct,
       color: b.color || theme().accentSolid,
     }
-  })
+  }))
 })
 
 function activityVisual(act: ProjectsActivity): { symbol: string, color: string, bg: string } {
@@ -4027,6 +4090,7 @@ function keyColumnWidth(list: Array<{ card_key?: string | null }>): number {
 const listKeyWidth = derived(() => keyColumnWidth(visibleListCards()))
 const triageKeyWidth = derived(() => keyColumnWidth(desktopTriageItems()))
 const myIssuesKeyWidth = derived(() => keyColumnWidth(myIssuesCards()))
+const attentionKeyWidth = derived(() => keyColumnWidth(overviewAttentionCards()))
 const roadmapKeyWidth = derived(() => keyColumnWidth([...roadmapScheduledCards(), ...roadmapUnscheduledCards()]))
 
 /** Keys such as APP#12 already end in the GitHub number. */
@@ -4035,9 +4099,7 @@ function separateIssueNumber(card: ProjectsCard): string {
   return number && !String(card.card_key || '').endsWith(`#${number}`) ? `#${number}` : ''
 }
 
-const listGroups = derived<DesktopListGroup[]>(() => {
-  if (activeSection() !== 'list')
-    return []
+const listGroups = whileOn<DesktopListGroup[]>('list', [], () => {
   const visible = visibleListCards()
   const mode = listGroupBy()
   if (mode === 'none') {
@@ -7891,20 +7953,25 @@ onMount(() => {
           <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="projectSettingsOpen.set(false)" />
         </View>
         <View class="flex-row gap-[8px] items-center">
-          <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Project name" :value="editProjectName()" @input="editProjectName.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
+          <TextInput class="flex-1 h-[26px] text-[12px]" testID="project-name" accessibilityLabel="Project name" placeholder="Project name" :value="editProjectName()" @input="editProjectName.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
           <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Description" :value="editProjectDesc()" @input="editProjectDesc.set(readEventText($event))" @submit="void handleSaveProjectSettings()" />
           <TextInput class="h-[26px] w-[86px] text-[11px]" placeholder="#4a52d6" :value="editProjectColor()" @input="editProjectColor.set(readEventText($event))" />
         </View>
         <View class="flex-col gap-[6px] pt-[6px] border-t" :style="theme().lineSubtle">
-          <Text class="font-semibold text-[11px]" :style="theme().metadata" text="Workspace Labels" />
-          <View :if="workspaceLabels().length > 0" class="flex-row flex-wrap gap-[5px]">
-            <View :for="wl in workspaceLabels()" :key="'wlm-' + wl.id" class="flex-row gap-[4px] items-center px-[7px] h-[20px] rounded-full" :style="theme().chip">
+          <View class="flex-row gap-[8px] items-center justify-between">
+            <Text class="font-semibold text-[11px]" :style="theme().metadata" :text="'Workspace Labels (' + workspaceLabels().length + ')'" />
+            <TextInput :if="workspaceLabels().length > LABEL_STEP" testID="label-filter" type="search" accessibilityLabel="Filter workspace labels" class="h-[24px] w-[200px] text-[11px]" placeholder="Filter labels" :value="labelQuery()" @input="labelQuery.set(readEventText($event)); labelLimit.set(LABEL_STEP)" />
+          </View>
+          <Text :if="workspaceLabels().length > 0 && matchingLabels().length === 0" class="text-[11px]" :style="theme().secondary" text="No matching labels" />
+          <View :if="matchingLabels().length > 0" class="flex-row flex-wrap gap-[5px]">
+            <View :for="wl in shownLabels()" :key="'wlm-' + wl.id" class="flex-row gap-[4px] items-center px-[7px] h-[20px] rounded-full" :style="theme().chip">
               <View class="h-[6px] w-[6px] rounded-full" :style="labelDot(wl.color, scheme() === 'dark')" />
               <Text class="text-[11px]" :text="wl.name" />
               <Pressable :accessibilityLabel="'Delete label ' + wl.name" @click="void handleDeleteDesktopWorkspaceLabel(wl)">
                 <Icon symbol="xmark" class="h-[8px] w-[8px]" :style="theme().secondary" />
               </Pressable>
             </View>
+            <Button :if="matchingLabels().length > labelLimit()" testID="more-labels" variant="ghost" class="h-[20px] text-[11px]" :style="theme().link" :title="'Show ' + Math.min(LABEL_STEP * 2, matchingLabels().length - labelLimit()) + ' more'" @click="labelLimit.set(labelLimit() + LABEL_STEP * 2)" />
           </View>
           <View class="flex-row gap-[6px] items-center">
             <TextInput class="flex-1 h-[24px] text-[11px]" placeholder="New workspace label…" :value="newDesktopLabelName()" @input="newDesktopLabelName.set(readEventText($event))" @submit="void handleCreateDesktopWorkspaceLabel()" />
@@ -7927,7 +7994,7 @@ onMount(() => {
           <Button variant="danger" class="h-[25px] text-[12px]" :style="theme().danger" :disabled="editProjectBusy()" title="Archive Project" @click="void handleArchiveCurrentProject()" />
           <View class="flex-row gap-[6px]">
             <Button variant="secondary" class="h-[25px] text-[12px]" :style="theme().text" title="Cancel" @click="projectSettingsOpen.set(false)" />
-            <Button variant="primary" :style="theme().primaryCta" class="h-[25px] text-[12px]" :disabled="editProjectBusy() || !editProjectName().trim()" :title="editProjectBusy() ? 'Saving…' : 'Save Project'" @click="void handleSaveProjectSettings()" />
+            <Button variant="primary" :style="theme().primaryCta" class="h-[25px] text-[12px]" :disabled="editProjectBusy() || !editProjectName().trim()" :title="editProjectBusy() ? 'Saving…' : 'Save Project'" testID="save-project" @click="void handleSaveProjectSettings()" />
           </View>
         </View>
       </View>
@@ -8198,7 +8265,7 @@ onMount(() => {
               @click="void openCardInspector(card)"
             >
               <Icon class="shrink-0 h-[13px] w-[13px]" :symbol="prioritySymbol(card.priority)" :style="prioritySymbolStyle(card.priority)" :tooltip="priorityTone(card.priority).label" />
-              <Text class="shrink-0 font-medium font-mono text-[11px]" :style="theme().secondary" :text="card.card_key" />
+              <Text class="shrink-0 font-medium font-mono text-[11px]" :style="{ ...theme().secondary, width: attentionKeyWidth() }" :numberOfLines="1" :text="card.card_key" />
               <Text class="flex-1 font-medium text-[12px]" :numberOfLines="1" :text="card.title" />
               <Text class="shrink-0 text-[11px]" :style="theme().secondary" :numberOfLines="1" :text="columnByIdMap().get(Number(card.column_id))?.name || 'Open'" />
             </Pressable>
@@ -8337,8 +8404,8 @@ onMount(() => {
     class="flex-1 flex-row gap-[10px] items-stretch"
   >
     <View
-      :for="col in visibleColumns()"
-      :key="'col-' + col.id"
+      :for="(col, lane) in visibleColumns()"
+      :key="'lane-' + lane"
       drop-inside
       :testID="'board-lane-' + col.id"
       :class="collapsedBoardColIds().includes(col.id) ? 'flex-col items-center py-[10px] px-[4px] w-[42px] shrink-0 rounded-[8px]' : 'flex-1 flex-col pt-[6px] min-w-0 rounded-[8px]'"
@@ -8399,8 +8466,8 @@ onMount(() => {
         @scroll="if (nearsEnd('lane-' + col.id, $event)) growColumn(col.id)">
       <View :class="compactCards() ? 'flex-col gap-[5px] pb-[14px] pt-[3px] px-[7px]' : 'flex-col gap-[7px] pb-[14px] pt-[3px] px-[7px]'" accessibilityRole="list" :accessibilityLabel="col.name + ' issues'">
         <Pressable
-          :for="card in visibleCardsInColumn(col.id)"
-          :key="'card-' + card.id"
+          :for="card in laneCards(lane)"
+          :key="boardRows.key(lane, card.id)"
           :testID="'board-card-' + card.id"
           draggable
           drop-inside
@@ -8563,7 +8630,7 @@ onMount(() => {
 
   <!-- SECTION 3: LINEAR DYNAMIC-GROUPED HIGH-DENSITY LIST VIEW -->
   <View :if="activeSection() === 'list' && !noMatches()" testID="section-list" animationType="fade" class="flex-col" accessibilityRole="list" accessibilityLabel="Triage issue list">
-    <View :for="group in listGroups()" :key="'lgrp-' + group.id" class="flex-col">
+    <View :for="(group, at) in listGroups()" :key="'lgrp-' + at" class="flex-col">
       <!-- Slim Collapsible Group Header -->
       <View class="flex-row gap-[8px] items-center px-[12px] h-[30px] border-b" :style="{ ...theme().column, ...theme().lineSubtle }">
         <Pressable class="flex-1 flex-row gap-[7px] items-center" @click="toggleCollapsedListGroup(group.id)">
@@ -8577,8 +8644,8 @@ onMount(() => {
 
       <!-- Single-Line 36px Hairline-Separated Issue Rows (with Inline Pickers) -->
       <View
-        :for="card in (collapsedListGroupSet().has(group.id) ? [] : group.cards)"
-        :key="'lst-' + card.id"
+        :for="card in listRows(at)"
+        :key="boardRows.key(LIST_LANES + at, card.id)"
         :testID="'list-card-' + card.id"
         class="flex-row gap-[8px] items-center px-[12px] py-[7px] border-b"
         :style="{ ...listRowStyle(card.id), ...theme().lineSubtle }"
@@ -8964,7 +9031,7 @@ onMount(() => {
     <View class="flex-col gap-[10px] p-[16px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-row gap-[12px] items-center">
         <Text accessibilityRole="header" class="flex-1 font-semibold text-[18px]" :numberOfLines="1" :text="teamName() + ' boards'" />
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" testID="team-new-team-btn" title="+ New Team" accessibilityLabel="Create new team workspace" @click="openNewTeamSwitcher()" />
+        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" testID="team-new-team-btn" symbol="plus" title="New Team" accessibilityLabel="Create new team workspace" @click="openNewTeamSwitcher()" />
         <Picker testID="team-focus" accessibilityLabel="Filter team boards by member" class="h-[26px] w-[196px] text-[12px]" :options="teamFocusOptions()" :value="String(focusedTeamMemberId() ?? 'all')" @change="focusTeamMember($event.value)" />
       </View>
       <View class="flex-row gap-[8px] items-center">

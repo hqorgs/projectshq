@@ -849,6 +849,52 @@ it('says it is offline while the server is out of reach and clears that by itsel
   }
 }, 30000)
 
+it('shows a few labels in project settings, finds the rest, and saves the new name', async () => {
+  const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
+  const labels = Array.from({ length: 300 }, (_, i) => ({ id: i + 1, name: `area-${i + 1}`, color: '#3366ff' }))
+  const saved: unknown[] = []
+  let command: (id: string) => void = () => {}
+  const screen = mountNativeScreen(bundle.code, 'Main', {
+    platform: 'macos',
+    viewportWidth: 1260,
+    apiBase: profile.url,
+    storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
+    globals: { AbortController, URL, console: { ...console, warn() {} } },
+    craft: { desktop: { onCommand(handler: typeof command) { command = handler }, onMessage() {} } },
+    async api(path, init) {
+      if (path.includes('/labels'))
+        return { labels }
+      if (path.includes('/api/workspace'))
+        return workspace
+      if (init.method === 'PATCH')
+        saved.push(typeof init.body === 'string' ? JSON.parse(init.body) : init.body)
+      return path.includes('/api/boards/') ? { board, columns, cards, sprints: [] } : {}
+    },
+  })
+  try {
+    await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
+    command('project-settings')
+    await screen.waitFor(() => screen.texts().includes('Workspace Labels (300)'), 'project settings')
+    const shown = () => screen.texts().filter(text => text.startsWith('area-')).length
+    expect(shown()).toBe(24)
+    screen.press(screen.byTestID('more-labels')!)
+    await screen.settle()
+    expect(shown()).toBe(72)
+    screen.type(screen.byTestID('label-filter')!, 'area-29')
+    await screen.waitFor(() => shown() === 11, 'matching labels')
+    screen.type(screen.byTestID('project-name')!, 'my-board')
+    await screen.settle()
+    screen.press(screen.byTestID('save-project')!)
+    await screen.waitFor(() => saved.length > 0, 'saved name')
+    expect(saved[0]).toMatchObject({ name: 'my-board' })
+    // The server's answer in this test keeps the old name, so the new one can only come from the save itself.
+    await screen.waitFor(() => screen.texts().includes('my-board'), 'new name in the sidebar')
+  }
+  finally {
+    screen.unmount()
+  }
+}, 20_000)
+
 it('draws a long list and column as they are scrolled, and counts every issue in a group', async () => {
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })
   const many = Array.from({ length: 120 }, (_, i) => ({ ...cards[0], id: i + 1, position: i, card_key: `LONG-KEY#${i + 1}`, github_issue_number: i + 1 }))
@@ -869,8 +915,11 @@ it('draws a long list and column as they are scrolled, and counts every issue in
     await screen.waitFor(() => screen.texts().includes('My board'), 'active board')
     const rows = () => screen.texts().filter(text => text.startsWith('LONG-KEY#')).length
     screen.press(screen.byTestID('nav-list')!)
-    await screen.waitFor(() => rows() > 0, 'first rows')
-    expect(rows()).toBe(36)
+    // The click draws a screenful; the rest follows in steps.
+    while (!rows())
+      await new Promise(resolve => setImmediate(resolve))
+    expect(rows()).toBeLessThan(36)
+    await screen.waitFor(() => rows() === 36, 'the rest of the first rows')
     const scroll = (y: number, height: number) => screen.press(screen.byTestID('workspace-scroll')!, 'onScroll', { nativeEvent: { contentOffset: { x: 0, y }, contentSize: { width: 900, height }, layoutMeasurement: { width: 900, height: 700 } } })
     scroll(0, 1500)
     await screen.settle()
@@ -898,7 +947,7 @@ it('draws a long list and column as they are scrolled, and counts every issue in
 // A loop inside a list row makes stx build every row the slow way, which made a full board several times slower to open.
 it('desktop board cards hold no nested loop', async () => {
   const source = await Bun.file('resources/native/desktop/Main.stx').text()
-  const start = source.indexOf(':for="card in visibleCardsInColumn(col.id)"')
+  const start = source.indexOf(':for="card in laneCards(lane)"')
   const card = source.slice(start, source.indexOf('remainingCardsInColumn(col.id) > 0', start))
   expect(start).toBeGreaterThan(0)
   expect(card).toContain('chipLabel(card, 2)')
