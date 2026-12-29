@@ -1,6 +1,7 @@
 import { Action } from '@stacksjs/actions/runtime'
 import { db } from '@stacksjs/database'
-import { canManageWorkspace, currentUser, ensureUserWorkspace, jsonResponse, readJsonBody, resolveUserTeamContext } from '../../Support/access'
+import { response } from '@stacksjs/router'
+import { canManageWorkspace, currentUser, ensureUserWorkspace, readJsonBody, resolveUserTeamContext } from '../../Support/access'
 import { checkInput } from '../../Support/action-input'
 import { first, invalid } from '../../Support/cards'
 import { publishWorkspaceEvent } from '../../Support/events'
@@ -13,15 +14,15 @@ export default new Action({
   async handle(request) {
     const user = await currentUser(request)
     if (!user)
-      return jsonResponse({ error: 'Unauthorized' }, 401)
+      return response.json({ error: 'Unauthorized' }, 401)
 
     const teamContext = await resolveUserTeamContext(user.id, request)
     if (!teamContext.activeTeam)
-      return jsonResponse({ error: 'No active team workspace.' }, 400)
+      return response.json({ error: 'No active team workspace.' }, 400)
 
     const workspace = await ensureUserWorkspace(user, request, teamContext)
     if (!await canManageWorkspace(user.id, workspace.id, teamContext.activeTeam.id))
-      return jsonResponse({ error: 'Workspace administrator access required.' }, 403)
+      return response.json({ error: 'Workspace administrator access required.' }, 403)
 
     const targetUserId = Number(request.params?.userId)
     const member = await first(
@@ -29,7 +30,7 @@ export default new Action({
       [teamContext.activeTeam.id, targetUserId],
     )
     if (!member)
-      return jsonResponse({ error: 'Team member not found' }, 404)
+      return response.json({ error: 'Team member not found' }, 404)
 
     const body = await readJsonBody(request)
     const roleCheck = await checkInput<{ role: string }>({ role: body.role }, { role: 'TeamRole' })
@@ -40,7 +41,7 @@ export default new Action({
 
     const callerRole = teamContext.activeTeam.role
     if ((role === 'owner' || member.role === 'owner') && callerRole !== 'owner')
-      return jsonResponse({ error: 'Only a workspace owner can assign or modify the owner role.' }, 403)
+      return response.json({ error: 'Only a workspace owner can assign or modify the owner role.' }, 403)
 
     if (member.role === 'owner' && role !== 'owner') {
       const owners = await first<{ n: number }>(
@@ -48,12 +49,16 @@ export default new Action({
         [teamContext.activeTeam.id],
       )
       if (Number(owners?.n ?? 0) <= 1)
-        return jsonResponse({ error: 'Cannot demote the last workspace owner.' }, 409)
+        return response.json({ error: 'Cannot demote the last workspace owner.' }, 409)
     }
 
     const now = new Date().toISOString()
-    await db.unsafe('UPDATE team_members SET role = ?, updated_at = ? WHERE id = ?', [role, now, member.id])
+    await db
+      .updateTable('team_members')
+      .set({ role, updated_at: now })
+      .where('id', '=', member.id)
+      .execute()
     publishWorkspaceEvent({ type: 'board.updated', workspaceId: workspace.id, actorUserId: user.id, actorName: user.name })
-    return jsonResponse({ ok: true, member: { id: member.id, team_id: member.team_id, user_id: member.user_id, role } })
+    return response.json({ ok: true, member: { id: member.id, team_id: member.team_id, user_id: member.user_id, role } })
   },
 })
