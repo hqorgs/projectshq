@@ -1,7 +1,7 @@
 import { compileNativeBundle } from '@stacksjs/stx/native'
 import { mountNativeScreen } from '@stacksjs/stx/native/testing'
 import { afterAll, beforeAll, expect, it } from 'bun:test'
-import { desktopAppearance } from '../../resources/native/desktop/appearance'
+import { desktopAppearance, lookFromMessage } from '../../resources/native/desktop/appearance'
 import { destinationCommand, destinationMenu, destinations } from '../../resources/native/desktop/navigation'
 
 const profile = { id: 'test', name: 'Test', token: 'sample', url: 'https://example.test', email: 'test@example.test', activeBoardId: 1 }
@@ -40,7 +40,7 @@ const open: Array<() => void> = []
 afterAll(() => open.forEach(close => close()))
 
 /** Both windows of the app on one preference store, with the messages one sends reaching the other. */
-function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string, init?: RequestInit) => unknown } = {}) {
+function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string, init?: RequestInit) => unknown, craft?: Record<string, unknown> } = {}) {
   const host = {
     command: (_id: string) => {},
     message: (_message: Record<string, unknown>) => {},
@@ -69,6 +69,7 @@ function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, s
         },
         appearance: { get: async () => host.native, set: async (value: string) => (host.native = value) },
       },
+      ...options.craft,
     },
     api(path, init) {
       const own = options.api?.(path, init)
@@ -747,4 +748,66 @@ it('preserves full WIP limit occupancy under active filters and refreshes on SSE
     6000,
   )
   expect(desktop.screen.mutationErrors).toEqual([])
+}, 30000)
+
+it('switches Rex themes via macOS Settings pickers and drives Software Update via SettingsUpdateRow', async () => {
+  const updaterCalls: string[] = []
+  let onUpdateStatus: ((status: Record<string, unknown>) => void) | null = null
+  const currentStatus = {
+    currentVersion: '1.0.0',
+    state: 'idle',
+    selfUpdating: true,
+  }
+  const settings = launch('Settings', {
+    craft: {
+      updater: {
+        getStatus: async () => currentStatus,
+        onChange: (cb: (status: Record<string, unknown>) => void) => {
+          onUpdateStatus = cb
+          return () => { onUpdateStatus = null }
+        },
+        check: async () => {
+          updaterCalls.push('check')
+          return { currentVersion: '1.0.0', state: 'available', version: '1.0.1', selfUpdating: true }
+        },
+        install: async () => {
+          updaterCalls.push('install')
+          return { currentVersion: '1.0.0', state: 'installed', version: '1.0.1', selfUpdating: true }
+        },
+        relaunch: async () => {
+          updaterCalls.push('relaunch')
+        },
+      },
+    },
+  })
+
+  await settings.screen.waitFor(() => !!settings.node('light-theme') && !!settings.node('dark-theme'), 'theme pickers mounted')
+  expect(settings.node('light-theme')?.props.value).toBe('merino-light')
+  expect(settings.node('dark-theme')?.props.value).toBe('ink-meridian')
+
+  // Switching via the keyboard-accessible Picker persists and notifies other windows.
+  settings.screen.press(settings.node('light-theme')!, 'onValueChange', { value: 'glacier-mint' })
+  settings.screen.press(settings.node('dark-theme')!, 'onValueChange', { value: 'abyssal-trench' })
+  await settings.screen.settle()
+  expect(settings.screen.stored['projectshq.desktop.theme.light']).toBe('glacier-mint')
+  expect(settings.screen.stored['projectshq.desktop.theme.dark']).toBe('abyssal-trench')
+  expect(settings.host.sent.some(m => lookFromMessage(m)?.light === 'glacier-mint')).toBe(true)
+  expect(settings.host.sent.some(m => lookFromMessage(m)?.dark === 'abyssal-trench')).toBe(true)
+
+  // Software Update row reflects updater status and invokes check -> install -> relaunch.
+  const findUpdateAction = (action: string) => settings.screen.find(n => n.props['data-settings-update-action'] === action)
+  await settings.screen.waitFor(() => !!findUpdateAction('check'), 'update check button visible')
+  settings.screen.press(findUpdateAction('check')!)
+  await settings.screen.waitFor(() => !!findUpdateAction('install'), 'update install button visible')
+  settings.screen.press(findUpdateAction('install')!)
+  await settings.screen.waitFor(() => !!findUpdateAction('relaunch'), 'update relaunch button visible')
+  settings.screen.press(findUpdateAction('relaunch')!)
+  await settings.screen.settle()
+
+  // Live host status updates propagate cleanly too.
+  onUpdateStatus?.({ currentVersion: '1.0.1', state: 'current', selfUpdating: true })
+  await settings.screen.settle()
+
+  expect(updaterCalls).toEqual(['check', 'install', 'relaunch'])
+  expect(settings.screen.mutationErrors).toEqual([])
 }, 30000)

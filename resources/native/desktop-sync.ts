@@ -162,7 +162,7 @@ export function getAppVersionLabel(): string {
   const build = String(bridge?.appBuild ?? craftHandle()?.app?.build ?? '').trim()
   if (ver && build)
     return `${ver} (${build})`
-  return ver || '1.0.0-rc.1 (93)'
+  return ver || '1.0.0 (93)'
 }
 
 export function getInitialWindowParam(key: string): string {
@@ -299,6 +299,105 @@ export function onDesktopBeforeQuit(handler: () => boolean | Promise<boolean>): 
   }
   catch {}
   return () => {}
+}
+
+export type DesktopUpdateState = 'unavailable' | 'idle' | 'checking' | 'current' | 'available' | 'downloading' | 'installing' | 'installed' | 'error' | 'refused'
+
+export interface DesktopUpdateStatus {
+  currentVersion: string
+  state: DesktopUpdateState
+  selfUpdating: boolean
+  reason?: string
+  version?: string
+  notes?: string
+  publishedAt?: string
+  progress?: number
+  error?: string
+  message?: string
+  lastCheckedAt?: string
+}
+
+function normalizeUpdateStatus(raw: unknown): DesktopUpdateStatus | null {
+  if (!raw || typeof raw !== 'object')
+    return null
+  const obj = raw as Record<string, unknown>
+  if (typeof obj.state !== 'string')
+    return null
+  return {
+    currentVersion: typeof obj.currentVersion === 'string' && obj.currentVersion ? obj.currentVersion : getAppVersionLabel(),
+    state: obj.state as DesktopUpdateState,
+    selfUpdating: Boolean(obj.selfUpdating),
+    reason: typeof obj.reason === 'string' ? obj.reason : undefined,
+    version: typeof obj.version === 'string' ? obj.version : undefined,
+    notes: typeof obj.notes === 'string' ? obj.notes : undefined,
+    publishedAt: typeof obj.publishedAt === 'string' ? obj.publishedAt : undefined,
+    progress: typeof obj.progress === 'number' ? obj.progress : undefined,
+    error: typeof obj.error === 'string' ? obj.error : undefined,
+    message: typeof obj.message === 'string' ? obj.message : undefined,
+    lastCheckedAt: typeof obj.lastCheckedAt === 'string' ? obj.lastCheckedAt : undefined,
+  }
+}
+
+export async function getDesktopUpdateStatus(): Promise<DesktopUpdateStatus | null> {
+  try {
+    const updater = craftHandle()?.updater
+    if (typeof updater?.getStatus === 'function')
+      return normalizeUpdateStatus(await updater.getStatus())
+    if (typeof updater?.status === 'function')
+      return normalizeUpdateStatus(await updater.status())
+  }
+  catch {}
+  return null
+}
+
+export function onDesktopUpdateChange(handler: (status: DesktopUpdateStatus) => void): () => void {
+  try {
+    const updater = craftHandle()?.updater
+    const register = updater?.onChange ?? updater?.onStatusChange
+    if (typeof register === 'function') {
+      const stop = register((raw: unknown) => {
+        const parsed = normalizeUpdateStatus(raw)
+        if (parsed)
+          handler(parsed)
+      })
+      if (typeof stop === 'function')
+        return stop
+    }
+  }
+  catch {}
+  return () => {}
+}
+
+export async function checkDesktopUpdate(): Promise<DesktopUpdateStatus | null> {
+  try {
+    const updater = craftHandle()?.updater
+    if (typeof updater?.check === 'function')
+      return normalizeUpdateStatus(await updater.check())
+  }
+  catch {}
+  return null
+}
+
+export async function installDesktopUpdate(): Promise<DesktopUpdateStatus | null> {
+  try {
+    const updater = craftHandle()?.updater
+    if (typeof updater?.install === 'function')
+      return normalizeUpdateStatus(await updater.install())
+  }
+  catch {}
+  return null
+}
+
+export async function relaunchDesktopForUpdate(): Promise<boolean> {
+  try {
+    const updater = craftHandle()?.updater
+    if (typeof updater?.relaunch === 'function') {
+      await updater.relaunch()
+      return true
+    }
+  }
+  catch {}
+  return false
 }
 
 export async function checkForNativeUpdates(): Promise<{ supported: boolean, available?: boolean, version?: string, message: string }> {

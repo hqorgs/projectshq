@@ -17,6 +17,7 @@ import {
   shell,
   sidebarBadge,
   sidebarIconModeOptions,
+  themeOptions,
   themeSwatches,
 } from './appearance'
 import { destinations } from './navigation'
@@ -47,8 +48,10 @@ import {
 } from '../projectshq-client'
 import {
   type DefaultLandingSection,
+  type DesktopUpdateStatus,
   type DockBadgeSource,
   announceForAccessibility,
+  checkDesktopUpdate,
   checkForNativeUpdates,
   confirmNativeAction,
   copyToClipboard,
@@ -58,17 +61,21 @@ import {
   getDefaultLandingSection,
   getDefaultPostToGitHub,
   getDesktopNotificationsEnabled,
+  getDesktopUpdateStatus,
   getDockBadgeEnabled,
   getDockBadgeSource,
   getInitialWindowParam,
   getLaunchAtLogin,
   getRefreshIntervalSec,
   getSseEnabled,
+  installDesktopUpdate,
   notifyOtherWindows,
   onDesktopCommand,
   onDesktopMessage,
   onDesktopScheme,
+  onDesktopUpdateChange,
   readCraftStorage,
+  relaunchDesktopForUpdate,
   setDefaultCardPriority,
   setDefaultLandingSection,
   setDefaultPostToGitHub,
@@ -92,14 +99,24 @@ const rexTheme = derived(() => desktopTheme(scheme(), themeId()))
 const appearanceBusy = state(false)
 const appearanceError = state('')
 const layoutOptions = DESKTOP_TOOLBAR_LAYOUT_OPTIONS.map(option => ({ label: option.label, value: option.value }))
+const lightThemeChoices = themeOptions('light')
+const darkThemeChoices = themeOptions('dark')
 const swatches = { light: themeSwatches('light'), dark: themeSwatches('dark') }
 const themeGroups = derived(() => (['light', 'dark'] as const).map(id => ({
   id,
   header: (id === 'light' ? 'Light Mode' : 'Dark Mode') + (scheme() === id ? ' (Active)' : ''),
   footer: `Choose any of the ${swatches[id].length} ${id} themes. ProjectsHQ opens with ${id === 'light' ? 'Merino Light' : 'Ink Meridian'}.`,
+  pickerLabel: id === 'light' ? 'Light theme' : 'Dark theme',
+  pickerTestId: id === 'light' ? 'light-theme' : 'dark-theme',
+  options: id === 'light' ? lightThemeChoices : darkThemeChoices,
   swatches: swatches[id],
   selected: look()[id],
 })))
+const activeThemeLabel = derived(() => {
+  const list = scheme() === 'dark' ? darkThemeChoices : lightThemeChoices
+  const currentId = look()[scheme()]
+  return list.find(t => t.value === currentId)?.label || currentId
+})
 
 const horizontalToolbar = derived(() => isHorizontalToolbar(prefs().layout))
 const previewItems = derived(() => destinations.slice(0, 3).map((page, index): DesktopNavItemContent => ({
@@ -283,6 +300,11 @@ const notificationsEnabled = state(getDesktopNotificationsEnabled())
 const defaultLanding = state<DefaultLandingSection>(getDefaultLandingSection())
 const updateStatus = state('')
 const updateBusy = state(false)
+const desktopUpdateStatus = state<DesktopUpdateStatus | null>(null)
+const canSelfUpdate = derived(() => {
+  const st = desktopUpdateStatus()
+  return Boolean(st && (st.selfUpdating || st.state !== 'unavailable'))
+})
 const hapticsEnabled = state(readCraftStorage('projectshq.desktop.haptics') !== '0')
 const dockBadgeSourceOptions = [
   { label: 'Urgent', value: 'urgent' },
@@ -513,6 +535,22 @@ async function handleCheckUpdates(): Promise<void> {
   }
 }
 
+async function handleUpdaterCheck(): Promise<void> {
+  const next = await checkDesktopUpdate()
+  if (next)
+    desktopUpdateStatus.set(next)
+}
+
+async function handleUpdaterInstall(): Promise<void> {
+  const next = await installDesktopUpdate()
+  if (next)
+    desktopUpdateStatus.set(next)
+}
+
+async function handleUpdaterRelaunch(): Promise<void> {
+  await relaunchDesktopForUpdate()
+}
+
 async function toggleLaunchAtLogin(nextVal: boolean): Promise<void> {
   launchAtLogin.set(nextVal)
   const confirmed = await setLaunchAtLogin(nextVal)
@@ -542,8 +580,13 @@ onMount(() => {
       look.set({ ...look(), appearanceMode })
   })
   void getLaunchAtLogin().then(val => launchAtLogin.set(val))
+  void getDesktopUpdateStatus().then((st) => {
+    if (st)
+      desktopUpdateStatus.set(st)
+  })
   hydrateProfileFields(profile())
   const stopScheme = onDesktopScheme(next => systemScheme.set(next))
+  const stopUpdater = onDesktopUpdateChange(next => desktopUpdateStatus.set(next))
   // AppKit sends a menu command to the key window only: the View menu works here too.
   const stopCommands = onDesktopCommand((id) => {
     const change = desktopInterfaceCommand(id)
@@ -592,6 +635,7 @@ onMount(() => {
   })
   return () => {
     stopScheme()
+    stopUpdater()
     stopCommands()
     stopMessages()
   }
@@ -702,6 +746,12 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="connect" title="Sign In" keywords="login register token host">
+    <SettingsPaneHeader
+      symbol="key.fill"
+      tone="purple"
+      title="Sign In"
+      description="Connect to projectshq.org or a self-hosted ProjectsHQ server."
+    />
     <View :if="connectNotice()" testID="settings-connect-error" accessibilityRole="alert" class="flex-row gap-[8px] items-center mb-[10px] p-[10px] border rounded-[8px]" :style="theme().error">
       <Icon aria-hidden="true" symbol="exclamationmark.circle.fill" class="h-[15px] w-[15px]" :style="theme().danger" />
       <Text class="flex-1 text-[12px]" :style="theme().text" :text="connectNotice()" />
@@ -732,6 +782,12 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="sync" title="Sync & Defaults" keywords="refresh interval github push priority cache">
+    <SettingsPaneHeader
+      symbol="arrow.triangle.2.circlepath"
+      tone="green"
+      title="Sync & Defaults"
+      description="Configure background refresh, GitHub issue push defaults, and offline snapshots."
+    />
     <SettingsGroup header="Background Refresh & Defaults" :footer="statusNotice() || 'Auto-refresh pauses automatically while ProjectsHQ is in the background.'">
       <SettingsRow label="Auto-refresh interval" description="Keep boards, issues, and GitHub sync status fresh while the app is active." setting="refresh-interval">
         <NativeSegmentedControl testID="settings-refresh" accessibilityLabel="Auto-refresh interval" class="h-[26px] w-[204px] text-[12px]" :items="refreshOptions" :value="String(refreshIntervalSec())" @change="updateRefreshSec(Number($event.value))" />
@@ -756,7 +812,18 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="general" title="General" keywords="login startup dock badge shortcuts about version">
+  <SettingsPane id="general" title="General" keywords="login startup dock badge shortcuts about version appearance update">
+    <SettingsPaneHeader
+      symbol="gearshape.fill"
+      tone="grey"
+      title="General"
+      description="Manage startup behavior, Dock badges, live updates, and software updates."
+    />
+    <SettingsGroup header="Appearance">
+      <SettingsRow label="Themes" :value="activeThemeLabel()" symbol="paintpalette.fill" tone="pink" to="themes" setting="goto-themes" keywords="theme palette light dark" />
+      <SettingsRow label="Interface" :value="prefs().style === 'glass' ? 'Glass' : 'Classic'" symbol="sidebar.left" tone="blue" to="interface" setting="goto-interface" keywords="interface sidebar icons layout" />
+    </SettingsGroup>
+
     <SettingsGroup header="Startup & Dock">
       <SettingsRow label="Launch ProjectsHQ at login" description="Start ProjectsHQ automatically when you sign in to macOS." setting="launch-at-login">
         <Switch variant="mac" accessibilityLabel="Launch ProjectsHQ at login" :checked="launchAtLogin()" @change="toggleLaunchAtLogin($event)" />
@@ -781,9 +848,20 @@ onMount(() => {
       </SettingsRow>
     </SettingsGroup>
 
+    <SettingsGroup :if="canSelfUpdate()" header="Software Update">
+      <SettingsUpdateRow
+        appName="ProjectsHQ"
+        symbol="arrow.down.circle.fill"
+        :status="desktopUpdateStatus()"
+        @check="void handleUpdaterCheck()"
+        @install="void handleUpdaterInstall()"
+        @relaunch="void handleUpdaterRelaunch()"
+      />
+    </SettingsGroup>
+
     <SettingsGroup header="About" :footer="updateStatus()">
       <SettingsRow label="Version" :description="appVersion" setting="version">
-        <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="updateBusy()" :title="updateBusy() ? 'Checking…' : 'Check for Updates'" @click="void handleCheckUpdates()" />
+        <Button :if="!canSelfUpdate()" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="updateBusy()" :title="updateBusy() ? 'Checking…' : 'Check for Updates'" @click="void handleCheckUpdates()" />
       </SettingsRow>
       <SettingsRow label="ProjectsHQ Web Dashboard" description="Open your boards in your default browser." setting="open-web">
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Open Web"
@@ -795,6 +873,12 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="shortcuts" title="Keyboard Shortcuts" keywords="keyboard shortcuts hotkeys command keys">
+    <SettingsPaneHeader
+      symbol="command"
+      tone="orange"
+      title="Keyboard Shortcuts"
+      description="Navigate boards, triage issues, and trigger GitHub sync from the keyboard."
+    />
     <SettingsGroup :for="group in shortcutGroups" :key="group.header" :header="group.header">
       <SettingsRow :for="row in group.rows" :key="row.id" :label="row.label" :description="row.description" :setting="row.id">
         <DesktopBadge :theme="theme()" :mono="true" :label="row.keys" />
@@ -859,6 +943,12 @@ onMount(() => {
   </SettingsPane>
 
   <SettingsPane id="themes" title="Themes" keywords="themes palette colors light dark swatch">
+    <SettingsPaneHeader
+      symbol="paintpalette.fill"
+      tone="pink"
+      title="Themes"
+      description="Pick separate light and dark themes from the shared 41-theme Rex catalog."
+    />
     <SettingsGroup :for="group in themeGroups()" :key="group.id" :header="group.header" :footer="group.footer">
       <ScrollView horizontal class="p-[12px]">
         <View class="flex-row gap-[10px] items-start pb-[4px]">
@@ -902,6 +992,16 @@ onMount(() => {
           </Pressable>
         </View>
       </ScrollView>
+      <SettingsRow :label="group.pickerLabel" :setting="group.pickerTestId" :keywords="group.id + ' theme palette'">
+        <Picker
+          :testID="group.pickerTestId"
+          :accessibilityLabel="group.pickerLabel"
+          class="h-[26px] w-[180px] text-[12px]"
+          :options="group.options"
+          :value="group.selected"
+          @change="look.set({ ...look(), [group.id]: selectTheme(group.id, readEventText($event)) })"
+        />
+      </SettingsRow>
     </SettingsGroup>
   </SettingsPane>
 </SettingsWindow>
