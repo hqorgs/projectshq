@@ -7811,7 +7811,7 @@ onMount(() => {
         <NativeSegmentedControl testID="project-view" accessibilityLabel="Project view" class="h-[26px] w-[128px] text-[12px]" :items="cardViewOptions" :value="activeSection()" @change="chooseNavigation($event.value)" />
         <Text :if="!narrowWindow()" class="text-[11px]" :style="theme().metadata" :text="resultCount()" />
         <View :if="!narrowWindow()" class="flex-1" />
-        <TextInput :class="narrowWindow() ? 'flex-1 h-[26px] text-[12px]' : 'w-[216px] h-[26px] text-[12px]'" type="search" testID="board-search-input" accessibilityLabel="Search issues by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search issues" :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
+        <TextInput :class="narrowWindow() ? 'flex-1 h-[26px] text-[12px] overflow-visible' : 'w-[216px] h-[26px] text-[12px] overflow-visible'" type="search" testID="board-search-input" accessibilityLabel="Search issues by key, title, description, or operators like is:github" returnKeyType="search" placeholder="Search issues" :value="searchQuery()" @input="setSearchQueryInput(readEventText($event))" />
         <Button testID="toggle-filters" :tooltip="resultCount()" variant="secondary" :symbol="filterCount() || filtersOpen() ? 'line.3.horizontal.decrease.circle.fill' : 'line.3.horizontal.decrease.circle'" class="h-[26px] text-[12px]" :style="filterCount() ? theme().link : theme().text" :title="filterCount() ? 'Filters (' + filterCount() + ')' : 'Filters'" :accessibilityState="{ expanded: filtersOpen() }" @click="filtersOpen.set(!filtersOpen())" />
         <Button :if="!filtersOpen() && filterCount()" testID="quick-clear-filters" variant="toolbar" iconOnly symbol="xmark.circle.fill" title="Clear filters" tooltip="Clear all filters and search" :style="theme().link" class="h-[26px] w-[20px] text-[13px]" @click="clearAllFilters()" />
         <Picker testID="board-sort" accessibilityLabel="Sort issues by" class="h-[26px] w-[118px] text-[12px]" :options="sortOptions" :value="sortBy()" @change="sortBy.set($event.value); keepDisplay(); resetMainScroll()" />
@@ -7913,7 +7913,7 @@ onMount(() => {
         <View class="flex-col gap-[6px] pt-[6px] border-t" :style="theme().lineSubtle">
           <View class="flex-row gap-[8px] items-center justify-between">
             <Text class="font-semibold text-[11px]" :style="theme().metadata" :text="'Workspace Labels (' + workspaceLabels().length + ')'" />
-            <TextInput :if="workspaceLabels().length > LABEL_STEP" testID="label-filter" type="search" accessibilityLabel="Filter workspace labels" class="h-[24px] w-[200px] text-[11px]" placeholder="Filter labels" :value="labelQuery()" @input="labelQuery.set(readEventText($event)); labelLimit.set(LABEL_STEP)" />
+            <TextInput :if="workspaceLabels().length > LABEL_STEP" testID="label-filter" type="search" accessibilityLabel="Filter workspace labels" class="h-[24px] w-[200px] text-[11px] overflow-visible" placeholder="Filter labels" :value="labelQuery()" @input="labelQuery.set(readEventText($event)); labelLimit.set(LABEL_STEP)" />
           </View>
           <Text :if="workspaceLabels().length > 0 && matchingLabels().length === 0" class="text-[11px]" :style="theme().secondary" text="No matching labels" />
           <View :if="matchingLabels().length > 0" class="flex-row flex-wrap gap-[5px]">
@@ -7956,7 +7956,7 @@ onMount(() => {
       <View :if="archivedOpen()" testID="archived-issues-panel" animationType="fade-scale" class="flex-col gap-[6px] p-[10px] border rounded-[8px]" :style="theme().popover">
         <View class="flex-row gap-[8px] items-center justify-between">
           <Text class="font-semibold text-[12px]" :text="'Archived Issues (' + filteredArchivedCards().length + ')'" />
-          <TextInput class="h-[22px] w-[180px] text-[11px]" type="search" placeholder="Filter archived…" :value="archivedSearchQuery()" @input="archivedSearchQuery.set(readEventText($event))" />
+          <TextInput class="h-[22px] w-[180px] text-[11px] overflow-visible" type="search" placeholder="Filter archived…" :value="archivedSearchQuery()" @input="archivedSearchQuery.set(readEventText($event))" />
           <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="archivedOpen.set(false)" />
         </View>
         <Text :if="archivedLoading()" class="text-[12px]" :style="theme().metadata" text="Loading archived issues…" />
@@ -9252,7 +9252,7 @@ onMount(() => {
         :title="composerBusy() ? 'Adding…' : 'Add Issue'"
         @click="handleMemberQuickCreateCard()"
       />
-      <TextInput class="h-[26px] w-[200px] text-[13px]" type="search" testID="member-search-input" accessibilityLabel="Filter issues on member board" placeholder="Filter issues…" :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
+      <TextInput class="h-[26px] w-[200px] text-[13px] overflow-visible" type="search" testID="member-search-input" accessibilityLabel="Filter issues on member board" placeholder="Filter issues…" :value="memberSearchQuery()" @input="memberSearchQuery.set(readEventText($event))" />
     </View>
 
     <View :if="memberBoardView() === 'board' && memberColumns().length > 0" class="flex-row gap-[8px] items-center">
@@ -9453,7 +9453,7 @@ onMount(() => {
       <!-- Repo Filter, Quick Status Tabs & Lightweight List -->
       <View class="flex-col gap-[8px]">
         <View class="flex-row gap-[10px] items-center">
-          <TextInput class="flex-1 h-[26px] text-[13px]" type="search" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name…" :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
+          <TextInput class="flex-1 h-[26px] text-[13px] overflow-visible" type="search" testID="gh-repo-search-input" accessibilityLabel="Filter GitHub repositories" returnKeyType="search" placeholder="Filter repositories by owner or name…" :value="ghRepoSearch()" @input="setGhRepoSearchInput(readEventText($event))" />
           <Picker testID="gh-repo-sort" class="h-[26px] w-[140px] text-[12px]" accessibilityLabel="Sort repositories by" :options="repoSortOptions" :value="ghRepoSort()" @change="ghRepoSort.set($event.value); ghRepoLimit.set(18)" />
           <Text class="font-medium text-[12px]" :style="theme().metadata" :text="filteredGitHubRepos().length + (filteredGitHubRepos().length === 1 ? ' repository' : ' repositories')" />
         </View>
@@ -9970,7 +9970,7 @@ onMount(() => {
   <DesktopDismissLayer :if="profile() && switcherOpen()" testID="team-switcher-dismiss" accessibilityLabel="Close team menu" @click="closeSwitcher()" />
   <DesktopSidebarPopover :if="profile() && switcherOpen()" testID="team-switcher-panel" class="gap-[6px]" :style="{ ...theme().popover, ...desktopPopoverPosition(prefs().layout) }">
     <View :if="!newBoardOpen() && !newTeamOpen()" class="flex-col gap-[4px]">
-      <TextInput :if="(workspace()?.teams?.length ?? 0) > 5" class="h-[26px] text-[12px]" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
+      <TextInput :if="(workspace()?.teams?.length ?? 0) > 5" class="h-[26px] text-[12px] overflow-visible" type="search" testID="switcher-search-input" accessibilityLabel="Search teams" :autoFocus="true" returnKeyType="go" placeholder="Search teams" :value="switcherSearch()" @input="switcherSearch.set(readEventText($event))" @submit="handleSwitcherSubmit()" />
       <ScrollView :if="filteredTeams().length" :style="{ height: Math.min(180, filteredTeams().length * 30) }">
         <View class="flex-col gap-[2px]">
           <Pressable :for="t in filteredTeams()" :key="'team-' + t.id" :testID="'select-team-' + t.id" accessibilityRole="button" :accessibilityLabel="'Select team ' + t.name" :accessibilityState="{ selected: workspace()?.team?.id === t.id }" class="flex-row gap-[8px] items-center px-[8px] h-[28px] rounded-[7px]" :style="workspace()?.team?.id === t.id ? theme().track : theme().plain" @click="switchTeam(t.id)">
