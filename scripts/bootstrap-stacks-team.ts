@@ -25,7 +25,7 @@ const WATCHED_ORGS = [
   'den-shell',
 ]
 
-const DEDICATED_REPO_BOARDS: Record<string, { name: string, keyPrefix: string, color: string }> = {
+const DEDICATED_REPO_BOARDS: Record<string, { name: string, slug?: string, keyPrefix: string, color: string }> = {
   // All HQ Apps
   'hqorgs/projectshq': { name: 'ProjectsHQ', keyPrefix: 'PHQ', color: '#2563eb' },
   'hqorgs/bughq': { name: 'BugHQ', keyPrefix: 'BUG', color: '#e11d48' },
@@ -38,18 +38,18 @@ const DEDICATED_REPO_BOARDS: Record<string, { name: string, keyPrefix: string, c
   'hqorgs/hqorgs.com': { name: 'HQOrgs.com', keyPrefix: 'HQO', color: '#3b82f6' },
   // Flagship Stacks / Home / Zig / Tooling projects
   'stacksjs/stacks': { name: 'Stacks Framework', keyPrefix: 'STK', color: '#2563eb' },
-  'stacksjs/dtsx': { name: 'DTSX', keyPrefix: 'DTSX', color: '#6366f1' },
+  'stacksjs/dtsx': { name: 'dtsx', keyPrefix: 'DTSX', color: '#6366f1' },
   'home-lang/home': { name: 'Home Language', keyPrefix: 'HOME', color: '#7c3aed' },
-  'home-lang/home-os': { name: 'Home OS', keyPrefix: 'HOS', color: '#9333ea' },
-  'zig-utils/zig-js': { name: 'Zig JS', keyPrefix: 'ZJS', color: '#ea580c' },
-  'zig-utils/zig-routing': { name: 'Zig Routing', keyPrefix: 'ZRT', color: '#d97706' },
+  'home-lang/home-os': { name: 'HomeOS', slug: 'home-os', keyPrefix: 'HOS', color: '#9333ea' },
+  'zig-utils/zig-js': { name: 'zig-js', keyPrefix: 'ZJS', color: '#ea580c' },
+  'zig-utils/zig-routing': { name: 'zig-routing', keyPrefix: 'ZRT', color: '#d97706' },
   'craft-native/craft': { name: 'Craft Native', keyPrefix: 'CRF', color: '#0284c7' },
   'pantry-pm/pantry': { name: 'Pantry', keyPrefix: 'PNT', color: '#0d9488' },
   'pickier/pickier': { name: 'Pickier', keyPrefix: 'PKR', color: '#059669' },
   'den-shell/den': { name: 'Den Shell', keyPrefix: 'DEN', color: '#475569' },
 }
 
-const ORG_ROLLUP_BOARDS: Record<string, { name: string, keyPrefix: string, color: string, description: string }> = {
+const ORG_ROLLUP_BOARDS: Record<string, { name: string, slug?: string, keyPrefix: string, color: string, description: string }> = {
   hqorgs: {
     name: 'HQ SDKs & Integrations',
     keyPrefix: 'HQSD',
@@ -57,7 +57,8 @@ const ORG_ROLLUP_BOARDS: Record<string, { name: string, keyPrefix: string, color
     description: 'Tracked HQ SDK and framework integration repositories across hqorgs.',
   },
   stacksjs: {
-    name: 'StacksJS Packages',
+    name: 'Stacks.js Packages',
+    slug: 'stacksjs-packages',
     keyPrefix: 'STKP',
     color: '#4f46e5',
     description: 'All StacksJS organization libraries, plugins, and tooling repositories.',
@@ -69,7 +70,7 @@ const ORG_ROLLUP_BOARDS: Record<string, { name: string, keyPrefix: string, color
     description: 'Home Language applications, demos, and ecosystem repositories.',
   },
   'zig-utils': {
-    name: 'Zig Utils',
+    name: 'zig-utils',
     keyPrefix: 'ZIGU',
     color: '#ea580c',
     description: 'All zig-utils packages, parsers, networking, security, and runtime libraries.',
@@ -242,7 +243,7 @@ async function main(): Promise<void> {
   for (const [repoFull, spec] of Object.entries(DEDICATED_REPO_BOARDS)) {
     const b = await ensureBoard(workspaceId, {
       name: spec.name,
-      slug: slugify(spec.name),
+      slug: spec.slug ?? slugify(spec.name),
       keyPrefix: spec.keyPrefix,
       color: spec.color,
       description: `Tracked board synced with ${repoFull}.`,
@@ -255,7 +256,7 @@ async function main(): Promise<void> {
   for (const [org, spec] of Object.entries(ORG_ROLLUP_BOARDS)) {
     const b = await ensureBoard(workspaceId, {
       name: spec.name,
-      slug: slugify(spec.name),
+      slug: spec.slug ?? slugify(spec.name),
       keyPrefix: spec.keyPrefix,
       color: spec.color,
       description: spec.description,
