@@ -390,7 +390,7 @@ export const featureFamilies: FeatureFamily[] = [
           { title: 'Connect it to any server', body: 'Sign in to projectshq.org or to an installation you host yourself.' },
         ],
         facts: [
-          { term: 'Status', value: 'Release candidate 1.0.0-rc.1' },
+          { term: 'Status', value: 'Release candidate 1.0.0-rc.5' },
           { term: 'Processor', value: 'Apple silicon' },
           { term: 'Download', value: 'GitHub releases, with checksums' },
         ],
