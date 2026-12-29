@@ -82,13 +82,13 @@ describe('unchanged answers', () => {
 
   it('keeps a bounded number and forgets a signed-out account', () => {
     const kept = new KeptAnswers()
-    for (let i = 0; i < 40; i++)
+    for (let i = 0; i < 130; i++)
       kept.keep(`a ${i}`, 'tag', i)
     expect(kept.get('a 0')).toBeUndefined()
-    expect(kept.get('a 39')?.data).toBe(39)
+    expect(kept.get('a 129')?.data).toBe(129)
     kept.keep('b 1', 'tag', 1)
     kept.forget('a ')
-    expect(kept.get('a 39')).toBeUndefined()
+    expect(kept.get('a 129')).toBeUndefined()
     expect(kept.get('b 1')?.data).toBe(1)
   })
 

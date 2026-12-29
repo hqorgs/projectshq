@@ -1,7 +1,7 @@
 // The API marks what clients poll with an ETag. Keeping the last answer beside its
 // tag means one that has not changed costs an empty 304, and comes back as the very
 // same object, so the signals holding it do not redraw anything.
-const KEPT_ANSWERS = 32
+const KEPT_ANSWERS = 120
 
 export interface KeptAnswer {
   etag: string

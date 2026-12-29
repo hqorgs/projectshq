@@ -26,8 +26,11 @@ const PROFILES_KEY = 'projectshq.native.profiles.v1'
 const CACHE_PREFIX = 'projectshq.native.cache.v1.'
 const CACHE_INDEX_KEY = 'projectshq.native.cacheIndex.v1'
 const KEYCHAIN_NAMESPACE = 'projectshq.native.token.'
-const MAX_CACHED_BOARDS = 2
+// Every project is kept, so opening one never waits for the server. What is written per
+// board is what a window can show of each column, not the whole board.
+const MAX_CACHED_BOARDS = 60
 const MAX_CACHED_BOARD_CARDS = 250
+const MAX_CACHED_COLUMN_CARDS = 40
 const MAX_CACHED_DESC_LEN = 160
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000
 const SYNC_REQUEST_TIMEOUT_MS = 45_000
@@ -429,6 +432,8 @@ export interface BoardSnapshot {
   cards: ProjectsCard[]
   sprints: ProjectsSprint[]
   fetchedAt: string
+  /** How many open cards each column holds, on a copy that was saved without all of them. */
+  columnCounts?: Record<number, number>
 }
 
 export interface ProjectsDeployment {
@@ -1482,7 +1487,15 @@ function writeCacheIndex(keys: string[]): void {
  * instead of ballooning to tens of megabytes.
  */
 export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
-  const compactCards: ProjectsCard[] = data.cards.slice(0, MAX_CACHED_BOARD_CARDS).map(c => ({
+  const counts: Record<number, number> = {}
+  const shown = data.cards.filter((card) => {
+    if (card.is_archived)
+      return false
+    counts[card.column_id] = (counts[card.column_id] ?? 0) + 1
+    return counts[card.column_id]! <= MAX_CACHED_COLUMN_CARDS
+  }).slice(0, MAX_CACHED_BOARD_CARDS)
+  const columnCounts = data.columnCounts ?? (shown.length < data.cards.length ? counts : undefined)
+  const compactCards: ProjectsCard[] = shown.map(c => ({
     id: c.id,
     revision: c.revision,
     assignee_user_id: c.assignee_user_id,
@@ -1527,7 +1540,15 @@ export function compactBoardForCache(data: BoardSnapshot): BoardSnapshot {
     cards: compactCards,
     sprints: data.sprints,
     fetchedAt: data.fetchedAt,
+    ...(columnCounts ? { columnCounts } : {}),
   }
+}
+
+/** How many cards a snapshot stands for, counting the ones a saved copy left out. */
+export function boardCardCount(data: BoardSnapshot): number {
+  return data.columnCounts
+    ? Object.values(data.columnCounts).reduce((sum, count) => sum + count, 0)
+    : data.cards.length
 }
 
 export function compactWorkspaceForCache(data: WorkspaceBootstrap): WorkspaceBootstrap {
@@ -1548,6 +1569,12 @@ export function compactWorkspaceForCache(data: WorkspaceBootstrap): WorkspaceBoo
 
 const memoryWorkspaceCache = new Map<string, WorkspaceBootstrap>()
 const memoryBoardCache = new Map<string, BoardSnapshot>()
+/** What each board's saved copy says, so one that has not changed is not written again. */
+const writtenBoards = new Map<string, string>()
+
+function boardFingerprint(compact: BoardSnapshot): string {
+  return JSON.stringify({ ...compact, fetchedAt: '' })
+}
 
 export function saveCachedWorkspace(profileId: string, data: WorkspaceBootstrap): void {
   const compact = compactWorkspaceForCache(data)
@@ -1576,21 +1603,29 @@ export function saveCachedBoard(profileId: string, boardId: number, data: BoardS
   const key = `${CACHE_PREFIX}board.${profileId}.${boardId}`
   // Keep the full snapshot in memory for 0ms board switching without losing >250 cards,
   // while persisting the compacted snapshot asynchronously off the main thread.
+  memoryBoardCache.delete(key)
   memoryBoardCache.set(key, data)
-  if (memoryBoardCache.size > 12) {
+  if (memoryBoardCache.size > MAX_CACHED_BOARDS) {
     const oldest = memoryBoardCache.keys().next().value
     if (oldest)
       memoryBoardCache.delete(oldest)
   }
-  writeCraftStorageAsync(key, JSON.stringify(compactBoardForCache(data)))
+  const compact = compactBoardForCache(data)
+  const fingerprint = boardFingerprint(compact)
+  if (writtenBoards.get(key) !== fingerprint) {
+    writtenBoards.set(key, fingerprint)
+    writeCraftStorageAsync(key, JSON.stringify(compact))
+  }
   const currentIndex = readCacheIndex()
   if (currentIndex[0] !== key) {
     const index = currentIndex.filter(k => k !== key)
     index.unshift(key)
     while (index.length > MAX_CACHED_BOARDS) {
       const evicted = index.pop()
-      if (evicted)
+      if (evicted) {
+        writtenBoards.delete(evicted)
         removeCraftStorage(evicted)
+      }
     }
     writeCacheIndex(index)
   }
@@ -1607,6 +1642,7 @@ export function loadCachedBoard(profileId: string, boardId: number): BoardSnapsh
   try {
     const parsed = JSON.parse(raw) as BoardSnapshot
     memoryBoardCache.set(key, parsed)
+    writtenBoards.set(key, boardFingerprint(parsed))
     return parsed
   }
   catch {
@@ -1625,6 +1661,10 @@ export async function clearProfileCaches(profileId?: string): Promise<number> {
       if (k.startsWith(`${CACHE_PREFIX}board.${profileId}.`))
         memoryBoardCache.delete(k)
     }
+  }
+  for (const key of [...writtenBoards.keys()]) {
+    if (!profileId || key.startsWith(`${CACHE_PREFIX}board.${profileId}.`))
+      writtenBoards.delete(key)
   }
   purgeLegacyLocalStorageDuplicates()
   keptAnswers.forget(profileId ? `${profileId} ` : '')

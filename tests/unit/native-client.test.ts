@@ -35,6 +35,7 @@ import {
   cardBelongsToMember,
   cardEditPatch,
   parseStoryPoints,
+  boardCardCount,
   compactBoardForCache,
   computeBoardHealthScore,
   computeSprintProgress,
@@ -202,7 +203,15 @@ describe('ProjectsHQ native client helpers', () => {
       fetchedAt: '12:00',
     }
     const compact = compactBoardForCache(snapshot)
-    expect(compact.cards.length).toBe(250)
+    // What a window can show of the column, and how many cards the column really holds.
+    expect(compact.cards.length).toBe(40)
+    expect(compact.columnCounts).toEqual({ [sampleCards[0]!.column_id]: 400 })
+    expect(boardCardCount(compact)).toBe(400)
+    // Saving the saved copy again does not mistake it for the whole board.
+    expect(compactBoardForCache(compact).columnCounts).toEqual(compact.columnCounts!)
+    const small = compactBoardForCache({ ...snapshot, cards: manyCards.slice(0, 3) })
+    expect(small.columnCounts).toBeUndefined()
+    expect(boardCardCount(small)).toBe(3)
     expect((compact.cards[0]?.description || '').length).toBeLessThanOrEqual(160)
     expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(snapshot).length / 10)
   })
