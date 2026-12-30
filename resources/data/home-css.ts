@@ -246,6 +246,11 @@ ${HOME} {
   }
   .cta-pill:active { transform: translateY(0) scale(0.985); }
   .cta-pill:focus-visible { outline: 2px solid var(--home-accent); outline-offset: 3px; }
+  /* On the wallpaper the accent ring sits on its own darker shade (1.8:1), so
+     the pills there take the pause button's light ring instead. Important:
+     this sheet is layered, and style.css's unlayered `.site :focus-visible`
+     would otherwise win. */
+  .hero-backdrop .cta-pill:focus-visible { outline-color: #f1f2fb !important; }
   .cta-pill--primary {
     background: var(--pill-bg);
     color: var(--pill-fg);
