@@ -2,11 +2,11 @@
 <style>
 /* A component with client code gets a wrapper, which would otherwise be the box the header sticks to. */
 body.site > div[data-stx-scope] { display: contents; }
-.site-header { position: sticky; top: 0; z-index: 40; background: var(--bg); border-bottom: 1px solid var(--border); }
+.site-header { position: sticky; top: 0; z-index: 40; isolation: isolate; background: var(--bg); border-bottom: 1px solid var(--border); }
 @supports (backdrop-filter: blur(1px)) {
   /* On a pseudo-element, so the menus inside can have a backdrop of their own. */
   .site-header { background: transparent; }
-  .site-header::before { content: ''; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--bg) 86%, transparent); backdrop-filter: saturate(1.4) blur(14px); -webkit-backdrop-filter: saturate(1.4) blur(14px); }
+  .site-header::before { content: ''; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--bg) 94%, transparent); backdrop-filter: saturate(1.5) blur(18px); -webkit-backdrop-filter: saturate(1.5) blur(18px); }
 }
 .site-menu { display: flex; align-items: center; height: 64px; }
 .site-menu-link { padding: 8px 2px 8px 10px; border-radius: 6px; color: var(--text-2); font-size: 14px; font-weight: 500; white-space: nowrap; }

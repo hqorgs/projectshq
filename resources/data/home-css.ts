@@ -193,7 +193,7 @@ ${HOME} {
         right: 0;
         animation: home-nav-reveal linear both;
         animation-timeline: scroll(root block);
-        animation-range: 55svh 80svh;
+        animation-range: 42svh 65svh;
       }
       .site-header:focus-within {
         animation: none;
@@ -334,12 +334,12 @@ ${HOME} {
     margin: 1rem 0 0;
     display: block;
     max-width: 100%;
-    padding: 0.5rem 0.7rem;
+    padding: 0.48rem 0.62rem;
     border-radius: 10px;
     border: 1px solid var(--bento-line);
     background: var(--bento-pane-2);
     color: var(--bento-ink);
-    font: 500 0.72rem/1.4 var(--mono);
+    font: 500 0.65rem/1.4 var(--mono);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
