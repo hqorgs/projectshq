@@ -35,7 +35,7 @@ catch {
 @if(rival)
 <article>
   <header class="mx-auto pt-8 px-5 sm:px-6 max-w-6xl">
-    <nav aria-label="Breadcrumb" class="text-muted text-sm"><ol class="flex flex-wrap gap-2"><li><a class="hover:text-ink" href="/compare">Compare</a></li><li aria-hidden="true">/</li><li class="text-ink" aria-current="page">{{ name }}</li></ol></nav>
+    <nav aria-label="Breadcrumb" class="text-muted text-sm"><ol class="flex flex-wrap gap-2"><li><a class="hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" href="/compare">Compare</a></li><li aria-hidden="true">/</li><li class="text-ink" aria-current="page">{{ name }}</li></ol></nav>
     <h1 class="mt-10 site-title">{{ rival.headline }}</h1>
     <p class="mt-6 site-lead">{{ rival.summary }}</p>
   </header>

@@ -30,7 +30,7 @@ catch {
     <h2 class="font-semibold text-2xl text-ink tracking-tight">{{ group.title }}</h2>
     <ul class="grid gap-5 md:grid-cols-2 mt-7">
       @foreach(group.useCases as item)
-        <li class="flex"><a href="/use-cases/{{ item.slug }}" class="flex flex-col p-7 w-full bg-recessed border border-line rounded-xl site-row">
+        <li class="flex"><a href="/use-cases/{{ item.slug }}" class="flex flex-col p-7 w-full bg-recessed border border-line rounded-xl site-row hover:-translate-y-px hover:shadow-sm active:scale-[0.99] motion-reduce:transform-none">
           <span class="h-5 w-5 text-[var(--accent-text)] {{ item.icon }}" aria-hidden="true"></span>
           <span class="block mt-5 font-semibold text-ink text-xl tracking-tight">{{ item.name }}</span>
           <span class="block mt-2 leading-relaxed text-muted">{{ item.summary }}</span>

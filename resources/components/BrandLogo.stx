@@ -4,7 +4,7 @@
 export const small = $props.size === 'sm'
 </script>
 
-<a href="/" class="inline-flex gap-2.5 items-center shrink-0 rounded-md" aria-label="ProjectsHQ home">
+<a href="/" class="inline-flex gap-2.5 items-center shrink-0 rounded-md transition-opacity duration-150 ease-in-out hover:opacity-80 motion-reduce:transition-none" aria-label="ProjectsHQ home">
   <BrandMark size="{{ small ? 'h-7 w-7' : 'h-8 w-8' }}" />
   <span class="inline-flex gap-1 items-center leading-none">
     <span class="{{ small ? 'text-[15px]' : 'text-[17px]' }} font-semibold tracking-[-0.04em] text-ink">Projects</span>
