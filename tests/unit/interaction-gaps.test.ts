@@ -17,3 +17,11 @@ describe('hover gaps the audit found', () => {
     expect(css).toContain('label:has(> input[type="checkbox"]):hover { opacity: 0.8; }')
   })
 })
+
+describe('focus rings on the hero wallpaper', () => {
+  const home = readFileSync(new URL('../../resources/data/home-css.ts', import.meta.url), 'utf8')
+
+  it('the pills take a light ring that beats the unlayered site ring', () => {
+    expect(home).toContain('.hero-backdrop .cta-pill:focus-visible { outline-color: #f1f2fb !important; }')
+  })
+})
