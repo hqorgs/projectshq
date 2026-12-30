@@ -40,7 +40,7 @@ const open: Array<() => void> = []
 afterAll(() => open.forEach(close => close()))
 
 /** Both windows of the app on one preference store, with the messages one sends reaching the other. */
-function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string, init?: RequestInit) => unknown, craft?: Record<string, unknown> } = {}) {
+function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string, init?: RequestInit) => unknown, craft?: Record<string, unknown>, params?: Record<string, unknown> } = {}) {
   const host = {
     command: (_id: string) => {},
     message: (_message: Record<string, unknown>) => {},
@@ -54,6 +54,7 @@ function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, s
   const screen = mountNativeScreen(code, name, {
     platform: 'macos',
     apiBase: profile.url,
+    params: options.params,
     storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }), ...options.storage },
     globals: { AbortController, URL },
     craft: {
@@ -1019,4 +1020,61 @@ it('edits watched GitHub orgs on mobile and manages PATs, team invitations, and 
     { method: 'POST', path: '/api/workspace/transfer', body: { boardId: 88, teamId: 1, confirm: true } },
   ])
   expect(mobileSettings.mutationErrors).toEqual([])
+}, 30000)
+
+it('opens Settings directly to the requested pane, defers Accounts network calls, and dresses Settings with Glass/Classic parity', async () => {
+  const settings = launch('Settings', {
+    params: { pane: 'interface' },
+    api(path) {
+      if (path.includes('/api/me/tokens'))
+        return { tokens: [] }
+      if (path.includes('/api/version'))
+        return { version: '1.0.0' }
+      return undefined
+    },
+  })
+  await settings.screen.waitFor(() => !!settings.node('interface-style'), 'interface controls ready')
+  const titleNode = settings.screen.find(n => n.props['data-settings-title'] !== undefined)
+  expect(titleNode?.props.text ?? titleNode?.children.join('')).toBe('Interface')
+  // Opening directly to Interface must not fire Accounts network calls.
+  expect(settings.screen.requests.filter(r => r.includes('/api/me/tokens') || r.includes('/api/version') || r.includes('/api/workspace'))).toEqual([])
+
+  // Switching Glass -> Classic updates the Settings window's own pane fill to match Rex.app.
+  const detail = () => settings.screen.find(n => n.props['data-settings-detail'] !== undefined)
+  const glassPaneBg = detail()?.style.backgroundColor
+  settings.screen.press(settings.node('interface-style')!, 'onValueChange', { value: 'classic' })
+  await settings.screen.settle()
+  const classicPaneBg = detail()?.style.backgroundColor
+  expect(classicPaneBg).not.toBe(glassPaneBg)
+
+  // Switching to Accounts hydrates workspace, PATs, and server version on demand.
+  const accountsItem = settings.screen.find(n => n.props['data-settings-item'] === 'workspaces')!
+  settings.screen.press(accountsItem)
+  await settings.screen.waitFor(
+    () => settings.screen.requests.some(r => r.includes('/api/me/tokens')) && settings.screen.requests.some(r => r.includes('/api/version')),
+    'Accounts pane hydrated on demand',
+  )
+  expect(settings.screen.mutationErrors).toEqual([])
+}, 30000)
+
+it('warms secondary desktop views and recent projects during the launch splash window', async () => {
+  const { screen, node } = launch('Main', {
+    api(path) {
+      if (path.includes('/api/me/inbox') || path.includes('/api/inbox'))
+        return { items: [] }
+      if (path.includes('my-issues') || path.includes('/api/me/issues'))
+        return { cards: [], counts: { assigned: 0, created: 0, activity: 0 } }
+      if (path.includes('/api/boards/2'))
+        return website
+      return undefined
+    },
+  })
+  await screen.waitFor(() => !!node('nav-project-2'), 'initial workspace mounted')
+  // During the launch splash window, warming kicks off promptly (< 800ms) instead of idling 1200ms.
+  await screen.waitFor(
+    () => screen.requests.some(r => r.includes('/api/boards/2')) && screen.requests.some(r => r.includes('/api/team/boards')),
+    'secondary views and next project warmed during launch splash',
+    2500,
+  )
+  expect(screen.mutationErrors).toEqual([])
 }, 30000)

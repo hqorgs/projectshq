@@ -4,7 +4,6 @@ import { DESKTOP_INTERFACE_STYLE_OPTIONS, DESKTOP_PANE_MATERIAL_OPTIONS, DESKTOP
 import {
   chooseAppearanceMode,
   desktopAppearance,
-  desktopTheme,
   interfaceOptions,
   lookFromMessage,
   selectCompactSidebar,
@@ -88,14 +87,17 @@ import {
   writeCraftStorage,
 } from '../desktop-sync'
 
-const currentPane = state(getInitialWindowParam('pane') || 'workspaces')
+const currentPane = state(getInitialWindowParam('pane'))
 const systemScheme = state<DesktopScheme>(desktopScheme())
 const look = state(selectedLook())
 const prefs = state<DesktopInterfacePrefs>(shell.load())
 const scheme = derived<DesktopScheme>(() => look().appearanceMode === 'system' ? systemScheme() : look().appearanceMode as DesktopScheme)
 const themeId = derived(() => look()[scheme()])
-const theme = derived(() => desktopAppearance(scheme() === 'dark', themeId()))
-const rexTheme = derived(() => desktopTheme(scheme(), themeId()))
+const theme = derived(() => desktopAppearance(scheme() === 'dark', themeId(), {
+  style: prefs().style,
+  paneMaterial: prefs().paneMaterial,
+  tint: look().tintWindow,
+}))
 const appearanceBusy = state(false)
 const appearanceError = state('')
 const layoutOptions = DESKTOP_TOOLBAR_LAYOUT_OPTIONS.map(option => ({ label: option.label, value: option.value }))
@@ -194,8 +196,11 @@ const newTokenName = state('')
 const tokenBusy = state(false)
 const serverVersionInfo = state<ProjectsServerVersion | null>(null)
 
-function hydrateProfileFields(p: ProjectsProfile | null): void {
+let hydratedRemoteProfileId = ''
+
+function hydrateProfileFields(p: ProjectsProfile | null, fetchRemote = false): void {
   if (!p) {
+    hydratedRemoteProfileId = ''
     profileNameInput.set('')
     profileGhInput.set('')
     myTokens.set([])
@@ -205,6 +210,9 @@ function hydrateProfileFields(p: ProjectsProfile | null): void {
   const cached = loadCachedWorkspace(profileScope(p))
   profileNameInput.set(cached?.user?.name || p.name || '')
   profileGhInput.set(cached?.user?.github_login || '')
+  if (!fetchRemote)
+    return
+  hydratedRemoteProfileId = p.id
   void fetchWorkspace(p).then((ws) => {
     if (profile()?.id !== p.id)
       return
@@ -219,6 +227,19 @@ function hydrateProfileFields(p: ProjectsProfile | null): void {
     if (profile()?.id === p.id)
       serverVersionInfo.set(ver)
   }).catch(() => {})
+}
+
+function handlePaneChange(detail: { id?: string } | string | null | undefined): void {
+  const id = typeof detail === 'string' ? detail : String(detail?.id || '')
+  if (!id)
+    return
+  if (currentPane() !== id)
+    currentPane.set(id)
+  if (id === 'workspaces') {
+    const p = profile()
+    if (p && hydratedRemoteProfileId !== p.id)
+      hydrateProfileFields(p, true)
+  }
 }
 
 async function handleCreateDesktopToken(): Promise<void> {
@@ -361,6 +382,8 @@ function chooseWorkspace(id: string): void {
     return
   profile.set(picked)
   profiles.set(loadProfiles().profiles)
+  hydratedRemoteProfileId = ''
+  hydrateProfileFields(picked, currentPane() === 'workspaces')
   pingSummary.set('')
   const msg = `Switched to ${accountLabel(picked)}.`
   statusNotice.set(msg)
@@ -378,8 +401,11 @@ async function disconnectWorkspace(item: ProjectsProfile): Promise<void> {
   if (!ok)
     return
   removeProfile(item.id)
-  profile.set(activeProfile())
+  const nextActive = activeProfile()
+  profile.set(nextActive)
   profiles.set(loadProfiles().profiles)
+  hydratedRemoteProfileId = ''
+  hydrateProfileFields(nextActive, currentPane() === 'workspaces')
   const msg = `Signed out of ${accountLabel(item)}.`
   statusNotice.set(msg)
   announceForAccessibility(msg)
@@ -454,6 +480,8 @@ async function submitAccount(): Promise<void> {
     })
     profile.set(res.profile)
     profiles.set(loadProfiles().profiles)
+    hydratedRemoteProfileId = ''
+    hydrateProfileFields(res.profile, false)
     formPassword.set('')
     formToken.set('')
     formName.set('')
@@ -584,7 +612,7 @@ onMount(() => {
     if (st)
       desktopUpdateStatus.set(st)
   })
-  hydrateProfileFields(profile())
+  hydrateProfileFields(profile(), false)
   const stopScheme = onDesktopScheme(next => systemScheme.set(next))
   const stopUpdater = onDesktopUpdateChange(next => desktopUpdateStatus.set(next))
   // AppKit sends a menu command to the key window only: the View menu works here too.
@@ -610,8 +638,10 @@ onMount(() => {
         const nextProf = store.profiles.find(p => p.id === store.activeId) ?? store.profiles[0] ?? null
         const prevId = profile()?.id
         profile.set(nextProf)
-        if (reason === 'profile' || nextProf?.id !== prevId)
-          hydrateProfileFields(nextProf)
+        if (reason === 'profile' || nextProf?.id !== prevId) {
+          hydratedRemoteProfileId = ''
+          hydrateProfileFields(nextProf, currentPane() === 'workspaces')
+        }
       }
       if (!reason || reason === 'refresh-interval')
         refreshIntervalSec.set(getRefreshIntervalSec())
@@ -642,7 +672,7 @@ onMount(() => {
 })
 </script>
 
-<SettingsWindow title="ProjectsHQ Settings" :pane="currentPane()" initialPane="workspaces" storageKey="projectshq-settings" :theme="rexTheme()">
+<SettingsWindow title="ProjectsHQ Settings" :pane="currentPane()" storageKey="projectshq-settings" :theme="theme()" @pane="handlePaneChange($event)">
   <template #sidebar>
     <SettingsSidebarGroup>
       <SettingsSidebarItem id="workspaces" label="Accounts" symbol="rectangle.3.group.fill" tone="blue" keywords="accounts workspaces switch" />

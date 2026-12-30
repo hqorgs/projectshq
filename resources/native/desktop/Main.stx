@@ -4739,7 +4739,7 @@ async function refresh(silent = false): Promise<void> {
       void loadMyIssues()
     lastRefreshAt = Date.now()
     loadSucceeded()
-    warmProjects()
+    warmProjects(launch.playing() ? 50 : 1200)
   }
   catch (err) {
     if (!signal.aborted) {
@@ -7407,7 +7407,6 @@ onMount(() => {
   }, 30_000)
 })
 
-onMount(() => launch.play())
 onMount(() => {
   void cleanupLegacyStorageCaches()
   const landing = getDefaultLandingSection()
@@ -7439,9 +7438,13 @@ onMount(() => {
   })
 
   const initial = activeProfile()
+  let initialReady: Promise<unknown> | undefined
   if (initial) {
     hydrateFromCache(initial)
-    void refresh()
+    const hasCachedInitial = Boolean(workspace() && (boardData() || (workspace()?.boards?.length ?? 0) === 0))
+    const firstRefresh = refresh()
+    if (!hasCachedInitial)
+      initialReady = firstRefresh
     void loadInbox(true)
     if (getDockBadgeSource() === 'my-issues')
       void loadMyIssues()
@@ -7450,6 +7453,7 @@ onMount(() => {
   else {
     setNativeDockBadge(0)
   }
+  const stopSplash = launch.play(initialReady ? { ready: initialReady } : undefined)
 
   scheduleAutoRefresh()
 
@@ -7623,6 +7627,7 @@ onMount(() => {
   })
 
   return () => {
+    stopSplash()
     if (clockTimer)
       clearInterval(clockTimer)
     if (autoRefreshTimer)
