@@ -16,7 +16,7 @@
     <div :if="!triageLoading() && triageItems().length > 0" class="flex flex-col">
       <div :for="item in triageItems()" :key="item.id" class="flex flex-col gap-2 px-4 py-3 phq-row phq-cv-row">
         <div class="flex flex-wrap gap-3 items-center justify-between">
-          <button type="button" class="flex sm:flex-1 gap-2.5 items-center min-w-0 w-full sm:w-auto text-left" @click="void openRemoteCard(item.board_id, item)">
+          <button type="button" class="flex sm:flex-1 gap-2.5 items-center min-w-0 w-full sm:w-auto text-left hover:opacity-85 transition-opacity duration-150 ease-in-out motion-reduce:transition-none" @click="void openRemoteCard(item.board_id, item)">
             <span class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
             <span class="shrink-0 text-[11px] text-subtle mono" :text="item.card_key"></span>
             <span class="flex-1 font-medium text-[13px] text-ink truncate" :text="item.title"></span>
@@ -33,7 +33,7 @@
         <div :if="triageDupCardId() === item.id" class="flex flex-col gap-1.5 p-2.5 bg-recessed/60 border border-subtle rounded-md">
           <input type="search" class="px-2.5 h-7 text-xs phq-input" placeholder="Search original issue by key or title…" :value="triageDupQuery()" @input="searchTriageDuplicates(readInputVal($event))">
           <div :if="triageDupResults().length > 0" class="flex flex-col gap-1">
-            <button :for="cand in triageDupResults()" :key="cand.id" type="button" class="flex gap-2 items-center px-2 py-1 text-left text-xs hover:bg-[var(--hover)] rounded" @click="void triageAction(item, 'duplicate', { duplicate_of_card_id: cand.id })">
+            <button :for="cand in triageDupResults()" :key="cand.id" type="button" class="flex gap-2 items-center px-2 py-1 text-left text-xs hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="void triageAction(item, 'duplicate', { duplicate_of_card_id: cand.id })">
               <span class="text-subtle mono" :text="cand.card_key"></span>
               <span class="flex-1 text-ink truncate" :text="cand.title"></span>
               <span class="text-[10px] text-[var(--accent-text)]">Mark duplicate</span>

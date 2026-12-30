@@ -211,7 +211,7 @@
     </div>
     <div class="mt-2.5 px-3 py-2 text-muted text-xs bg-recessed border border-subtle rounded-md mono" :text="'POST ' + webhookUrl() + ' · Events: issues, issue_comment, pull_request, pull_request_review, check_suite'"></div>
     <div class="flex gap-2 items-center justify-between mt-3 pt-2.5 border-subtle border-t">
-      <button type="button" class="text-muted text-xs hover:text-ink" @click="ghDeliveriesOpen.set(!ghDeliveriesOpen()); if (ghDeliveriesOpen()) void loadGhDeliveries()" :text="ghDeliveriesOpen() ? 'Hide recent deliveries' : 'View recent webhook deliveries'"></button>
+      <button type="button" class="text-muted text-xs hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="ghDeliveriesOpen.set(!ghDeliveriesOpen()); if (ghDeliveriesOpen()) void loadGhDeliveries()" :text="ghDeliveriesOpen() ? 'Hide recent deliveries' : 'View recent webhook deliveries'"></button>
       <button :if="ghDeliveriesOpen()" type="button" class="px-2 h-6 text-[11px] btn-ghost" @click="void loadGhDeliveries()">Refresh</button>
     </div>
     <div :if="ghDeliveriesOpen()" class="flex flex-col gap-1.5 mt-2">
