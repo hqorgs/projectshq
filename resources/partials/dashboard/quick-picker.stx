@@ -13,7 +13,7 @@
         :for="(p, idx) in PRIORITY_OPTIONS"
         :key="p"
         type="button"
-        class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+        class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
         :class="quickPickerIndex() === idx ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
         @mouseenter="quickPickerIndex.set(idx)"
         @click="applyQuickPriority(p)"
@@ -34,7 +34,7 @@
         :for="(col, idx) in columns()"
         :key="col.id"
         type="button"
-        class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+        class="flex gap-2.5 items-center justify-between px-2.5 h-8 text-ink rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
         :class="quickPickerIndex() === idx ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
         @mouseenter="quickPickerIndex.set(idx)"
         @click="applyQuickStatus(col.id)"
@@ -51,7 +51,7 @@
     </div>
 
     <div :if="quickPicker()?.kind === 'assignee'" class="flex overflow-y-auto flex-col p-1.5 max-h-64 text-xs phq-scroll">
-      <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink rounded-md" :class="quickPickerIndex() === 0 ? 'bg-[var(--selected)] text-ink' : 'hover:bg-[var(--hover)]'" @mouseenter="quickPickerIndex.set(0)" @click="applyQuickAssignee(null, null)">
+      <button type="button" class="flex gap-2 items-center justify-between px-2.5 h-8 text-muted hover:text-ink rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none" :class="quickPickerIndex() === 0 ? 'bg-[var(--selected)] text-ink' : 'hover:bg-[var(--hover)]'" @mouseenter="quickPickerIndex.set(0)" @click="applyQuickAssignee(null, null)">
         <span>Unassigned</span>
         <span class="flex gap-1.5 items-center">
           <i :if="!quickPickerCard()?.assignee_user_id" class="h-3.5 w-3.5 text-[var(--accent-text)] i-hugeicons-checkmark-circle-02"></i>
@@ -62,7 +62,7 @@
         :for="(m, idx) in members()"
         :key="m.user_id"
         type="button"
-        class="flex gap-2 items-center justify-between px-2.5 h-8 text-ink rounded-md"
+        class="flex gap-2 items-center justify-between px-2.5 h-8 text-ink rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
         :class="quickPickerIndex() === idx + 1 ? 'bg-[var(--selected)]' : 'hover:bg-[var(--hover)]'"
         @mouseenter="quickPickerIndex.set(idx + 1)"
         @click="applyQuickAssignee(m.user_id, m.name)"
@@ -84,7 +84,7 @@
           :for="lbl in quickPickerLabelChoices()"
           :key="lbl.name"
           type="button"
-          class="inline-flex gap-1.5 items-center px-2 py-0.5 text-[11px] border rounded-full transition-colors"
+          class="inline-flex gap-1.5 items-center px-2 py-0.5 text-[11px] border rounded-full transition-all duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
           :class="(quickPickerCard()?.labels || []).some(l => l.name.toLowerCase() === lbl.name.toLowerCase()) ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-muted hover:text-ink hover:bg-[var(--hover)]'"
           @click="toggleQuickLabel(lbl.name)"
         >

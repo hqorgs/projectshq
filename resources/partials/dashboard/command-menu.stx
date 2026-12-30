@@ -31,9 +31,9 @@
         <option value="started">In Progress</option>
         <option value="completed">Completed</option>
       </select>
-      <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetHasPr() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetHasPr.set(!cmdFacetHasPr()); runCommandFacetSearch()">Has PR</button>
-      <button type="button" class="px-2 h-6 border rounded-full transition-colors" :class="cmdFacetArchived() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink'" @click="cmdFacetArchived.set(!cmdFacetArchived()); runCommandFacetSearch()">Archived</button>
-      <button :if="cmdFacetPriority() || cmdFacetState() || cmdFacetHasPr() || cmdFacetArchived()" type="button" class="ml-auto px-2 h-6 text-[11px] text-subtle hover:text-ink" @click="resetCommandFacets()">Clear facets</button>
+      <button type="button" class="px-2 h-6 border rounded-full transition-all duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="cmdFacetHasPr() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'" @click="cmdFacetHasPr.set(!cmdFacetHasPr()); runCommandFacetSearch()">Has PR</button>
+      <button type="button" class="px-2 h-6 border rounded-full transition-all duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="cmdFacetArchived() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'" @click="cmdFacetArchived.set(!cmdFacetArchived()); runCommandFacetSearch()">Archived</button>
+      <button :if="cmdFacetPriority() || cmdFacetState() || cmdFacetHasPr() || cmdFacetArchived()" type="button" class="ml-auto px-2 h-6 text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="resetCommandFacets()">Clear facets</button>
     </div>
 
     <div class="flex overflow-y-auto flex-col gap-0.5 p-1.5 max-h-80 phq-scroll">
@@ -45,7 +45,7 @@
         ></div>
         <button
           type="button"
-          class="flex gap-2.5 items-center px-2.5 h-8 w-full text-[13px] text-left rounded-md transition-colors"
+          class="flex gap-2.5 items-center px-2.5 h-8 w-full text-[13px] text-left rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
           :class="commandIndex() === idx ? 'bg-[var(--selected)] text-ink' : 'text-muted hover:bg-[var(--hover)] hover:text-ink'"
           @mouseenter="commandIndex.set(idx)"
           @click="runCommandItem(item)"

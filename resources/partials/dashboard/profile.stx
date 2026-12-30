@@ -2,11 +2,11 @@
   <div class="flex flex-col gap-3 p-5 w-full phq-popover" :class="profileTab() === 'appearance' ? 'max-w-2xl' : 'max-w-lg'">
     <div class="flex items-center justify-between">
       <div class="flex gap-1 items-center p-0.5 text-xs bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'profile' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('profile')">Profile</button>
-        <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'appearance' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('appearance')">Appearance</button>
-        <button type="button" class="px-2.5 h-6 rounded" :class="profileTab() === 'tokens' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" @click="profileTab.set('tokens'); void loadMyTokens()">API Tokens</button>
+        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="profileTab() === 'profile' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="profileTab.set('profile')">Profile</button>
+        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="profileTab() === 'appearance' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="profileTab.set('appearance')">Appearance</button>
+        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="profileTab() === 'tokens' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="profileTab.set('tokens'); void loadMyTokens()">API Tokens</button>
       </div>
-      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="profileModalOpen.set(false)">&times;</button>
+      <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Close" @click="profileModalOpen.set(false)">&times;</button>
     </div>
 
     <div :if="profileTab() === 'appearance'" class="flex overflow-y-auto flex-col gap-4 pr-1 max-h-[70vh] text-xs phq-scroll">
@@ -16,9 +16,9 @@
           <div class="text-[11px] text-muted">Follow your system appearance or lock light or dark mode.</div>
         </div>
         <div class="flex gap-1 items-center p-0.5 bg-recessed border border-line rounded-md" role="group" aria-label="Color mode">
-          <button type="button" class="px-2.5 h-7 rounded" :class="themePreference() === 'auto' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'auto' ? 'true' : 'false'" @click="setColorModePreference('auto')">System</button>
-          <button type="button" class="px-2.5 h-7 rounded" :class="themePreference() === 'light' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'light' ? 'true' : 'false'" @click="setColorModePreference('light')">Light</button>
-          <button type="button" class="px-2.5 h-7 rounded" :class="themePreference() === 'dark' ? 'bg-surface text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'dark' ? 'true' : 'false'" @click="setColorModePreference('dark')">Dark</button>
+          <button type="button" class="px-2.5 h-7 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="themePreference() === 'auto' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'auto' ? 'true' : 'false'" @click="setColorModePreference('auto')">System</button>
+          <button type="button" class="px-2.5 h-7 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="themePreference() === 'light' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'light' ? 'true' : 'false'" @click="setColorModePreference('light')">Light</button>
+          <button type="button" class="px-2.5 h-7 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="themePreference() === 'dark' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="themePreference() === 'dark' ? 'true' : 'false'" @click="setColorModePreference('dark')">Dark</button>
         </div>
       </div>
 

@@ -2,12 +2,12 @@
   <form class="flex flex-col gap-3 p-5 max-w-lg w-full phq-popover" @submit="submitBoardImport" @dragover.prevent @drop="handleImportDrop($event)">
     <div class="flex items-center justify-between">
       <h2 class="font-semibold text-ink text-sm" :text="'Import Issues into ' + (activeBoard()?.name || 'Board')"></h2>
-      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="importModalOpen.set(false)">&times;</button>
+      <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Close" @click="importModalOpen.set(false)">&times;</button>
     </div>
     <div class="flex flex-wrap gap-2 items-center justify-between text-xs">
       <div class="flex items-center p-0.5 bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2.5 h-6 rounded" :class="importFormat() === 'csv' ? 'bg-surface text-ink font-medium' : 'text-subtle'" @click="importFormat.set('csv')">CSV</button>
-        <button type="button" class="px-2.5 h-6 rounded" :class="importFormat() === 'json' ? 'bg-surface text-ink font-medium' : 'text-subtle'" @click="importFormat.set('json')">JSON</button>
+        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="importFormat() === 'csv' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="importFormat.set('csv')">CSV</button>
+        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="importFormat() === 'json' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="importFormat.set('json')">JSON</button>
       </div>
       <label class="px-2.5 py-1 text-[11px] cursor-pointer btn-ghost">
         <span>Upload or drop .csv / .json</span>

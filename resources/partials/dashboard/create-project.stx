@@ -2,7 +2,7 @@
   <form class="flex flex-col gap-4 p-5 max-w-md w-full phq-popover" @submit="submitNewBoard">
     <div class="flex items-center justify-between">
       <h2 class="font-semibold text-base">Create Project</h2>
-      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newBoardOpen.set(false)">&times;</button>
+      <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Close" @click="newBoardOpen.set(false)">&times;</button>
     </div>
 
     <div class="flex flex-col gap-1">
@@ -22,7 +22,7 @@
             :for="swatch in PRESET_COLORS"
             :key="swatch"
             type="button"
-            class="h-5 w-5 rounded-full transition-transform"
+            class="h-5 w-5 rounded-full transition-transform duration-150 ease-in-out hover:scale-110 active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
             :style="'background: ' + swatch + (newBoardColor() === swatch ? '; box-shadow: 0 0 0 2px var(--panel), 0 0 0 3.5px ' + swatch : '')"
             :aria-label="'Project color ' + swatch"
             @click="newBoardColor.set(swatch)"

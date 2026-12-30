@@ -2,7 +2,7 @@
   <form class="flex flex-col gap-4 p-5 max-w-md w-full phq-popover" @submit="submitNewTeam">
     <div class="flex items-center justify-between">
       <h2 class="font-semibold text-base">Create Team Workspace</h2>
-      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="newTeamOpen.set(false)">&times;</button>
+      <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Close" @click="newTeamOpen.set(false)">&times;</button>
     </div>
 
     <p class="text-muted text-xs">Share projects, cycles, GitHub repositories, and live updates with your teammates.</p>

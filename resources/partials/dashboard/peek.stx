@@ -8,7 +8,7 @@
       </div>
       <div class="flex gap-1.5 items-center">
         <button type="button" data-initial-focus="true" class="px-2.5 h-7 text-xs btn-primary" @click="openPeekInDrawer()">Open Full Issue</button>
-        <button type="button" class="px-1 text-subtle hover:text-ink" aria-label="Close peek" @click="peekCardId.set(null)">&times;</button>
+        <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Close peek" @click="peekCardId.set(null)">&times;</button>
       </div>
     </div>
     <h3 class="font-semibold text-base text-ink" :text="peekCard()?.title || ''"></h3>

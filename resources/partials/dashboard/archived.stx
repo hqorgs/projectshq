@@ -6,7 +6,7 @@
         <h2 class="font-semibold text-ink text-sm">Archived Issues</h2>
         <span class="text-[11px] text-subtle mono" :text="String(archivedCards().length)"></span>
       </div>
-      <button type="button" class="text-subtle hover:text-ink" data-initial-focus="true" aria-label="Close" @click="archivedDrawerOpen.set(false)">&times;</button>
+      <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" data-initial-focus="true" aria-label="Close" @click="archivedDrawerOpen.set(false)">&times;</button>
     </div>
     <input
       :if="!archivedLoading() && archivedCards().length > 5"

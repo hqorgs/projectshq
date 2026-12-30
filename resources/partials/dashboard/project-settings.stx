@@ -2,7 +2,7 @@
   <form class="flex overflow-y-auto flex-col gap-3.5 p-5 max-h-[88dvh] max-w-md w-full phq-popover phq-scroll" @submit="submitProjectSettings">
     <div class="flex items-center justify-between">
       <h2 class="font-semibold text-ink text-sm">Project Settings</h2>
-      <button type="button" class="text-subtle hover:text-ink" aria-label="Close" @click="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">&times;</button>
+      <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Close" @click="projectSettingsOpen.set(false); archiveBoardConfirm.set(false)">&times;</button>
     </div>
     <div class="flex flex-col gap-1">
       <label class="text-[11px] text-subtle" for="editBoardName">Project name</label>
@@ -19,7 +19,7 @@
           :for="swatch in PRESET_COLORS"
           :key="swatch"
           type="button"
-          class="h-5 w-5 rounded-full transition-transform"
+          class="h-5 w-5 rounded-full transition-transform duration-150 ease-in-out hover:scale-110 active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
           :style="'background: ' + swatch + (editBoardColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px ' + swatch : '')"
           :aria-label="'Project color ' + swatch"
           @click="editBoardColor.set(swatch)"
@@ -36,14 +36,14 @@
     <div class="flex flex-col gap-2 pt-2 border-subtle border-t">
       <div class="flex items-center justify-between">
         <span class="font-medium text-[11px] text-subtle">Issue Templates</span>
-        <button type="button" class="text-[11px] text-[var(--accent-text)] hover:underline" @click="projectSettingsOpen.set(false); labelsModalOpen.set(true)">Manage Workspace Labels</button>
+        <button type="button" class="text-[11px] text-[var(--accent-text)] underline-offset-4 hover:underline hover:opacity-80 transition-all duration-150 ease-in-out motion-reduce:transition-none" @click="projectSettingsOpen.set(false); labelsModalOpen.set(true)">Manage Workspace Labels</button>
       </div>
       <div :if="boardTemplates().length > 0" class="flex overflow-y-auto flex-col gap-1 max-h-28 phq-scroll">
         <div :for="tpl in boardTemplates()" :key="tpl.id" class="flex gap-2 items-center justify-between px-2 py-1 text-xs bg-recessed/60 border border-subtle rounded">
           <span class="flex-1 font-medium text-ink truncate" :text="tpl.name"></span>
           <span class="text-[10px] text-subtle mono" :text="tpl.default_priority + ' · ' + tpl.default_card_type"></span>
-          <button type="button" class="text-[11px] text-subtle hover:text-ink" @click="startEditBoardTemplate(tpl)">Edit</button>
-          <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete template" @click="void deleteBoardTemplateItem(tpl)">&times;</button>
+          <button type="button" class="text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="startEditBoardTemplate(tpl)">Edit</button>
+          <button type="button" class="text-subtle hover:text-[var(--danger)] transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Delete template" @click="void deleteBoardTemplateItem(tpl)">&times;</button>
         </div>
       </div>
       <div class="grid gap-1.5 grid-cols-2">
