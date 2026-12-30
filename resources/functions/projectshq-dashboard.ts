@@ -412,7 +412,7 @@ export function renderMarkdownSafe(markdown: string | null | undefined): string 
   const flushCode = () => {
     const codeText = escapeHtml(codeLines.join('\n'))
     const label = escapeHtml(codeLang || 'code')
-    out.push(`<div class="phq-code-wrap"><div class="phq-code-bar"><span>${label}</span><button type="button" class="hover:text-ink" data-copy-code="1">Copy</button></div><pre><code>${codeText}</code></pre></div>`)
+    out.push(`<div class="phq-code-wrap"><div class="phq-code-bar"><span>${label}</span><button type="button" class="hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" data-copy-code="1">Copy</button></div><pre><code>${codeText}</code></pre></div>`)
     codeLines = []
     codeLang = ''
   }

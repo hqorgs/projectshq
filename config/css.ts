@@ -277,6 +277,8 @@ const themeCss = [
   `.phq-skip-link:focus { top: 8px; }`,
   `.phq-code-wrap { position: relative; margin: 0.6em 0; }`,
   `.phq-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; background: var(--panel-2); font-family: var(--mono); font-size: 10px; color: var(--text-3); }`,
+  `.phq-code-bar button { transition: color 150ms ease-in-out; }`,
+  `.phq-code-bar button:hover { color: var(--text); }`,
   `.phq-code-wrap pre { margin: 0; border-radius: 0 0 6px 6px; }`,
   `button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }`,
   `@media (forced-colors: active) { .phq-input:focus, button:focus-visible { outline: 2px solid Highlight; } }`,
@@ -303,6 +305,17 @@ export default {
     './node_modules/@stacksjs/error-handling/dist/views/**/*.{stx,html}',
   ],
   minify: false,
+  theme: {
+    colors: {
+      ink: 'var(--text)',
+      muted: 'var(--text-2)',
+      line: 'var(--border)',
+      canvas: 'var(--bg)',
+      sidebar: 'var(--sidebar-bg)',
+      surface: 'var(--panel)',
+      recessed: 'var(--panel-2)',
+    },
+  },
   preflights: [
     {
       getCSS: () => themeCss,
