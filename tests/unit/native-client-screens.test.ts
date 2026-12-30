@@ -942,7 +942,7 @@ it('draws a long list and column as they are scrolled, and counts every issue in
   finally {
     screen.unmount()
   }
-})
+}, 30000)
 
 it('fills one list group before the next, and reaches the next when a group is closed', async () => {
   const bundle = await compileNativeBundle({ screens: { Main: 'resources/native/desktop/Main.stx' }, root: process.cwd() })

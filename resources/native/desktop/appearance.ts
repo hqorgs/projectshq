@@ -28,6 +28,8 @@ const INDIGO: Readonly<Record<DesktopScheme, DesktopBadgeTones>> = {
 
 const appearance = createDesktopAppearance({
   ...io,
+  // chooseAppearanceMode and settleAppearanceMode await craft.desktop.appearance directly so rejected writes can roll back.
+  hostAppearance: null,
   defaults: { light: 'merino-light', dark: 'ink-meridian' },
   surfaces: 'wash',
   brand: {
