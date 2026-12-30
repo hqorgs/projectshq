@@ -176,6 +176,9 @@ const themeCss = [
   `.phq-nav-item-active > i { color: var(--accent-text); }`,
   `.phq-nav-item:hover { background: var(--hover); color: var(--text); }`,
   `.phq-nav-item-active, .phq-nav-item-active:hover { background: var(--selected); color: var(--text); }`,
+  // A project's icon, on the same lit plate as in the Mac app.
+  `.phq-project-icon { display: flex; align-items: center; justify-content: center; width: 18px; height: 14px; border-radius: 4px; box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--edge) 55%, transparent), inset 0 0.5px 0 rgba(255, 255, 255, 0.4), 0 1px 1.5px rgba(0, 0, 0, 0.16); }`,
+  `.phq-project-icon > svg { width: 11px; height: 11px; }`,
   `.phq-row-tool { display: flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 5px; color: var(--text-3); }`,
   `.phq-row-tool:hover { background: var(--hover); color: var(--text); }`,
   `.phq-hover-check { width: 0; margin-right: -6px; opacity: 0; }`,

@@ -7384,8 +7384,8 @@ const LAUNCH_GLYPHS = [
 const launch = useLaunchSplash(() => ({
   scheme: scheme(),
   backgroundHex: theme().backgroundHex || '#121214',
-  darkStartRgb: [18, 21, 56],
-  lightStartRgb: [18, 21, 56],
+  darkStartRgb: [16, 17, 20],
+  lightStartRgb: [16, 17, 20],
   glyphs: LAUNCH_GLYPHS,
   stageWidth: 296,
 }))
@@ -10020,5 +10020,5 @@ onMount(() => {
     </View>
   </DesktopSidebarPopover>
 </DesktopLayout>
-  <NativeLaunchSplash :splash="splash()" baseBgClass="bg-[#121538]" :stageWidth="296" :wordmarkWidth="210" />
+  <NativeLaunchSplash :splash="splash()" iconSource="bundle://AppIcon.icns" baseBgClass="bg-[#101114]" :stageWidth="296" :wordmarkWidth="210" />
 </DesktopWindow>

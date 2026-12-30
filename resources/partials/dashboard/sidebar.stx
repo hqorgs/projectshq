@@ -178,7 +178,7 @@
           :class="activeBoard()?.id === b.id ? 'phq-nav-item-active' : ''"
           @click="selectBoard(b.id, true)"
         >
-          <span class="shrink-0 mx-[3px] h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+          <span class="flex items-center shrink-0" :html="projectIconHtml(b)"></span>
           <span class="flex-1 truncate" :text="b.name"></span>
           <span class="flex gap-1.5 items-center shrink-0 group-hover:invisible">
             <i :if="pinnedBoardIdSet().has(b.id)" class="h-3 w-3 text-[var(--warn)] i-hugeicons-star" title="Pinned"></i>

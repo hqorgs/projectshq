@@ -26,7 +26,7 @@
       @click="selectBoard(b.id, true); activeSection.set('board')"
     >
       <div class="flex flex-1 gap-2.5 items-center min-w-0">
-        <span class="shrink-0 h-2.5 w-2.5 rounded-full" :style="'background: ' + b.color"></span>
+        <span class="flex items-center shrink-0" :html="projectIconHtml(b)"></span>
         <span class="shrink-0 text-[11px] text-subtle mono" :text="b.key_prefix"></span>
         <span class="font-medium text-[13px] text-ink truncate" :text="b.name"></span>
         <span :if="b.github_repo_full_name" class="hidden md:inline-flex mono phq-chip" :text="b.github_repo_full_name || ''"></span>

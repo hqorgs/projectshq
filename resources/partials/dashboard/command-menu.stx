@@ -50,7 +50,7 @@
           @mouseenter="commandIndex.set(idx)"
           @click="runCommandItem(item)"
         >
-          <span :if="item.color" class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + item.color"></span>
+          <span :if="item.project" class="flex items-center shrink-0" :html="projectIconHtml(item.project || { name: '' })"></span>
           <span :if="item.column" class="flex items-center shrink-0" :html="statusIconSvg(item.column)"></span>
           <span :if="!item.column && item.priority" class="flex items-center shrink-0" :html="priorityIconSvg(item.priority)"></span>
           <i :if="item.icon" class="shrink-0 h-3.5 w-3.5 text-subtle" :class="item.icon"></i>

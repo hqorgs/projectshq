@@ -36,9 +36,9 @@ const AMBER: MarkTones = { top: '#ffc46b', middle: '#f7a541', bottom: '#dd8420',
 
 const marks = {
   projectshq: {
-    viewBox: '0 0 24 24',
-    markup: '<rect x="1" y="2" width="6.4" height="20" rx="1.8" fill="#ffffff"/><rect x="8.8" y="2" width="6.4" height="14" rx="1.8" fill="#dfe1ff"/><rect x="16.6" y="2" width="6.4" height="9.5" rx="1.8" fill="#c3c7ff"/>',
-    tones: { top: '#737aff', middle: '#4a52d6', bottom: '#2c3194', edge: '#1a1e5e' },
+    viewBox: '16 13.5 33 37',
+    markup: '<rect x="17.5" y="15" width="9" height="34" rx="4.5" fill="#121317"/><rect x="29.5" y="15" width="18" height="20" rx="6.5" fill="#121317"/>',
+    tones: PAPER,
   },
   bughq: {
     viewBox: '10 8 42 47',
@@ -196,4 +196,18 @@ export function projectMark(project: MarkedProject): ProjectMark {
   if (!mark)
     letterMarks.set(key, mark = letterMark(project.name, project.color))
   return mark
+}
+
+const drawnIcons = new Map<ProjectMark, string>()
+
+/** A project's icon for a web page: its mark on the plate the Mac app draws. */
+export function projectIconHtml(project: MarkedProject): string {
+  const mark = projectMark(project)
+  let html = drawnIcons.get(mark)
+  if (!html) {
+    const { top, middle, bottom, edge } = mark.tones
+    html = `<span class="phq-project-icon" style="background: linear-gradient(${top}, ${middle} 45%, ${bottom}); --edge: ${edge}"><svg viewBox="${mark.viewBox}" aria-hidden="true">${mark.markup}</svg></span>`
+    drawnIcons.set(mark, html)
+  }
+  return html
 }

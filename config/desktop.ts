@@ -34,8 +34,13 @@ const config: DesktopConfig = {
       titlebarStyle: 'transparent',
       trafficLights: [18, 18],
     },
+    // The flat icon. The Dock's own, which follows light and dark, is in Assets.car: see scripts/app-icon.sh.
     icon: 'resources/desktop/icon.png',
-    assets: { sidebar: 'resources/desktop/sidebar', 'launch-lockup.png': 'resources/desktop/launch-lockup.png' },
+    assets: {
+      'sidebar': 'resources/desktop/sidebar',
+      'launch-lockup.png': 'resources/desktop/launch-lockup.png',
+      'Assets.car': 'resources/desktop/Assets.car',
+    },
     sandbox: true,
     entitlements: {
       'com.apple.security.files.user-selected.read-write': true,
@@ -43,6 +48,7 @@ const config: DesktopConfig = {
       'com.apple.security.cs.allow-jit': true,
     },
     infoPlist: {
+      CFBundleIconName: 'AppIcon',
       NSHumanReadableCopyright: '© 2026 ProjectsHQ',
     },
     dockMenu: [

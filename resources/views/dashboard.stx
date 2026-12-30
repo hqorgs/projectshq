@@ -91,6 +91,8 @@ import {
 } from '../functions/projectshq-api'
 
 import { loadBoardPages } from '../shared/board'
+import type { MarkedProject } from '../shared/project-marks'
+import { projectIconHtml } from '../shared/project-marks'
 import { coalesce, sameList } from '../shared/revalidate'
 import type { BulkResult, Deployment, RepoSync, SyncSummary } from '../shared/contracts'
 import type {
@@ -1236,7 +1238,7 @@ interface CommandItem {
   label: string
   meta?: string
   shortcut?: string
-  color?: string
+  project?: MarkedProject
   icon?: string
   priority?: string
   column?: PhqColumn
@@ -1344,7 +1346,7 @@ const commandItems = derived((): CommandItem[] => {
         group: 'Projects',
         label: b.name,
         meta: b.key_prefix,
-        color: b.color || undefined,
+        project: b,
         run: () => { selectBoard(b.id, true); activeSection.set('board') },
       })
     }

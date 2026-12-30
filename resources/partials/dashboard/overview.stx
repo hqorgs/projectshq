@@ -28,7 +28,7 @@
         <div class="flex-1 min-w-0">
           <div class="flex flex-wrap gap-2 items-center mb-1.5">
             <span class="phq-chip">
-              <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + (activeBoard()?.color || 'var(--accent)')"></span>
+              <span :if="activeBoard()" class="flex items-center shrink-0" :html="projectIconHtml(activeBoard() || { name: '' })"></span>
               <span class="text-ink" :text="activeBoard()?.name || workspace()?.name || 'Workspace'"></span>
             </span>
             <button
@@ -82,7 +82,7 @@
   <!-- Inline Quick Capture Bar -->
   <form :if="activeBoard() && columns().length > 0" class="flex flex-wrap gap-2 items-center p-2.5 panel" @submit="submitOverviewQuickCapture">
     <span class="mono phq-chip">
-      <span class="h-1.5 w-1.5 rounded-full" :style="'background: ' + (activeBoard()?.color || 'var(--accent)')"></span>
+      <span :if="activeBoard()" class="flex items-center shrink-0" :html="projectIconHtml(activeBoard() || { name: '' })"></span>
       <span :text="activeBoard()?.key_prefix || 'BOARD'"></span>
     </span>
     <input
@@ -266,7 +266,7 @@
           >
             <div class="flex gap-2 items-center justify-between">
               <span class="flex gap-2 items-center min-w-0 font-medium text-[13px] text-ink">
-                <span class="shrink-0 h-2 w-2 rounded-full" :style="'background: ' + b.color"></span>
+                <span class="flex items-center shrink-0" :html="projectIconHtml(b)"></span>
                 <span class="truncate" :text="b.name"></span>
               </span>
               <span class="shrink-0 text-[10px] text-subtle mono" :text="b.key_prefix"></span>

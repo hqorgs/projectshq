@@ -82,6 +82,21 @@ describe('brand icons', () => {
     expect(png('public/apple-touch-icon.png')).toEqual({ width: 180, height: 180, alpha: false })
   })
 
+  it('gives the Mac app the website\'s mark and its light and dark colors', () => {
+    const svg = readFileSync('public/favicon.svg', 'utf8')
+    const website = (name: string) => [...svg.matchAll(new RegExp(`\\.${name} \\{ fill: #(\\w{6})`, 'g'))].map(match => match[1])
+    const icon = JSON.parse(readFileSync('resources/desktop/AppIcon.icon/icon.json', 'utf8'))
+    const fills = (item: { 'fill-specializations': { appearance?: string, value: { solid: string } }[] }) => item['fill-specializations']
+      .filter(fill => fill.appearance !== 'tinted')
+      .map(fill => fill.value.solid.replace('srgb:', '').split(',').slice(0, 3).map(part => Math.round(Number(part) * 255).toString(16).padStart(2, '0')).join(''))
+    expect(fills(icon)).toEqual(website('tile'))
+    expect(fills(icon.groups[0].layers[0])).toEqual(website('mark'))
+    // The same two shapes, drawn on Apple's 1024 grid.
+    const sizes = (text: string) => [...text.matchAll(/width="([\d.]+)" height="([\d.]+)" rx="([\d.]+)"/g)].slice(-2).map(match => match.slice(1).map(Number))
+    const mark = sizes(readFileSync('resources/desktop/AppIcon.icon/Assets/mark.svg', 'utf8'))
+    expect(mark.map(shape => shape.map(side => Math.round(side / 17.92 * 10) / 10))).toEqual(sizes(svg))
+  })
+
   it('draws the same mark in the component and in the files', () => {
     const shapes = (path: string) => [...readFileSync(path, 'utf8').matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="([\d.]+)"/g)].map(match => match.slice(1).join(' ')).slice(-2)
     const mark = ['17.5 15 9 34 4.5', '29.5 15 18 20 6.5']

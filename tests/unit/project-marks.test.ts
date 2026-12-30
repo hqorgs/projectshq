@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { rowKeeper } from '../../resources/shared/keep-rows'
-import { projectMark } from '../../resources/shared/project-marks'
+import { projectIconHtml, projectMark } from '../../resources/shared/project-marks'
 
 describe('project icons', () => {
   it('knows a project by its repository, whatever it is called', () => {
@@ -25,6 +26,17 @@ describe('project icons', () => {
     expect(projectMark({ name: '<b>', color: 'tomato' }).markup).toContain('>B</text>')
     expect(projectMark({ name: '  ' }).markup).toContain('>#</text>')
     expect(projectMark({ name: 'mobile', color: '#1e3a8a' })).toBe(dark)
+  })
+})
+
+describe('project icons on the web', () => {
+  it('draws the website\'s own mark for ProjectsHQ, and nothing a name could break out of', () => {
+    const mark = [...readFileSync('public/favicon.svg', 'utf8').matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" rx="([\d.]+)"/g)].slice(-2).map(match => match[0])
+    const html = projectIconHtml({ name: 'ProjectsHQ', github_repo_full_name: 'hqorgs/projectshq' })
+    expect(mark).toHaveLength(2)
+    for (const shape of mark)
+      expect(html).toContain(shape)
+    expect(projectIconHtml({ name: '"><script>', color: '"><img>' })).not.toMatch(/<script|<img/)
   })
 })
 
