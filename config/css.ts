@@ -275,6 +275,12 @@ const themeCss = [
   `.phq-md img { max-width: 100%; border-radius: 6px; border: 1px solid var(--border); margin: 0.5em 0; }`,
   `.phq-skip-link { position: fixed; left: 8px; top: -48px; z-index: 80; padding: 6px 12px; border-radius: 6px; background: var(--accent); color: var(--accent-ink); font-size: 12px; font-weight: 600; transition: top 150ms ease-in-out, background-color 150ms ease-in-out; }`,
   `.phq-skip-link:focus { top: 8px; }`,
+  `.phq-skip-link:hover { text-decoration: underline; text-underline-offset: 3px; }`,
+  // The framework's sign-in form draws its remember-me label with no hover of
+  // its own; this fades any label that wraps a checkbox so the row reads as
+  // the control it is.
+  `label:has(> input[type="checkbox"]) { transition: color 150ms ease-in-out, opacity 150ms ease-in-out; }`,
+  `label:has(> input[type="checkbox"]):hover { opacity: 0.8; }`,
   `.phq-code-wrap { position: relative; margin: 0.6em 0; }`,
   `.phq-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; background: var(--panel-2); font-family: var(--mono); font-size: 10px; color: var(--text-3); }`,
   `.phq-code-bar button { transition: color 150ms ease-in-out; }`,
