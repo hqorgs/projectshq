@@ -1,4 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
 import { describe, expect, it } from 'bun:test'
 import { competitors } from '../../resources/data/competitors'
 import { features } from '../../resources/data/features'
@@ -80,6 +81,89 @@ describe('brand icons', () => {
   it('keeps the app icon square and opaque, which the App Store requires', () => {
     expect(png('resources/desktop/icon.png')).toEqual({ width: 1024, height: 1024, alpha: false })
     expect(png('public/apple-touch-icon.png')).toEqual({ width: 180, height: 180, alpha: false })
+    expect(png('public/app-icon-192.png')).toEqual({ width: 192, height: 192, alpha: false })
+    expect(png('public/app-icon-512.png')).toEqual({ width: 512, height: 512, alpha: false })
+  })
+
+  it('matches favicon.ico, apple-touch-icon, and PWA icons to the Mac/iOS app icon palette', () => {
+    function sampleRgb(buf: Buffer, rx: number, ry: number): string {
+      const width = buf.readUInt32BE(16)
+      const height = buf.readUInt32BE(20)
+      const colorType = buf[25]
+      const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1
+      const idats: Buffer[] = []
+      let off = 8
+      while (off < buf.length) {
+        const len = buf.readUInt32BE(off)
+        const type = buf.subarray(off + 4, off + 8).toString('ascii')
+        if (type === 'IDAT')
+          idats.push(buf.subarray(off + 8, off + 8 + len))
+        off += 12 + len
+      }
+      const raw = inflateSync(Buffer.concat(idats))
+      const stride = width * bpp
+      const recon = Buffer.alloc(height * stride)
+      for (let y = 0; y < height; y++) {
+        const filter = raw[y * (stride + 1)]
+        const rowIn = y * (stride + 1) + 1
+        const rowOut = y * stride
+        for (let x = 0; x < stride; x++) {
+          const a = x >= bpp ? recon[rowOut + x - bpp] : 0
+          const b = y > 0 ? recon[rowOut - stride + x] : 0
+          const c = x >= bpp && y > 0 ? recon[rowOut - stride + x - bpp] : 0
+          let val = raw[rowIn + x]
+          if (filter === 1)
+            val = (val + a) & 255
+          else if (filter === 2)
+            val = (val + b) & 255
+          else if (filter === 3)
+            val = (val + ((a + b) >> 1)) & 255
+          else if (filter === 4) {
+            const p = a + b - c
+            const pa = Math.abs(p - a)
+            const pb = Math.abs(p - b)
+            const pc = Math.abs(p - c)
+            const pr = pa <= pb && pa <= pc ? a : (pb <= pc ? b : c)
+            val = (val + pr) & 255
+          }
+          recon[rowOut + x] = val
+        }
+      }
+      const px = Math.floor(width * rx)
+      const py = Math.floor(height * ry)
+      const i = py * stride + px * bpp
+      return `#${[recon[i], recon[i + 1], recon[i + 2]].map(v => v.toString(16).padStart(2, '0')).join('')}`
+    }
+
+    const expected = { bg: '#ffffff', mark: '#121317' }
+    for (const path of [
+      'resources/desktop/icon.png',
+      'public/apple-touch-icon.png',
+      'public/app-icon-192.png',
+      'public/app-icon-512.png',
+      'public/email-mark.png',
+    ]) {
+      const buf = readFileSync(path)
+      expect({ path, bg: sampleRgb(buf, 0.14, 0.5), mark: sampleRgb(buf, 0.31, 0.5) }).toEqual({ path, ...expected })
+    }
+
+    const ico = readFileSync('public/favicon.ico')
+    const count = ico.readUInt16LE(4)
+    expect(count).toBeGreaterThanOrEqual(3)
+    const sizes: number[] = []
+    for (let i = 0; i < count; i++) {
+      const off = 6 + i * 16
+      sizes.push(ico[off] || 256)
+      const size = ico.readUInt32LE(off + 8)
+      const imgOff = ico.readUInt32LE(off + 12)
+      const frame = ico.subarray(imgOff, imgOff + size)
+      expect(frame.subarray(0, 4).toString('hex')).toBe('89504e47')
+      expect({ size: sizes[i], bg: sampleRgb(frame, 0.14, 0.5), mark: sampleRgb(frame, 0.31, 0.5) }).toEqual({
+        size: sizes[i],
+        ...expected,
+      })
+    }
+    expect(sizes).toEqual([16, 32, 48])
   })
 
   it('gives the Mac app the website\'s mark and its light and dark colors', () => {
