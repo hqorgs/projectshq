@@ -86,19 +86,19 @@
     <div class="hidden xl:flex gap-1 items-center">
       <button
         type="button"
-        class="px-2 h-6 text-[11px] border rounded-full transition-colors"
+        class="px-2 h-6 text-[11px] border rounded-full transition-all duration-150 ease-in-out active:scale-[0.98] motion-reduce:transition-none motion-reduce:transform-none"
         :class="myIssuesOnly() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'"
         @click="myIssuesOnly.set(!myIssuesOnly())"
       >My issues</button>
       <button
         type="button"
-        class="px-2 h-6 text-[11px] border rounded-full transition-colors"
+        class="px-2 h-6 text-[11px] border rounded-full transition-all duration-150 ease-in-out active:scale-[0.98] motion-reduce:transition-none motion-reduce:transform-none"
         :class="priorityFilter() === 'urgent' ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'"
         @click="setPriorityFilterValue(priorityFilter() === 'urgent' ? 'all' : 'urgent')"
       >Urgent</button>
       <button
         type="button"
-        class="px-2 h-6 text-[11px] border rounded-full transition-colors"
+        class="px-2 h-6 text-[11px] border rounded-full transition-all duration-150 ease-in-out active:scale-[0.98] motion-reduce:transition-none motion-reduce:transform-none"
         :class="overdueOnlyFilter() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink font-medium' : 'border-line text-subtle hover:text-ink hover:bg-[var(--hover)]'"
         @click="overdueOnlyFilter.set(!overdueOnlyFilter())"
       >Overdue</button>
@@ -108,10 +108,10 @@
     <span :for="chip in activeFilterChips()" :key="chip.key" class="phq-chip">
       <span class="text-subtle" :text="chip.label + ' is'"></span>
       <span class="text-ink" :text="chip.value"></span>
-      <button type="button" class="ml-0.5 text-subtle hover:text-ink" :aria-label="'Remove ' + chip.label + ' filter'" @click="chip.remove()">&times;</button>
+      <button type="button" class="ml-0.5 text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" :aria-label="'Remove ' + chip.label + ' filter'" @click="chip.remove()">&times;</button>
     </span>
-    <button :if="activeFilterChips().length > 0" type="button" class="px-2 h-6 text-[11px] text-muted hover:text-ink border border-line rounded-full" @click="saveCurrentView()">Save view</button>
-    <button :if="activeFilterChips().length > 1" type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink" @click="clearFilters()">Clear all</button>
+    <button :if="activeFilterChips().length > 0" type="button" class="px-2 h-6 text-[11px] text-muted hover:text-ink hover:bg-[var(--hover)] border border-line rounded-full transition-all duration-150 ease-in-out active:scale-[0.98] motion-reduce:transition-none motion-reduce:transform-none" @click="saveCurrentView()">Save view</button>
+    <button :if="activeFilterChips().length > 1" type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="clearFilters()">Clear all</button>
   </div>
 
   <div class="flex gap-2 items-center">

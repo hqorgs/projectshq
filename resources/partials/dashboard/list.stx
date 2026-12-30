@@ -3,7 +3,7 @@
     <div :for="group in visibleGroups()" :key="group.id">
       <!-- Sticky-Feel Dynamic Group Header (supports Drop when grouped by Status) -->
       <div
-        class="flex sticky top-0 z-10 items-center justify-between px-4 h-9 bg-recessed/95 border-b border-subtle backdrop-blur-sm transition-colors"
+        class="flex sticky top-0 z-10 items-center justify-between px-4 h-9 bg-recessed/95 border-b border-subtle backdrop-blur-sm transition-colors duration-150 ease-in-out motion-reduce:transition-none"
         :class="group.numericColId && dragOverColumnId() === group.numericColId ? 'bg-[var(--selected)]' : ''"
         @dragover="if (group.numericColId) onColumnDragOver(group.numericColId, $event)"
         @dragleave="if (group.numericColId) onColumnDragLeave(group.numericColId)"
@@ -11,7 +11,7 @@
       >
         <button
           type="button"
-          class="flex gap-2 items-center min-w-0 text-left"
+          class="flex gap-2 items-center min-w-0 text-left hover:opacity-80 transition-opacity duration-150 ease-in-out motion-reduce:transition-none"
           :aria-expanded="!collapsedGroupSet().has(group.id)"
           @click="toggleGroup(group.id)"
         >
@@ -23,7 +23,7 @@
         </button>
         <button
           type="button"
-          class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+          class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
           :title="'Add issue to ' + group.label"
           @click="openListQuickAdd(group.id)"
         >
@@ -49,7 +49,7 @@
           @keydown.escape="listQuickAddGroupId.set(null)"
         >
         <button type="submit" :disabled="listQuickAddBusy()" class="px-2.5 h-6 text-[11px] btn-primary" :text="listQuickAddBusy() ? 'Adding...' : 'Add'"></button>
-        <button type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink" @click="listQuickAddGroupId.set(null)">&times;</button>
+        <button type="button" class="px-1.5 h-6 text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="listQuickAddGroupId.set(null)">&times;</button>
       </form>
 
       <!-- Locked Single-Line 38px Linear Issue Rows (with DnD & Inline Edit) -->
@@ -71,7 +71,7 @@
         <!-- Hover-Revealed Bulk Select Checkbox -->
         <input
           type="checkbox"
-          class="shrink-0 transition-opacity cursor-pointer"
+          class="shrink-0 transition-opacity duration-150 ease-in-out motion-reduce:transition-none cursor-pointer"
           :class="selectedCardIdSet().has(card.id) ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'"
           :disabled="bulkBusy()"
           :aria-label="'Select ' + card.card_key"
@@ -83,7 +83,7 @@
         <div :if="showCardPriority()" class="relative shrink-0" data-phq-popover>
           <button
             type="button"
-            class="flex items-center justify-center h-6 w-6 text-muted hover:text-ink hover:bg-[var(--hover)] rounded"
+            class="flex items-center justify-center h-6 w-6 text-muted hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none"
             :aria-label="'Priority for ' + card.card_key"
             :title="'Priority: ' + priorityLabel(card.priority)"
             @click.stop="toggleInlineMenu(card.id, 'priority')"
@@ -94,7 +94,7 @@
               :for="p in PRIORITY_OPTIONS"
               :key="p"
               type="button"
-              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
+              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none"
               @click="inlineUpdateCard(card.id, { priority: p })"
             >
               <span class="flex items-center" :html="priorityIconSvg(p)"></span>
@@ -107,7 +107,7 @@
         <button
           :if="showCardId()"
           type="button"
-          class="shrink-0 w-[68px] text-[12px] text-left text-subtle truncate hover:text-ink transition-colors mono"
+          class="shrink-0 w-[68px] text-[12px] text-left text-subtle truncate hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none mono"
           :title="'Copy ' + card.card_key"
           @click.stop="copyText(card.card_key, 'issue ID')"
           :text="card.card_key"
@@ -117,7 +117,7 @@
         <div class="relative shrink-0" data-phq-popover>
           <button
             type="button"
-            class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded"
+            class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none"
             :aria-label="'Move ' + card.card_key"
             :title="'Status: ' + columnNameById(card.column_id)"
             @click.stop="toggleInlineMenu(card.id, 'status')"
@@ -128,7 +128,7 @@
               :for="col in columns()"
               :key="col.id"
               type="button"
-              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
+              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none"
               @click="moveCardToColumn(card.id, col.id)"
             >
               <span class="flex items-center" :html="statusIconSvg(col)"></span>
@@ -159,7 +159,7 @@
           :if="inlineEditTitleCardId() !== card.id"
           type="button"
           :data-card-id="card.id"
-          class="flex-1 min-w-[160px] font-medium text-[13px] text-ink text-left truncate"
+          class="flex-1 min-w-[160px] font-medium text-[13px] text-ink hover:text-[var(--accent-text)] text-left truncate transition-colors duration-150 ease-in-out motion-reduce:transition-none"
           title="Click to open · Double-click to rename"
           @click="focusedCardId.set(card.id); openCardDrawer(card)"
           @dblclick.stop="startInlineTitleEdit(card)"
@@ -173,7 +173,7 @@
             :for="lbl in (card.labels || []).slice(0, 2)"
             :key="lbl.name"
             type="button"
-            class="hover:border-[var(--accent)] transition-colors phq-chip"
+            class="hover:border-[var(--accent)] transition-colors duration-150 ease-in-out motion-reduce:transition-none phq-chip"
             :title="'Filter by label: ' + lbl.name"
             @click.stop="labelFilter.set(lbl.name)"
           >
@@ -233,7 +233,7 @@
           <button
             :if="showCardEstimate() && card.story_points !== null && card.story_points !== undefined"
             type="button"
-            class="px-1.5 h-5 text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded mono"
+            class="px-1.5 h-5 text-[11px] text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none mono"
             title="Edit estimate (E)"
             @click.stop="openQuickPicker('estimate', card.id)"
             :text="card.story_points + 'p'"
@@ -241,7 +241,7 @@
           <button
             :if="showCardDue() && card.due_date"
             type="button"
-            class="px-1 h-5 min-w-[54px] text-[11px] text-right hover:bg-[var(--hover)] rounded mono"
+            class="px-1 h-5 min-w-[54px] text-[11px] text-right hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none mono"
             title="Edit due date (D)"
             :style="'color: ' + (dueDateBadge(card.due_date)?.tone || 'var(--text-3)')"
             @click.stop="openQuickPicker('due', card.id)"
@@ -253,7 +253,7 @@
         <div :if="showCardAssignee()" class="relative shrink-0" data-phq-popover>
           <button
             type="button"
-            class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded-full"
+            class="flex items-center justify-center h-6 w-6 hover:bg-[var(--hover)] rounded-full transition-all duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
             :title="card.assignee_name || 'Unassigned'"
             :aria-label="'Assign ' + card.card_key"
             @click.stop="toggleInlineMenu(card.id, 'assignee')"
@@ -271,14 +271,14 @@
             </span>
           </button>
           <div :if="inlineMenu()?.cardId === card.id && inlineMenu()?.kind === 'assignee'" class="flex absolute right-0 top-7 z-30 flex-col p-1 w-44 text-xs phq-popover" @click.stop>
-            <button type="button" class="flex gap-2 items-center px-2 py-1 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="inlineUpdateCard(card.id, { assignee_user_id: null, assignee_name: null })">
+            <button type="button" class="flex gap-2 items-center px-2 py-1 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="inlineUpdateCard(card.id, { assignee_user_id: null, assignee_name: null })">
               <span>Unassigned</span>
             </button>
             <button
               :for="m in members()"
               :key="m.user_id"
               type="button"
-              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
+              class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none"
               @click="inlineUpdateCard(card.id, { assignee_user_id: m.user_id, assignee_name: m.name })"
             >
               <span class="flex items-center justify-center h-4 w-4 font-semibold text-[8px] text-white rounded-full" :style="'background: ' + avatarColor(m.name)" :text="userInitials(m.name)"></span>
@@ -296,7 +296,7 @@
         ></button>
         <button
           type="button"
-          class="px-2 py-1 text-[11px] text-subtle hover:text-ink"
+          class="px-2 py-1 text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none"
           @click="loadMoreInGroup(group.id, group.cards.length, true)"
         >Show all</button>
       </div>

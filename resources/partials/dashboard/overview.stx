@@ -48,9 +48,9 @@
           <!-- Segmented Workspace Progress Strip -->
           <div class="mt-3 max-w-xl">
             <div class="flex overflow-hidden gap-0.5 h-1.5 bg-recessed rounded-full">
-              <div :if="overviewProgress().donePct > 0" class="h-full bg-[var(--accent)] transition-all" :style="'width: ' + overviewProgress().donePct + '%'"></div>
-              <div :if="overviewProgress().inProgPct > 0" class="h-full bg-[#f59e0b] transition-all" :style="'width: ' + overviewProgress().inProgPct + '%'"></div>
-              <div :if="overviewProgress().queuedPct > 0" class="h-full bg-[var(--border)] transition-all" :style="'width: ' + overviewProgress().queuedPct + '%'"></div>
+              <div :if="overviewProgress().donePct > 0" class="h-full bg-[var(--accent)] transition-all duration-150 ease-in-out motion-reduce:transition-none" :style="'width: ' + overviewProgress().donePct + '%'"></div>
+              <div :if="overviewProgress().inProgPct > 0" class="h-full bg-[#f59e0b] transition-all duration-150 ease-in-out motion-reduce:transition-none" :style="'width: ' + overviewProgress().inProgPct + '%'"></div>
+              <div :if="overviewProgress().queuedPct > 0" class="h-full bg-[var(--border)] transition-all duration-150 ease-in-out motion-reduce:transition-none" :style="'width: ' + overviewProgress().queuedPct + '%'"></div>
             </div>
             <div class="flex flex-wrap gap-4 items-center mt-1.5 text-[11px] text-subtle mono">
               <span class="inline-flex gap-1.5 items-center"><span class="h-1.5 w-1.5 bg-[var(--accent)] rounded-full"></span><span :text="overviewProgress().done + ' done'"></span></span>
@@ -111,7 +111,7 @@
 
   <!-- 4 Quiet Metric Tiles -->
   <div class="grid gap-3 grid-cols-2 lg:grid-cols-4">
-    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="priorityFilter.set('all'); activeSection.set('board')">
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] hover:border-[var(--selected-border)] hover:-translate-y-px active:scale-[0.99] transition-all duration-150 ease-in-out motion-reduce:transition-none motion-reduce:transform-none panel" @click="priorityFilter.set('all'); activeSection.set('board')">
       <div class="flex items-center justify-between text-subtle text-xs">
         <span>Open issues</span>
         <i class="h-3.5 w-3.5 i-hugeicons-kanban"></i>
@@ -120,7 +120,7 @@
       <div class="text-[11px] text-subtle" :text="stats().doneCards + ' completed total'"></div>
     </button>
 
-    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('board')">
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] hover:border-[var(--selected-border)] hover:-translate-y-px active:scale-[0.99] transition-all duration-150 ease-in-out motion-reduce:transition-none motion-reduce:transform-none panel" @click="activeSection.set('board')">
       <div class="flex items-center justify-between text-subtle text-xs">
         <span>In progress</span>
         <span class="h-2 w-2 bg-[#f59e0b] rounded-full"></span>
@@ -129,7 +129,7 @@
       <div class="text-[11px] text-subtle">Active WIP across workspace</div>
     </button>
 
-    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('sprints')">
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] hover:border-[var(--selected-border)] hover:-translate-y-px active:scale-[0.99] transition-all duration-150 ease-in-out motion-reduce:transition-none motion-reduce:transform-none panel" @click="activeSection.set('sprints')">
       <div class="flex items-center justify-between text-subtle text-xs">
         <span>Completed</span>
         <span class="h-2 w-2 bg-[var(--accent)] rounded-full"></span>
@@ -138,7 +138,7 @@
       <div class="text-[11px] text-subtle" :text="completionScore() + '% completion rate'"></div>
     </button>
 
-    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] transition-colors panel" @click="activeSection.set('github')">
+    <button type="button" class="flex flex-col gap-1.5 p-4 text-left hover:bg-[var(--hover)] hover:border-[var(--selected-border)] hover:-translate-y-px active:scale-[0.99] transition-all duration-150 ease-in-out motion-reduce:transition-none motion-reduce:transform-none panel" @click="activeSection.set('github')">
       <div class="flex items-center justify-between text-subtle text-xs">
         <span>GitHub synced</span>
         <i class="h-3.5 w-3.5 i-hugeicons-github"></i>
@@ -156,7 +156,7 @@
           <h3 class="font-semibold text-[13px] text-ink" :text="(activeBoard()?.name || 'Active Board') + ' Pipeline'"></h3>
           <p class="text-[11px] text-subtle">Stage distribution across your active board</p>
         </div>
-        <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('board')">Open board &rarr;</button>
+        <button type="button" class="text-[12px] text-muted hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="activeSection.set('board')">Open board &rarr;</button>
       </div>
 
       <div class="flex flex-col divide-[var(--border-2)] divide-y">
@@ -164,7 +164,7 @@
           :for="stage in overviewPipeline()"
           :key="stage.id"
           type="button"
-          class="flex flex-col gap-1.5 px-1.5 py-2.5 text-left hover:bg-[var(--hover)] rounded transition-colors"
+          class="flex flex-col gap-1.5 px-1.5 py-2.5 text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none"
           @click="statusFilter.set(String(stage.id)); activeSection.set('list')"
         >
           <div class="flex gap-2 items-center justify-between text-xs">
@@ -179,7 +179,7 @@
             ></span>
           </div>
           <div class="overflow-hidden h-1 bg-recessed rounded-full">
-            <div class="h-full rounded-full transition-all" :style="'width: ' + stage.pct + '%; background: ' + (stage.overWip ? '#ef4444' : 'var(--accent)')"></div>
+            <div class="h-full rounded-full transition-all duration-150 ease-in-out motion-reduce:transition-none" :style="'width: ' + stage.pct + '%; background: ' + (stage.overWip ? '#ef4444' : 'var(--accent)')"></div>
           </div>
         </button>
         <div :if="overviewPipeline().length === 0" class="py-3 text-subtle text-xs">No columns found for this board yet.</div>
@@ -192,7 +192,7 @@
             :for="row in priorityBreakdown()"
             :key="row.priority"
             type="button"
-            class="hover:text-ink hover:bg-[var(--hover)] transition-colors phq-chip"
+            class="hover:text-ink hover:bg-[var(--hover)] transition-colors duration-150 ease-in-out motion-reduce:transition-none phq-chip"
             @click="setPriorityFilterValue(row.priority); activeSection.set('list')"
           >
             <span class="flex items-center" :html="priorityIconSvg(row.priority)"></span>
@@ -208,12 +208,12 @@
       <div class="p-4 panel">
         <div class="flex items-center justify-between mb-2.5">
           <h3 class="font-semibold text-[13px] text-ink" :text="activeSprint()?.name || 'Cycle Focus'"></h3>
-          <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('sprints')" :text="activeSprint() ? 'Manage' : 'Plan cycle'"></button>
+          <button type="button" class="text-[12px] text-muted hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="activeSection.set('sprints')" :text="activeSprint() ? 'Manage' : 'Plan cycle'"></button>
         </div>
         <div :if="activeSprint()" class="flex flex-col gap-2">
           <p :if="activeSprint()?.goal" class="text-muted text-xs" :text="activeSprint()?.goal || ''"></p>
           <div class="overflow-hidden h-1.5 bg-recessed rounded-full">
-            <div class="h-full bg-[var(--accent)] rounded-full transition-all" :style="'width: ' + sprintProgress(activeSprint()?.id ?? 0).pct + '%'"></div>
+            <div class="h-full bg-[var(--accent)] rounded-full transition-all duration-150 ease-in-out motion-reduce:transition-none" :style="'width: ' + sprintProgress(activeSprint()?.id ?? 0).pct + '%'"></div>
           </div>
           <div class="flex items-center justify-between text-[11px] text-subtle mono">
             <span :text="sprintProgress(activeSprint()?.id ?? 0).done + '/' + sprintProgress(activeSprint()?.id ?? 0).total + ' issues'"></span>
@@ -226,7 +226,7 @@
       <div class="flex-1 p-4 panel">
         <div class="flex items-center justify-between mb-2.5">
           <h3 class="font-semibold text-[13px] text-ink">Needs Attention</h3>
-          <button type="button" class="text-[12px] text-muted hover:text-ink" @click="activeSection.set('list')">View all</button>
+          <button type="button" class="text-[12px] text-muted hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="activeSection.set('list')">View all</button>
         </div>
         <div class="flex flex-col">
           <button
@@ -253,7 +253,7 @@
       <div class="p-4 panel">
         <div class="flex items-center justify-between mb-3">
           <h3 class="font-semibold text-[13px] text-ink">Team projects</h3>
-          <button type="button" class="text-[12px] text-muted hover:text-ink" @click="newBoardOpen.set(true)">+ New project</button>
+          <button type="button" class="text-[12px] text-muted hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="newBoardOpen.set(true)">+ New project</button>
         </div>
         <div class="grid gap-2.5 grid-cols-1 sm:grid-cols-2">
           <button

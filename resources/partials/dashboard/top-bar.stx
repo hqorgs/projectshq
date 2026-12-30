@@ -40,11 +40,11 @@
         <span>Export</span>
       </button>
       <div :if="exportMenuOpen()" class="flex absolute right-0 top-8 z-30 flex-col gap-1 p-1.5 w-44 text-xs phq-popover">
-        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export CSV</a>
-        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=json'" target="_blank" rel="noreferrer" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export JSON</a>
-        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=md'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false)">Export Markdown</a>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="exportMenuOpen.set(false)">Export CSV</a>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=json'" target="_blank" rel="noreferrer" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="exportMenuOpen.set(false)">Export JSON</a>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=md'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="exportMenuOpen.set(false)">Export Markdown</a>
         <div class="my-0.5 h-px bg-line"></div>
-        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="exportMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="exportMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
       </div>
     </div>
     <button
@@ -69,11 +69,11 @@
     </button>
     <!-- Compact Board / List Switcher -->
     <div :if="activeSection() === 'board' || activeSection() === 'list'" class="hidden sm:flex items-center p-0.5 bg-recessed border border-line rounded-md">
-      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('board')">
+      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('board')">
         <i class="h-3 w-3 i-hugeicons-kanban"></i>
         <span>Board</span>
       </button>
-      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-colors" :class="activeSection() === 'list' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('list')">
+      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="activeSection() === 'list' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('list')">
         <i class="h-3 w-3 i-hugeicons-list-view"></i>
         <span>List</span>
       </button>
@@ -85,14 +85,14 @@
         <i class="h-3.5 w-3.5 i-hugeicons-more-horizontal"></i>
       </button>
       <div :if="mobileHeaderMenuOpen()" class="flex absolute right-0 top-8 z-30 flex-col gap-1 p-1.5 w-44 text-xs phq-popover">
-        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); activeSection.set(activeSection() === 'board' ? 'list' : 'board')" :text="activeSection() === 'board' ? 'Switch to List' : 'Switch to Board'"></button>
-        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); void openArchivedDrawer()">Archived Issues</button>
-        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); openProjectSettings()">Project Settings</button>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="mobileHeaderMenuOpen.set(false); activeSection.set(activeSection() === 'board' ? 'list' : 'board')" :text="activeSection() === 'board' ? 'Switch to List' : 'Switch to Board'"></button>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="mobileHeaderMenuOpen.set(false); void openArchivedDrawer()">Archived Issues</button>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="mobileHeaderMenuOpen.set(false); openProjectSettings()">Project Settings</button>
         <div class="my-0.5 h-px bg-line"></div>
-        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false)">Export CSV</a>
-        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=json'" target="_blank" rel="noreferrer" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false)">Export JSON</a>
-        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=md'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false)">Export Markdown</a>
-        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded" @click="mobileHeaderMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=csv'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="mobileHeaderMenuOpen.set(false)">Export CSV</a>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=json'" target="_blank" rel="noreferrer" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="mobileHeaderMenuOpen.set(false)">Export JSON</a>
+        <a :href="'/api/boards/' + activeBoard()?.id + '/export?format=md'" class="px-2 py-1.5 text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="mobileHeaderMenuOpen.set(false)">Export Markdown</a>
+        <button type="button" class="px-2 py-1.5 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="mobileHeaderMenuOpen.set(false); importModalOpen.set(true)">Import CSV / JSON…</button>
       </div>
     </div>
     <!-- Display Options Popover -->
@@ -135,7 +135,7 @@
               </select>
               <button
                 type="button"
-                class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink bg-recessed border border-line rounded"
+                class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink bg-recessed hover:bg-[var(--hover)] border border-line rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
                 :title="boardOrderDir() === 'asc' ? 'Ascending' : 'Descending'"
                 aria-label="Toggle sort direction"
                 @click="boardOrderDir.set(boardOrderDir() === 'asc' ? 'desc' : 'asc')"
@@ -155,22 +155,22 @@
         <div class="my-2 h-px bg-[var(--border-2)]"></div>
         <div class="mb-1.5 font-medium text-[11px] text-subtle">Display properties</div>
         <div class="flex flex-wrap gap-1.5">
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardPriority() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardPriority.set(!showCardPriority())">Priority</button>
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardId() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardId.set(!showCardId())">ID</button>
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardLabels() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardLabels.set(!showCardLabels())">Labels</button>
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardAssignee() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardAssignee.set(!showCardAssignee())">Assignee</button>
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardEstimate() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardEstimate.set(!showCardEstimate())">Estimate</button>
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardDue() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardDue.set(!showCardDue())">Due date</button>
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardCounts() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardCounts.set(!showCardCounts())">Counts</button>
-          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-colors" :class="showCardGithub() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardGithub.set(!showCardGithub())">GitHub</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardPriority() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardPriority.set(!showCardPriority())">Priority</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardId() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardId.set(!showCardId())">ID</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardLabels() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardLabels.set(!showCardLabels())">Labels</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardAssignee() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardAssignee.set(!showCardAssignee())">Assignee</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardEstimate() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardEstimate.set(!showCardEstimate())">Estimate</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardDue() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardDue.set(!showCardDue())">Due date</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardCounts() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardCounts.set(!showCardCounts())">Counts</button>
+          <button type="button" class="px-2 h-6 text-[11px] border rounded-md transition-all duration-150 ease-in-out hover:text-ink hover:bg-[var(--hover)] active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :class="showCardGithub() ? 'bg-[var(--selected)] border-[var(--selected-border)] text-ink' : 'border-line text-subtle'" @click="showCardGithub.set(!showCardGithub())">GitHub</button>
         </div>
         <div class="my-2.5 h-px bg-[var(--border-2)]"></div>
         <div class="flex flex-col gap-1.5">
           <div class="font-medium text-[11px] text-subtle">Saved views</div>
           <div :if="serverSavedViews().length > 0" class="flex flex-wrap gap-1">
             <span :for="sv in serverSavedViews()" :key="sv.id" class="inline-flex gap-1 items-center phq-chip">
-              <button type="button" class="hover:text-ink" @click="applyServerSavedView(sv)" :text="sv.name"></button>
-              <button type="button" class="text-subtle hover:text-[var(--danger)]" aria-label="Delete saved view" @click="void deleteServerSavedView(sv.id)">&times;</button>
+              <button type="button" class="hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="applyServerSavedView(sv)" :text="sv.name"></button>
+              <button type="button" class="text-subtle hover:text-[var(--danger)] transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Delete saved view" @click="void deleteServerSavedView(sv.id)">&times;</button>
             </span>
           </div>
           <form class="flex flex-col gap-1.5" @submit="saveServerViewSubmit">

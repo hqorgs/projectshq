@@ -1,5 +1,5 @@
 <aside
-  class="flex fixed left-0 top-0 z-40 lg:sticky flex-col justify-between shrink-0 p-2.5 phq-sidebar-h w-[228px] duration-150 transition-all select-none phq-sidebar"
+  class="flex fixed left-0 top-0 z-40 lg:sticky flex-col justify-between shrink-0 p-2.5 phq-sidebar-h w-[228px] duration-150 ease-in-out transition-all motion-reduce:transition-none select-none phq-sidebar"
   :class="(sidebarOpen() ? 'translate-x-0' : '-translate-x-full lg:translate-x-0') + (sidebarCollapsed() ? ' lg:hidden' : '')"
 >
   <div class="flex overflow-y-auto flex-1 flex-col min-h-0 phq-scroll">
@@ -10,7 +10,7 @@
           type="button"
           aria-label="Switch team"
           :aria-expanded="switcherOpen()"
-          class="flex flex-1 gap-1.5 items-center px-1.5 h-7 min-w-0 text-left hover:bg-[var(--hover)] rounded-md transition-colors"
+          class="flex flex-1 gap-1.5 items-center px-1.5 h-7 min-w-0 text-left hover:bg-[var(--hover)] rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
           @click="switcherOpen.set(!switcherOpen()); switcherSearch.set('')"
         >
           <span class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[10px] text-white rounded" :style="'background: ' + avatarColor(team()?.name || workspace()?.name || 'P')" :text="userInitials(team()?.name || workspace()?.name || 'P')"></span>
@@ -19,7 +19,7 @@
         </button>
         <button
           type="button"
-          class="flex items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+          class="flex items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
           title="Command Menu (⌘K)"
           aria-label="Open command menu"
           @click="commandOpen.set(true); commandQuery.set(''); commandIndex.set(0)"
@@ -29,7 +29,7 @@
         <button
           :if="activeBoard() && columns().length > 0"
           type="button"
-          class="flex items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink bg-surface hover:bg-[var(--hover)] border border-line rounded-md transition-colors"
+          class="flex items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink bg-surface hover:bg-[var(--hover)] border border-line rounded-md transition-all duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
           title="New issue (C)"
           aria-label="Create new issue"
           @click="openCreateModal()"
@@ -38,7 +38,7 @@
         </button>
         <button
           type="button"
-          class="flex lg:hidden items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+          class="flex lg:hidden items-center justify-center shrink-0 h-7 w-7 text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
           aria-label="Close sidebar"
           @click="sidebarOpen.set(false)"
         >
@@ -50,7 +50,7 @@
       <div :if="switcherOpen()" class="absolute left-0 right-0 top-9 z-30 p-1.5 phq-popover">
         <input class="mb-1.5 px-2.5 py-1.5 w-full text-xs phq-input" aria-label="Filter teams" @keydown.escape="switcherOpen.set(false)" placeholder="Switch team..." :value="switcherSearch()" @input="switcherSearch.set(readInputVal($event))">
         <div class="flex overflow-y-auto flex-col max-h-52">
-          <a :for="t in filteredTeams()" :key="t.id" :href="'/dashboard?team=' + t.id" class="flex gap-2 items-center justify-between px-2 py-1.5 text-xs hover:bg-[var(--hover)] rounded-md transition-colors">
+          <a :for="t in filteredTeams()" :key="t.id" :href="'/dashboard?team=' + t.id" class="flex gap-2 items-center justify-between px-2 py-1.5 text-xs hover:bg-[var(--hover)] rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none">
             <span class="font-medium text-ink truncate" :text="t.name"></span>
             <span class="text-[11px] text-subtle" :text="t.id === team()?.id ? 'Current' : t.role"></span>
           </a>
@@ -59,7 +59,7 @@
         <div class="mt-1.5 pt-1.5 border-subtle border-t">
           <button
             type="button"
-            class="flex gap-2 items-center px-2 py-1.5 w-full text-left text-xs text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+            class="flex gap-2 items-center px-2 py-1.5 w-full text-left text-xs text-muted hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
             @click="openCreateTeamModal()"
           >
             <i class="shrink-0 h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
@@ -103,7 +103,7 @@
     <!-- Saved Custom Views (Server-Synced + Legacy Local) -->
     <div :if="serverSavedViews().length > 0 || savedViews().length > 0" class="mb-2">
       <div class="flex items-center justify-between mb-1 px-2">
-        <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink" @click="sidebarViewsCollapsed.set(!sidebarViewsCollapsed())">
+        <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="sidebarViewsCollapsed.set(!sidebarViewsCollapsed())">
           <i class="h-3 w-3" :class="sidebarViewsCollapsed() ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
           <span>Views</span>
         </button>
@@ -121,14 +121,14 @@
           </button>
           <button
             type="button"
-            class="px-1 text-[10px] text-subtle hover:text-ink opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+            class="px-1 text-[10px] text-subtle hover:text-ink opacity-0 focus:opacity-100 group-hover:opacity-100 transition-all duration-150 ease-in-out motion-reduce:transition-none"
             :title="sv.is_shared ? 'Make view personal' : 'Share view with workspace'"
             :aria-label="(sv.is_shared ? 'Make personal: ' : 'Share with workspace: ') + sv.name"
             @click="void toggleServerViewShared(sv)"
           ><i class="h-3 w-3" :class="sv.is_shared ? 'i-hugeicons-user-group' : 'i-hugeicons-lock-key'"></i></button>
           <button
             type="button"
-            class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+            class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-all duration-150 ease-in-out motion-reduce:transition-none"
             :aria-label="'Delete view ' + sv.name"
             @click="void deleteServerSavedView(sv.id)"
           >&times;</button>
@@ -144,7 +144,7 @@
           </button>
           <button
             type="button"
-            class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-opacity"
+            class="px-1 text-subtle text-xs hover:text-[var(--danger)] opacity-0 focus:opacity-100 group-hover:opacity-100 transition-all duration-150 ease-in-out motion-reduce:transition-none"
             :aria-label="'Delete view ' + sv.name"
             @click="removeSavedView(sv.id)"
           >&times;</button>
@@ -155,13 +155,13 @@
 
     <!-- Projects List (Collapsible + Pinned Favorites) -->
     <div class="flex items-center justify-between mb-1 px-2">
-      <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink" @click="sidebarProjectsCollapsed.set(!sidebarProjectsCollapsed())">
+      <button type="button" class="flex gap-1 items-center font-medium text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="sidebarProjectsCollapsed.set(!sidebarProjectsCollapsed())">
         <i class="h-3 w-3" :class="sidebarProjectsCollapsed() ? 'i-hugeicons-arrow-right-01' : 'i-hugeicons-arrow-down-01'"></i>
         <span>Projects</span>
       </button>
       <button
         type="button"
-        class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded"
+        class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
         title="New project"
         aria-label="New project"
         @click="newBoardOpen.set(true)"
@@ -187,7 +187,7 @@
           </span>
         </button>
         <!-- Drawn over the count on hover or keyboard focus, so names keep the full row -->
-        <div class="flex absolute right-1 top-1 gap-0.5 items-center opacity-0 focus-within:opacity-100 group-hover:opacity-100 phq-row-tools">
+        <div class="flex absolute right-1 top-1 gap-0.5 items-center opacity-0 focus-within:opacity-100 group-hover:opacity-100 transition-opacity duration-150 ease-in-out motion-reduce:transition-none phq-row-tools">
           <button type="button" class="phq-row-tool" title="Move project up" :aria-label="'Move ' + b.name + ' up'" @click.stop="void moveSidebarBoard(b.id, -1)"><i class="h-3 w-3 i-hugeicons-arrow-up-01"></i></button>
           <button type="button" class="phq-row-tool" title="Move project down" :aria-label="'Move ' + b.name + ' down'" @click.stop="void moveSidebarBoard(b.id, 1)"><i class="h-3 w-3 i-hugeicons-arrow-down-01"></i></button>
           <button
@@ -207,7 +207,7 @@
   <div class="flex flex-col gap-1.5 pt-2 border-subtle border-t">
     <button
       type="button"
-      class="flex gap-2 items-center justify-between px-2 h-7 w-full text-left hover:bg-[var(--hover)] rounded-md transition-colors"
+      class="flex gap-2 items-center justify-between px-2 h-7 w-full text-left hover:bg-[var(--hover)] rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
       @click="activeSection.set('github')"
     >
       <span class="flex gap-2 items-center min-w-0">
@@ -218,24 +218,24 @@
     </button>
 
     <div class="flex gap-1 items-center justify-between px-1">
-      <button type="button" class="flex flex-1 gap-1.5 items-center px-1 py-0.5 min-w-0 text-left hover:bg-[var(--hover)] rounded transition-colors" title="Edit profile & API tokens" @click="openProfileModal('profile')">
+      <button type="button" class="flex flex-1 gap-1.5 items-center px-1 py-0.5 min-w-0 text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" title="Edit profile & API tokens" @click="openProfileModal('profile')">
         <img :if="user()?.avatar" :src="user()?.avatar || ''" :alt="user()?.name || 'Avatar'" class="object-cover shrink-0 h-5 w-5 rounded-full">
         <span :if="!user()?.avatar" class="flex items-center justify-center shrink-0 h-5 w-5 font-semibold text-[9px] text-white rounded-full" :style="'background: ' + avatarColor(user()?.name || 'U')" :text="userInitials(user()?.name || 'U')"></span>
         <span class="text-[12px] text-muted truncate" :text="user()?.name || ''"></span>
         <span :if="user()?.github_login" class="hidden xl:inline text-[10px] text-subtle truncate mono" :text="'@' + user()?.github_login"></span>
       </button>
       <div class="flex gap-0.5 items-center shrink-0">
-        <button type="button" @click="openProfileModal('appearance')" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Appearance & themes" aria-label="Appearance and themes">
+        <button type="button" @click="openProfileModal('appearance')" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" title="Appearance & themes" aria-label="Appearance and themes">
           <i class="h-3.5 w-3.5 i-hugeicons-paint-board"></i>
         </button>
-        <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Toggle theme">
+        <button type="button" @click="toggleTheme()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" :title="isDark() ? 'Switch to light mode' : 'Switch to dark mode'" aria-label="Toggle theme">
           <i :if="isDark()" class="h-3.5 w-3.5 i-hugeicons-sun-03"></i>
           <i :if="!isDark()" class="h-3.5 w-3.5 i-hugeicons-moon-02"></i>
         </button>
-        <button type="button" @click="shortcutsOpen.set(!shortcutsOpen())" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+        <button type="button" @click="shortcutsOpen.set(!shortcutsOpen())" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
           <i class="h-3.5 w-3.5 i-hugeicons-keyboard"></i>
         </button>
-        <button type="button" @click="signOut()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Sign out" aria-label="Sign out">
+        <button type="button" @click="signOut()" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" title="Sign out" aria-label="Sign out">
           <i class="h-3.5 w-3.5 i-hugeicons-logout-01"></i>
         </button>
       </div>

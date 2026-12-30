@@ -8,7 +8,7 @@
         :for="swatch in PRESET_COLORS"
         :key="swatch"
         type="button"
-        class="h-4 w-4 rounded-full transition-transform"
+        class="h-4 w-4 rounded-full transition-transform duration-150 ease-in-out hover:scale-110 active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
         :style="'background: ' + swatch + (newColColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px ' + swatch : '')"
         :aria-label="'Color ' + swatch"
         @click="newColColor.set(swatch)"
@@ -40,7 +40,7 @@
           <div
             :for="col in visibleBoardColumns()"
             :key="col.id"
-            class="flex flex-col shrink-0 p-2 w-[280px] bg-recessed/55 border border-subtle rounded-lg transition-colors"
+            class="flex flex-col shrink-0 p-2 w-[280px] bg-recessed/55 border border-subtle rounded-lg transition-colors duration-150 ease-in-out motion-reduce:transition-none"
             :class="dragOverSwimlaneCell() === (lane.key + '::' + col.id) ? 'phq-col-drop' : ''"
             @dragover="onSwimlaneDragOver(lane.key, col.id, $event)"
             @dragleave="onSwimlaneDragLeave(lane.key, col.id)"
@@ -121,7 +121,7 @@
                 ></button>
                 <button
                   type="button"
-                  class="px-2 py-1 text-[11px] text-subtle hover:text-ink"
+                  class="px-2 py-1 text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none"
                   @click="loadMoreInSwimlaneColumn(lane.key, col.id, cardsInSwimlaneColumn(lane, col.id).length, true)"
                 >All</button>
               </div>
@@ -137,7 +137,7 @@
       <div
         :for="col in visibleBoardColumns()"
         :key="col.id"
-        class="flex flex-col shrink-0 max-h-full rounded-lg transition-colors"
+        class="flex flex-col shrink-0 max-h-full rounded-lg transition-colors duration-150 ease-in-out motion-reduce:transition-none"
         :class="(collapsedBoardColSet().has(col.id) ? 'w-11 p-2 items-center bg-recessed/70 border border-subtle' : 'w-[288px] xl:w-[300px] p-2 bg-recessed/55 border border-subtle') + (dragOverColumnId() === col.id ? ' phq-col-drop' : '')"
         @dragover="onColumnDragOver(col.id, $event)"
         @dragleave="onColumnDragLeave(col.id)"
@@ -147,7 +147,7 @@
         <button
           :if="collapsedBoardColSet().has(col.id)"
           type="button"
-          class="flex flex-col gap-2 items-center py-2 w-full text-muted hover:text-ink"
+          class="flex flex-col gap-2 items-center py-2 w-full text-muted hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none"
           :title="'Expand ' + col.name"
           @click="toggleBoardColumnCollapse(col.id)"
         >
@@ -171,28 +171,28 @@
             </div>
             <div class="flex relative gap-0.5 items-center shrink-0" data-phq-popover>
               <span :if="col.github_state_mapping === 'closed'" class="px-1 py-0.5 text-[9px] text-subtle border border-subtle rounded mono" title="Moving a synced issue here closes its GitHub issue">closes GH</span>
-              <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Add issue" aria-label="Add card" @click="openQuickAdd(col.id)">
+              <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" title="Add issue" aria-label="Add card" @click="openQuickAdd(col.id)">
                 <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
               </button>
-              <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" title="Column actions" aria-label="Column actions" @click="colMenuId.set(colMenuId() === col.id ? null : col.id)">
+              <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" title="Column actions" aria-label="Column actions" @click="colMenuId.set(colMenuId() === col.id ? null : col.id)">
                 <i class="h-3.5 w-3.5 i-hugeicons-more-horizontal"></i>
               </button>
               <div :if="colMenuId() === col.id" class="flex absolute right-0 top-7 z-30 flex-col p-1 w-44 text-xs phq-popover">
-                <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="openEditColumn(col)">
+                <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="openEditColumn(col)">
                   <span>Edit column</span>
                 </button>
-                <button :if="columns().findIndex(x => x.id === col.id) > 0" type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="void reorderBoardColumn(col.id, -1)">
+                <button :if="columns().findIndex(x => x.id === col.id) > 0" type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="void reorderBoardColumn(col.id, -1)">
                   <i class="h-3.5 w-3.5 i-hugeicons-arrow-left-01"></i>
                   <span>Move left</span>
                 </button>
-                <button :if="columns().findIndex(x => x.id === col.id) < columns().length - 1" type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="void reorderBoardColumn(col.id, 1)">
+                <button :if="columns().findIndex(x => x.id === col.id) < columns().length - 1" type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="void reorderBoardColumn(col.id, 1)">
                   <i class="h-3.5 w-3.5 i-hugeicons-arrow-right-01"></i>
                   <span>Move right</span>
                 </button>
-                <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded" @click="colMenuId.set(null); toggleBoardColumnCollapse(col.id)">
+                <button type="button" class="flex gap-2 items-center px-2 py-1.5 text-left text-muted hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" @click="colMenuId.set(null); toggleBoardColumnCollapse(col.id)">
                   <span>Collapse column</span>
                 </button>
-                <button :if="columns().length > 1" type="button" class="flex gap-2 items-center px-2 py-1.5 text-[var(--danger)] text-left hover:bg-[var(--hover)] rounded" aria-label="Remove column" @click="colMenuId.set(null); deletingColumn.set(col.id)">
+                <button :if="columns().length > 1" type="button" class="flex gap-2 items-center px-2 py-1.5 text-[var(--danger)] text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Remove column" @click="colMenuId.set(null); deletingColumn.set(col.id)">
                   <i class="h-3.5 w-3.5 i-hugeicons-delete-02"></i>
                   <span>Remove column</span>
                 </button>
@@ -227,7 +227,7 @@
                 :for="swatch in PRESET_COLORS"
                 :key="swatch"
                 type="button"
-                class="h-4 w-4 rounded-full transition-transform"
+                class="h-4 w-4 rounded-full transition-transform duration-150 ease-in-out hover:scale-110 active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
                 :style="'background: ' + swatch + (editColColor() === swatch ? '; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px ' + swatch : '')"
                 :aria-label="'Column color ' + swatch"
                 @click="editColColor.set(swatch)"
@@ -280,24 +280,24 @@
                   <span :if="card.github_sync_status === 'pending_push'" class="h-1.5 w-1.5 bg-[#f59e0b] rounded-full" title="Pending GitHub push"></span>
                 </div>
                 <div class="flex gap-1 items-center shrink-0">
-                  <div class="flex gap-0.5 items-center opacity-0 focus-within:opacity-100 group-hover:opacity-100 transition-opacity">
-                    <button type="button" tabindex="-1" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" aria-label="Move left" title="Move left" @click.stop="nudgeCardColumn(card, -1)">
+                  <div class="flex gap-0.5 items-center opacity-0 focus-within:opacity-100 group-hover:opacity-100 transition-opacity duration-150 ease-in-out motion-reduce:transition-none">
+                    <button type="button" tabindex="-1" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" aria-label="Move left" title="Move left" @click.stop="nudgeCardColumn(card, -1)">
                       <i class="h-3 w-3 i-hugeicons-arrow-left-01"></i>
                     </button>
-                    <button type="button" tabindex="-1" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" aria-label="Move right" title="Move right" @click.stop="nudgeCardColumn(card, 1)">
+                    <button type="button" tabindex="-1" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" aria-label="Move right" title="Move right" @click.stop="nudgeCardColumn(card, 1)">
                       <i class="h-3 w-3 i-hugeicons-arrow-right-01"></i>
                     </button>
-                    <button type="button" tabindex="-1" aria-label="Move up" title="Move up" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" @click.stop="nudgePosition(card, -1)">
+                    <button type="button" tabindex="-1" aria-label="Move up" title="Move up" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" @click.stop="nudgePosition(card, -1)">
                       <i class="h-3 w-3 i-hugeicons-arrow-up-01"></i>
                     </button>
-                    <button type="button" tabindex="-1" aria-label="Move down" title="Move down" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded" @click.stop="nudgePosition(card, 1)">
+                    <button type="button" tabindex="-1" aria-label="Move down" title="Move down" class="flex items-center justify-center h-5 w-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out active:scale-95 motion-reduce:transition-none motion-reduce:transform-none" @click.stop="nudgePosition(card, 1)">
                       <i class="h-3 w-3 i-hugeicons-arrow-down-01"></i>
                     </button>
                   </div>
                   <button
                     :if="showCardAssignee()"
                     type="button"
-                    class="flex overflow-hidden items-center justify-center shrink-0 h-[18px] w-[18px] font-semibold text-[9px] rounded-full transition-opacity"
+                    class="flex overflow-hidden items-center justify-center shrink-0 h-[18px] w-[18px] font-semibold text-[9px] rounded-full transition-all duration-150 ease-in-out hover:scale-110 active:scale-95 motion-reduce:transition-none motion-reduce:transform-none"
                     :class="card.assignee_name ? 'text-white' : 'opacity-0 group-hover:opacity-100 text-subtle border border-dashed border-line'"
                     :style="card.assignee_name ? ('background: ' + avatarColor(card.assignee_name)) : ''"
                     :title="card.assignee_name || 'Assign issue (A)'"
@@ -315,7 +315,7 @@
               <button
                 type="button"
                 :data-card-id="card.id"
-                class="font-medium leading-[1.35] line-clamp-2 text-[13px] text-ink text-left"
+                class="font-medium leading-[1.35] line-clamp-2 text-[13px] text-ink hover:text-[var(--accent-text)] text-left transition-colors duration-150 ease-in-out motion-reduce:transition-none"
                 @click.stop="openCardDrawer(card)"
                 :text="card.title"
               ></button>
@@ -326,7 +326,7 @@
                 <div :if="showCardPriority()" class="relative" data-phq-popover>
                   <button
                     type="button"
-                    class="flex items-center justify-center h-[20px] w-[20px] text-muted hover:text-ink border border-subtle rounded hover:border-line transition-colors"
+                    class="flex items-center justify-center h-[20px] w-[20px] text-muted hover:text-ink hover:bg-[var(--hover)] border border-subtle rounded hover:border-line transition-colors duration-150 ease-in-out motion-reduce:transition-none"
                     :title="'Priority: ' + priorityLabel(card.priority)"
                     :aria-label="'Priority for ' + card.card_key"
                     @click.stop="toggleInlineMenu(card.id, 'priority')"
@@ -337,7 +337,7 @@
                       :for="p in PRIORITY_OPTIONS"
                       :key="p"
                       type="button"
-                      class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded"
+                      class="flex gap-2 items-center px-2 py-1 text-ink text-left hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none"
                       @click="inlineUpdateCard(card.id, { priority: p })"
                     >
                       <span class="flex items-center" :html="priorityIconSvg(p)"></span>
@@ -421,13 +421,13 @@
               ></button>
               <button
                 type="button"
-                class="px-2 py-1.5 text-[11px] text-subtle hover:text-ink"
+                class="px-2 py-1.5 text-[11px] text-subtle hover:text-ink transition-colors duration-150 ease-in-out motion-reduce:transition-none"
                 @click="loadMoreInColumn(col.id, true)"
               >Show all</button>
             </div>
             <div :if="cardsInColumn(col.id).length === 0 && quickAddColumnId() !== col.id" class="flex flex-col gap-1.5 items-center justify-center py-6 text-[11px] text-subtle border border-dashed border-subtle rounded-md">
               <span :text="activeFilterChips().length > 0 && occupancy(col.id) > 0 ? 'No matching issues' : 'Drop issues here'"></span>
-              <button :if="activeFilterChips().length > 0 && occupancy(col.id) > 0" type="button" class="text-[var(--accent-text)] hover:underline" @click="clearFilters()">Clear filters</button>
+              <button :if="activeFilterChips().length > 0 && occupancy(col.id) > 0" type="button" class="text-[var(--accent-text)] underline-offset-4 hover:underline hover:opacity-80 transition-all duration-150 ease-in-out motion-reduce:transition-none" @click="clearFilters()">Clear filters</button>
             </div>
           </div>
 
@@ -465,7 +465,7 @@
           <button
             :if="quickAddColumnId() !== col.id"
             type="button"
-            class="flex gap-1.5 items-center mt-2 px-2 py-1.5 w-full text-subtle text-xs hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors"
+            class="flex gap-1.5 items-center mt-2 px-2 py-1.5 w-full text-subtle text-xs hover:text-ink hover:bg-[var(--hover)] rounded-md transition-colors duration-150 ease-in-out motion-reduce:transition-none"
             @click="openQuickAdd(col.id)"
           >
             <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
@@ -477,7 +477,7 @@
       <!-- Trailing Add Column Lane -->
       <button
         type="button"
-        class="flex gap-1.5 items-center justify-center shrink-0 px-3 h-9 w-[220px] text-subtle text-xs hover:text-ink hover:bg-[var(--hover)] border border-dashed border-line rounded-lg transition-colors"
+        class="flex gap-1.5 items-center justify-center shrink-0 px-3 h-9 w-[220px] text-subtle text-xs hover:text-ink hover:bg-[var(--hover)] hover:border-[var(--selected-border)] border border-dashed border-line rounded-lg transition-all duration-150 ease-in-out motion-reduce:transition-none"
         @click="newColOpen.set(true)"
       >
         <i class="h-3.5 w-3.5 i-hugeicons-plus-sign"></i>
