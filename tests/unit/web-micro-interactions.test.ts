@@ -122,6 +122,8 @@ async function renderStyledDashboard(): Promise<string> {
 
 describe('web micro-interaction CSS contract', () => {
   test('core design system defines 150ms ease-in-out and tactile states on buttons and controls', () => {
+    expect(THEME_CSS).toContain('html { --t-interactive: 150ms ease-in-out; }')
+
     for (const selector of [
       '.pill {',
       '.btn-primary {',
@@ -145,24 +147,25 @@ describe('web micro-interaction CSS contract', () => {
       const idx = THEME_CSS.indexOf(`\n${selector}`)
       expect(idx).toBeGreaterThan(-1)
       const block = THEME_CSS.slice(idx + 1, THEME_CSS.indexOf('}', idx) + 1)
-      expect(block).toContain('150ms ease-in-out')
+      expect(block.includes('var(--t-interactive)') || block.includes('150ms ease-in-out')).toBe(true)
     }
 
-    expect(THEME_CSS).toContain('.btn-primary:hover {')
-    expect(THEME_CSS).toContain('translateY(-1px)')
-    expect(THEME_CSS).toContain('.btn-primary:active { transform: translateY(0) scale(0.985);')
-    expect(THEME_CSS).toContain('.btn-ghost:hover {')
-    expect(THEME_CSS).toContain('.btn-ghost:active { transform: translateY(0) scale(0.985);')
-    expect(THEME_CSS).toContain('.btn-primary:disabled, .btn-ghost:disabled, .btn-subtle:disabled { opacity: 0.45; cursor: not-allowed; pointer-events: none; transform: none; box-shadow: none; }')
+    const ND = ':not(:disabled, [aria-disabled="true"])'
+    expect(THEME_CSS).toContain(`.btn-primary:hover${ND} {`)
+    expect(THEME_CSS).toContain('filter: brightness(1.06);')
+    expect(THEME_CSS).toContain('translate: 0 -1px;')
+    expect(THEME_CSS).toContain('translate: 0 0; scale: 0.985;')
+    expect(THEME_CSS).toContain(`.btn-ghost:hover${ND} {`)
+    expect(THEME_CSS).toContain('.btn-primary:is(:disabled, [aria-disabled="true"]), .btn-ghost:is(:disabled, [aria-disabled="true"]), .btn-subtle:is(:disabled, [aria-disabled="true"]) { opacity: 0.45; cursor: not-allowed; pointer-events: none; translate: none; scale: none; filter: none; box-shadow: none; }')
+    expect(THEME_CSS).toContain('@media (prefers-reduced-motion: no-preference)')
     expect(THEME_CSS).toContain('@media (prefers-reduced-motion: reduce)')
   })
 
   test('marketing stylesheets define 150ms ease-in-out, arrow nudges, and reduced-motion guards', () => {
     for (const snippet of [
-      'transition: background-color 150ms ease-in-out, color 150ms ease-in-out, border-color 150ms ease-in-out, box-shadow 150ms ease-in-out, transform 150ms ease-in-out, opacity 150ms ease-in-out;',
-      '.cta-pill:active { transform: translateY(0) scale(0.985); }',
-      '.cta-pill--primary:hover .cta-pill-disc { transform: translateX(2px); }',
-      '.text-link:hover > i { transform: translateX(2px); }',
+      'transition: background-color var(--t-interactive, 150ms ease-in-out), color var(--t-interactive, 150ms ease-in-out), border-color var(--t-interactive, 150ms ease-in-out), box-shadow var(--t-interactive, 150ms ease-in-out), filter var(--t-interactive, 150ms ease-in-out), translate var(--t-interactive, 150ms ease-in-out), scale var(--t-interactive, 150ms ease-in-out), opacity var(--t-interactive, 150ms ease-in-out);',
+      '.cta-pill:active, .hero-announcement:active { translate: 0 0; scale: 0.985; }',
+      '.cta-pill:hover .cta-pill-disc, .text-link:hover > i { translate: 2px 0; }',
       '.hero-pause-btn {',
       '.tab-pill {',
       '.wf-label {',
@@ -186,12 +189,12 @@ describe('web micro-interaction CSS contract', () => {
       const block = SITE_STYLES.slice(idx, SITE_STYLES.indexOf('}', idx) + 1)
       expect(block).toContain('150ms ease-in-out')
     }
-    expect(SITE_STYLES).toContain('.site-row:hover [class*="arrow-right"] { transform: translateX(2px);')
+    expect(SITE_STYLES).toContain('.site-row:hover [class*="arrow-right"] { translate: 2px 0; }')
     expect(SITE_STYLES).toContain('@media (prefers-reduced-motion: reduce)')
   })
 
   test('every web link and button in STX templates uses 150ms transitions or a styled interactive class', () => {
-    const cssBacked = /\b(?:btn-primary|btn-ghost|btn-subtle|cta-pill|hero-announcement|text-link|target|pillar|site-menu-link|site-menu-button|site-menu-item|site-icon-button|site-link|site-row|phq-nav-item|phq-row|phq-row-tool|phq-card|phq-chip|phq-switch|phq-skip-link|theme-card)\b/
+    const cssBacked = /\b(?:btn-primary|btn-ghost|btn-subtle|cta-pill|hero-announcement|text-link|target|pillar|site-menu-link|site-menu-button|site-menu-item|site-icon-button|site-link|site-row|phq-nav-item|phq-row|phq-row-tool|phq-card|phq-chip|phq-switch|phq-skip-link|theme-card|link-fade|link-underline|link-quiet)\b/
     const files = [
       ...walkStx(join(ROOT, 'resources/views')),
       ...walkStx(join(ROOT, 'resources/components')),
@@ -241,6 +244,9 @@ interface StyleSnapshot {
   color: string
   border: string
   transform: string
+  translate: string
+  scale: string
+  filter: string
   shadow: string
   opacity: string
   deco: string
@@ -275,6 +281,9 @@ async function sampleHover(
       color: s.color,
       border: s.borderTopColor,
       transform: s.transform,
+      translate: s.translate,
+      scale: s.scale,
+      filter: s.filter,
       shadow: s.boxShadow,
       opacity: s.opacity,
       deco: s.textDecorationColor,
@@ -285,7 +294,7 @@ async function sampleHover(
 
   const rest = await readStyle()
   const restChild = selector === '.cta-pill--primary'
-    ? await cdp.evaluate(`getComputedStyle(document.querySelector('.cta-pill--primary .cta-pill-disc')).transform`) as string
+    ? await cdp.evaluate(`(() => { const s = getComputedStyle(document.querySelector('.cta-pill--primary .cta-pill-disc')); return s.translate + '|' + s.transform })()`) as string
     : undefined
 
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: coords.x, y: coords.y })
@@ -293,7 +302,7 @@ async function sampleHover(
 
   const hover = await readStyle()
   const hoverChild = selector === '.cta-pill--primary'
-    ? await cdp.evaluate(`getComputedStyle(document.querySelector('.cta-pill--primary .cta-pill-disc')).transform`) as string
+    ? await cdp.evaluate(`(() => { const s = getComputedStyle(document.querySelector('.cta-pill--primary .cta-pill-disc')); return s.translate + '|' + s.transform })()`) as string
     : undefined
 
   await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2 })
@@ -311,6 +320,9 @@ function hasVisualDelta(rest: StyleSnapshot, hover: StyleSnapshot): boolean {
     || rest.color !== hover.color
     || rest.border !== hover.border
     || rest.transform !== hover.transform
+    || rest.translate !== hover.translate
+    || rest.scale !== hover.scale
+    || rest.filter !== hover.filter
     || rest.shadow !== hover.shadow
     || rest.opacity !== hover.opacity
     || rest.deco !== hover.deco
@@ -404,7 +416,7 @@ test.skipIf(!findChrome())('Chromium verifies 150ms transitions and hover deltas
         expect({ mode, selector, changed: hasVisualDelta(res.rest, res.hover) })
           .toEqual({ mode, selector, changed: true })
         if (selector === '.cta-pill--primary') {
-          expect(res.rest.transform).not.toBe(res.hover.transform)
+          expect(res.rest.translate !== res.hover.translate || res.rest.transform !== res.hover.transform).toBe(true)
           expect(res.childShift?.rest).not.toBe(res.childShift?.hover)
         }
       }
@@ -466,7 +478,7 @@ test.skipIf(!findChrome())('Chromium verifies 150ms transitions and hover deltas
       }
     }
 
-    // 4. Reduced motion collapses transitions on both marketing and dashboard controls
+    // 4. Reduced motion stops movement while preserving 150ms colour fades
     await cdp.send('Emulation.setEmulatedMedia', {
       features: [
         { name: 'prefers-color-scheme', value: 'light' },
@@ -474,8 +486,11 @@ test.skipIf(!findChrome())('Chromium verifies 150ms transitions and hover deltas
       ],
     })
     await navigate(cdp, `${server.url}`)
-    const reducedDuration = await cdp.evaluate(`getComputedStyle(document.querySelector('.cta-pill--primary')).transitionDuration`) as string
-    expect(Number.parseFloat(reducedDuration)).toBeLessThanOrEqual(0.001)
+    const reduced = await sampleHover(cdp, '.cta-pill--primary')
+    expect(reduced.hover.translate).toBe('none')
+    expect(reduced.hover.transform).toBe('none')
+    expect(reduced.childShift?.hover).toBe('none|none')
+    expect(has150msTransition(reduced.rest)).toBe(true)
   }
   finally {
     server.stop(true)
