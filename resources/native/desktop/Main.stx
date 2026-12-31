@@ -1855,7 +1855,7 @@ function readCycleDates(startText: string, endText: string): { start_date: strin
 
 /** `Dec 20`, with the year only when it is not this one. */
 function dayLabel(date: Date): string {
-  return date.getFullYear() !== new Date().getFullYear() ? shortDateYearFmt.format(date) : shortDateFmt.format(date)
+  return date.getFullYear() !== new Date().getFullYear() ? shortDateYearFmt().format(date) : shortDateFmt().format(date)
 }
 
 function cycleDates(cycle: ProjectsSprint): string {
@@ -3754,7 +3754,7 @@ const sprintBuckets = whileOn('sprints', lastSprintBuckets, () => {
 
 const sprintScopeLimit = state(SPRINT_SCOPE_ROWS)
 const backlogLimit = state(BACKLOG_ROWS)
-const burndownRecentPoints = whileOn('sprints', [] as NonNullable<SprintBurndownData['points']>, () => (sprintBurndown()?.points ?? []).slice(-14))
+const burndownRecentPoints = whileOn('sprints', [] as Array<{ date: string, ideal: number, scope: number, completed: number | null }>, () => (sprintBurndown()?.points ?? []).slice(-14))
 /** What needs a look in the cycle, leaving out every count that is zero. */
 const cycleFacts = whileOn('sprints', '', () => {
   const [insights, velocity] = [desktopCycleInsights(), desktopCycleVelocity()]
@@ -7453,7 +7453,7 @@ function destinationCount(id: Destination): string {
 const keepPageRows = rowKeeper<SidebarRowItem>()
 const keepTabRows = rowKeeper<SidebarRowItem>()
 const keepProjectRows = rowKeeper<SidebarRowItem>()
-const groupItemIds = destinationGroups.map(group => new Set(group.items.map(page => page.id)))
+const groupItemIds = destinationGroups.map(group => new Set<string>(group.items.map(page => page.id)))
 let cachedNavigation: Array<{ id: string, header: string, items: SidebarRowItem[] }> = []
 
 const pageRows = derived(() => keepPageRows(destinations.map((page): SidebarRowItem => {
