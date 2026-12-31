@@ -3912,8 +3912,33 @@ function refreshBoard(boardId: number): Promise<void> {
   return loadBoard(boardId)
 }
 
+let webWarmStarted = false
+async function warmSecondaryWebPages(): Promise<void> {
+  if (webWarmStarted || !authenticated)
+    return
+  webWarmStarted = true
+  await Promise.all([
+    loadMyIssues().catch(() => {}),
+    loadTeamWorkload().catch(() => {}),
+    loadActiveBurndown().catch(() => {}),
+  ])
+  const currentId = activeBoardId()
+  const targets = boards().filter(b => b.id !== currentId && !boardCache.has(b.id)).slice(0, 3)
+  for (const target of targets) {
+    try {
+      const snap = await loadBoardPages(target.id, url => apiJson<BoardPayload>(url), { limit: 1500 })
+      if (snap?.board?.id === target.id)
+        boardCache.set(target.id, snap)
+    }
+    catch {}
+  }
+}
+
 function loadWorkspace(preserveBoard = true): Promise<void> {
-  return refreshSnapshot(preserveBoard ? requestedBoardId() ?? activeBoardId() : null, true)
+  return refreshSnapshot(preserveBoard ? requestedBoardId() ?? activeBoardId() : null, true).then(() => {
+    if (!webWarmStarted && activeBoardId())
+      setTimeout(() => void warmSecondaryWebPages(), 120)
+  })
 }
 
 function selectBoard(boardId: number, jumpToBoard = false): void {
