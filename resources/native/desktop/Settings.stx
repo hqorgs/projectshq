@@ -672,7 +672,7 @@ onMount(() => {
 })
 </script>
 
-<SettingsWindow title="ProjectsHQ Settings" :pane="currentPane()" storageKey="projectshq-settings" :theme="theme()" @pane="handlePaneChange($event)">
+<SettingsWindow title="ProjectsHQ Settings" :pane="currentPane()" storageKey="projectshq-settings" :theme="theme()" :warmPanes="true" @pane="handlePaneChange($event)">
   <template #sidebar>
     <SettingsSidebarGroup>
       <SettingsSidebarItem id="workspaces" label="Accounts" symbol="rectangle.3.group.fill" tone="blue" keywords="accounts workspaces switch" />
@@ -775,7 +775,7 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="connect" title="Sign In" keywords="login register token host">
+  <SettingsPane id="connect" title="Sign In" keywords="login register token host" defer>
     <SettingsPaneHeader
       symbol="key.fill"
       tone="purple"
@@ -811,7 +811,7 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="sync" title="Sync & Defaults" keywords="refresh interval github push priority cache">
+  <SettingsPane id="sync" title="Sync & Defaults" keywords="refresh interval github push priority cache" defer>
     <SettingsPaneHeader
       symbol="arrow.triangle.2.circlepath"
       tone="green"
@@ -842,7 +842,7 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="general" title="General" keywords="login startup dock badge shortcuts about version appearance update">
+  <SettingsPane id="general" title="General" keywords="login startup dock badge shortcuts about version appearance update" defer>
     <SettingsPaneHeader
       symbol="gearshape.fill"
       tone="grey"
@@ -902,7 +902,7 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="shortcuts" title="Keyboard Shortcuts" keywords="keyboard shortcuts hotkeys command keys">
+  <SettingsPane id="shortcuts" title="Keyboard Shortcuts" keywords="keyboard shortcuts hotkeys command keys" defer>
     <SettingsPaneHeader
       symbol="command"
       tone="orange"
@@ -916,7 +916,7 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="interface" title="Interface" keywords="appearance system light dark sidebar toolbar layout icons monochrome compact tint glass hints position">
+  <SettingsPane id="interface" title="Interface" keywords="appearance system light dark sidebar toolbar layout icons monochrome compact tint glass hints position" defer>
     <SettingsPaneHeader
       symbol="sidebar.left"
       tone="indigo"
@@ -972,7 +972,7 @@ onMount(() => {
     </SettingsGroup>
   </SettingsPane>
 
-  <SettingsPane id="themes" title="Themes" keywords="themes palette colors light dark swatch">
+  <SettingsPane id="themes" title="Themes" keywords="themes palette colors light dark swatch" defer>
     <SettingsPaneHeader
       symbol="paintpalette.fill"
       tone="pink"

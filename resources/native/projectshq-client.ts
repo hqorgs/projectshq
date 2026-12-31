@@ -684,7 +684,7 @@ export function memberAvatarGradient(index: number): { from: string, to: string,
 export function buildTeamRoster(ws: WorkspaceBootstrap | null): TeamMemberInfo[] {
   if (!ws)
     return []
-  if (ws.team)
+  if (ws.team && Array.isArray(ws.team.members))
     return ws.team.members.filter(m => m.status === 'active')
   if (ws.user) {
     return [{
@@ -693,7 +693,7 @@ export function buildTeamRoster(ws: WorkspaceBootstrap | null): TeamMemberInfo[]
       name: ws.user.name,
       email: ws.user.email,
       avatar: ws.user.avatar ?? ws.github?.account_avatar ?? null,
-      role: 'owner',
+      role: ws.team?.role || 'owner',
       status: 'active',
     }]
   }
@@ -1569,8 +1569,70 @@ export function compactWorkspaceForCache(data: WorkspaceBootstrap): WorkspaceBoo
 
 const memoryWorkspaceCache = new Map<string, WorkspaceBootstrap>()
 const memoryBoardCache = new Map<string, BoardSnapshot>()
+const memorySectionCache = new Map<string, unknown>()
 /** What each board's saved copy says, so one that has not changed is not written again. */
 const writtenBoards = new Map<string, string>()
+const writtenSections = new Map<string, string>()
+
+export function compactCardSummary(c: ProjectsCard): ProjectsCard {
+  return {
+    id: c.id,
+    revision: c.revision,
+    assignee_user_id: c.assignee_user_id,
+    board_id: c.board_id,
+    column_id: c.column_id,
+    sprint_id: c.sprint_id ?? null,
+    card_key: c.card_key,
+    title: c.title,
+    description: c.description ? String(c.description).slice(0, MAX_CACHED_DESC_LEN) : null,
+    priority: c.priority,
+    card_type: c.card_type,
+    story_points: c.story_points ?? null,
+    assignee_name: c.assignee_name ?? null,
+    ...(c.assignee_avatar ? { assignee_avatar: c.assignee_avatar } : {}),
+    due_date: c.due_date ?? null,
+    position: c.position,
+    ...(Array.isArray(c.labels) && c.labels.length ? { labels: c.labels.slice(0, 6) } : {}),
+    is_archived: Boolean(c.is_archived),
+    ...(c.board_name ? { board_name: c.board_name } : {}),
+    ...(c.column_name ? { column_name: c.column_name } : {}),
+    ...(c.github_repo ? { github_repo: c.github_repo } : {}),
+    ...(c.github_issue_number != null ? { github_issue_number: c.github_issue_number } : {}),
+    ...(c.github_url ? { github_url: c.github_url } : {}),
+    ...(c.updated_at ? { updated_at: c.updated_at } : {}),
+  }
+}
+
+export function saveCachedSection<T>(profileId: string, section: string, data: T): void {
+  const key = `${CACHE_PREFIX}sec.${section}.${profileId}`
+  memorySectionCache.set(key, data)
+  try {
+    const serialized = JSON.stringify(data)
+    if (writtenSections.get(key) !== serialized) {
+      writtenSections.set(key, serialized)
+      writeCraftStorageAsync(key, serialized)
+    }
+  }
+  catch {}
+}
+
+export function loadCachedSection<T>(profileId: string, section: string): T | null {
+  const key = `${CACHE_PREFIX}sec.${section}.${profileId}`
+  if (memorySectionCache.has(key))
+    return memorySectionCache.get(key) as T
+  const raw = readCraftStorage(key)
+  if (!raw)
+    return null
+  try {
+    const parsed = JSON.parse(raw) as T
+    memorySectionCache.set(key, parsed)
+    writtenSections.set(key, raw)
+    return parsed
+  }
+  catch {
+    return null
+  }
+}
 
 function boardFingerprint(compact: BoardSnapshot): string {
   return JSON.stringify({ ...compact, fetchedAt: '' })
@@ -1654,6 +1716,7 @@ export async function clearProfileCaches(profileId?: string): Promise<number> {
   if (!profileId) {
     memoryWorkspaceCache.clear()
     memoryBoardCache.clear()
+    memorySectionCache.clear()
   }
   else {
     memoryWorkspaceCache.delete(profileId)
@@ -1661,10 +1724,18 @@ export async function clearProfileCaches(profileId?: string): Promise<number> {
       if (k.startsWith(`${CACHE_PREFIX}board.${profileId}.`))
         memoryBoardCache.delete(k)
     }
+    for (const k of [...memorySectionCache.keys()]) {
+      if (k.endsWith(`.${profileId}`))
+        memorySectionCache.delete(k)
+    }
   }
   for (const key of [...writtenBoards.keys()]) {
     if (!profileId || key.startsWith(`${CACHE_PREFIX}board.${profileId}.`))
       writtenBoards.delete(key)
+  }
+  for (const key of [...writtenSections.keys()]) {
+    if (!profileId || key.endsWith(`.${profileId}`))
+      writtenSections.delete(key)
   }
   purgeLegacyLocalStorageDuplicates()
   keptAnswers.forget(profileId ? `${profileId} ` : '')
@@ -1714,6 +1785,16 @@ export async function cleanupLegacyStorageCaches(): Promise<number> {
     }
     if (key.startsWith(`${CACHE_PREFIX}ws.`)) {
       const pid = key.slice(`${CACHE_PREFIX}ws.`.length)
+      if (!validProfileIds.has(pid)) {
+        removeCraftStorage(key)
+        removed += 1
+      }
+      continue
+    }
+    if (key.startsWith(`${CACHE_PREFIX}sec.`)) {
+      const rest = key.slice(`${CACHE_PREFIX}sec.`.length)
+      const firstDot = rest.indexOf('.')
+      const pid = firstDot > 0 ? rest.slice(firstDot + 1) : ''
       if (!validProfileIds.has(pid)) {
         removeCraftStorage(key)
         removed += 1
@@ -2543,8 +2624,8 @@ export async function deleteSprint(profile: ProjectsProfile, sprintId: number): 
   return apiRequest(profile, `/api/sprints/${sprintId}`, { method: 'DELETE' })
 }
 
-export async function fetchSprintBurndown(profile: ProjectsProfile, sprintId: number): Promise<{ sprint_id: number, total_scope: number, points: Array<{ date: string, ideal: number, scope: number, completed: number | null }> }> {
-  return apiRequest(profile, `/api/sprints/${sprintId}/burndown`)
+export async function fetchSprintBurndown(profile: ProjectsProfile, sprintId: number, signal?: AbortSignal): Promise<{ sprint_id: number, total_scope: number, points: Array<{ date: string, ideal: number, scope: number, completed: number | null }> }> {
+  return apiRequest(profile, `/api/sprints/${sprintId}/burndown`, { signal })
 }
 
 export async function searchWorkspaceCards(

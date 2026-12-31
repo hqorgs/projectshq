@@ -18,7 +18,7 @@ const config: DesktopConfig = {
     bundleId: 'org.projectshq.app',
     teamId: envVars.APPLE_TEAM_ID || '3JJRNQW6B7',
     version: envVars.MACOS_APP_VERSION || '1.0.0',
-    buildNumber: envVars.APPLE_BUILD_NUMBER || envVars.GITHUB_RUN_NUMBER || '93',
+    buildNumber: envVars.APPLE_BUILD_NUMBER || envVars.GITHUB_RUN_NUMBER || '94',
     minimumSystemVersion: '13.0',
     category: 'public.app-category.productivity',
     url: envVars.PROJECTSHQ_URL || 'https://projectshq.org',
@@ -34,6 +34,27 @@ const config: DesktopConfig = {
       titlebarStyle: 'transparent',
       trafficLights: [18, 18],
     },
+    splash: {
+      background: '#101114',
+      backgroundDark: '#101114',
+      preloadScreens: ['Settings'],
+    },
+    prewarmWindows: [
+      {
+        name: 'settings',
+        screen: 'Settings',
+        route: 'Settings',
+        title: 'ProjectsHQ Settings',
+        titlebarStyle: 'transparent',
+        width: 780,
+        height: 560,
+        minWidth: 660,
+        minHeight: 460,
+        keepAlive: true,
+        closeBehavior: 'hide',
+        when: 'splash',
+      },
+    ],
     // The flat icon. The Dock's own, which follows light and dark, is in Assets.car: see scripts/app-icon.sh.
     icon: 'resources/desktop/icon.png',
     assets: {

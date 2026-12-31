@@ -60,6 +60,26 @@ export const selectTintWindow = appearance.selectTintWindow
 export const selectCompactSidebar = appearance.selectCompactSidebar
 export const selectedLook = appearance.look
 export const lookFromMessage = appearance.lookFromMessage
+export const desktopAppearanceCatalog = appearance
+
+/** Prewarms the 41-theme Rex catalog, active palettes, and all sidebar badges during launch splash. */
+export function warmDesktopAppearance(
+  scheme: Scheme,
+  themeId: string,
+  iconMode: DesktopSidebarIconMode = 'theme',
+  projects: readonly MarkedProject[] = [],
+): void {
+  try {
+    if (typeof (appearance as { warm?: (schemes?: readonly Scheme[]) => void }).warm === 'function')
+      (appearance as { warm: (schemes?: readonly Scheme[]) => void }).warm(['light', 'dark'])
+    desktopAppearance(scheme === 'dark', themeId)
+    for (const page of Object.keys(SIDEBAR_ICON_PATHS))
+      sidebarBadge(page, scheme, themeId, iconMode)
+    for (const project of projects.slice(0, 24))
+      projectBadge(project, scheme, themeId)
+  }
+  catch {}
+}
 
 const LEGACY_MOBILE_THEME_KEY = 'projectshq.mobile.theme'
 const APPEARANCE_MODE_STORAGE_KEY = 'projectshq.desktop.appearanceMode'
