@@ -1,13 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <title>ProjectsHQ</title>
   <style>
-    .tile { fill: #ffffff; stroke: #e4e5ea; }
+    .tile { fill: #ffffff; }
     .mark { fill: #121317; }
     @media (prefers-color-scheme: dark) {
-      .tile { fill: #17181c; stroke: #2b2d33; }
+      .tile { fill: #17181c; }
       .mark { fill: #f3f4f6; }
     }
   </style>
-  <rect class="tile" x="1.5" y="1.5" width="61" height="61" rx="16" stroke-width="1.5"/>
+  <rect class="tile" width="64" height="64" rx="16"/>
   <g class="mark" transform="translate(-10.25 -9.6) scale(1.3)"><rect x="17.5" y="15" width="9" height="34" rx="4.5"/><rect x="29.5" y="15" width="18" height="20" rx="6.5"/></g>
 </svg>
