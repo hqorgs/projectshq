@@ -47,7 +47,15 @@ export default new Action({
 
     const [found, countRow] = await Promise.all([
       db.unsafe(
-        `SELECT c.*, b.name AS board_name, b.key_prefix AS board_key_prefix, col.name AS column_name, col.color AS column_color,
+        `SELECT c.id, c.board_id, c.column_id, c.sprint_id, c.parent_card_id, c.card_key, c.title,
+                substr(c.description, 1, 240) AS description, c.priority, c.card_type, c.position,
+                c.story_points, c.due_date, c.completed_at, c.assignee_name, c.assignee_avatar,
+                c.assignee_user_id, c.labels_json, c.cover_color, c.is_archived, c.github_repo,
+                c.github_issue_number, c.github_url, c.github_state, c.github_is_pr,
+                c.github_pr_number, c.github_pr_url, c.github_pr_state, c.github_branch,
+                c.github_assignee, c.github_sync_status, c.github_sync_error, c.github_synced_at,
+                c.revision, c.created_at, c.updated_at,
+                b.name AS board_name, b.key_prefix AS board_key_prefix, col.name AS column_name, col.color AS column_color,
                 col.state_category AS column_state_category, col.github_state_mapping
          FROM cards c
          JOIN boards b ON b.id = c.board_id

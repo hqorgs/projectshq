@@ -54,7 +54,7 @@ export default new Action({
     const closedSql = `(col.state_category IN ('completed', 'canceled') OR (col.state_category IS NULL AND col.github_state_mapping = 'closed'))`
     const openSql = `NOT ${closedSql}`
     const startedSql = `(col.state_category = 'started' OR (col.state_category IS NULL AND col.slug = 'in-progress'))`
-    const [boardRows, activities, conn, countRows] = await Promise.all([
+    const [boardRows, activities, conn, countRows, repoRows] = await Promise.all([
       db.unsafe(
         'SELECT * FROM boards WHERE workspace_id = ? AND is_archived = 0 ORDER BY position ASC, id ASC',
         [workspace.id],
@@ -78,6 +78,13 @@ export default new Action({
           GROUP BY c.board_id, c.priority`,
         [workspace.id],
       ) as unknown as Promise<CountRow[]>,
+      db.unsafe(
+        `SELECT r.* FROM github_repos r
+         JOIN github_connections gc ON gc.id = r.connection_id
+         WHERE gc.workspace_id = ?
+         ORDER BY r.sync_enabled DESC, r.open_issues_count DESC, r.full_name ASC`,
+        [workspace.id],
+      ) as unknown as Promise<any[]>,
     ])
 
     const counts = summarizeCards(countRows ?? [])
@@ -87,12 +94,7 @@ export default new Action({
       open_count: counts.boards.get(Number(board.id))?.open ?? 0,
     }))
 
-    const repos = conn
-      ? (((await db.unsafe(
-          'SELECT * FROM github_repos WHERE connection_id = ? ORDER BY sync_enabled DESC, open_issues_count DESC, full_name ASC',
-          [conn.id],
-        )) as unknown as any[]) ?? [])
-      : []
+    const repos = conn ? (repoRows ?? []).filter(r => Number(r.connection_id) === Number(conn.id)) : []
 
 
     return jsonResponse({
