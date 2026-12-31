@@ -162,7 +162,7 @@ const COLLECT = `(() => {
     el.setAttribute('data-ix', String(n))
     // The page you are on, the pressed segment, the open tab, the checked
     // step: already in their final state, so a hover that adds nothing is fine.
-    const isCurrent = el.matches('[aria-current]:not([aria-current="false"]), [aria-pressed="true"], [aria-selected="true"], .exact-active, .nav-current, .phq-nav-item-active, .is-on, .is-current, .active') || (el.tagName === 'LABEL' && !!el.control && !!el.control.checked)
+    const isCurrent = el.matches('[aria-current]:not([aria-current="false"], [aria-current=""]), [aria-pressed="true"], [aria-selected="true"], .exact-active, .nav-current, .phq-nav-item-active, .is-on, .is-current, .active') || (el.tagName === 'LABEL' && !!el.control && !!el.control.checked)
     const props = style.transitionProperty.split(',').map(s => s.trim())
     const durations = style.transitionDuration.split(',').map(s => parseFloat(s) * (s.trim().endsWith('ms') ? 1 : 1000))
     const longest = Math.max(...durations)

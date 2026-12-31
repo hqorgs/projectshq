@@ -186,6 +186,13 @@ jobs:
             exit 1
           fi
 
+      # Every control on every public page and signed-in dashboard view, in
+      # Chrome, light and dark: hover changes something visible over 150ms
+      # ease-in-out and focus draws a ring. The script seeds its own throwaway
+      # SQLite database and boots buddy serve against it.
+      - name: Validate hover, press and focus on every control
+        run: bun run interactions:validate
+
       # This upload is reached only after lint, types and the actual tests pass.
       - name: Retain Tested Library Candidate
         if: steps.library.outputs.prepared == 'true' && steps.library.outputs.source_eligible == 'true' && github.event_name != 'pull_request'
