@@ -69,6 +69,7 @@ describe('the shared design system buttons and controls', () => {
 
   it('focus rings respect --focus-ring and reduced motion preserves colour fades', () => {
     expect(sheet).toContain('outline: 2px solid var(--focus-ring, var(--accent)); outline-offset: 2px;')
+    expect(sheet).toContain(':root[data-theme="dark"] .phq-card:hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 20px -8px rgba(0, 0, 0, 0.55); }')
     const reduce = sheet.slice(sheet.lastIndexOf('@media (prefers-reduced-motion: reduce)'))
     expect(reduce).toContain('animation-duration: 0.01ms !important;')
     expect(reduce).not.toContain('transition-duration: 0.01ms')

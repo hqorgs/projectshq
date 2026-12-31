@@ -5,9 +5,9 @@
       <button type="button" class="flex items-center justify-center h-6 w-6 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" aria-label="Close" @click="importModalOpen.set(false)">&times;</button>
     </div>
     <div class="flex flex-wrap gap-2 items-center justify-between text-xs">
-      <div class="flex items-center p-0.5 bg-recessed border border-line rounded-md">
-        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="importFormat() === 'csv' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="importFormat.set('csv')">CSV</button>
-        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="importFormat() === 'json' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="importFormat.set('json')">JSON</button>
+      <div class="flex items-center p-0.5 bg-recessed border border-line rounded-md" role="group" aria-label="Import format">
+        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="importFormat() === 'csv' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="importFormat() === 'csv' ? 'true' : 'false'" @click="importFormat.set('csv')">CSV</button>
+        <button type="button" class="px-2.5 h-6 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="importFormat() === 'json' ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="importFormat() === 'json' ? 'true' : 'false'" @click="importFormat.set('json')">JSON</button>
       </div>
       <label class="px-2.5 py-1 text-[11px] cursor-pointer btn-ghost">
         <span>Upload or drop .csv / .json</span>

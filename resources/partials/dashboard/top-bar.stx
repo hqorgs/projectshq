@@ -68,12 +68,12 @@
       <i class="h-3.5 w-3.5 i-hugeicons-settings-02"></i>
     </button>
     <!-- Compact Board / List Switcher -->
-    <div :if="activeSection() === 'board' || activeSection() === 'list'" class="hidden sm:flex items-center p-0.5 bg-recessed border border-line rounded-md">
-      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('board')">
+    <div :if="activeSection() === 'board' || activeSection() === 'list'" class="hidden sm:flex items-center p-0.5 bg-recessed border border-line rounded-md" role="group" aria-label="View layout">
+      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="activeSection() === 'board' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="activeSection() === 'board' ? 'true' : 'false'" @click="activeSection.set('board')">
         <i class="h-3 w-3 i-hugeicons-kanban"></i>
         <span>Board</span>
       </button>
-      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="activeSection() === 'list' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="activeSection.set('list')">
+      <button type="button" class="flex gap-1 items-center px-2 h-6 font-medium text-[12px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="activeSection() === 'list' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="activeSection() === 'list' ? 'true' : 'false'" @click="activeSection.set('list')">
         <i class="h-3 w-3 i-hugeicons-list-view"></i>
         <span>List</span>
       </button>

@@ -134,9 +134,9 @@
                   </div>
                 </div>
               </div>
-              <div class="flex gap-1 items-center p-0.5 bg-recessed border border-subtle rounded">
-                <button type="button" class="px-2 py-0.5 text-[11px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="!descPreview() ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="descPreview.set(false)">Write</button>
-                <button type="button" class="px-2 py-0.5 text-[11px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="descPreview() ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" @click="descPreview.set(true)">Preview</button>
+              <div class="flex gap-1 items-center p-0.5 bg-recessed border border-subtle rounded" role="group" aria-label="Description mode">
+                <button type="button" class="px-2 py-0.5 text-[11px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="!descPreview() ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="!descPreview() ? 'true' : 'false'" @click="descPreview.set(false)">Write</button>
+                <button type="button" class="px-2 py-0.5 text-[11px] rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="descPreview() ? 'bg-surface text-ink font-medium shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="descPreview() ? 'true' : 'false'" @click="descPreview.set(true)">Preview</button>
               </div>
             </div>
             <textarea
@@ -305,10 +305,10 @@
         <div class="flex flex-col gap-3 pt-4 border-subtle border-t">
           <div class="flex gap-2 items-center justify-between">
             <h3 class="font-medium text-muted text-xs">Activity &amp; Comments</h3>
-            <div class="flex items-center p-0.5 text-[11px] bg-recessed border border-subtle rounded-md">
-              <button type="button" class="px-2 py-0.5 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="drawerTimelineFilter() === 'all' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('all')">All</button>
-              <button type="button" class="px-2 py-0.5 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="drawerTimelineFilter() === 'comments' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('comments')">Comments</button>
-              <button type="button" class="px-2 py-0.5 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="drawerTimelineFilter() === 'history' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" @click="drawerTimelineFilter.set('history')">History</button>
+            <div class="flex items-center p-0.5 text-[11px] bg-recessed border border-subtle rounded-md" role="group" aria-label="Activity filter">
+              <button type="button" class="px-2 py-0.5 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="drawerTimelineFilter() === 'all' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="drawerTimelineFilter() === 'all' ? 'true' : 'false'" @click="drawerTimelineFilter.set('all')">All</button>
+              <button type="button" class="px-2 py-0.5 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="drawerTimelineFilter() === 'comments' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="drawerTimelineFilter() === 'comments' ? 'true' : 'false'" @click="drawerTimelineFilter.set('comments')">Comments</button>
+              <button type="button" class="px-2 py-0.5 rounded transition-all duration-150 ease-in-out motion-reduce:transition-none" :class="drawerTimelineFilter() === 'history' ? 'bg-surface text-ink shadow-sm' : 'text-subtle hover:text-ink'" :aria-pressed="drawerTimelineFilter() === 'history' ? 'true' : 'false'" @click="drawerTimelineFilter.set('history')">History</button>
             </div>
           </div>
           <button
@@ -396,9 +396,9 @@
 
           <form class="flex flex-col gap-2" @submit="submitComment">
             <div class="flex gap-2 items-center justify-between text-[11px]">
-              <div class="flex gap-1 items-center">
-                <button type="button" class="px-2 h-5 rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" :class="!commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" @click="commentPreview.set(false)">Write</button>
-                <button type="button" class="px-2 h-5 rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" :class="commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" @click="commentPreview.set(true)">Preview</button>
+              <div class="flex gap-1 items-center" role="group" aria-label="Comment mode">
+                <button type="button" class="px-2 h-5 rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" :class="!commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="!commentPreview() ? 'true' : 'false'" @click="commentPreview.set(false)">Write</button>
+                <button type="button" class="px-2 h-5 rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" :class="commentPreview() ? 'bg-recessed text-ink font-medium' : 'text-subtle hover:text-ink'" :aria-pressed="commentPreview() ? 'true' : 'false'" @click="commentPreview.set(true)">Preview</button>
               </div>
               <div :if="members().length > 0" class="relative" data-phq-popover>
                 <button type="button" class="px-1.5 h-5 text-subtle hover:text-ink hover:bg-[var(--hover)] rounded transition-colors duration-150 ease-in-out motion-reduce:transition-none" title="Mention teammate" @click="mentionMenuOpen.set(mentionMenuOpen() === 'comment' ? null : 'comment')">@ Mention</button>

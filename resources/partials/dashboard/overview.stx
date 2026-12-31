@@ -262,6 +262,7 @@
             type="button"
             class="flex flex-col gap-2 p-3 text-left phq-card"
             :class="activeBoard()?.id === b.id ? 'phq-card-selected' : ''"
+            :aria-current="activeBoard()?.id === b.id ? 'true' : 'false'"
             @click="selectBoard(b.id, true); activeSection.set('board')"
           >
             <div class="flex gap-2 items-center justify-between">
