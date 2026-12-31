@@ -1,3 +1,4 @@
+import { resolveMacosPrewarmWindows } from '@stacksjs/desktop-build'
 import { compileNativeBundle } from '@stacksjs/stx/native'
 import { mountNativeScreen } from '@stacksjs/stx/native/testing'
 import { afterEach, beforeAll, expect, it } from 'bun:test'
@@ -138,7 +139,7 @@ function mountApp(name: 'Main' | 'Settings', options: { storage?: Record<string,
 it('declares macOS splash preloading and Settings prewarm window in config/desktop.ts', () => {
   const macos = desktopConfig.macos!
   expect(macos.splash?.preloadScreens).toContain('Settings')
-  expect(macos.prewarmWindows).toEqual([
+  expect(resolveMacosPrewarmWindows(macos.prewarmWindows)).toEqual([
     expect.objectContaining({
       name: 'settings',
       screen: 'Settings',

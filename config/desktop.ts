@@ -7,25 +7,19 @@ const updatePublicKey = (envVars.DESKTOP_UPDATE_PUBLIC_KEY || '').trim()
 const updateFeedUrl = (envVars.DESKTOP_UPDATE_FEED_URL || '').trim() || 'https://projectshq.org/releases/macos/latest.json'
 
 /**
- * ProjectsHQ native desktop application (Craft + STX).
+ * ProjectsHQ native macOS application (Craft + STX).
  *
- * Pure native Craft AppKit host (`resources/native/desktop/Main.stx` and `Settings.stx`)
- * packaged for Mac App Store, TestFlight, and direct 1.0 RC builds (`org.projectshq.app`).
+ * Bundle ID (`org.projectshq.app`), version (`package.json` / `MACOS_APP_VERSION`),
+ * minimum macOS (`13.0`), category, native screen discovery (`Main`, `Settings`),
+ * URL scheme (`projectshq`), icon, sandbox, JIT entitlement, and Apple privacy
+ * manifest are inferred by Stacks 0.76.50+.
  */
 const config: DesktopConfig = {
   macos: {
     appName: 'ProjectsHQ',
-    bundleId: 'org.projectshq.app',
     teamId: envVars.APPLE_TEAM_ID || '3JJRNQW6B7',
-    version: envVars.MACOS_APP_VERSION || '1.0.0',
     buildNumber: envVars.APPLE_BUILD_NUMBER || envVars.GITHUB_RUN_NUMBER || '94',
-    minimumSystemVersion: '13.0',
-    category: 'public.app-category.productivity',
     url: envVars.PROJECTSHQ_URL || 'https://projectshq.org',
-    nativeScreens: ['Main', 'Settings'],
-    nativeScreensDir: 'resources/native/desktop',
-    initialScreen: 'Main',
-    urlSchemes: ['projectshq'],
     window: {
       width: 1260,
       height: 800,
@@ -41,32 +35,23 @@ const config: DesktopConfig = {
     },
     prewarmWindows: [
       {
-        name: 'settings',
         screen: 'Settings',
-        route: 'Settings',
         title: 'ProjectsHQ Settings',
         titlebarStyle: 'transparent',
         width: 780,
         height: 560,
         minWidth: 660,
         minHeight: 460,
-        keepAlive: true,
-        closeBehavior: 'hide',
-        when: 'splash',
       },
     ],
-    // The flat icon. The Dock's own, which follows light and dark, is in Assets.car: see scripts/app-icon.sh.
-    icon: 'resources/desktop/icon.png',
+    // The Dock icon that follows light and dark lives in Assets.car (scripts/app-icon.sh).
     assets: {
-      'sidebar': 'resources/desktop/sidebar',
+      sidebar: 'resources/desktop/sidebar',
       'launch-lockup.png': 'resources/desktop/launch-lockup.png',
       'Assets.car': 'resources/desktop/Assets.car',
     },
-    sandbox: true,
     entitlements: {
       'com.apple.security.files.user-selected.read-write': true,
-      // Without this the hardened runtime keeps JavaScriptCore's compiler off, and every screen runs interpreted.
-      'com.apple.security.cs.allow-jit': true,
     },
     infoPlist: {
       CFBundleIconName: 'AppIcon',
@@ -112,16 +97,6 @@ const config: DesktopConfig = {
           },
         }
       : {}),
-    privacy: {
-      tracking: false,
-      collectedDataTypes: [],
-      accessedApiTypes: [
-        {
-          type: 'NSPrivacyAccessedAPICategoryUserDefaults',
-          reasons: ['CA92.1'],
-        },
-      ],
-    },
   },
 }
 
