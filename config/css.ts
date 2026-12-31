@@ -278,6 +278,11 @@ const themeCss = [
   // the control it is.
   `label:has(> input[type="checkbox"]) { transition: color 150ms ease-in-out, opacity 150ms ease-in-out; }`,
   `label:has(> input[type="checkbox"]):hover { opacity: 0.8; }`,
+  // The framework's Button (data-dashboard-button) deepens its shadow on hover
+  // even while disabled, as the reset form's submit is until an address is
+  // typed. A disabled button lies flat. Important, because this sheet is a
+  // layer and the hover shadow an unlayered utility.
+  `[data-dashboard-button]:is(:disabled, [aria-disabled="true"]) { box-shadow: none !important; }`,
   `.phq-code-wrap { position: relative; margin: 0.6em 0; }`,
   `.phq-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 10px; border: 1px solid var(--border); border-bottom: 0; border-radius: 6px 6px 0 0; background: var(--panel-2); font-family: var(--mono); font-size: 10px; color: var(--text-3); }`,
   `.phq-code-bar button { transition: color var(--t-interactive); }`,

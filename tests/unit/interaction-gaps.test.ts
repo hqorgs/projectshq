@@ -26,6 +26,14 @@ describe('focus rings on the hero wallpaper', () => {
   })
 })
 
+describe('disabled framework buttons', () => {
+  // The reset form's submit stays disabled until an address is typed, and the
+  // framework Button's hover shadow fired on it anyway. CI's audit caught it.
+  it('lie flat, beating the unlayered hover shadow from inside the layer', () => {
+    expect(css).toContain('[data-dashboard-button]:is(:disabled, [aria-disabled="true"]) { box-shadow: none !important; }')
+  })
+})
+
 describe('the interaction audit itself', () => {
   const ci = readFileSync(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8')
   const audit = readFileSync(new URL('../../scripts/validate-interactions.ts', import.meta.url), 'utf8')
