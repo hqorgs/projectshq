@@ -87,7 +87,7 @@ it('renders the desktop board and binds saves to the current full card only', as
     await screen.settle()
     expect(screen.byTestID('quick-capture-priority')?.props.value).toBe('low')
     screen.press(screen.byTestID('nav-board')!)
-    const card = (id: number) => screen.find(n => String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
+    const card = (id: number) => screen.find(n => n.props.testID === `board-card-${id}` && String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
     await screen.waitFor(() => !!card(10), 'first card')
     expect(screen.byTestID('nav-board')?.props.accessibilityState).toEqual({ selected: true })
     expect(screen.byTestID('lane-scroll-1')?.type).toBe('ScrollView')
@@ -240,7 +240,7 @@ it('restores rejected inspector selections without losing a draft or changing th
   try {
     await screen.waitFor(() => screen.texts().includes('My board'), 'workspace')
     screen.press(screen.byTestID('nav-board')!)
-    const card = (id: number) => screen.find(n => String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
+    const card = (id: number) => screen.find(n => n.props.testID === `board-card-${id}` && String(n.props.accessibilityLabel).startsWith(`APP-${id},`))
     await screen.waitFor(() => !!card(10), 'board')
     screen.press(card(10)!)
     await screen.waitFor(() => !!screen.byTestID('inspector-priority'), 'editable card')
@@ -929,15 +929,15 @@ it('draws a long list and column as they are scrolled, and counts every issue in
     await screen.waitFor(() => rows() === 72, 'more rows near the end')
     expect(screen.texts()).toContain('120')
     expect(screen.texts()).not.toContain('#1')
-    // The click draws what the window can show; the rest of each column follows.
+    // The click draws what the window can show (or reuses the pre-mounted first page immediately), and scrolling loads more.
     screen.press(screen.byTestID('nav-board')!)
     const laneCards = () => many.filter(card => screen.byTestID('board-card-' + card.id)).length
     while (!laneCards())
       await new Promise(resolve => setImmediate(resolve))
-    expect(laneCards()).toBeLessThan(16)
-    await screen.waitFor(() => rows() === 16, 'first cards')
+    expect(laneCards()).toBeLessThanOrEqual(16)
+    await screen.waitFor(() => laneCards() === 16, 'first cards')
     screen.press(screen.byTestID('lane-scroll-1')!, 'onScroll', { nativeEvent: { contentOffset: { x: 0, y: 900 }, contentSize: { width: 230, height: 1600 }, layoutMeasurement: { width: 230, height: 600 } } })
-    await screen.waitFor(() => rows() === 32, 'more cards near the end')
+    await screen.waitFor(() => laneCards() === 32, 'more cards near the end')
   }
   finally {
     screen.unmount()

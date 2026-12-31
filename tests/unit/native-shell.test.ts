@@ -1,6 +1,6 @@
 import { compileNativeBundle } from '@stacksjs/stx/native'
 import { mountNativeScreen } from '@stacksjs/stx/native/testing'
-import { afterAll, beforeAll, expect, it } from 'bun:test'
+import { afterEach, beforeAll, expect, it } from 'bun:test'
 import { desktopAppearance, lookFromMessage } from '../../resources/native/desktop/appearance'
 import { destinationCommand, destinationMenu, destinations } from '../../resources/native/desktop/navigation'
 
@@ -32,12 +32,21 @@ let mobileCode = ''
 beforeAll(async () => {
   const screens = { Main: 'resources/native/desktop/Main.stx', Settings: 'resources/native/desktop/Settings.stx' }
   code = (await compileNativeBundle({ screens, root: process.cwd() })).code
-  const mobileScreens = { Boards: 'resources/native/mobile/Boards.stx', GitHub: 'resources/native/mobile/GitHub.stx', Settings: 'resources/native/mobile/Settings.stx' }
-  mobileCode = (await compileNativeBundle({ screens: mobileScreens, root: process.cwd() })).code
 }, 30000)
 
+async function getMobileCode(): Promise<string> {
+  if (!mobileCode) {
+    const mobileScreens = { Boards: 'resources/native/mobile/Boards.stx', GitHub: 'resources/native/mobile/GitHub.stx', Settings: 'resources/native/mobile/Settings.stx' }
+    mobileCode = (await compileNativeBundle({ screens: mobileScreens, root: process.cwd() })).code
+  }
+  return mobileCode
+}
+
 const open: Array<() => void> = []
-afterAll(() => open.forEach(close => close()))
+afterEach(() => {
+  while (open.length)
+    open.pop()?.()
+})
 
 /** Both windows of the app on one preference store, with the messages one sends reaching the other. */
 function launch(name: 'Main' | 'Settings', options: { storage?: Record<string, string>, teamBoards?: () => unknown, api?: (path: string, init?: RequestInit) => unknown, craft?: Record<string, unknown>, params?: Record<string, unknown> } = {}) {
@@ -126,7 +135,7 @@ it('shows shortcuts while Command is held, in place of the counts', async () => 
   expect(screen.texts().filter(text => text === '⌘2')).toHaveLength(1)
   screen.press(node('command-menu-dismiss')!)
   await screen.settle()
-  expect(node('desktop-command-menu')).toBeUndefined()
+  expect(node('command-menu-dismiss')).toBeUndefined()
   host.modifiers({})
   await screen.settle()
   expect(screen.texts()).not.toContain('⌘2')
@@ -145,7 +154,7 @@ it('finds a project from the command menu and opens it with Return', async () =>
   expect(selected(node('cmd-item-proj-2'))).toBe(true)
   screen.press(node('command-menu-input')!, 'onSubmitEditing', {})
   await screen.settle()
-  expect(node('desktop-command-menu')).toBeUndefined()
+  expect(node('command-menu-dismiss')).toBeUndefined()
   expect(selected(node('nav-board'))).toBe(true)
   expect(node('nav-project-2')?.props.accessibilityLabel).toBe('Website, current')
   host.command('command-menu')
@@ -156,7 +165,7 @@ it('finds a project from the command menu and opens it with Return', async () =>
   // A page's shortcut works with the menu open, and closes it.
   host.command('nav-list')
   await screen.settle()
-  expect(node('desktop-command-menu')).toBeUndefined()
+  expect(node('command-menu-dismiss')).toBeUndefined()
 }, 30000)
 
 it('opens a project without waiting for the server', async () => {
@@ -190,6 +199,8 @@ it('follows every choice made in Settings', async () => {
   const main = launch('Main')
   const settings = launch('Settings')
   await main.screen.waitFor(() => !!main.node('nav-project-1'), 'main window')
+  settings.host.message({ type: 'projectshq:settings-pane', pane: 'interface' })
+  await settings.screen.waitFor(() => !!settings.node('appearance-mode'), 'interface pane mounted')
   const pane = () => main.node('workspace-sheet')!.style
   const choose = async (id: string, value: unknown, event = 'onValueChange') => {
     settings.screen.press(settings.node(id)!, event, event === 'onValueChange' && typeof value !== 'boolean' ? { value } : value)
@@ -383,6 +394,8 @@ it('persists desktop Rex theme picks across relaunch, syncs Settings to Main, an
   const main = launch('Main')
   const settings = launch('Settings')
   await main.screen.waitFor(() => !!main.node('nav-project-1'), 'main window')
+  settings.host.message({ type: 'projectshq:settings-pane', pane: 'themes' })
+  await settings.screen.waitFor(() => !!settings.node('swatch-glacier-mint'), 'themes pane mounted')
   const initialPaneBg = main.node('workspace-sheet')!.style.backgroundColor
 
   settings.screen.press(settings.node('swatch-glacier-mint')!)
@@ -414,12 +427,13 @@ it('persists desktop Rex theme picks across relaunch, syncs Settings to Main, an
 }, 30000)
 
 it('switches and persists shared Rex themes across mobile Settings and Boards', async () => {
+  const compiledMobile = await getMobileCode()
   const sharedStorage: Record<string, string> = {
     'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }),
     'projectshq.mobile.theme': 'dark',
   }
   const mountMobile = (name: 'Boards' | 'Settings', storage: Record<string, string>) => {
-    const screen = mountNativeScreen(mobileCode, name, {
+    const screen = mountNativeScreen(compiledMobile, name, {
       platform: 'ios',
       apiBase: profile.url,
       storage,
@@ -510,7 +524,7 @@ it('creates a new team workspace from both desktop and mobile switchers and acti
   expect(desktop.screen.mutationErrors).toEqual([])
 
   const mobileCalls: Array<{ path: string, body: any }> = []
-  const mobile = mountNativeScreen(mobileCode, 'Boards', {
+  const mobile = mountNativeScreen(await getMobileCode(), 'Boards', {
     platform: 'ios',
     apiBase: profile.url,
     storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
@@ -723,7 +737,7 @@ it('edits watched GitHub orgs and rotates expired tokens on desktop and mobile',
   expect(desktop.screen.mutationErrors).toEqual([])
 
   const mobileCalls: Array<{ method: string, path: string, body: unknown }> = []
-  const mobileGh = mountNativeScreen(mobileCode, 'GitHub', {
+  const mobileGh = mountNativeScreen(await getMobileCode(), 'GitHub', {
     platform: 'ios',
     apiBase: profile.url,
     storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
@@ -875,9 +889,10 @@ it('switches Rex themes via macOS Settings pickers and drives Software Update vi
 }, 30000)
 
 it('edits watched GitHub orgs on mobile and manages PATs, team invitations, and board transfers in mobile Settings', async () => {
+  const compiledMobile = await getMobileCode()
   const ghCalls: Array<{ method: string, path: string, body: unknown }> = []
   let watchedOrgs = ['stacksjs', 'hqorgs']
-  const mobileGh = mountNativeScreen(mobileCode, 'GitHub', {
+  const mobileGh = mountNativeScreen(compiledMobile, 'GitHub', {
     platform: 'ios',
     apiBase: profile.url,
     storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },
@@ -927,7 +942,7 @@ it('edits watched GitHub orgs on mobile and manages PATs, team invitations, and 
   let tokens = [{ id: 10, name: 'CLI Token', scopes: ['read', 'write'], expires_at: null, created_at: '2026-12-28T00:00:00Z' }]
   let invitations = [{ id: 20, team_id: 1, email: 'pending@example.test', role: 'member', status: 'pending', expires_at: null, created_at: '2026-12-28T00:00:00Z' }]
   const copied: string[] = []
-  const mobileSettings = mountNativeScreen(mobileCode, 'Settings', {
+  const mobileSettings = mountNativeScreen(compiledMobile, 'Settings', {
     platform: 'ios',
     apiBase: profile.url,
     storage: { 'projectshq.native.profiles.v1': JSON.stringify({ activeId: profile.id, profiles: [profile] }) },

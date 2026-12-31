@@ -2,7 +2,7 @@
 import type { DesktopInterfacePrefs } from '@stacksjs/stx/native/desktop'
 import { createDesktopToolbarController, desktopInterfaceCommand, desktopInterfaceMenu, desktopPaneInsets, desktopPopoverPosition, desktopTabIconMode, desktopToolbarStyle, isHorizontalToolbar, useLaunchSplash } from '@stacksjs/stx/native/desktop'
 import type { ProjectBadge, SidebarRowItem } from './appearance'
-import { desktopAppearance, labelDot, lookFromMessage, projectBadge, selectedLook, settleAppearanceMode, shell, sidebarBadge } from './appearance'
+import { desktopAppearance, labelDot, lookFromMessage, projectBadge, selectedLook, settleAppearanceMode, shell, sidebarBadge, warmDesktopAppearance } from './appearance'
 import type { CommandEntry } from './command-menu'
 import { rankCommands } from './command-menu'
 import type { Destination } from './navigation'
@@ -74,6 +74,7 @@ import {
   parseStoryPoints,
   RequestError,
   cleanupLegacyStorageCaches,
+  compactCardSummary,
   completeSprint,
   cloneCard,
   computeBoardHealthScore,
@@ -132,6 +133,7 @@ import {
   formatRelativeTime,
   loadCachedAvatarMap,
   loadCachedBoard,
+  loadCachedSection,
   loadCachedWorkspace,
   matchMemberPersonalBoard,
   memberAvatarGradient,
@@ -150,6 +152,7 @@ import {
   resolveMissingTeamAvatars,
   revokeTeamInvitation,
   saveCachedBoard,
+  saveCachedSection,
   searchWorkspaceCards,
   selectTeam,
   sortCards,
@@ -374,6 +377,7 @@ const leftmostColumn = state(0)
 // window's worth, and grow as they are scrolled.
 const LIST_ROWS = 36
 const BACKLOG_ROWS = 24
+const SPRINT_SCOPE_ROWS = 24
 const columnLimits = state<Record<number, number>>({})
 const listCardLimit = state(LIST_ROWS)
 const swimlaneCellLimit = state(12)
@@ -397,26 +401,42 @@ function setSearchQueryInput(next: string): void {
 function clearAllFilters(): void {
   if (searchDebounceTimer)
     clearTimeout(searchDebounceTimer)
-  searchQuery.set('')
-  appliedSearchQuery.set('')
-  priorityFilter.set('all')
-  typeFilter.set('all')
-  githubOnly.set(false)
-  assigneeFilter.set('all')
-  focusedColumnId.set(null)
-  resetMainScroll()
+  batch(() => {
+    searchQuery.set('')
+    appliedSearchQuery.set('')
+    priorityFilter.set('all')
+    typeFilter.set('all')
+    githubOnly.set(false)
+    assigneeFilter.set('all')
+    focusedColumnId.set(null)
+    resetMainScroll()
+  })
   announceForAccessibility('Cleared all board filters.')
 }
 
 function resetMainScroll(): void {
-  mainScrollResetKey.set(mainScrollResetKey() + 1)
-  leftmostColumn.set(0)
-  workspacePosition.set({ key: workspacePosition().key + 1, x: 0, y: 0 })
-  columnLimits.set({})
-  stageBoard()
-  stageList()
-  backlogLimit.set(BACKLOG_ROWS)
-  swimlaneCellLimit.set(12)
+  const sec = activeSection()
+  batch(() => {
+    mainScrollResetKey.set(mainScrollResetKey() + 1)
+    if (sec === 'board') {
+      leftmostColumn.set(0)
+      workspacePosition.set({ key: workspacePosition().key + 1, x: 0, y: 0 })
+      columnLimits.set({})
+      swimlaneCellLimit.set(12)
+    }
+    stageBoard()
+    stageList()
+    if (sec === 'sprints') {
+      sprintScopeLimit.set(SPRINT_SCOPE_ROWS)
+      backlogLimit.set(BACKLOG_ROWS)
+    }
+    else if (sec === 'inbox')
+      inboxLimit.set(30)
+    else if (sec === 'triage')
+      triageLimit.set(30)
+    else if (sec === 'my-issues')
+      myIssuesLimit.set(40)
+  })
   grownAt.clear()
 }
 
@@ -440,14 +460,16 @@ function nearsEnd(key: string, event: ScrollEvent): boolean {
 function columnRows(): number {
   return compactCards() ? 26 : 16
 }
-// Opening a board draws what the window can show, then fills one column at a time, so a click answers at once.
+// Opening a large board draws what the window can show, then fills one column at a time, so a click answers at once.
+// Small/normal boards draw every column in a single frame with zero timer stall.
+const BOARD_STAGE_CARD_THRESHOLD = 48
 const filledLanes = state(Number.POSITIVE_INFINITY)
 let boardFillTimer: ReturnType<typeof setTimeout> | null = null
 function stageBoard(): void {
   if (boardFillTimer)
     clearTimeout(boardFillTimer)
   boardFillTimer = null
-  if (activeSection() !== 'board') {
+  if (activeSection() !== 'board' || cards().length <= BOARD_STAGE_CARD_THRESHOLD) {
     filledLanes.set(Number.POSITIVE_INFINITY)
     return
   }
@@ -472,7 +494,7 @@ function firstRows(colId: number): number {
   // Rows that are already there cost next to nothing to fill in again.
   return Math.min(columnRows(), Math.max(4, boardRows.size(lane), Math.ceil((Number(globalThis.innerHeight || 800) - 130) / (compactCards() ? 58 : 88))))
 }
-// The list opens the same way: a first screenful with the click, and the rest right behind it.
+// Large lists draw a first screenful with the click and fill the rest right behind it; small lists draw in one shot.
 const LIST_STEP = 12
 let listFillTimer: ReturnType<typeof setTimeout> | null = null
 function stageList(): void {
@@ -482,7 +504,7 @@ function stageList(): void {
   let drawn = 0
   for (let at = 0; boardRows.size(LIST_LANES + at); at++)
     drawn += boardRows.size(LIST_LANES + at)
-  if (activeSection() !== 'list' || drawn >= LIST_ROWS) {
+  if (activeSection() !== 'list' || drawn >= LIST_ROWS || cards().length <= LIST_ROWS) {
     listCardLimit.set(LIST_ROWS)
     return
   }
@@ -505,32 +527,167 @@ function growColumn(colId: number): void {
     columnLimits.set({ ...columnLimits(), [colId]: columnLimit(colId) + columnRows() })
 }
 
+const SECTION_FRESH_MS = 15_000
+const sectionLoadedAt = new Map<string, number>()
+
+function isSectionFresh(key: string): boolean {
+  const ts = sectionLoadedAt.get(key)
+  return ts !== undefined && (Date.now() - ts) < SECTION_FRESH_MS
+}
+
+function markSectionFresh(key: string): void {
+  sectionLoadedAt.set(key, Date.now())
+}
+
+function invalidateSections(...keys: string[]): void {
+  if (keys.length === 0) {
+    sectionLoadedAt.clear()
+    return
+  }
+  for (const key of keys)
+    sectionLoadedAt.delete(key)
+}
+
+const PREMOUNT_SECTIONS: readonly Section[] = ['overview', 'board', 'list', 'sprints', 'team', 'inbox', 'my-issues', 'triage', 'roadmap', 'github']
+const mountedOverview = state(true)
+const mountedBoard = state(false)
+const mountedList = state(false)
+const mountedSprints = state(false)
+const mountedTeam = state(false)
+const mountedGithub = state(false)
+const mountedRoadmap = state(false)
+const mountedInbox = state(false)
+const mountedMyIssues = state(false)
+const mountedTriage = state(false)
+const sectionMountSignal: Partial<Record<Section, ReturnType<typeof state<boolean>>>> = {
+  'overview': mountedOverview,
+  'board': mountedBoard,
+  'list': mountedList,
+  'sprints': mountedSprints,
+  'team': mountedTeam,
+  'github': mountedGithub,
+  'roadmap': mountedRoadmap,
+  'inbox': mountedInbox,
+  'my-issues': mountedMyIssues,
+  'triage': mountedTriage,
+}
+const warmingSection = state<Section | null>(null)
+const mountedCommandMenu = state(false)
+let sectionPremountTimer: ReturnType<typeof setTimeout> | null = null
+
+function isSectionMounted(sec: Section): boolean {
+  const sig = sectionMountSignal[sec]
+  return sig ? sig() : false
+}
+
+function ensureSectionMounted(sec: Section): void {
+  const sig = sectionMountSignal[sec]
+  if (sig && !sig())
+    sig.set(true)
+}
+
+function resetMountedSections(): void {
+  mountedOverview.set(true)
+  mountedBoard.set(false)
+  mountedList.set(false)
+  mountedSprints.set(false)
+  mountedTeam.set(false)
+  mountedGithub.set(false)
+  mountedRoadmap.set(false)
+  mountedInbox.set(false)
+  mountedMyIssues.set(false)
+  mountedTriage.set(false)
+  mountedCommandMenu.set(false)
+}
+
+function stopSectionPremount(): void {
+  if (sectionPremountTimer) {
+    clearTimeout(sectionPremountTimer)
+    sectionPremountTimer = null
+  }
+  warmingSection.set(null)
+}
+
+/** Pre-mounts each section's native view tree once, hidden (`display: none`), so every tab switch is an O(1) visibility toggle. */
+function premountSectionsInBackground(): void {
+  stopSectionPremount()
+  if (!profile())
+    return
+  const queue = PREMOUNT_SECTIONS.filter(sec => !isSectionMounted(sec))
+  let idx = 0
+  const step = () => {
+    sectionPremountTimer = null
+    if (!profile() || account.signal.aborted) {
+      warmingSection.set(null)
+      return
+    }
+    if (idx >= queue.length) {
+      warmingSection.set(null)
+      if (!mountedCommandMenu())
+        mountedCommandMenu.set(true)
+      return
+    }
+    const sec = queue[idx++]!
+    if (!isSectionMounted(sec)) {
+      batch(() => {
+        warmingSection.set(sec)
+        if (sec === 'board')
+          filledLanes.set(Number.POSITIVE_INFINITY)
+        else if (sec === 'list')
+          listCardLimit.set(LIST_ROWS)
+        ensureSectionMounted(sec)
+      })
+    }
+    sectionPremountTimer = setTimeout(() => {
+      warmingSection.set(null)
+      step()
+    }, 16)
+  }
+  sectionPremountTimer = setTimeout(step, 24)
+}
+
 function selectSection(next: Section): void {
   closeSwitcher()
   closeCommandMenu()
   if (activeSection() !== next) {
+    const alreadyMounted = isSectionMounted(next)
     batch(() => {
       if (inspecting() && ['board', 'list'].includes(next) && ['board', 'list'].includes(activeSection()))
         inspectorSection.set(next)
+      ensureSectionMounted(next)
       activeSection.set(next)
-      resetMainScroll()
+      if (!alreadyMounted)
+        resetMainScroll()
     })
     if (next === 'team') {
-      void refreshTeamBoards()
-      if (canManageTeam())
+      if (!isSectionFresh('team'))
+        void refreshTeamBoards(false, 0, Boolean(teamServerMembers()))
+      if (canManageTeam() && !isSectionFresh('team-invitations'))
         void loadDesktopTeamInvitations()
     }
-    else if (next === 'inbox')
-      void loadInbox()
-    else if (next === 'triage')
-      void loadDesktopTriage()
-    else if (next === 'my-issues')
-      void loadMyIssues()
-    else if (next === 'sprints')
-      void loadSprintBurndown()
+    else if (next === 'inbox') {
+      if (!isSectionFresh(`inbox:${inboxFilter() === 'archived' ? 'archived' : 'active'}`))
+        void loadInbox(inboxRead)
+    }
+    else if (next === 'triage') {
+      if (!isSectionFresh('triage'))
+        void loadDesktopTriage(triageRead)
+    }
+    else if (next === 'my-issues') {
+      if (!isSectionFresh(`my-issues:${myIssuesTab()}`))
+        void loadMyIssues(undefined, myIssuesRead.has(myIssuesTab()))
+    }
+    else if (next === 'sprints') {
+      const spId = activeSprint()?.id ?? 0
+      const bId = activeBoard()?.id ?? 0
+      if (!isSectionFresh(`sprints:${bId}:${spId}`))
+        void loadSprintBurndown()
+    }
     else if (next === 'github') {
-      void loadDesktopWebhooks()
-      void loadDesktopGhDeliveries()
+      if (!isSectionFresh('webhooks'))
+        void loadDesktopWebhooks()
+      if (!isSectionFresh('gh-deliveries'))
+        void loadDesktopGhDeliveries()
     }
     announceForAccessibility(`Switched to ${sectionLabel(next)}.`)
   }
@@ -819,10 +976,16 @@ const expandedDescription = state(false)
 const addedStepId = state<number | null>(null)
 const completedChecklistCount = derived(() => detailChecklists().filter(i => i.is_completed).length)
 /** Works out a page's rows only while that page is open. Elsewhere it keeps the last answer, so coming back builds nothing again. */
-function whileOn<T>(section: Section, empty: T, compute: () => T) {
+function whileOn<T>(section: Section | readonly Section[], empty: T, compute: () => T) {
   let last = empty
+  const allowed = Array.isArray(section) ? new Set<Section>(section) : null
   return derived<T>(() => {
-    if (activeSection() === section)
+    const current = activeSection()
+    const warming = warmingSection()
+    const match = allowed
+      ? (allowed.has(current) || (warming !== null && allowed.has(warming)))
+      : (current === section || warming === section)
+    if (match)
       last = compute()
     return last
   })
@@ -1119,9 +1282,14 @@ const filteredCards = derived<ProjectsCard[]>(() => {
   }), sortBy())
 })
 
-const groupedFilteredCardsMap = derived<Map<number, ProjectsCard[]>>(() => {
+let lastGroupedSource: ProjectsCard[] | null = null
+let lastGroupedMap = new Map<number, ProjectsCard[]>()
+const groupedFilteredCardsMap = whileOn<Map<number, ProjectsCard[]>>('board', lastGroupedMap, () => {
+  const list = filteredCards()
+  if (list === lastGroupedSource)
+    return lastGroupedMap
   const map = new Map<number, ProjectsCard[]>()
-  for (const card of filteredCards()) {
+  for (const card of list) {
     const colId = Number(card.column_id)
     let bucket = map.get(colId)
     if (!bucket) {
@@ -1130,6 +1298,8 @@ const groupedFilteredCardsMap = derived<Map<number, ProjectsCard[]>>(() => {
     }
     bucket.push(card)
   }
+  lastGroupedSource = list
+  lastGroupedMap = map
   return map
 })
 
@@ -1218,9 +1388,9 @@ function remainingCardsInColumn(colId: number): number {
 }
 
 // The list reads group by group, so its rows load, step and select in that order too.
-const listSequence = derived<ProjectsCard[]>(() => allListGroups().flatMap(group => collapsedListGroupSet().has(group.id) ? EMPTY_CARDS : group.cards))
-const visibleListCards = derived<ProjectsCard[]>(() => listGroups().flatMap(group => group.cards))
-const remainingListCards = derived<number>(() => Math.max(0, listSequence().length - listCardLimit()))
+const listSequence = whileOn<ProjectsCard[]>('list', EMPTY_CARDS, () => allListGroups().flatMap(group => collapsedListGroupSet().has(group.id) ? EMPTY_CARDS : group.cards))
+const visibleListCards = whileOn<ProjectsCard[]>('list', EMPTY_CARDS, () => listGroups().flatMap(group => group.cards))
+const remainingListCards = whileOn<number>('list', 0, () => Math.max(0, listSequence().length - listCardLimit()))
 
 const cardByIdMap = derived(() => {
   const map = new Map<number, ProjectsCard>()
@@ -1233,6 +1403,12 @@ function findCardInTeamLanes(id: number): ProjectsCard | null {
   const target = Number(id)
   for (const lane of teamLanes()) {
     for (const c of lane.cards) {
+      if (Number(c.id) === target)
+        return c
+    }
+  }
+  for (const entry of teamServerMembers() ?? []) {
+    for (const c of entry.cards ?? []) {
       if (Number(c.id) === target)
         return c
     }
@@ -1312,6 +1488,12 @@ function trackBoardScroll(event: ScrollEvent): void {
     listCardLimit.set(listCardLimit() + LIST_ROWS)
   if (activeSection() === 'sprints' && nearsEnd('backlog', event))
     backlogLimit.set(backlogLimit() + BACKLOG_ROWS)
+  if (activeSection() === 'inbox' && filteredInboxItems().length > inboxLimit() && nearsEnd('inbox', event))
+    inboxLimit.set(inboxLimit() + 30)
+  if (activeSection() === 'triage' && desktopTriageItems().length > triageLimit() && nearsEnd('triage', event))
+    triageLimit.set(triageLimit() + 30)
+  if (activeSection() === 'my-issues' && myIssuesCards().length > myIssuesLimit() && nearsEnd('my-issues', event))
+    myIssuesLimit.set(myIssuesLimit() + 40)
   if (!boardMinWidth())
     return
   const offset = event.nativeEvent?.contentOffset?.x ?? event.contentOffset?.x ?? 0
@@ -1423,7 +1605,7 @@ const laneScrollTarget = derived(() => {
   const card = selectedCard()
   return inspecting() && card ? { id: 'board-card-' + card.id, margin: 8, key: sortBy() + '-' + card.column_id } : null
 })
-const boardSequence = derived(() => visibleColumns().flatMap(col => cardsInColumn(col.id)))
+const boardSequence = whileOn<ProjectsCard[]>('board', EMPTY_CARDS, () => visibleColumns().flatMap(col => cardsInColumn(col.id)))
 const inspectorSequence = derived(() => {
   if (activeSection() === 'board')
     return boardSequence()
@@ -1597,9 +1779,12 @@ function cardLabels(card: ProjectsCard): string {
   return text
 }
 
-const shortDateFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })
-const shortDateYearFmt = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-const fullDateFmt = new Intl.DateTimeFormat()
+let _shortDateFmt: Intl.DateTimeFormat | null = null
+let _shortDateYearFmt: Intl.DateTimeFormat | null = null
+let _fullDateFmt: Intl.DateTimeFormat | null = null
+const shortDateFmt = () => (_shortDateFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' }))
+const shortDateYearFmt = () => (_shortDateYearFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' }))
+const fullDateFmt = () => (_fullDateFmt ??= new Intl.DateTimeFormat())
 const dueDateMetaCache = new Map<string, { label: string, dateStr: string, overdue: boolean, dueToday: boolean } | null>()
 
 function todayMidnightInfo(): { key: string, time: number, year: number } {
@@ -1624,8 +1809,8 @@ function resolveDueDateMeta(raw: string, today: { key: string, time: number, yea
   const overdue = ts < today.time
   const label = dueToday
     ? 'Today'
-    : (date.getFullYear() !== today.year ? shortDateYearFmt.format(date) : shortDateFmt.format(date))
-  const meta = { label, dateStr: fullDateFmt.format(date), overdue, dueToday }
+    : (date.getFullYear() !== today.year ? shortDateYearFmt().format(date) : shortDateFmt().format(date))
+  const meta = { label, dateStr: fullDateFmt().format(date), overdue, dueToday }
   if (dueDateMetaCache.size > 512)
     dueDateMetaCache.clear()
   dueDateMetaCache.set(cacheKey, meta)
@@ -1847,6 +2032,7 @@ const listGroupBy = state<DisplayChoices['group']>(keptDisplay.group)
 const collapsedListGroupIds = state<string[]>([])
 const collapsedListGroupSet = derived(() => new Set(collapsedListGroupIds()))
 const collapsedBoardColIds = state<number[]>(keptDisplay.collapsed)
+const collapsedBoardColSet = derived(() => new Set(collapsedBoardColIds()))
 const showBoardLabels = state(keptDisplay.labels)
 const showBoardDue = state(keptDisplay.due)
 const showBoardAssignee = state(keptDisplay.assignee)
@@ -1860,14 +2046,16 @@ const desktopUndoBusy = state(false)
 // Inbox, My Issues & Authenticated SSE stream
 const inboxItems = state<ProjectsInboxItem[]>([])
 const inboxLoading = state(false)
+const inboxLimit = state(30)
 const inboxFilter = state<'all' | 'unread' | 'mention' | 'assigned' | 'archived'>('all')
 const inboxReadIds = state<number[]>([])
+const inboxReadIdSet = derived(() => new Set(inboxReadIds()))
 const inboxUnreadCount = derived(() => {
-  const read = new Set(inboxReadIds())
+  const read = inboxReadIdSet()
   return inboxItems().filter(item => !item.archived_at && (item.read_at !== undefined ? !item.read_at : (item.unread && !read.has(item.id)))).length
 })
-const filteredInboxItems = derived(() => {
-  const read = new Set(inboxReadIds())
+const filteredInboxItems = whileOn<ProjectsInboxItem[]>('inbox', [], () => {
+  const read = inboxReadIdSet()
   const f = inboxFilter()
   return inboxItems().filter((item) => {
     const isArchived = Boolean(item.archived_at)
@@ -1885,15 +2073,32 @@ const filteredInboxItems = derived(() => {
     return true
   })
 })
+const visibleInboxItems = derived(() => {
+  const list = filteredInboxItems()
+  const limit = inboxLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
 
 const myIssuesTab = state<MyIssuesTab>('assigned')
 const myIssuesCards = state<ProjectsCard[]>([])
 const myIssuesCounts = state<{ assigned: number, created: number, activity: number, completed?: number, unassigned?: number }>({ assigned: 0, created: 0, activity: 0, completed: 0, unassigned: 0 })
 const myIssuesLoading = state(false)
+const myIssuesLimit = state(40)
+const visibleMyIssuesCards = derived(() => {
+  const list = myIssuesCards()
+  const limit = myIssuesLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
 
 // Wave P2: Triage Queue, Server Saved Views, Cycle Velocity/Insights/Rollover, Webhooks & Deliveries
 const desktopTriageItems = state<ProjectsCard[]>([])
 const desktopTriageLoading = state(false)
+const triageLimit = state(30)
+const visibleTriageItems = derived(() => {
+  const list = desktopTriageItems()
+  const limit = triageLimit()
+  return list.length <= limit ? list : list.slice(0, limit)
+})
 const serverSavedViews = state<ProjectsSavedView[]>([])
 const newServerViewShared = state(false)
 const desktopCycleVelocity = state<ProjectsCycleVelocity | null>(null)
@@ -2016,18 +2221,28 @@ async function runDesktopUndo(): Promise<void> {
 
 // Once read, a list stays on screen while it is read again.
 let inboxRead = false
+let triageRead = false
+const burndownCache = new Map<number, { sprint_id: number, total_scope: number, points: Array<{ date: string, ideal: number, scope: number, completed: number | null }> }>()
+const insightsCache = new Map<number, ProjectsCycleInsights | null>()
+const velocityCache = new Map<number, ProjectsCycleVelocity>()
+
 async function loadInbox(silent = false): Promise<void> {
   const p = profile()
   if (!p)
     return
+  const archivedMode = inboxFilter() === 'archived'
   if (!silent && !inboxRead)
     inboxLoading.set(true)
   try {
-    const data = await fetchInbox(p, 60, account.signal, inboxFilter() === 'archived')
+    const data = await fetchInbox(p, 60, account.signal, archivedMode)
     if (account.signal.aborted)
       return
     inboxRead = true
-    inboxItems.set(data.items ?? [])
+    markSectionFresh(`inbox:${archivedMode ? 'archived' : 'active'}`)
+    const items = data.items ?? []
+    inboxItems.set(items)
+    if (!archivedMode)
+      saveCachedSection(profileScope(p), 'inbox', items.slice(0, 40))
     syncDockBadge()
   }
   catch {}
@@ -2070,15 +2285,21 @@ async function handleDesktopInboxState(itemId: number, patch: { read?: boolean, 
   }
 }
 
-async function loadDesktopTriage(): Promise<void> {
+async function loadDesktopTriage(silent = false): Promise<void> {
   const p = profile()
   if (!p)
     return
-  desktopTriageLoading.set(true)
+  if (!silent && !triageRead)
+    desktopTriageLoading.set(true)
   try {
     const res = await fetchTriage(p, account.signal)
-    if (!account.signal.aborted)
-      desktopTriageItems.set(res.items ?? [])
+    if (!account.signal.aborted) {
+      triageRead = true
+      markSectionFresh('triage')
+      const items = res.items ?? []
+      desktopTriageItems.set(items)
+      saveCachedSection(profileScope(p), 'triage', items.slice(0, 40).map(compactCardSummary))
+    }
   }
   catch {}
   finally {
@@ -2104,8 +2325,12 @@ async function handleDesktopTriageAction(card: ProjectsCard, action: 'accept' | 
 async function loadDesktopSavedViews(p: ProjectsProfile): Promise<void> {
   try {
     const res = await fetchSavedViews(p, account.signal)
-    if (!account.signal.aborted)
-      serverSavedViews.set(res.views ?? [])
+    if (!account.signal.aborted) {
+      const views = res.views ?? []
+      serverSavedViews.set(views)
+      saveCachedSection(profileScope(p), 'saved-views', views)
+      markSectionFresh('saved-views')
+    }
   }
   catch {}
 }
@@ -2178,8 +2403,10 @@ async function loadDesktopWebhooks(): Promise<void> {
     return
   try {
     const res = await fetchWorkspaceWebhooks(p, account.signal)
-    if (!account.signal.aborted)
+    if (!account.signal.aborted) {
       desktopWebhooks.set(res.webhooks ?? [])
+      markSectionFresh('webhooks')
+    }
   }
   catch {}
 }
@@ -2262,8 +2489,10 @@ async function loadDesktopGhDeliveries(): Promise<void> {
     return
   try {
     const res = await fetchGitHubWebhookDeliveries(p, account.signal)
-    if (!account.signal.aborted)
+    if (!account.signal.aborted) {
       desktopGhDeliveries.set(res.deliveries ?? [])
+      markSectionFresh('gh-deliveries')
+    }
   }
   catch {}
 }
@@ -2350,17 +2579,28 @@ async function loadMyIssues(tab?: MyIssuesTab, quiet = false): Promise<void> {
       myIssuesCards.set(myIssuesRead.get(targetTab) ?? [])
     })
   }
-  myIssuesLoading.set(!myIssuesRead.has(targetTab))
+  myIssuesLoading.set(!quiet && !myIssuesRead.has(targetTab))
   try {
     const data = await fetchMyIssues(p, targetTab, account.signal)
     if (account.signal.aborted)
       return
-    myIssuesRead.set(targetTab, data.cards ?? [])
+    const nextCards = data.cards ?? []
+    myIssuesRead.set(targetTab, nextCards)
+    markSectionFresh(`my-issues:${targetTab}`)
+    if (targetTab === 'assigned') {
+      saveCachedSection(profileScope(p), 'my-issues', {
+        cards: nextCards.slice(0, 60).map(compactCardSummary),
+        counts: data.counts ?? myIssuesCounts(),
+      })
+    }
     if (myIssuesTab() !== targetTab)
       return
-    myIssuesCards.set(data.cards ?? [])
-    if (data.counts)
-      myIssuesCounts.set(data.counts)
+    batch(() => {
+      myIssuesCards.set(nextCards)
+      if (data.counts)
+        myIssuesCounts.set(data.counts)
+    })
+    syncDockBadge()
   }
   catch (err) {
     if (!account.signal.aborted && !quiet)
@@ -2375,34 +2615,54 @@ async function loadMyIssues(tab?: MyIssuesTab, quiet = false): Promise<void> {
 async function loadSprintBurndown(): Promise<void> {
   const p = profile()
   const b = activeBoard()
-  if (p && b) {
-    void fetchBoardVelocity(p, b.id, account.signal)
-      .then((v) => {
-        if (activeBoard()?.id === b.id)
-          desktopCycleVelocity.set(v)
-      })
-      .catch(() => {})
-  }
   const sp = activeSprint()
+  if (b && velocityCache.has(b.id))
+    desktopCycleVelocity.set(velocityCache.get(b.id) ?? null)
+  if (sp && burndownCache.has(sp.id)) {
+    sprintBurndown.set(burndownCache.get(sp.id) ?? null)
+    desktopCycleInsights.set(insightsCache.get(sp.id) ?? null)
+  }
+  const tasks: Array<Promise<unknown>> = []
+  if (p && b) {
+    tasks.push(
+      fetchBoardVelocity(p, b.id, account.signal)
+        .then((v) => {
+          velocityCache.set(b.id, v)
+          if (activeBoard()?.id === b.id)
+            desktopCycleVelocity.set(v)
+        })
+        .catch(() => {}),
+    )
+  }
   if (!p || !sp) {
     sprintBurndown.set(null)
     desktopCycleInsights.set(null)
+    await Promise.all(tasks)
     return
   }
-  try {
-    const [data, ins] = await Promise.all([
-      fetchSprintBurndown(p, sp.id),
+  tasks.push(
+    Promise.all([
+      fetchSprintBurndown(p, sp.id, account.signal),
       fetchSprintInsights(p, sp.id, account.signal).catch(() => null),
-    ])
-    if (activeSprint()?.id === sp.id) {
-      sprintBurndown.set(data)
-      desktopCycleInsights.set(ins)
-    }
-  }
-  catch {
-    sprintBurndown.set(null)
-    desktopCycleInsights.set(null)
-  }
+    ]).then(([data, ins]) => {
+      burndownCache.set(sp.id, data)
+      insightsCache.set(sp.id, ins)
+      if (activeSprint()?.id === sp.id) {
+        batch(() => {
+          sprintBurndown.set(data)
+          desktopCycleInsights.set(ins)
+        })
+      }
+    }).catch(() => {
+      if (!burndownCache.has(sp.id) && activeSprint()?.id === sp.id) {
+        sprintBurndown.set(null)
+        desktopCycleInsights.set(null)
+      }
+    }),
+  )
+  await Promise.all(tasks)
+  if (p && b && sp && !account.signal.aborted)
+    markSectionFresh(`sprints:${b.id}:${sp.id}`)
 }
 
 function restartSseStream(p: ProjectsProfile | null): void {
@@ -2476,11 +2736,12 @@ function restartSseStream(p: ProjectsProfile | null): void {
       void refresh(true)
     }
 
+    invalidateSections()
     void loadInbox(true)
     if (activeSection() === 'triage')
-      void loadDesktopTriage()
+      void loadDesktopTriage(true)
     else if (activeSection() === 'my-issues')
-      void loadMyIssues()
+      void loadMyIssues(undefined, true)
     else if (activeSection() === 'sprints')
       void loadSprintBurndown()
     const openId = selectedCardId()
@@ -2775,8 +3036,12 @@ async function handleReorderDesktopColumn(col: ProjectsColumn, delta: -1 | 1): P
 async function loadDesktopWorkspaceLabels(p: ProjectsProfile): Promise<void> {
   try {
     const res = await fetchWorkspaceLabels(p, account.signal)
-    if (!account.signal.aborted)
-      workspaceLabels.set(res.labels ?? [])
+    if (!account.signal.aborted) {
+      const labels = res.labels ?? []
+      workspaceLabels.set(labels)
+      saveCachedSection(profileScope(p), 'labels', labels)
+      markSectionFresh('labels')
+    }
   }
   catch {}
 }
@@ -3224,7 +3489,7 @@ function toggleCollapsedListGroup(groupId: string): void {
 
 // What the menu can do, whatever is typed. Kept apart from the query, so typing only ranks it again.
 const desktopCommands = derived<DesktopCommandEntry[]>(() => {
-  if (!commandMenuOpen())
+  if (!commandMenuOpen() && !mountedCommandMenu())
     return []
   const current = selectedCard()
   const board = activeBoard()
@@ -3288,11 +3553,17 @@ const desktopCommands = derived<DesktopCommandEntry[]>(() => {
 })
 
 const desktopCommandItems = derived<DesktopCommandEntry[]>(() => {
-  if (!commandMenuOpen())
+  if (!commandMenuOpen() && !mountedCommandMenu())
     return []
   const query = commandMenuQuery().trim()
-  if (!query)
-    return desktopCommands()
+  if (!query) {
+    let projectCount = 0
+    return desktopCommands().filter((entry) => {
+      if (entry.group === 'Projects')
+        return ++projectCount <= 6
+      return true
+    })
+  }
   const needle = query.toLowerCase()
   const seen = new Set<number>()
   const issues: DesktopCommandEntry[] = []
@@ -3440,19 +3711,27 @@ async function handleRemoveInspectorLabel(name: string): Promise<void> {
   await setCardField(card, { labels: next })
 }
 
-const activeSprintStats = derived(() => computeSprintProgress(activeSprint(), cards(), columns()))
-const sprintCompletion = derived(() => {
+const activeSprintStats = whileOn(['overview', 'sprints'], { totalCards: 0, doneCards: 0, totalPoints: 0, donePoints: 0, pct: 0 }, () => computeSprintProgress(activeSprint(), cards(), columns()))
+const sprintCompletion = whileOn(['overview', 'sprints'], '0 of 0 issues', () => {
   const { doneCards, totalCards } = activeSprintStats()
   return `${doneCards} of ${totalCards} ${totalCards === 1 ? 'issue' : 'issues'}`
 })
 
-const sprintBuckets = whileOn('sprints', { scope: EMPTY_CARDS, backlog: EMPTY_CARDS }, () => {
+let lastSprintCards: ProjectsCard[] | null = null
+let lastSprintCols: ProjectsColumn[] | null = null
+let lastSprintId: number | null = null
+let lastSprintBuckets = { scope: EMPTY_CARDS, backlog: EMPTY_CARDS }
+const sprintBuckets = whileOn('sprints', lastSprintBuckets, () => {
   const sp = activeSprint()
   const spId = sp ? Number(sp.id) : null
+  const curCards = cards()
+  const curCols = columns()
+  if (curCards === lastSprintCards && curCols === lastSprintCols && spId === lastSprintId)
+    return lastSprintBuckets
   const cols = columnByIdMap()
   const scope: ProjectsCard[] = []
   const backlog: ProjectsCard[] = []
-  for (const c of cards()) {
+  for (const c of curCards) {
     if (c.is_archived)
       continue
     if (c.sprint_id == null) {
@@ -3463,16 +3742,21 @@ const sprintBuckets = whileOn('sprints', { scope: EMPTY_CARDS, backlog: EMPTY_CA
       scope.push(c)
     }
   }
-  return {
+  lastSprintCards = curCards
+  lastSprintCols = curCols
+  lastSprintId = spId
+  lastSprintBuckets = {
     scope: sortCards(scope, 'priority'),
     backlog: sortCards(backlog, 'priority'),
   }
+  return lastSprintBuckets
 })
 
-const sprintScopeLimit = state(60)
+const sprintScopeLimit = state(SPRINT_SCOPE_ROWS)
 const backlogLimit = state(BACKLOG_ROWS)
+const burndownRecentPoints = whileOn('sprints', [] as NonNullable<SprintBurndownData['points']>, () => (sprintBurndown()?.points ?? []).slice(-14))
 /** What needs a look in the cycle, leaving out every count that is zero. */
-const cycleFacts = derived(() => {
+const cycleFacts = whileOn('sprints', '', () => {
   const [insights, velocity] = [desktopCycleInsights(), desktopCycleVelocity()]
   const points = velocity?.average_delivered_points ?? 0
   const delivered = velocity?.average_delivered_cards ?? 0
@@ -3483,17 +3767,19 @@ const cycleFacts = derived(() => {
   ].filter(Boolean).join(' · ')
 })
 
-const sprintGroups = derived(() => {
-  const { scope, backlog } = sprintBuckets()
-  const sLim = sprintScopeLimit()
-  const bLim = backlogLimit()
-  return [
-    { id: 'scope', label: 'Cycle Scope', cards: scope.length <= sLim ? scope : scope.slice(0, sLim), count: scope.length },
-    { id: 'backlog', label: 'Backlog', cards: backlog.length <= bLim ? backlog : backlog.slice(0, bLim), count: backlog.length },
-  ]
+const sprintScopeCards = whileOn<ProjectsCard[]>('sprints', EMPTY_CARDS, () => {
+  const scope = sprintBuckets().scope
+  const limit = sprintScopeLimit()
+  return scope.length <= limit ? scope : scope.slice(0, limit)
 })
+const sprintBacklogCards = whileOn<ProjectsCard[]>('sprints', EMPTY_CARDS, () => {
+  const backlog = sprintBuckets().backlog
+  const limit = backlogLimit()
+  return backlog.length <= limit ? backlog : backlog.slice(0, limit)
+})
+const canEditActiveSprintScope = whileOn('sprints', false, () => Boolean(activeSprint() && activeSprint()?.status !== 'completed'))
 
-const wipOverages = derived(() => {
+const wipOverages = whileOn('overview', 0, () => {
   let count = 0
   const counts = columnRawCountMap()
   for (const col of columns()) {
@@ -3504,7 +3790,7 @@ const wipOverages = derived(() => {
   return count
 })
 
-const health = derived(() => computeBoardHealthScore({
+const health = whileOn('overview', { score: 100, label: 'HEALTHY', color: '#10b981' }, () => computeBoardHealthScore({
   totalCards: stats().totalCards,
   doneCards: stats().doneCards,
   urgentOpen: stats().urgentOpen,
@@ -3544,7 +3830,7 @@ const ghRepoCounts = derived(() => {
   return { total: repos.length, syncing, paused, withIssues }
 })
 
-const filteredGitHubRepos = derived<ProjectsGitHubRepo[]>(() => {
+const filteredGitHubRepos = whileOn<ProjectsGitHubRepo[]>('github', [], () => {
   const repos = githubInfo().repos ?? []
   const q = appliedGhRepoSearch().trim().toLowerCase()
   const filter = ghRepoFilter()
@@ -3576,7 +3862,7 @@ const filteredGitHubRepos = derived<ProjectsGitHubRepo[]>(() => {
   return [...matched].sort((a, b) => a.full_name.localeCompare(b.full_name))
 })
 
-const visibleGitHubRepoRows = derived<GitHubRepoRowView[]>(() => {
+const visibleGitHubRepoRows = whileOn<GitHubRepoRowView[]>('github', [], () => {
   const list = filteredGitHubRepos()
   const limit = ghRepoLimit()
   const slice = list.length <= limit ? list : list.slice(0, limit)
@@ -3642,7 +3928,7 @@ interface TeamLaneView {
 
 const teamLaneCardLimit = state(15)
 
-const teamLanes = derived<TeamLaneView[]>(() => {
+const teamLanes = whileOn<TeamLaneView[]>(['overview', 'team', 'member'], [], () => {
   const ws = workspace()
   const roster = teamRoster()
   const allBoards = boards()
@@ -3696,7 +3982,7 @@ const teamLanes = derived<TeamLaneView[]>(() => {
   })
 })
 
-const visibleTeamLanes = derived<TeamLaneView[]>(() => {
+const visibleTeamLanes = whileOn<TeamLaneView[]>('team', [], () => {
   const all = teamLanes()
   const focused = focusedTeamMemberId()
   if (focused != null && all.some(l => Number(l.member.user_id) === Number(focused)))
@@ -3715,8 +4001,8 @@ function layoutRows<T>(items: T[], maxColumns: number) {
   }))
 }
 
-const teamRows = derived(() => layoutRows(visibleTeamLanes(), narrowWindow() ? 2 : 3))
-const pulseRows = derived(() => layoutRows(teamLanes(), narrowWindow() ? 3 : 5))
+const teamRows = whileOn('team', [] as Array<{ index: number, items: TeamLaneView[] }>, () => layoutRows(visibleTeamLanes(), narrowWindow() ? 2 : 3))
+const pulseRows = whileOn('overview', [] as Array<{ index: number, items: TeamLaneView[] }>, () => layoutRows(teamLanes(), narrowWindow() ? 3 : 5))
 const teamFocusOptions = derived(() => [
   { label: `All members (${memberOptions().length})`, value: 'all' },
   ...memberOptions(),
@@ -3741,7 +4027,7 @@ const unassignedActiveCards = whileOn<ProjectsCard[]>('team', EMPTY_CARDS, () =>
   return sortCards(unassigned, 'priority')
 })
 
-const missingPersonalBoardsCount = derived<number>(() => teamLanes().filter(l => !l.board).length)
+const missingPersonalBoardsCount = whileOn<number>('team', 0, () => teamLanes().filter(l => !l.board).length)
 
 // Dedicated per-member subpage derived data
 const activeMemberLane = derived<TeamLaneView | null>(() => {
@@ -3766,7 +4052,7 @@ const memberVisibleColumns = derived<ProjectsColumn[]>(() => {
 const stackedMemberLanes = derived(() => stackedBoard() || memberVisibleColumns().length * 195 > (contentWidth() || 1024))
 const compactMemberBoardGrid = derived(() => !stackedMemberLanes() && (compactDetail() || (narrowWindow() && memberVisibleColumns().length > 3)))
 
-const memberFilteredCards = derived<ProjectsCard[]>(() => {
+const memberFilteredCards = whileOn<ProjectsCard[]>('member', EMPTY_CARDS, () => {
   const list = (memberBoardData()?.cards ?? []).filter(c => !c.is_archived)
   const q = memberSearchQuery().trim().toLowerCase()
   const filtered = q
@@ -3775,7 +4061,7 @@ const memberFilteredCards = derived<ProjectsCard[]>(() => {
   return sortCards(filtered, 'position')
 })
 
-const memberGroupedCardsMap = derived<Map<number, ProjectsCard[]>>(() => {
+const memberGroupedCardsMap = whileOn<Map<number, ProjectsCard[]>>('member', new Map(), () => {
   const map = new Map<number, ProjectsCard[]>()
   for (const card of memberFilteredCards()) {
     const colId = Number(card.column_id)
@@ -3808,7 +4094,7 @@ const visibleMemberListCards = derived<ProjectsCard[]>(() => {
   return list.length <= limit ? list : list.slice(0, limit)
 })
 
-const memberStats = derived(() => {
+const memberStats = whileOn('member', { total: 0, open: 0, inProgress: 0, urgent: 0, done: 0 }, () => {
   const all = (memberBoardData()?.cards ?? []).filter(c => !c.is_archived)
   const cols = memberColumns()
   const doneIds = new Set(cols.filter(c => isColumnClosed(c)).map(c => Number(c.id)))
@@ -3840,7 +4126,7 @@ const memberQuickAddPlaceholder = derived(() => {
   return `Add issue to ${memberName}’s board…`
 })
 
-const memberCrossBoardCards = derived<ProjectsCard[]>(() => {
+const memberCrossBoardCards = whileOn<ProjectsCard[]>('member', EMPTY_CARDS, () => {
   const lane = activeMemberLane()
   if (!lane)
     return []
@@ -4075,11 +4361,11 @@ function keyColumnWidth(list: Array<{ card_key?: string | null }>): number {
   const longest = list.reduce((most, item) => Math.max(most, String(item.card_key || '').length), 0)
   return Math.min(140, Math.max(48, Math.ceil(longest * 7.2) + 6))
 }
-const listKeyWidth = derived(() => keyColumnWidth(visibleListCards()))
-const triageKeyWidth = derived(() => keyColumnWidth(desktopTriageItems()))
-const myIssuesKeyWidth = derived(() => keyColumnWidth(myIssuesCards()))
-const attentionKeyWidth = derived(() => keyColumnWidth(overviewAttentionCards()))
-const roadmapKeyWidth = derived(() => keyColumnWidth([...roadmapScheduledCards(), ...roadmapUnscheduledCards()]))
+const listKeyWidth = whileOn('list', 48, () => keyColumnWidth(visibleListCards()))
+const triageKeyWidth = whileOn('triage', 48, () => keyColumnWidth(visibleTriageItems()))
+const myIssuesKeyWidth = whileOn('my-issues', 48, () => keyColumnWidth(visibleMyIssuesCards()))
+const attentionKeyWidth = whileOn('overview', 48, () => keyColumnWidth(overviewAttentionCards()))
+const roadmapKeyWidth = whileOn('roadmap', 48, () => keyColumnWidth([...roadmapScheduledCards(), ...roadmapUnscheduledCards()]))
 
 /** Keys such as APP#12 already end in the GitHub number. */
 function separateIssueNumber(card: ProjectsCard): string {
@@ -4115,10 +4401,18 @@ function listGroupHeadings(mode: DisplayChoices['group'], ids: Iterable<string>)
   return columns().map(col => ({ id: `col-${col.id}`, label: col.name, symbol: columnSymbol(col), color: columnSymbolColor(col), colId: col.id }))
 }
 
-const allListGroups = whileOn<DesktopListGroup[]>('list', [], () => {
+let lastListSource: ProjectsCard[] | null = null
+let lastListMode: string | null = null
+let lastListCols: ProjectsColumn[] | null = null
+let lastAllListGroups: DesktopListGroup[] = []
+const allListGroups = whileOn<DesktopListGroup[]>('list', lastAllListGroups, () => {
   const mode = listGroupBy()
+  const list = filteredCards()
+  const curCols = columns()
+  if (list === lastListSource && mode === lastListMode && curCols === lastListCols)
+    return lastAllListGroups
   const byGroup = new Map<string, ProjectsCard[]>()
-  for (const card of filteredCards()) {
+  for (const card of list) {
     const id = listGroupId(card, mode)
     const bucket = byGroup.get(id)
     if (bucket)
@@ -4126,24 +4420,40 @@ const allListGroups = whileOn<DesktopListGroup[]>('list', [], () => {
     else
       byGroup.set(id, [card])
   }
-  return listGroupHeadings(mode, byGroup.keys()).flatMap((heading) => {
-    const list = byGroup.get(heading.id)
-    return list ? [{ ...heading, cards: list, total: list.length }] : []
+  lastListSource = list
+  lastListMode = mode
+  lastListCols = curCols
+  lastAllListGroups = listGroupHeadings(mode, byGroup.keys()).flatMap((heading) => {
+    const groupCards = byGroup.get(heading.id)
+    return groupCards ? [{ ...heading, cards: groupCards, total: groupCards.length }] : []
   })
+  return lastAllListGroups
 })
 
 /** The groups with the rows loaded so far. A group fills up before the next one starts. */
-const listGroups = derived<DesktopListGroup[]>(() => {
+let lastRenderedAllGroups: DesktopListGroup[] | null = null
+let lastRenderedCollapsed: Set<string> | null = null
+let lastRenderedListLimit = -1
+let lastRenderedListGroups: DesktopListGroup[] = []
+const listGroups = whileOn<DesktopListGroup[]>('list', lastRenderedListGroups, () => {
+  const all = allListGroups()
   const collapsed = collapsedListGroupSet()
+  const limit = listCardLimit()
+  if (all === lastRenderedAllGroups && collapsed === lastRenderedCollapsed && limit === lastRenderedListLimit)
+    return lastRenderedListGroups
   const shown: DesktopListGroup[] = []
-  let left = listCardLimit()
-  for (const group of allListGroups()) {
+  let left = limit
+  for (const group of all) {
     if (left <= 0)
       break
     const list = collapsed.has(group.id) ? EMPTY_CARDS : group.cards.slice(0, left)
     left -= list.length
     shown.push({ ...group, cards: list })
   }
+  lastRenderedAllGroups = all
+  lastRenderedCollapsed = collapsed
+  lastRenderedListLimit = limit
+  lastRenderedListGroups = shown
   return shown
 })
 
@@ -4464,20 +4774,49 @@ function syncTeamAvatarsInBackground(p: ProjectsProfile, ws: WorkspaceBootstrap 
 }
 
 function hydrateFromCache(p: ProjectsProfile): void {
-  resolvedAvatars.set(loadCachedAvatarMap(profileScope(p)))
-  const cachedWs = loadCachedWorkspace(profileScope(p))
+  const scope = profileScope(p)
+  resolvedAvatars.set(loadCachedAvatarMap(scope))
+  const cachedWs = loadCachedWorkspace(scope)
   if (cachedWs) {
     workspace.set(cachedWs)
     syncDockBadge()
     const targetBoard = pickBestBoardId(cachedWs.boards, p.activeBoardId, true)
     if (targetBoard != null) {
       activeBoardId.set(targetBoard)
-      const cachedBoard = loadCachedBoard(profileScope(p), targetBoard)
+      const cachedBoard = loadCachedBoard(scope, targetBoard)
       if (cachedBoard)
         boardData.set(cachedBoard)
     }
     syncTeamAvatarsInBackground(p, cachedWs)
   }
+  const cachedInbox = loadCachedSection<ProjectsInboxItem[]>(scope, 'inbox')
+  if (cachedInbox) {
+    inboxRead = true
+    inboxItems.set(cachedInbox)
+  }
+  const cachedTriage = loadCachedSection<ProjectsCard[]>(scope, 'triage')
+  if (cachedTriage) {
+    triageRead = true
+    desktopTriageItems.set(cachedTriage)
+  }
+  const cachedMyIssues = loadCachedSection<{ cards: ProjectsCard[], counts: { assigned: number, created: number, activity: number, completed?: number, unassigned?: number } }>(scope, 'my-issues')
+  if (cachedMyIssues) {
+    myIssuesRead.set('assigned', cachedMyIssues.cards ?? [])
+    if (myIssuesTab() === 'assigned')
+      myIssuesCards.set(cachedMyIssues.cards ?? [])
+    if (cachedMyIssues.counts)
+      myIssuesCounts.set(cachedMyIssues.counts)
+  }
+  const cachedTeam = loadCachedSection<TeamMemberBoardEntry[]>(scope, 'team-boards')
+  if (cachedTeam)
+    teamServerMembers.set(cachedTeam)
+  const cachedViews = loadCachedSection<ProjectsSavedView[]>(scope, 'saved-views')
+  if (cachedViews)
+    serverSavedViews.set(cachedViews)
+  const cachedLabels = loadCachedSection<ProjectsWorkspaceLabel[]>(scope, 'labels')
+  if (cachedLabels)
+    workspaceLabels.set(cachedLabels)
+  syncDockBadge()
 }
 
 function resetBoard(): void {
@@ -4520,7 +4859,7 @@ function resetBoard(): void {
   newSprintGoal.set('')
   unassignedLimit.set(20)
   backlogLimit.set(BACKLOG_ROWS)
-  sprintScopeLimit.set(60)
+  sprintScopeLimit.set(SPRINT_SCOPE_ROWS)
   roadmapScheduledLimit.set(40)
   roadmapUnscheduledLimit.set(20)
   teamLaneCardLimit.set(15)
@@ -4535,8 +4874,6 @@ function changeAccount(next: ProjectsProfile | null): void {
     cancelProfileRequests(old)
   account.abort()
   account = new AbortController()
-  offline.set(false)
-  lastSyncedAt.set(null)
   boardAbortController?.abort()
   memberBoardAbortController?.abort()
   teamLoad?.abort()
@@ -4545,63 +4882,75 @@ function changeAccount(next: ProjectsProfile | null): void {
   triedBoards.clear()
   pagesWarmed = false
   inboxRead = false
+  triageRead = false
   myIssuesRead.clear()
+  sectionLoadedAt.clear()
+  burndownCache.clear()
+  insightsCache.clear()
+  velocityCache.clear()
+  cardDetailCache.clear()
   refreshInFlight = false
   avatarResolveInFlight = false
-  resetBoard()
-  clearAllFilters()
-  profile.set(next)
-  workspace.set(null)
-  memberBoardData.set(null)
-  activeMemberUserId.set(null)
-  memberFocusedColumnId.set(null)
-  memberBoardLoading.set(false)
-  teamServerMembers.set(null)
-  focusedTeamMemberId.set(null)
-  teamQuickTargetUserId.set(null)
-  teamBusyMemberId.set(null)
-  teamInvitations.set([])
-  teamInvitationsLoading.set(false)
-  inviteEmailDraft.set('')
-  inviteRoleDraft.set('member')
-  inviteBusy.set(false)
-  lastCreatedInviteUrl.set('')
-  memberActionBusyId.set(null)
-  removeMemberConfirmId.set(null)
-  transferPreview.set(null)
-  transferSelectedBoardId.set(null)
-  transferBusy.set(false)
-  teamQuickTitle.set('')
-  memberQuickCardTitle.set('')
-  memberSearchQuery.set('')
-  resolvedAvatars.set({})
-  activeSection.set('overview')
-  newBoardName.set('')
-  newBoardPrefix.set('')
-  closeSwitcher()
-  ghPatInput.set('')
-  ghOrgsInput.set('')
-  ghWatchedOrgsDraft.set('')
-  ghWatchedOrgsDirty.set(false)
-  ghSavingOrgs.set(false)
-  ghRotateOpen.set(false)
-  ghRotateTokenInput.set('')
-  ghRotateBusy.set(false)
-  setGhRepoSearchInput('')
-  authPassword.set('')
-  authToken.set('')
-  errorText.set('')
-  noticeText.set('')
-  pendingGitHub.set([])
+  stopSectionPremount()
+  batch(() => {
+    resetMountedSections()
+    offline.set(false)
+    lastSyncedAt.set(null)
+    resetBoard()
+    clearAllFilters()
+    profile.set(next)
+    workspace.set(null)
+    memberBoardData.set(null)
+    activeMemberUserId.set(null)
+    memberFocusedColumnId.set(null)
+    memberBoardLoading.set(false)
+    teamServerMembers.set(null)
+    focusedTeamMemberId.set(null)
+    teamQuickTargetUserId.set(null)
+    teamBusyMemberId.set(null)
+    teamInvitations.set([])
+    teamInvitationsLoading.set(false)
+    inviteEmailDraft.set('')
+    inviteRoleDraft.set('member')
+    inviteBusy.set(false)
+    lastCreatedInviteUrl.set('')
+    memberActionBusyId.set(null)
+    removeMemberConfirmId.set(null)
+    transferPreview.set(null)
+    transferSelectedBoardId.set(null)
+    transferBusy.set(false)
+    teamQuickTitle.set('')
+    memberQuickCardTitle.set('')
+    memberSearchQuery.set('')
+    resolvedAvatars.set({})
+    activeSection.set('overview')
+    newBoardName.set('')
+    newBoardPrefix.set('')
+    closeSwitcher()
+    ghPatInput.set('')
+    ghOrgsInput.set('')
+    ghWatchedOrgsDraft.set('')
+    ghWatchedOrgsDirty.set(false)
+    ghSavingOrgs.set(false)
+    ghRotateOpen.set(false)
+    ghRotateTokenInput.set('')
+    ghRotateBusy.set(false)
+    setGhRepoSearchInput('')
+    authPassword.set('')
+    authToken.set('')
+    errorText.set('')
+    noticeText.set('')
+    pendingGitHub.set([])
+    inboxItems.set([])
+    inboxReadIds.set(loadDesktopInboxReadIds(next))
+    myIssuesCards.set([])
+    desktopUndoStack.set([])
+    cmdRemoteResults.set([])
+    projectSettingsOpen.set(false)
+    archivedOpen.set(false)
+    archivedCards.set([])
+  })
   setNativeDockBadge(0)
-  inboxItems.set([])
-  inboxReadIds.set(loadDesktopInboxReadIds(next))
-  myIssuesCards.set([])
-  desktopUndoStack.set([])
-  cmdRemoteResults.set([])
-  projectSettingsOpen.set(false)
-  archivedOpen.set(false)
-  archivedCards.set([])
   if (next)
     hydrateFromCache(next)
   restartSseStream(next)
@@ -4622,6 +4971,10 @@ function applyBoard(p: ProjectsProfile, snap: BoardSnapshot): void {
     activeBoardId.set(snap.board.id)
     if (composerColumnId() == null && snap.columns[0])
       composerColumnId.set(snap.columns[0].id)
+    // Stage after boardData is populated so large boards draw the visible viewport first
+    // while small boards draw every lane in one frame.
+    stageBoard()
+    stageList()
   })
   // Remembering the choice writes to disk, which the click does not wait for.
   setTimeout(() => updateProfileBoardId(p.id, snap.board.id), 0)
@@ -4723,9 +5076,12 @@ async function refresh(silent = false): Promise<void> {
         return
       applyBoard(p, snap)
       void loadDesktopBoardTemplates(p, snap.board.id)
-      void loadDesktopWorkspaceLabels(p)
-      void loadDesktopSavedViews(p)
-      void loadDesktopTriage()
+      if (!isSectionFresh('labels'))
+        void loadDesktopWorkspaceLabels(p)
+      if (!isSectionFresh('saved-views'))
+        void loadDesktopSavedViews(p)
+      if (!isSectionFresh('triage'))
+        void loadDesktopTriage(triageRead)
       if (activeSection() === 'sprints')
         void loadSprintBurndown()
     }
@@ -4816,6 +5172,8 @@ async function handleAuthSubmit(): Promise<void> {
     const bestBoard = pickBestBoardId(result.workspace.boards, result.profile.activeBoardId, false)
     if (bestBoard != null)
       await loadBoardById(bestBoard)
+    warmProjects(100)
+    premountSectionsInBackground()
     flashNotice(result.profile.sessionOnly ? 'Connected for this session only. Secure storage is unavailable.' : `Connected to ${result.workspace.workspace.name}.`)
   }
   catch (err) {
@@ -4826,6 +5184,46 @@ async function handleAuthSubmit(): Promise<void> {
     if (errorText() && authMode() !== 'token' && (!authEmail().trim() || !authPassword()))
       focusNativeControl(authEmail().trim() ? 'auth-password-input' : 'auth-email-input')
   }
+}
+
+const cardDetailCache = new Map<number, CardDetailPayload>()
+const MAX_CARD_DETAIL_CACHE = 30
+
+function cacheCardDetail(payload: CardDetailPayload): void {
+  const id = Number(payload.card.id)
+  cardDetailCache.delete(id)
+  cardDetailCache.set(id, payload)
+  if (cardDetailCache.size > MAX_CARD_DETAIL_CACHE) {
+    const oldest = cardDetailCache.keys().next().value
+    if (oldest !== undefined)
+      cardDetailCache.delete(oldest)
+  }
+}
+
+function applyCardDetailPayload(payload: CardDetailPayload, preserve: boolean, previous: ProjectsCard | null): void {
+  const latest = payload.card
+  batch(() => {
+    detailChecklists.set(payload.checklists ?? [])
+    detailComments.set(payload.comments ?? [])
+    detailActivities.set(payload.activities ?? [])
+    detailHasMoreActivity.set((payload.activities ?? []).length >= 25)
+    detailDeployments.set(payload.deployments ?? [])
+    detailRelations.set(payload.relations ?? [])
+    detailSubIssues.set(payload.sub_issues ?? [])
+    newDesktopSubIssueTitle.set('')
+    if (!preserve || editTitle() === previous?.title)
+      editTitle.set(latest.title)
+    if (!preserve || editDescription() === (previous?.description ?? ''))
+      editDescription.set(latest.description ?? '')
+    if (!preserve || editPoints() === String(previous?.story_points ?? ''))
+      editPoints.set(String(latest.story_points ?? ''))
+    if (!preserve || editDueDate() === (previous?.due_date ? previous.due_date.slice(0, 10) : ''))
+      editDueDate.set(latest.due_date ? latest.due_date.slice(0, 10) : '')
+    detailBase.set(latest)
+    editConflict.set(false)
+    if (!preserve)
+      restoreInspectorDraft(latest)
+  })
 }
 
 async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: InspectorTab): Promise<void> {
@@ -4848,38 +5246,30 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
   else
     detailAbortController?.abort()
   detailAbortController = controller
-  inspectorSection.set(activeSection())
-  selectedCardId.set(card.id)
-  if (tab)
-    inspectorTab.set(tab)
-  inspectorScrollResetKey.set(inspectorScrollResetKey() + 1)
-  detailLoading.set(true)
+  const cached = !preserve ? cardDetailCache.get(Number(card.id)) : undefined
+  const cacheMatchesRevision = Boolean(cached && (card.revision == null || cached.card.revision === card.revision))
+  batch(() => {
+    inspectorSection.set(activeSection())
+    selectedCardId.set(card.id)
+    if (tab)
+      inspectorTab.set(tab)
+    inspectorScrollResetKey.set(inspectorScrollResetKey() + 1)
+    detailLoading.set(!cacheMatchesRevision)
+  })
+  if (cacheMatchesRevision && cached)
+    applyCardDetailPayload(cached, false, null)
   announceForAccessibility(`Inspecting issue ${card.card_key}: ${card.title}`)
   try {
     const payload: CardDetailPayload = await inspectCard(p, card.id, controller.signal)
     if (controller.signal.aborted)
       return
-    detailChecklists.set(payload.checklists ?? [])
-    detailComments.set(payload.comments ?? [])
-    detailActivities.set(payload.activities ?? [])
-    detailHasMoreActivity.set((payload.activities ?? []).length >= 25)
-    detailDeployments.set(payload.deployments ?? [])
-    detailRelations.set(payload.relations ?? [])
-    detailSubIssues.set(payload.sub_issues ?? [])
-    newDesktopSubIssueTitle.set('')
+    cacheCardDetail(payload)
+    const keepCurrentEdits = preserve || cacheMatchesRevision
+    const compareBase = preserve ? previous : (cacheMatchesRevision ? cached?.card ?? null : null)
+    applyCardDetailPayload(payload, keepCurrentEdits, compareBase)
     const latest = payload.card
-    if (!preserve || editTitle() === previous.title)
-      editTitle.set(latest.title)
-    if (!preserve || editDescription() === (previous.description ?? ''))
-      editDescription.set(latest.description ?? '')
-    if (!preserve || editPoints() === String(previous.story_points ?? ''))
-      editPoints.set(String(latest.story_points ?? ''))
-    if (!preserve || editDueDate() === (previous.due_date ? previous.due_date.slice(0, 10) : ''))
-      editDueDate.set(latest.due_date ? latest.due_date.slice(0, 10) : '')
-    detailBase.set(latest)
-    editConflict.set(false)
-    if (!preserve)
-      restoreInspectorDraft(latest)
+    if (cacheMatchesRevision && cached && latest.revision !== cached.card.revision && inspectorDirty())
+      editConflict.set(true)
     patchCardLocally(card.id, {
       ...latest,
       ...(payload.comments ? { comment_count: payload.comments.length } : {}),
@@ -4889,7 +5279,7 @@ async function openCardInspector(card: ProjectsCard, keepDraft = false, tab?: In
       flashNotice('Latest version loaded. Review your changes before saving.')
   }
   catch (err) {
-    if (!controller.signal.aborted)
+    if (!controller.signal.aborted && !cacheMatchesRevision)
       setError(err instanceof Error ? err.message : 'Could not load issue details.')
   }
   finally {
@@ -5013,7 +5403,10 @@ function toggleCommandMenu(): void {
     return
   }
   closeSwitcher()
-  commandMenuOpen.set(true)
+  batch(() => {
+    mountedCommandMenu.set(true)
+    commandMenuOpen.set(true)
+  })
   setTimeout(() => focusNativeControl('command-menu-input'), 30)
 }
 
@@ -5173,8 +5566,10 @@ async function loadDesktopTeamInvitations(): Promise<void> {
   teamInvitationsLoading.set(true)
   try {
     const res = await fetchTeamInvitations(p, signal)
-    if (!signal.aborted)
+    if (res.invitations && !signal.aborted) {
       teamInvitations.set(res.invitations ?? [])
+      markSectionFresh('team-invitations')
+    }
   }
   catch {
     // Keep existing invitations if refresh fails
@@ -6582,13 +6977,22 @@ async function refreshTeamBoards(ensureAll = false, offset = 0, quiet = false): 
     if (controller.signal.aborted)
       return
     const previous = new Map((teamServerMembers() ?? []).map(member => [member.user_id, member]))
-    teamServerMembers.set(data.members.map((member) => {
+    const nextMembers = data.members.map((member) => {
       const old = previous.get(member.user_id)
       if (!offset || !old)
         return member
       const cardsById = new Map([...old.cards, ...member.cards].map(card => [card.id, card]))
       return { ...member, cards: [...cardsById.values()] }
-    }))
+    })
+    teamServerMembers.set(nextMembers)
+    markSectionFresh('team')
+    if (offset === 0) {
+      saveCachedSection(
+        profileScope(p),
+        'team-boards',
+        nextMembers.map(m => ({ ...m, cards: m.cards.slice(0, 20).map(compactCardSummary) })),
+      )
+    }
   }
   catch (err) {
     if (!controller.signal.aborted && !quiet)
@@ -7047,7 +7451,10 @@ function destinationCount(id: Destination): string {
 
 // A row that says the same as before stays the same object, and is not drawn again.
 const keepPageRows = rowKeeper<SidebarRowItem>()
+const keepTabRows = rowKeeper<SidebarRowItem>()
 const keepProjectRows = rowKeeper<SidebarRowItem>()
+const groupItemIds = destinationGroups.map(group => new Set(group.items.map(page => page.id)))
+let cachedNavigation: Array<{ id: string, header: string, items: SidebarRowItem[] }> = []
 
 const pageRows = derived(() => keepPageRows(destinations.map((page): SidebarRowItem => {
     const selected = activeDestination() === page.id
@@ -7063,14 +7470,25 @@ const pageRows = derived(() => keepPageRows(destinations.map((page): SidebarRowI
     }
 })))
 
-const navigation = derived(() => destinationGroups.map(group => ({
-  id: group.header,
-  header: group.header,
-  items: pageRows().filter(row => group.items.some(page => page.id === row.id)),
-})))
+const navigation = derived(() => {
+  const rows = pageRows()
+  let changed = cachedNavigation.length !== destinationGroups.length
+  const next = destinationGroups.map((group, idx) => {
+    const idSet = groupItemIds[idx]!
+    const items = rows.filter(row => idSet.has(row.id))
+    const prev = cachedNavigation[idx]
+    if (prev && prev.items.length === items.length && prev.items.every((p, i) => p === items[i]))
+      return prev
+    changed = true
+    return { id: group.header, header: group.header, items }
+  })
+  if (!changed) return cachedNavigation
+  cachedNavigation = next
+  return next
+})
 
 // Ten tabs share one bar: it names the pages and leaves the counts to the sidebar.
-const tabs = derived(() => pageRows().map(item => ({ ...item, count: '' })))
+const tabs = derived(() => keepTabRows(pageRows().map(item => ({ ...item, count: '' }))))
 
 const projectItems = derived(() => keepProjectRows(projects().map((project): SidebarRowItem => ({
   id: 'project-' + project.id,
@@ -7329,9 +7747,16 @@ async function warmNextProject(): Promise<void> {
   // The pages that read lists of their own come first: there are few, and all are one key away.
   if (!pagesWarmed) {
     pagesWarmed = true
-    await Promise.all([loadInbox(true), loadMyIssues(undefined, true), refreshTeamBoards(false, 0, true), loadDesktopWebhooks(), loadDesktopGhDeliveries()])
+    await Promise.all([
+      isSectionFresh('inbox:active') ? Promise.resolve() : loadInbox(true),
+      isSectionFresh('triage') ? Promise.resolve() : loadDesktopTriage(true),
+      isSectionFresh('my-issues:assigned') ? Promise.resolve() : loadMyIssues('assigned', true),
+      isSectionFresh('team') ? Promise.resolve() : refreshTeamBoards(false, 0, true),
+      isSectionFresh('webhooks') ? Promise.resolve() : loadDesktopWebhooks(),
+      isSectionFresh('gh-deliveries') ? Promise.resolve() : loadDesktopGhDeliveries(),
+    ])
     if (sameAccount(profile(), p))
-      warmProjects(150)
+      warmProjects(120)
     return
   }
   const scope = profileScope(p)
@@ -7407,18 +7832,39 @@ onMount(() => {
   }, 30_000)
 })
 
+/** Preloads every page's data, cycle analytics, appearance catalog, and top secondary projects during the launch splash. */
+async function preloadSecondaryBoardsDuringSplash(p: ProjectsProfile, limit = 3): Promise<void> {
+  const scope = profileScope(p)
+  const candidates = projects()
+    .filter((project) => {
+      if (project.id === activeBoardId())
+        return false
+      const kept = loadCachedBoard(scope, project.id)
+      return !kept || (project.card_count != null && boardCardCount(kept) !== Number(project.card_count))
+    })
+    .slice(0, limit)
+  if (!candidates.length)
+    return
+  await Promise.all(candidates.map(async (project) => {
+    triedBoards.add(project.id)
+    try {
+      await fetchBoard(p, project.id, account.signal)
+    }
+    catch {}
+  }))
+}
 onMount(() => {
-  void cleanupLegacyStorageCaches()
+  let cleanupTimer: ReturnType<typeof setTimeout> | null = setTimeout(() => {
+    cleanupTimer = null
+    void cleanupLegacyStorageCaches()
+  }, 4000)
+
   const landing = getDefaultLandingSection()
-  if (landing && landing !== 'overview')
+  if (landing && landing !== 'overview') {
+    ensureSectionMounted(landing)
     activeSection.set(landing)
-  if (profile()) {
-    inboxReadIds.set(loadDesktopInboxReadIds(profile()))
-    if (landing === 'inbox')
-      void loadInbox(true)
-    else if (landing === 'my-issues')
-      void loadMyIssues()
   }
+
   const stopBeforeQuit = onDesktopBeforeQuit(async () => {
     if (!inspectorDirty() && inspectorDrafts.size === 0)
       return true
@@ -7438,22 +7884,58 @@ onMount(() => {
   })
 
   const initial = activeProfile()
-  let initialReady: Promise<unknown> | undefined
   if (initial) {
+    inboxReadIds.set(loadDesktopInboxReadIds(initial))
     hydrateFromCache(initial)
-    const hasCachedInitial = Boolean(workspace() && (boardData() || (workspace()?.boards?.length ?? 0) === 0))
-    const firstRefresh = refresh()
-    if (!hasCachedInitial)
-      initialReady = firstRefresh
-    void loadInbox(true)
-    if (getDockBadgeSource() === 'my-issues')
-      void loadMyIssues()
     restartSseStream(initial)
   }
   else {
     setNativeDockBadge(0)
   }
-  const stopSplash = launch.play(initialReady ? { ready: initialReady } : undefined)
+
+  // Run the launch splash alongside bounded-concurrency background preloading of every page,
+  // theme catalog, Settings window, and top projects so every destination opens instantaneously.
+  const stopSplash = launch.play({
+    preload: {
+      concurrency: 6,
+      timeoutMs: 2200,
+      appearance: {
+        warm: () => warmDesktopAppearance(scheme(), themeId(), look().iconMode, projects()),
+      },
+      settingsWindow: {
+        name: 'settings',
+        route: 'Settings',
+        title: 'ProjectsHQ Settings',
+        width: 780,
+        height: 560,
+        minWidth: 660,
+        minHeight: 460,
+      },
+      tasks: initial
+        ? [
+            async () => {
+              await refresh(Boolean(workspace()))
+              if (sameAccount(profile(), initial)) {
+                await Promise.all([
+                  loadSprintBurndown(),
+                  canManageTeam() ? loadDesktopTeamInvitations() : Promise.resolve(),
+                  preloadSecondaryBoardsDuringSplash(initial, 3),
+                ])
+                premountSectionsInBackground()
+              }
+            },
+            () => loadInbox(true),
+            () => loadDesktopTriage(true),
+            () => loadMyIssues('assigned', true),
+            () => refreshTeamBoards(false, 0, true),
+            () => loadDesktopWorkspaceLabels(initial),
+            () => loadDesktopSavedViews(initial),
+            () => loadDesktopWebhooks(),
+            () => loadDesktopGhDeliveries(),
+          ]
+        : [],
+    },
+  })
 
   scheduleAutoRefresh()
 
@@ -7628,6 +8110,8 @@ onMount(() => {
 
   return () => {
     stopSplash()
+    if (cleanupTimer)
+      clearTimeout(cleanupTimer)
     if (clockTimer)
       clearInterval(clockTimer)
     if (autoRefreshTimer)
@@ -7643,6 +8127,7 @@ onMount(() => {
       clearTimeout(layoutTimer)
     if (warmTimer)
       clearTimeout(warmTimer)
+    stopSectionPremount()
     liveRefresh?.cancel()
     stopSseStream?.()
     stopSseStream = null
@@ -7798,12 +8283,12 @@ onMount(() => {
       <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="retryBusy()" title="Dismiss" @click="pendingGitHub.set(pendingGitHub().slice(1))" />
       <Button variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="retryBusy()" title="Retry GitHub" @click="retryGitHubSave()" />
     </View>
-    <View :if="profile() && offline()" testID="offline-banner" animationType="fade-scale" accessibilityRole="alert" class="flex-row gap-[8px] items-center shrink-0 mt-[6px] mx-[14px] px-[12px] py-[7px] rounded-[8px]" :style="theme().notice">
+    <View :if="profile() && offline()" testID="offline-banner" accessibilityRole="alert" class="flex-row gap-[8px] items-center shrink-0 mt-[6px] mx-[14px] px-[12px] py-[7px] rounded-[8px]" :style="theme().notice">
       <Icon symbol="wifi.slash" class="h-[13px] w-[13px]" :style="theme().warning" aria-hidden="true" />
       <Text class="flex-1 text-[12px]" :style="theme().text" :numberOfLines="1" :text="workspace() ? 'You are offline. Showing the last saved version.' : 'ProjectsHQ cannot be reached. Check your connection.'" />
       <Button testID="offline-retry" variant="secondary" class="h-[24px] text-[11px]" :style="theme().text" :disabled="loading()" :title="loading() ? 'Trying…' : 'Try Again'" @click="void refresh()" />
     </View>
-    <View :if="profile() && errorText()" testID="error-banner" animationType="fade-scale" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[6px] mx-[14px] px-[12px] py-[8px] border rounded-[8px]" :style="theme().error">
+    <View :if="profile() && errorText()" testID="error-banner" accessibilityRole="alert" :accessibilityLabel="errorText()" class="flex-row gap-[10px] items-center justify-between shrink-0 mt-[6px] mx-[14px] px-[12px] py-[8px] border rounded-[8px]" :style="theme().error">
       <Text class="flex-1 font-medium text-[12px]" :style="theme().danger" :text="errorText()" />
       <View class="flex-row gap-[6px] items-center">
         <Button variant="primary" :style="theme().primaryCta" class="h-[24px] text-[11px]" :if="needsSignIn()" title="Reconnect" accessibilityLabel="Open Sign In settings to reconnect" @click="openProjectsSettings('connect')" />
@@ -7811,7 +8296,8 @@ onMount(() => {
       </View>
     </View>
 
-    <View :if="activeSection() === 'board' || activeSection() === 'list'" class="flex-col gap-[8px] shrink-0 px-[14px] py-[8px] border-b" :style="theme().bar">
+    <View :show="activeSection() === 'board' || activeSection() === 'list'" class="flex-col shrink-0">
+    <View :if="mountedBoard() || mountedList()" class="flex-col gap-[8px] shrink-0 px-[14px] py-[8px] border-b" :style="theme().bar">
       <View :class="narrowWindow() ? 'flex-row gap-[6px] items-center' : 'flex-row gap-[8px] items-center'">
         <NativeSegmentedControl testID="project-view" accessibilityLabel="Project view" class="h-[26px] w-[128px] text-[12px]" :items="cardViewOptions" :value="activeSection()" @change="chooseNavigation($event.value)" />
         <Text :if="!narrowWindow()" class="text-[11px]" :style="theme().metadata" :text="resultCount()" />
@@ -7897,7 +8383,7 @@ onMount(() => {
       </View>
 
       <!-- Add Column Inline Form -->
-      <View :if="newColumnOpen() && activeSection() === 'board'" testID="new-column-form" animationType="fade-scale" class="flex-row gap-[8px] items-center p-[10px] border rounded-[8px]" :style="theme().form">
+      <View :if="newColumnOpen() && activeSection() === 'board'" testID="new-column-form" class="flex-row gap-[8px] items-center p-[10px] border rounded-[8px]" :style="theme().form">
         <TextInput class="flex-1 h-[26px] text-[12px]" :autoFocus="true" placeholder="New column name (e.g. QA Review)" :value="newColumnName()" @input="newColumnName.set(readEventText($event))" @submit="void handleCreateColumn()" />
         <TextInput class="h-[26px] w-[72px] text-[12px]" inputMode="numeric" placeholder="WIP" :value="newColumnWip()" @input="newColumnWip.set(readEventText($event))" @submit="void handleCreateColumn()" />
         <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="newColumnOpen.set(false)" />
@@ -7905,7 +8391,7 @@ onMount(() => {
       </View>
 
       <!-- Project Settings Panel -->
-      <View :if="projectSettingsOpen() && activeBoard()" testID="project-settings-panel" animationType="fade-scale" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
+      <View :if="projectSettingsOpen() && activeBoard()" testID="project-settings-panel" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
         <View class="flex-row items-center justify-between">
           <Text class="font-semibold text-[13px]" text="Project Settings" />
           <Button variant="ghost" symbol="xmark" iconOnly title="Close" class="h-[22px] w-[22px] text-[12px]" :style="theme().secondary" @click="projectSettingsOpen.set(false)" />
@@ -7958,7 +8444,7 @@ onMount(() => {
       </View>
 
       <!-- Archived Issues Drawer -->
-      <View :if="archivedOpen()" testID="archived-issues-panel" animationType="fade-scale" class="flex-col gap-[6px] p-[10px] border rounded-[8px]" :style="theme().popover">
+      <View :if="archivedOpen()" testID="archived-issues-panel" class="flex-col gap-[6px] p-[10px] border rounded-[8px]" :style="theme().popover">
         <View class="flex-row gap-[8px] items-center justify-between">
           <Text class="font-semibold text-[12px]" :text="'Archived Issues (' + filteredArchivedCards().length + ')'" />
           <TextInput class="h-[22px] w-[180px] text-[11px] overflow-visible" type="search" placeholder="Filter archived…" :value="archivedSearchQuery()" @input="archivedSearchQuery.set(readEventText($event))" />
@@ -7975,7 +8461,7 @@ onMount(() => {
       </View>
 
       <!-- Collapsible New Card Composer -->
-      <View :if="composerOpen()" testID="card-composer" animationType="fade-scale" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
+      <View :if="composerOpen()" testID="card-composer" class="flex-col gap-[8px] p-[12px] border rounded-[8px]" :style="theme().form">
         <View class="flex-row gap-[8px]">
           <Picker testID="composer-column" accessibilityLabel="New issue column" class="h-[26px] w-[140px] text-[12px]" :options="destinationOptions()" :value="String(composerColumnId())" @change="composerColumnId.set(Number($event.value))" />
           <TextInput class="flex-1 h-[26px] text-[13px]" testID="composer-title-input" :autoFocus="true" accessibilityLabel="New issue title" placeholder="Issue title…" :value="composerTitle()" @input="composerTitle.set(readEventText($event))" @submit="void handleComposerSubmit()" />
@@ -8003,6 +8489,7 @@ onMount(() => {
           </View>
         </View>
       </View>
+    </View>
     </View>
 
     <!-- Elevated Bulk Selection Bar (Status, Priority, Cycle, Archive) -->
@@ -8046,7 +8533,8 @@ onMount(() => {
   </View>
 
   <!-- Overview -->
-  <View :if="!showInspectorList() && activeSection() === 'overview'" testID="section-overview" animationType="fade" class="flex-col gap-[14px]">
+  <View :show="!showInspectorList() && activeSection() === 'overview'" class="flex-col">
+  <View :if="mountedOverview()" testID="section-overview" class="flex-col gap-[14px]">
     <View class="flex-col gap-[12px] p-[16px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-row flex-wrap gap-[12px] items-center">
         <View class="flex-1 flex-col gap-[3px]">
@@ -8341,6 +8829,7 @@ onMount(() => {
       </View>
     </View>
   </View>
+  </View>
 
   <!-- SECTION 2: KANBAN BOARD (native drag-and-drop between columns) -->
   <View :if="profile() && activeSection() === 'board' && boardUnread()" testID="board-loading" accessibilityLabel="Loading project" class="flex-1 flex-row gap-[10px] items-stretch">
@@ -8355,10 +8844,10 @@ onMount(() => {
     <Text class="text-[13px] text-center" :style="theme().metadata" text="Try another search or clear the current filters." />
     <Button testID="reset-results" variant="secondary" title="Clear Search and Filters" class="h-[28px] text-[13px]" @click="clearAllFilters()" />
   </View>
+  <View :show="activeSection() === 'board' && !noMatches() && boardSwimlane() === 'none'" class="flex-1 flex-col">
   <View
-    :if="profile() && activeSection() === 'board' && !noMatches() && boardSwimlane() === 'none'"
+    :if="profile() && mountedBoard() && boardSwimlane() === 'none'"
     testID="section-board"
-    animationType="fade"
     class="flex-1 flex-row gap-[10px] items-stretch"
   >
     <View
@@ -8366,14 +8855,14 @@ onMount(() => {
       :key="'lane-' + lane"
       drop-inside
       :testID="'board-lane-' + col.id"
-      :class="collapsedBoardColIds().includes(col.id) ? 'flex-col items-center py-[10px] px-[4px] w-[42px] shrink-0 rounded-[8px]' : 'flex-1 flex-col pt-[6px] min-w-0 rounded-[8px]'"
+      :class="collapsedBoardColSet().has(col.id) ? 'flex-col items-center py-[10px] px-[4px] w-[42px] shrink-0 rounded-[8px]' : 'flex-1 flex-col pt-[6px] min-w-0 rounded-[8px]'"
       :style="kanbanColumnStyle(col.id)"
       @drag-over="dragOverColId.set(col.id)"
       @dragleave="if (Number(dragOverColId()) === Number(col.id)) dragOverColId.set(null)"
       @drop="handleCardDropOnColumn(col.id, $event)"
     >
       <Pressable
-        :if="collapsedBoardColIds().includes(col.id)"
+        :if="collapsedBoardColSet().has(col.id)"
         class="flex-1 flex-col gap-[6px] items-center w-full"
         :tooltip="'Expand ' + col.name"
         @click="toggleCollapsedBoardColumn(col.id)"
@@ -8383,7 +8872,7 @@ onMount(() => {
         <Text class="text-[11px]" :style="isColumnOverWip(col) ? theme().danger : (isColumnAtWip(col) ? theme().warning : theme().metadata)" :text="col.wip_limit ? (columnOccupancy(col.id) + '/' + col.wip_limit) : String(columnTotal(col.id))" />
         <Icon symbol="chevron.right" class="h-[10px] w-[10px]" :style="theme().metadata" aria-hidden="true" />
       </Pressable>
-      <View :if="!collapsedBoardColIds().includes(col.id)" class="flex-row gap-[4px] items-center pb-[4px] px-[8px]">
+      <View :if="!collapsedBoardColSet().has(col.id)" class="flex-row gap-[4px] items-center pb-[4px] px-[8px]">
       <Pressable
         :testID="'focus-column-' + col.id"
         accessibilityRole="button"
@@ -8404,7 +8893,7 @@ onMount(() => {
       <Button variant="toolbar" iconOnly symbol="plus" :testID="'add-column-card-' + col.id" :title="'Add issue to ' + col.name" :tooltip="'Add issue to ' + col.name" class="h-[24px] w-[24px] text-[13px]" :style="theme().secondary" @click="openComposer(col.id)" />
       </View>
 
-      <View :if="!collapsedBoardColIds().includes(col.id) && editingColId() === col.id" class="flex-col gap-[6px] mb-[6px] mx-[7px] p-[8px] border rounded-[7px]" :style="theme().form">
+      <View :if="!collapsedBoardColSet().has(col.id) && editingColId() === col.id" class="flex-col gap-[6px] mb-[6px] mx-[7px] p-[8px] border rounded-[7px]" :style="theme().form">
         <TextInput class="h-[24px] text-[12px]" placeholder="Column name" :value="editColName()" @input="editColName.set(readEventText($event))" @submit="void handleSaveColumnEdit(col)" />
         <View class="flex-row gap-[6px] items-center">
           <Picker accessibilityLabel="Workflow category" class="flex-1 h-[24px] text-[11px]" :options="columnStateCatOptions" :value="editColStateCat()" @change="editColStateCat.set($event.value)" />
@@ -8418,7 +8907,7 @@ onMount(() => {
         </View>
       </View>
 
-      <ScrollView :if="!collapsedBoardColIds().includes(col.id)" :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
+      <ScrollView :if="!collapsedBoardColSet().has(col.id)" :testID="'lane-scroll-' + col.id" class="flex-1 min-h-0"
         :scrollTarget="selectedCard()?.column_id === col.id ? laneScrollTarget() : null"
         :scrollPosition="{ key: mainScrollResetKey(), y: 0 }"
         @scroll="if (nearsEnd('lane-' + col.id, $event)) growColumn(col.id)">
@@ -8436,7 +8925,7 @@ onMount(() => {
           :accessibilityState="{ selected: Number(selectedCardId()) === Number(card.id) }"
           :tooltip="card.title + (cardLabels(card) ? ' · ' + cardLabels(card) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '') + (boardDeadlines().get(card) ? ' · ' + boardDeadlines().get(card)?.hint : '')"
           :class="wideCards() ? 'flex-row gap-[12px] items-center px-[11px] py-[8px] rounded-[7px]' : compactCards() ? 'flex-col gap-[4px] px-[9px] py-[7px] rounded-[7px]' : compactBoardGrid() ? 'flex-col gap-[6px] px-[10px] py-[8px] rounded-[7px]' : 'flex-col gap-[7px] p-[11px] rounded-[7px]'"
-          :style="selectedBulkIds().includes(card.id) ? theme().selected : kanbanCardStyle(card.id)"
+          :style="isBulkSelected(card.id) ? theme().selected : kanbanCardStyle(card.id)"
           @click="handleBoardCardClick(card, $event)"
           @contextmenu="void openCardActionsMenu(card)"
           @dragstart="draggingCardId.set(card.id)"
@@ -8447,7 +8936,7 @@ onMount(() => {
           <!-- Row 1: Quiet Mono Key + Top-Right Assignee Avatar -->
           <View :class="wideCards() ? 'flex-row gap-[6px] items-center w-[156px]' : 'flex-row gap-[6px] items-center'">
             <Pressable :if="bulkSelectMode() || selectedBulkIds().length > 0" :accessibilityLabel="'Select ' + card.card_key" @click.stop="toggleBulkSelect(card.id)">
-              <Icon :symbol="selectedBulkIds().includes(card.id) ? 'checkmark.circle.fill' : 'circle'" class="h-[13px] w-[13px]" :style="selectedBulkIds().includes(card.id) ? theme().accent : theme().metadata" />
+              <Icon :symbol="isBulkSelected(card.id) ? 'checkmark.circle.fill' : 'circle'" class="h-[13px] w-[13px]" :style="isBulkSelected(card.id) ? theme().accent : theme().metadata" />
             </Pressable>
             <Icon :if="hasCardDraft(card.id)" :testID="'card-draft-' + card.id" symbol="pencil" :style="theme().warning" class="h-[12px] w-[12px]" tooltip="Unsaved draft" />
             <Text class="flex-1 font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
@@ -8527,12 +9016,12 @@ onMount(() => {
       </ScrollView>
     </View>
   </View>
+  </View>
 
   <!-- SECTION 2B: BOARD SWIMLANES (PRIORITY / ASSIGNEE) -->
   <View
     :if="profile() && activeSection() === 'board' && !noMatches() && boardSwimlane() !== 'none'"
     testID="section-board-swimlanes"
-    animationType="fade"
     class="flex-col gap-[12px]"
   >
     <View :for="lane in boardSwimlanes()" :key="lane.id" class="flex-col gap-[8px] p-[10px] border rounded-[8px]" :style="theme().panel">
@@ -8587,7 +9076,8 @@ onMount(() => {
   </View>
 
   <!-- SECTION 3: LINEAR DYNAMIC-GROUPED HIGH-DENSITY LIST VIEW -->
-  <View :if="activeSection() === 'list' && !noMatches()" testID="section-list" animationType="fade" class="flex-col" accessibilityRole="list" accessibilityLabel="Triage issue list">
+  <View :show="activeSection() === 'list' && !noMatches()" class="flex-col">
+  <View :if="mountedList()" testID="section-list" class="flex-col" accessibilityRole="list" accessibilityLabel="Triage issue list">
     <View :for="(group, at) in listGroups()" :key="'lgrp-' + at" class="flex-col">
       <!-- Slim Collapsible Group Header -->
       <View class="flex-row gap-[8px] items-center px-[12px] h-[30px] border-b" :style="{ ...theme().column, ...theme().lineSubtle }">
@@ -8679,9 +9169,11 @@ onMount(() => {
       <Button variant="primary" :style="theme().primaryCta" class="h-[26px] text-[12px]" title="Create First Issue" @click="openComposer()" />
     </View>
   </View>
+  </View>
 
   <!-- SECTION 0A: INBOX -->
-  <View :if="!showInspectorList() && activeSection() === 'inbox'" testID="section-inbox" animationType="fade" class="flex-col gap-[12px]">
+  <View :show="!showInspectorList() && activeSection() === 'inbox'" class="flex-col">
+  <View :if="mountedInbox()" testID="section-inbox" class="flex-col gap-[12px]">
     <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
       <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="inboxUnreadCount() + ' unread · ' + inboxItems().length + ' recent updates'" />
       <View class="flex-row gap-[8px] items-center">
@@ -8704,13 +9196,13 @@ onMount(() => {
     </View>
     <View :if="filteredInboxItems().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
       <View
-        :for="item in filteredInboxItems()"
+        :for="item in visibleInboxItems()"
         :key="'inbox-' + item.id"
         class="flex-row gap-[8px] items-center px-[12px] py-[9px] border-b"
         :style="{ ...theme().plain, ...theme().lineSubtle }"
       >
         <Pressable class="flex-1 flex-row gap-[10px] items-center min-w-0" @click="markInboxItemRead(item.id); if (item.card_id) void openLinkedCard(item.card_id)">
-          <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: (item.read_at !== undefined ? !item.read_at : (item.unread && !inboxReadIds().includes(item.id))) ? theme().accent.color : 'transparent' }" />
+          <View class="h-[7px] w-[7px] rounded-full" :style="{ backgroundColor: (item.read_at !== undefined ? !item.read_at : (item.unread && !inboxReadIdSet().has(item.id))) ? theme().accent.color : 'transparent' }" />
           <View class="flex-1 flex-col gap-[2px] min-w-0">
             <View class="flex-row gap-[6px] items-center">
               <Text :if="item.card_key" class="font-mono text-[11px]" :style="theme().metadata" :text="item.card_key || ''" />
@@ -8724,11 +9216,14 @@ onMount(() => {
         <Button :if="inboxFilter() !== 'archived'" variant="ghost" class="h-[22px] text-[11px]" :style="theme().secondary" title="Dismiss" @click="void handleDesktopInboxState(item.id, { archive: true })" />
         <Button :if="inboxFilter() === 'archived'" variant="secondary" class="h-[22px] text-[11px]" :style="theme().text" title="Restore" @click="void handleDesktopInboxState(item.id, { archive: false })" />
       </View>
+      <Button :if="filteredInboxItems().length > inboxLimit()" variant="secondary" class="self-center my-[8px] h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (filteredInboxItems().length - inboxLimit()) + ' remaining)'" @click="inboxLimit.set(inboxLimit() + 30)" />
     </View>
+  </View>
   </View>
 
   <!-- SECTION 0A-2: TRIAGE QUEUE -->
-  <View :if="!showInspectorList() && activeSection() === 'triage'" testID="section-triage" animationType="fade" class="flex-col gap-[12px]">
+  <View :show="!showInspectorList() && activeSection() === 'triage'" class="flex-col">
+  <View :if="mountedTriage()" testID="section-triage" class="flex-col gap-[12px]">
     <View :if="desktopTriageItems().length" class="flex-row gap-[12px] items-center justify-between px-[2px]">
       <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="desktopTriageItems().length + ' incoming issue' + (desktopTriageItems().length === 1 ? '' : 's') + ' awaiting review'" />
     </View>
@@ -8739,7 +9234,7 @@ onMount(() => {
       <Text class="text-[12px]" :style="theme().metadata" text="Issues placed in a Triage column appear here for quick review." />
     </View>
     <View :if="desktopTriageItems().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
-      <View :for="item in desktopTriageItems()" :key="'tri-' + item.id" class="flex-row gap-[8px] items-center px-[12px] py-[9px] border-b" :style="theme().lineSubtle">
+      <View :for="item in visibleTriageItems()" :key="'tri-' + item.id" class="flex-row gap-[8px] items-center px-[12px] py-[9px] border-b" :style="theme().lineSubtle">
         <Pressable class="flex-1 flex-row gap-[8px] items-center min-w-0" @click="void openLinkedCard(item.id)">
           <Icon :symbol="prioritySymbol(item.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(item.priority)" aria-hidden="true" />
           <Text class="font-mono text-[11px]" :numberOfLines="1" :style="{ ...theme().metadata, width: triageKeyWidth() }" :text="item.card_key" />
@@ -8750,11 +9245,14 @@ onMount(() => {
         <Button variant="secondary" :style="theme().text" class="h-[24px] text-[11px]" title="Snooze" @click="void handleDesktopTriageAction(item, 'snooze')" />
         <Button variant="danger" :style="theme().danger" class="h-[24px] text-[11px]" title="Decline" @click="void handleDesktopTriageAction(item, 'decline')" />
       </View>
+      <Button :if="desktopTriageItems().length > triageLimit()" variant="secondary" class="self-center my-[8px] h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (desktopTriageItems().length - triageLimit()) + ' remaining)'" @click="triageLimit.set(triageLimit() + 30)" />
     </View>
+  </View>
   </View>
 
   <!-- SECTION 0B: CROSS-PROJECT MY ISSUES -->
-  <View :if="!showInspectorList() && activeSection() === 'my-issues'" testID="section-my-issues" animationType="fade" class="flex-col gap-[12px]">
+  <View :show="!showInspectorList() && activeSection() === 'my-issues'" class="flex-col">
+  <View :if="mountedMyIssues()" testID="section-my-issues" class="flex-col gap-[12px]">
     <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
       <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" text="Issues assigned to you, created by you, or recently active across every project." />
       <NativeSegmentedControl
@@ -8773,7 +9271,7 @@ onMount(() => {
     </View>
     <View :if="myIssuesCards().length > 0" class="flex-col border rounded-[10px]" :style="theme().panel">
       <Pressable
-        :for="card in myIssuesCards()"
+        :for="card in visibleMyIssuesCards()"
         :key="'my-' + card.id"
         class="flex-row gap-[8px] items-center px-[12px] py-[8px] border-b"
         :style="{ ...theme().plain, ...theme().lineSubtle }"
@@ -8783,13 +9281,16 @@ onMount(() => {
         <Text class="font-mono text-[11px]" :numberOfLines="1" :style="{ ...theme().metadata, width: myIssuesKeyWidth() }" :text="card.card_key" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
         <Text class="shrink-0 w-[150px] text-[11px] text-right" :numberOfLines="1" :style="theme().metadata" :tooltip="boardNames().get(Number(card.board_id))" :text="boardNames().get(Number(card.board_id)) || ''" />
-        <Text class="shrink-0 w-[78px] text-[11px] text-right" :numberOfLines="1" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
+        <Text class="shrink-0 w-[78px] text-[11px] text-right" :numberOfLines="1" :style="boardDeadlines().get(card)?.tone || theme().metadata" :text="boardDeadlines().get(card)?.label || ''" :tooltip="boardDeadlines().get(card)?.hint" />
       </Pressable>
+      <Button :if="myIssuesCards().length > myIssuesLimit()" variant="secondary" class="self-center my-[8px] h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (myIssuesCards().length - myIssuesLimit()) + ' remaining)'" @click="myIssuesLimit.set(myIssuesLimit() + 40)" />
     </View>
+  </View>
   </View>
 
   <!-- SECTION 4: CYCLES / SPRINTS & BACKLOG -->
-  <View :if="!showInspectorList() && activeSection() === 'sprints'" testID="section-sprints" animationType="fade" class="flex-col gap-[14px]">
+  <View :show="!showInspectorList() && activeSection() === 'sprints'" class="flex-col">
+  <View :if="mountedSprints()" testID="section-sprints" class="flex-col gap-[14px]">
     <View class="flex-row items-center justify-between p-[16px] border rounded-[8px]" :style="theme().panel">
       <View class="flex-1 flex-col gap-[4px] pr-[12px]">
         <View class="flex-row gap-[8px] items-center">
@@ -8819,7 +9320,7 @@ onMount(() => {
           </View>
           <View class="flex-row gap-[4px] items-end h-[36px]">
             <View
-              :for="pt in (sprintBurndown()?.points ?? []).slice(-14)"
+              :for="pt in burndownRecentPoints()"
               :key="'bd-' + pt.date"
               class="flex-1 flex-row gap-[1px] items-end h-[36px]"
               :tooltip="pt.date + ' · Ideal: ' + Math.round(pt.ideal) + ' · Completed: ' + (pt.completed ?? 'none yet')"
@@ -8861,7 +9362,7 @@ onMount(() => {
       </View>
     </View>
 
-    <View :if="editSprintOpen() && activeSprint()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
+    <View :if="editSprintOpen() && activeSprint()" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
       <TextInput class="h-[26px] w-[170px] text-[12px]" placeholder="Cycle name" :value="editSprintName()" @input="editSprintName.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
       <TextInput class="flex-1 h-[26px] text-[12px]" placeholder="Cycle goal" :value="editSprintGoal()" @input="editSprintGoal.set(readEventText($event))" @submit="void handleSaveSprintEdit()" />
       <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="Start date" placeholder="Start, e.g. mon" :value="editSprintStart()" @input="editSprintStart.set(readEventText($event))" />
@@ -8870,7 +9371,7 @@ onMount(() => {
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" title="Cancel" @click="editSprintOpen.set(false)" />
     </View>
 
-    <View :if="newSprintOpen()" animationType="fade-scale" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
+    <View :if="newSprintOpen()" class="flex-row flex-wrap gap-[8px] items-center p-[12px] border rounded-[8px]" :style="theme().form">
       <TextInput testID="sprint-name" :autoFocus="true" class="h-[26px] w-[180px] text-[13px]" accessibilityLabel="Cycle name" placeholder="Cycle name (e.g. Cycle 12)" :value="newSprintName()" @input="newSprintName.set(readEventText($event))" @submit="void handleCreateSprint()" />
       <TextInput class="flex-1 h-[26px] text-[13px]" accessibilityLabel="Cycle goal" placeholder="Cycle goal…" :value="newSprintGoal()" @input="newSprintGoal.set(readEventText($event))" @submit="void handleCreateSprint()" />
       <TextInput class="h-[26px] shrink-0 w-[136px] text-[12px]" accessibilityLabel="Start date" placeholder="Start, e.g. mon" :value="newSprintStart()" @input="newSprintStart.set(readEventText($event))" />
@@ -8878,39 +9379,64 @@ onMount(() => {
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :disabled="!newSprintName().trim()" title="Create" @click="handleCreateSprint()" />
     </View>
 
-    <!-- Cycle Scope vs Backlog -->
+    <!-- Cycle Scope vs Backlog (two top-level :for lists, no nested :for) -->
     <View :class="compactDetail() ? 'flex-col gap-[12px]' : 'flex-row gap-[12px] items-start'">
-      <View :for="group in sprintGroups()" :key="group.id" class="flex-1 flex-col gap-[6px] p-[12px] rounded-[8px]" :style="theme().panel">
+      <View class="flex-1 flex-col gap-[6px] p-[12px] rounded-[8px]" :style="theme().panel">
         <View class="flex-row gap-[7px] items-center pb-[4px]">
-          <Icon :symbol="group.id === 'scope' ? 'flag.checkered' : 'tray'" class="h-[14px] w-[14px]" :style="theme().metadata" />
-          <Text accessibilityRole="header" class="font-medium text-[13px]" :text="group.label" />
-          <Text class="text-[11px]" :style="theme().metadata" :text="String(group.count)" />
+          <Icon symbol="flag.checkered" class="h-[14px] w-[14px]" :style="theme().metadata" />
+          <Text accessibilityRole="header" class="font-medium text-[13px]" text="Cycle Scope" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="String(sprintBuckets().scope.length)" />
         </View>
-        <View :for="card in group.cards" :key="'sprint-' + card.id" class="flex-row gap-[8px] items-center px-[8px] py-[7px] border-b" :style="{ ...listRowStyle(card.id), ...theme().lineSubtle }">
+        <View :for="card in sprintScopeCards()" :key="'sprint-' + card.id" class="flex-row gap-[8px] items-center px-[8px] py-[7px] border-b" :style="listRowStyle(card.id)">
           <Pressable :testID="'sprint-card-' + card.id" accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 flex-col gap-[3px]" @click="openCardInspector(card)" @contextmenu="void openCardActionsMenu(card)">
             <View class="flex-row gap-[6px] items-center">
               <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
               <Text class="font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
-              <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
               <Text class="flex-1 text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="columnNameById(card.column_id) + (card.story_points != null ? ' · ' + pointsLabel(card.story_points) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '')" />
             </View>
             <Text class="font-medium text-[13px]" :numberOfLines="2" :text="card.title" />
           </Pressable>
-          <Button :if="activeSprint() && activeSprint()?.status !== 'completed'" variant="toolbar" iconOnly :symbol="group.id === 'scope' ? 'minus.circle' : 'plus.circle'" class="h-[26px] w-[26px] text-[15px]" :style="group.id === 'scope' ? theme().metadata : theme().link"
-            :title="group.id === 'scope' ? 'Move to backlog' : 'Add to cycle'"
-            :tooltip="group.id === 'scope' ? 'Move to backlog' : 'Add to ' + activeSprint()?.name"
-            :accessibilityLabel="group.id === 'scope' ? 'Move ' + card.card_key + ' to backlog' : 'Add ' + card.card_key + ' to ' + activeSprint()?.name"
-            @click="setCardField(card, { sprint_id: group.id === 'scope' ? null : activeSprint()?.id ?? null })" />
+          <Button :if="canEditActiveSprintScope()" variant="toolbar" iconOnly symbol="minus.circle" class="h-[26px] w-[26px] text-[15px]" :style="theme().metadata"
+            title="Move to backlog"
+            tooltip="Move to backlog"
+            :accessibilityLabel="'Move ' + card.card_key + ' to backlog'"
+            @click="setCardField(card, { sprint_id: null })" />
         </View>
-        <Text :if="!group.count" class="py-[12px] text-[13px]" :style="theme().metadata" :text="group.id === 'backlog' ? 'No issues in the backlog.' : activeSprint() ? 'Use + to add issues from the backlog.' : 'Create a cycle to start planning.'" />
-        <Button :if="group.id === 'scope' && group.count > sprintScopeLimit()" testID="more-scope" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - sprintScopeLimit()) + ' remaining)'" @click="sprintScopeLimit.set(sprintScopeLimit() + 60)" />
-        <Button :if="group.id === 'backlog' && group.count > backlogLimit()" testID="more-backlog" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (group.count - backlogLimit()) + ' remaining)'" @click="backlogLimit.set(backlogLimit() + BACKLOG_ROWS)" />
+        <Text :if="!sprintBuckets().scope.length" class="py-[12px] text-[13px]" :style="theme().metadata" :text="activeSprint() ? 'Use + to add issues from the backlog.' : 'Create a cycle to start planning.'" />
+        <Button :if="sprintBuckets().scope.length > sprintScopeLimit()" testID="more-scope" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (sprintBuckets().scope.length - sprintScopeLimit()) + ' remaining)'" @click="sprintScopeLimit.set(sprintScopeLimit() + SPRINT_SCOPE_ROWS)" />
+      </View>
+
+      <View class="flex-1 flex-col gap-[6px] p-[12px] rounded-[8px]" :style="theme().panel">
+        <View class="flex-row gap-[7px] items-center pb-[4px]">
+          <Icon symbol="tray" class="h-[14px] w-[14px]" :style="theme().metadata" />
+          <Text accessibilityRole="header" class="font-medium text-[13px]" text="Backlog" />
+          <Text class="text-[11px]" :style="theme().metadata" :text="String(sprintBuckets().backlog.length)" />
+        </View>
+        <View :for="card in sprintBacklogCards()" :key="'sprint-' + card.id" class="flex-row gap-[8px] items-center px-[8px] py-[7px] border-b" :style="listRowStyle(card.id)">
+          <Pressable :testID="'sprint-card-' + card.id" accessibilityRole="button" :accessibilityLabel="'Inspect ' + card.card_key + ' ' + card.title" class="flex-1 flex-col gap-[3px]" @click="openCardInspector(card)" @contextmenu="void openCardActionsMenu(card)">
+            <View class="flex-row gap-[6px] items-center">
+              <Icon :symbol="prioritySymbol(card.priority)" class="h-[12px] w-[12px]" :style="prioritySymbolStyle(card.priority)" aria-hidden="true" />
+              <Text class="font-mono text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="card.card_key" />
+              <Text class="flex-1 text-[11px]" :style="theme().metadata" :numberOfLines="1" :text="columnNameById(card.column_id) + (card.story_points != null ? ' · ' + pointsLabel(card.story_points) : '') + (card.assignee_name ? ' · ' + card.assignee_name : '')" />
+            </View>
+            <Text class="font-medium text-[13px]" :numberOfLines="2" :text="card.title" />
+          </Pressable>
+          <Button :if="canEditActiveSprintScope()" variant="toolbar" iconOnly symbol="plus.circle" class="h-[26px] w-[26px] text-[15px]" :style="theme().link"
+            title="Add to cycle"
+            :tooltip="'Add to ' + activeSprint()?.name"
+            :accessibilityLabel="'Add ' + card.card_key + ' to ' + activeSprint()?.name"
+            @click="setCardField(card, { sprint_id: activeSprint()?.id ?? null })" />
+        </View>
+        <Text :if="!sprintBuckets().backlog.length" class="py-[12px] text-[13px]" :style="theme().metadata" text="No issues in the backlog." />
+        <Button :if="sprintBuckets().backlog.length > backlogLimit()" testID="more-backlog" variant="secondary" class="h-[26px] text-[12px]" :title="'Show more (' + (sprintBuckets().backlog.length - backlogLimit()) + ' remaining)'" @click="backlogLimit.set(backlogLimit() + BACKLOG_ROWS)" />
       </View>
     </View>
   </View>
+  </View>
 
   <!-- SECTION 4B: ROADMAP & TIMELINE -->
-  <View :if="!showInspectorList() && activeSection() === 'roadmap'" testID="section-roadmap" animationType="fade" class="flex-col gap-[12px]">
+  <View :show="!showInspectorList() && activeSection() === 'roadmap'" class="flex-col">
+  <View :if="mountedRoadmap()" testID="section-roadmap" class="flex-col gap-[12px]">
     <View class="flex-row gap-[12px] items-center justify-between px-[2px]">
       <Text class="flex-1 text-[12px]" :numberOfLines="1" :style="theme().secondary" :text="counted(sprints().length, 'cycle') + ' · ' + counted(roadmapScheduledCards().length, 'scheduled issue')" />
       <Button variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" symbol="flag" title="Manage Cycles" @click="selectSection('sprints')" />
@@ -8954,7 +9480,7 @@ onMount(() => {
         <Text class="font-mono text-[11px]" :style="{ ...theme().metadata, width: roadmapKeyWidth() }" :numberOfLines="1" :text="card.card_key" />
         <Icon :symbol="columnSymbol(columnByIdMap().get(Number(card.column_id)))" class="h-[12px] w-[12px]" :style="{ color: columnSymbolColor(columnByIdMap().get(Number(card.column_id))) }" aria-hidden="true" />
         <Text class="flex-1 font-medium text-[13px]" :numberOfLines="1" :text="card.title" />
-        <Text class="text-[11px]" :style="cardDeadline(card)?.tone || theme().metadata" :text="cardDeadline(card)?.label || ''" :tooltip="cardDeadline(card)?.hint" />
+        <Text class="text-[11px]" :style="boardDeadlines().get(card)?.tone || theme().metadata" :text="boardDeadlines().get(card)?.label || ''" :tooltip="boardDeadlines().get(card)?.hint" />
       </Pressable>
       <Button :if="roadmapScheduledCards().length > roadmapScheduledLimit()" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (roadmapScheduledCards().length - roadmapScheduledLimit()) + ' remaining)'" @click="roadmapScheduledLimit.set(roadmapScheduledLimit() + 40)" />
       <Text :if="roadmapScheduledCards().length === 0" class="py-[10px] text-[12px]" :style="theme().metadata" text="No open issues have a due date. Open one to set it." />
@@ -8983,9 +9509,11 @@ onMount(() => {
       <Button :if="roadmapAllUnscheduledCards().length > roadmapUnscheduledLimit()" variant="secondary" class="h-[26px] text-[12px]" :style="theme().text" :title="'Show more (' + (roadmapAllUnscheduledCards().length - roadmapUnscheduledLimit()) + ' remaining)'" @click="roadmapUnscheduledLimit.set(roadmapUnscheduledLimit() + 25)" />
     </View>
   </View>
+  </View>
 
   <!-- SECTION 5: TEAM BOARDS (Each team member gets their own board + drag-to-assign lanes) -->
-  <View :if="!showInspectorList() && activeSection() === 'team'" testID="section-team" animationType="fade" class="flex-col gap-[14px]">
+  <View :show="!showInspectorList() && activeSection() === 'team'" class="flex-col">
+  <View :if="mountedTeam()" testID="section-team" class="flex-col gap-[14px]">
     <View class="flex-col gap-[10px] p-[16px] border rounded-[10px]" :style="theme().panel">
       <View class="flex-row gap-[12px] items-center">
         <Text accessibilityRole="header" class="flex-1 font-semibold text-[18px]" :numberOfLines="1" :text="teamName() + ' boards'" />
@@ -9224,9 +9752,10 @@ onMount(() => {
       </View>
     </View>
   </View>
+  </View>
 
   <!-- SECTION 5B: TEAM MEMBER DEDICATED SUBPAGE & PERSONAL KANBAN BOARD -->
-  <View :if="!showInspectorList() && activeSection() === 'member' && activeMemberLane()" testID="section-member" animationType="fade" class="flex-col gap-[12px]">
+  <View :if="!showInspectorList() && activeSection() === 'member' && activeMemberLane()" testID="section-member" class="flex-col gap-[12px]">
     <!-- Member Identity & Personal Board Hero -->
     <View :class="narrowWindow() ? 'flex-col gap-[12px] p-[16px] border rounded-[10px]' : 'flex-row gap-[14px] items-center justify-between p-[16px] border rounded-[10px]'" :style="theme().panel">
       <View :class="narrowWindow() ? 'flex-row gap-[12px] items-center' : 'flex-1 flex-row gap-[12px] items-center min-w-0'">
@@ -9386,7 +9915,8 @@ onMount(() => {
   </View>
 
   <!-- SECTION 6: GITHUB TWO-WAY SYNC -->
-  <View :if="activeSection() === 'github'" testID="section-github" animationType="fade" class="flex-col gap-[14px]">
+  <View :show="activeSection() === 'github'" class="flex-col">
+  <View :if="mountedGithub()" testID="section-github" class="flex-col gap-[14px]">
     <View :if="!githubInfo().connected" class="flex-col items-center pt-[32px]">
       <View class="flex-col gap-[16px] p-[22px] w-[496px] border rounded-[10px]" :style="theme().form">
         <View class="flex-row gap-[12px] items-center">
@@ -9555,6 +10085,7 @@ onMount(() => {
         </View>
       </View>
     </View>
+  </View>
   </View>
 
   </View>
@@ -9924,8 +10455,8 @@ onMount(() => {
   </DesktopPane>
 
   <DesktopDismissLayer :if="profile() && commandMenuOpen()" testID="command-menu-dismiss" accessibilityLabel="Close command menu" @click="closeCommandMenu()" />
-  <View :if="profile() && commandMenuOpen()" class="absolute left-0 right-0 top-[84px] z-20 flex-row justify-center">
-    <View testID="desktop-command-menu" animationType="fade-scale" class="flex-col w-[600px] border rounded-[14px]" :style="theme().popover">
+  <View :show="profile() && commandMenuOpen()" class="absolute left-0 right-0 top-[84px] z-20 flex-row justify-center">
+    <View :if="profile() && mountedCommandMenu()" testID="desktop-command-menu" class="flex-col w-[600px] border rounded-[14px]" :style="theme().popover">
       <View class="flex-row gap-[10px] items-center px-[16px] h-[48px]">
         <Icon symbol="magnifyingglass" class="shrink-0 h-[16px] w-[16px]" :style="theme().secondary" aria-hidden="true" />
         <TextInput testID="command-menu-input" :autoFocus="true" :bordered="false" class="flex-1 h-[28px] text-[15px]" :style="theme().text" accessibilityLabel="Search projects, issues and commands" returnKeyType="go" placeholder="Search projects, issues and commands" :value="commandMenuQuery()" @input="setCommandMenuQueryInput(readEventText($event))" @keydown="handleCommandMenuKey($event)" @submit="handleCommandMenuSubmit()" />
