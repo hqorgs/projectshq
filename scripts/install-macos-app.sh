@@ -14,15 +14,8 @@ for arg in "$@"; do
 done
 
 export MACOS_APP_VERSION="${MACOS_APP_VERSION:-1.0.0}"
-export MACOS_APP_PRERELEASE="${MACOS_APP_PRERELEASE:-rc.4}"
-export APPLE_BUILD_NUMBER="${APPLE_BUILD_NUMBER:-93}"
-
-if [[ -z "${STX_NATIVE_SRC:-}" && -f "/Users/chris/Code/Tools/stx/packages/stx/src/native/index.ts" && -d "/Users/chris/Code/Tools/stx/node_modules/@stacksjs/ts-css" ]]; then
-  export STX_NATIVE_SRC="/Users/chris/Code/Tools/stx/packages/stx/src/native/index.ts"
-fi
-if [[ -z "${CRAFT_MACOS_SRC:-}" && -f "/Users/chris/Code/Tools/craft/packages/macos/src/index.ts" ]]; then
-  export CRAFT_MACOS_SRC="/Users/chris/Code/Tools/craft/packages/macos/src/index.ts"
-fi
+export MACOS_APP_PRERELEASE="${MACOS_APP_PRERELEASE:-rc.5}"
+export APPLE_BUILD_NUMBER="${APPLE_BUILD_NUMBER:-94}"
 
 APP_BUNDLE_SRC="$ROOT_DIR/storage/framework/desktop/macos/ProjectsHQ.app"
 APP_INSTALL_DST="/Applications/ProjectsHQ.app"
