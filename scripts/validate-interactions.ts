@@ -56,19 +56,20 @@ const PUBLIC_ROUTES = [
   '/404',
 ]
 
-/** Signed-in dashboard views measured with a throwaway session cookie. */
-const DASHBOARD_ROUTES = [
-  '/dashboard',
-  '/dashboard?view=list',
-  '/dashboard?view=overview',
-  '/dashboard?view=inbox',
-  '/dashboard?view=triage',
-  '/dashboard?view=my-issues',
-  '/dashboard?view=sprints',
-  '/dashboard?view=roadmap',
-  '/dashboard?view=team',
-  '/dashboard?view=github',
-  '/dashboard#appearance',
+/** Signed-in dashboard views clicked in-app after authenticating on /dashboard. */
+const DASHBOARD_VIEWS: Array<{ label: string, nav?: string, action?: string }> = [
+  { label: '/dashboard (Board)', nav: 'Board' },
+  { label: '/dashboard (List)', nav: 'List' },
+  { label: '/dashboard (Overview)', nav: 'Overview' },
+  { label: '/dashboard (Inbox)', nav: 'Inbox' },
+  { label: '/dashboard (Triage)', nav: 'Triage' },
+  { label: '/dashboard (My Issues)', nav: 'My Issues' },
+  { label: '/dashboard (Cycles)', nav: 'Cycles' },
+  { label: '/dashboard (Roadmap)', nav: 'Roadmap' },
+  { label: '/dashboard (Team)', nav: 'Team' },
+  { label: '/dashboard (GitHub Sync)', nav: 'GitHub Sync' },
+  { label: '/dashboard (Card Drawer)', nav: 'Board', action: `document.querySelector('[data-card-id]')?.click()` },
+  { label: '/dashboard (Appearance)', action: `document.querySelector('button[aria-label="Close issue drawer"], button[aria-label="Close"]')?.click(); document.querySelector('button[aria-label="Appearance and themes"]')?.click()` },
 ]
 
 const CUSTOM_ROUTES = process.env.ROUTES
@@ -144,6 +145,7 @@ function chromePath(): string {
 
 // Tags every visible control and returns its index, signature and transition.
 const COLLECT = `(() => {
+  document.querySelectorAll('[data-ix]').forEach(el => el.removeAttribute('data-ix'))
   const selector = 'a[href], button, summary, [role="button"], [role="tab"], input[type="submit"], input[type="button"]'
   const out = []
   let n = 0
@@ -292,40 +294,61 @@ function prepareThrowawayDb(): { dbDir: string, dbPath: string, cookie: string }
 }
 
 /**
- * `buddy serve` on a free port, as production runs it: started in its own
- * process group so the whole tree goes down with it, and ready only once it
- * answers a request, not merely once the port is open.
+ * `buddy dev:api` + `buddy serve` on free ports, as production runs it:
+ * started in their own process groups so the whole tree goes down with them,
+ * and ready only once both the API health endpoint and web server answer.
  */
 async function startServe(dbPath?: string): Promise<{ origin: string, stop: () => void }> {
-  const port = 14000 + Math.floor(Math.random() * 900)
+  const basePort = 14000 + Math.floor(Math.random() * 400) * 2
+  const webPort = basePort
+  const apiPort = basePort + 1
   const env = {
     ...process.env,
     APP_ENV: process.env.APP_ENV || 'development',
+    PORT_API: String(apiPort),
+    API_URL: `http://127.0.0.1:${apiPort}`,
     ...(dbPath ? { DB_CONNECTION: 'sqlite', DB_DATABASE_PATH: dbPath } : {}),
   }
-  const proc = spawn('bun', ['node_modules/@stacksjs/buddy/dist/cli.js', 'serve', '--port', String(port)], {
+  const apiProc = spawn('bun', ['node_modules/@stacksjs/buddy/dist/cli.js', 'dev:api'], {
     cwd: process.cwd(),
     detached: true,
     stdio: ['ignore', 'ignore', 'pipe'],
     env,
   })
-  let stderr = ''
-  proc.stderr?.on('data', (chunk: Buffer) => { stderr = (stderr + chunk.toString('utf8')).slice(-8192) })
-  const stop = (): void => {
+  const webProc = spawn('bun', ['node_modules/@stacksjs/buddy/dist/cli.js', 'serve', '--port', String(webPort)], {
+    cwd: process.cwd(),
+    detached: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+    env,
+  })
+  let apiStderr = ''
+  let webStderr = ''
+  apiProc.stderr?.on('data', (chunk: Buffer) => { apiStderr = (apiStderr + chunk.toString('utf8')).slice(-8192) })
+  webProc.stderr?.on('data', (chunk: Buffer) => { webStderr = (webStderr + chunk.toString('utf8')).slice(-8192) })
+  const killGroup = (proc: ReturnType<typeof spawn>): void => {
     try { if (proc.pid) process.kill(-proc.pid, 'SIGKILL') }
     catch { proc.kill('SIGKILL') }
   }
-  const origin = `http://127.0.0.1:${port}`
+  const stop = (): void => {
+    killGroup(webProc)
+    killGroup(apiProc)
+  }
+  const apiOrigin = `http://127.0.0.1:${apiPort}`
+  const origin = `http://127.0.0.1:${webPort}`
   for (const deadline = Date.now() + 120_000; Date.now() < deadline;) {
-    if (proc.exitCode !== null) break
+    if (apiProc.exitCode !== null || webProc.exitCode !== null) break
     try {
-      await (await fetch(`${origin}/`, { signal: AbortSignal.timeout(10_000) })).arrayBuffer()
-      return { origin, stop }
+      const [apiRes, webRes] = await Promise.all([
+        fetch(`${apiOrigin}/api/health`, { signal: AbortSignal.timeout(10_000) }),
+        fetch(`${origin}/`, { signal: AbortSignal.timeout(10_000) }),
+      ])
+      await Promise.all([apiRes.arrayBuffer(), webRes.arrayBuffer()])
+      if (apiRes.ok) return { origin, stop }
     }
-    catch { await Bun.sleep(500) }
+    catch { await Bun.sleep(400) }
   }
   stop()
-  throw new Error(`buddy serve did not answer on port ${port}.\n${stderr.split('\n').slice(-15).join('\n')}`)
+  throw new Error(`buddy dev:api / serve did not answer on ports ${apiPort}/${webPort}.\nAPI:\n${apiStderr.split('\n').slice(-10).join('\n')}\nWEB:\n${webStderr.split('\n').slice(-10).join('\n')}`)
 }
 
 async function setCookies(cdp: Cdp, origin: string, cookieStr: string): Promise<void> {
@@ -334,6 +357,75 @@ async function setCookies(cdp: Cdp, origin: string, cookieStr: string): Promise<
     if (at <= 0) continue
     await cdp.send('Network.setCookie', { name: pair.slice(0, at), value: pair.slice(at + 1), url: origin })
   }
+}
+
+async function measurePage(
+  cdp: Cdp,
+  routeLabel: string,
+  theme: 'light' | 'dark',
+  failures: string[],
+): Promise<number> {
+  await cdp.evaluate(`document.getElementById('__ix_freeze')?.remove()`)
+  await cdp.evaluate(`document.documentElement.setAttribute('data-theme', '${theme}')`)
+  const items = await cdp.evaluate<Array<{ i: number, key: string, sample: string, transition: string, timing: string, disabled: boolean, current: boolean, label: boolean }>>(COLLECT)
+  if (!items.length) {
+    failures.push(`${routeLabel} [${theme}]: measured no controls; the page did not render, or rendered empty`)
+    return 0
+  }
+  // Transitions are read above; from here on they would only make the
+  // forced states report their starting frame.
+  await cdp.evaluate(`(() => { const s = document.createElement('style'); s.id = '__ix_freeze'; s.textContent = '*, *::before, *::after { transition: none !important; animation-play-state: paused !important; }'; document.head.appendChild(s) })()`)
+  const doc = asRecord(await cdp.send('DOM.getDocument', { depth: 0 }))
+  const rootId = Number(asRecord(doc.root).nodeId)
+  const groups = new Map<string, Group>()
+  for (const item of items) {
+    const found = asRecord(await cdp.send('DOM.querySelector', { nodeId: rootId, selector: `[data-ix="${item.i}"]` }))
+    const nodeId = Number(found.nodeId)
+    if (!nodeId) continue
+    const before = await cdp.evaluate<Array<Record<string, string>>>(SNAPSHOT(item.i))
+    if (!before?.length) continue
+    await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] })
+    const hovered = await cdp.evaluate<Array<Record<string, string>>>(SNAPSHOT(item.i))
+    await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus', 'focus-visible'] })
+    const focused = await cdp.evaluate<Array<Record<string, string>>>(SNAPSHOT(item.i))
+    const ring = focused[0].outlineStyle !== 'none' && Number.parseFloat(focused[0].outlineWidth) > 0
+    const seen = ring && !item.label ? await cdp.evaluate<{ ratio: number, ring: string, back: string } | null>(RING(item.i, theme)) : null
+    await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] })
+    const focusChange = diff(before, focused, true)
+    const focus = item.label || ring || focusChange.includes('boxShadow') || focusChange.some(p => p.startsWith('outline'))
+    const group = groups.get(item.key) || { key: item.key, count: 0, sample: item.sample, transition: item.transition, timings: new Set<string>(), hoverChange: [], focus, disabled: item.disabled, current: item.current, label: item.label }
+    // A group passes when any member shows it: the first of a row of
+    // tabs is often the selected one, which rightly does not change.
+    group.hoverChange = [...new Set([...group.hoverChange, ...diff(before, hovered)])]
+    group.focus = group.focus && focus
+    if (seen && (!group.ring || seen.ratio < group.ring.ratio)) group.ring = seen
+    group.transition = group.transition || item.transition
+    if (item.timing) group.timings.add(item.timing)
+    group.count++
+    groups.set(item.key, group)
+  }
+  await cdp.evaluate(`document.getElementById('__ix_freeze')?.remove()`)
+
+  for (const group of groups.values()) {
+    const problems: string[] = []
+    const top = group.hoverChange.filter(p => !p.startsWith('child.'))
+    if (group.disabled) {
+      if (top.some(p => ['transform', 'translate', 'scale', 'boxShadow', 'backgroundColor'].includes(p))) problems.push(`disabled but hover changes ${top.join(',')}`)
+    }
+    else {
+      if (!group.transition) problems.push('no transition')
+      const off = [...group.timings].filter(t => !/^150ms (ease-in-out|cubic-bezier\(0\.42, 0, 0\.58, 1\)|cubic-bezier\(0\.4, 0, 0\.2, 1\))$/.test(t))
+      if (off.length) problems.push(`eases over ${off.join(' / ')}, not 150ms ease-in-out`)
+      if (!group.hoverChange.length && !group.current) problems.push('hover changes nothing')
+      else if (!group.current && group.hoverChange.every(p => p === 'borderTopColor')) problems.push('hover only swaps border-color')
+      if (!group.focus) problems.push('no focus-visible ring')
+      else if (group.ring && group.ring.ratio < 3) problems.push(`focus ring ${group.ring.ring} on ${group.ring.back} is ${group.ring.ratio}:1, under 3:1`)
+    }
+    const line = `${routeLabel} [${theme}] ${group.key} x${group.count} "${group.sample}"`
+    if (problems.length) failures.push(`${line}: ${problems.join('; ')}`)
+    else if (VERBOSE) console.log(`ok  ${line}: ${group.transition} | ${group.hoverChange.join(',')}`)
+  }
+  return groups.size
 }
 
 async function main(): Promise<void> {
@@ -352,14 +444,8 @@ async function main(): Promise<void> {
     }).then(r => r.arrayBuffer()).catch(() => {})
   }
 
-  const phases: Array<{ routes: string[], cookie: string }> = CUSTOM_ROUTES
-    ? [{ routes: CUSTOM_ROUTES, cookie: sessionCookie }]
-    : sessionCookie
-      ? [
-          { routes: PUBLIC_ROUTES, cookie: '' },
-          { routes: DASHBOARD_ROUTES, cookie: sessionCookie },
-        ]
-      : [{ routes: PUBLIC_ROUTES, cookie: '' }]
+  const publicRoutes = CUSTOM_ROUTES ?? PUBLIC_ROUTES
+  const walkDashboard = !CUSTOM_ROUTES && Boolean(sessionCookie)
 
   const profile = mkdtempSync(join(tmpdir(), 'hq-interactions-'))
   const chrome = Bun.spawn([chromePath(), '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--hide-scrollbars', '--no-sandbox', '--disable-dev-shm-usage', '--disable-gpu', 'about:blank'], { stdout: 'ignore', stderr: 'ignore' })
@@ -388,94 +474,73 @@ async function main(): Promise<void> {
     await cdp.send('Network.enable')
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false })
 
-    for (const phase of phases) {
+    // Phase 1: Public (or custom ROUTES) pages.
+    await cdp.send('Network.clearBrowserCookies')
+    if (CUSTOM_ROUTES && sessionCookie) await setCookies(cdp, origin, sessionCookie)
+
+    for (const route of publicRoutes) {
+      totalRoutes++
+      for (const theme of THEMES) {
+        await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'no-preference' }] })
+        await cdp.send('Page.navigate', { url: 'about:blank' })
+        await Bun.sleep(40)
+        await cdp.send('Page.navigate', { url: `${origin}${route}` })
+        for (let i = 0; i < 100; i++) {
+          const loaded = await cdp.evaluate<boolean>(`location.href !== 'about:blank' && document.readyState === 'complete'`).catch(() => false)
+          if (loaded) break
+          await Bun.sleep(100)
+        }
+        await Bun.sleep(350)
+        totalGroups += await measurePage(cdp, route, theme, failures)
+      }
+    }
+
+    // Phase 2: Signed-in dashboard views navigated in-app so every section,
+    // card drawer and the appearance modal render with live workspace data.
+    if (walkDashboard) {
       await cdp.send('Network.clearBrowserCookies')
-      if (phase.cookie) await setCookies(cdp, origin, phase.cookie)
+      await setCookies(cdp, origin, sessionCookie)
+      totalRoutes += DASHBOARD_VIEWS.length
 
-      for (const route of phase.routes) {
-        totalRoutes++
-        const openAppearance = route.endsWith('#appearance')
-        const targetUrl = openAppearance ? `${origin}${route.replace(/#appearance$/, '')}` : `${origin}${route}`
+      for (const theme of THEMES) {
+        await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'no-preference' }] })
+        await cdp.send('Page.navigate', { url: 'about:blank' })
+        await Bun.sleep(40)
+        await cdp.send('Page.navigate', { url: `${origin}/dashboard` })
+        for (let i = 0; i < 120; i++) {
+          const ready = await cdp.evaluate<boolean>(`(() => {
+            if (location.href === 'about:blank' || document.readyState !== 'complete') return false
+            return !!document.querySelector('[data-card-id]') && !document.querySelector('.phq-skeleton')
+          })()`).catch(() => false)
+          if (ready) break
+          await Bun.sleep(100)
+        }
+        await Bun.sleep(350)
+        const hydrated = await cdp.evaluate<boolean>(`!!document.querySelector('[data-card-id]')`).catch(() => false)
+        if (!hydrated) {
+          failures.push(`/dashboard [${theme}]: signed-in workspace did not hydrate with cards`)
+          continue
+        }
 
-        for (const theme of THEMES) {
-          await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: theme }, { name: 'prefers-reduced-motion', value: 'no-preference' }] })
-          await cdp.send('Page.navigate', { url: targetUrl })
-          for (let i = 0; i < 100; i++) {
-            if (await cdp.evaluate<boolean>('document.readyState === "complete"').catch(() => false)) break
-            await Bun.sleep(100)
-          }
-          if (route.startsWith('/dashboard')) {
-            for (let i = 0; i < 80; i++) {
-              const ready = await cdp.evaluate<boolean>('!!document.querySelector(".phq-nav-item") && !document.querySelector(".phq-skeleton")').catch(() => false)
-              if (ready) break
-              await Bun.sleep(100)
+        for (const view of DASHBOARD_VIEWS) {
+          if (view.nav) {
+            const clicked = await cdp.evaluate<boolean>(`(() => {
+              const target = [...document.querySelectorAll('aside nav .phq-nav-item')].find(el => (el.textContent || '').trim().startsWith(${JSON.stringify(view.nav)}))
+              if (!target) return false
+              target.click()
+              return true
+            })()`)
+            if (!clicked) {
+              failures.push(`${view.label} [${theme}]: sidebar nav item "${view.nav}" not found`)
+              continue
             }
+            await Bun.sleep(350)
           }
-          await Bun.sleep(400)
-          // A theme the page stored for itself would beat the emulated scheme.
-          await cdp.evaluate(`document.documentElement.setAttribute('data-theme', '${theme}')`)
-          if (openAppearance) {
-            await cdp.evaluate(`document.querySelector('button[aria-label="Appearance and themes"]')?.click()`)
-            await Bun.sleep(300)
+          if (view.action) {
+            await cdp.evaluate(`(() => { ${view.action} })()`)
+            await Bun.sleep(350)
           }
-          const items = await cdp.evaluate<Array<{ i: number, key: string, sample: string, transition: string, timing: string, disabled: boolean, current: boolean, label: boolean }>>(COLLECT)
-          if (!items.length) {
-            failures.push(`${route} [${theme}]: measured no controls; the page did not render, or rendered empty`)
-            continue
-          }
-          // Transitions are read above; from here on they would only make the
-          // forced states report their starting frame.
-          await cdp.evaluate(`(() => { const s = document.createElement('style'); s.textContent = '*, *::before, *::after { transition: none !important; animation-play-state: paused !important; }'; document.head.appendChild(s) })()`)
-          const doc = asRecord(await cdp.send('DOM.getDocument', { depth: 0 }))
-          const rootId = Number(asRecord(doc.root).nodeId)
-          const groups = new Map<string, Group>()
-          for (const item of items) {
-            const found = asRecord(await cdp.send('DOM.querySelector', { nodeId: rootId, selector: `[data-ix="${item.i}"]` }))
-            const nodeId = Number(found.nodeId)
-            if (!nodeId) continue
-            const before = await cdp.evaluate<Array<Record<string, string>>>(SNAPSHOT(item.i))
-            if (!before?.length) continue
-            await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['hover'] })
-            const hovered = await cdp.evaluate<Array<Record<string, string>>>(SNAPSHOT(item.i))
-            await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: ['focus', 'focus-visible'] })
-            const focused = await cdp.evaluate<Array<Record<string, string>>>(SNAPSHOT(item.i))
-            const ring = focused[0].outlineStyle !== 'none' && Number.parseFloat(focused[0].outlineWidth) > 0
-            const seen = ring && !item.label ? await cdp.evaluate<{ ratio: number, ring: string, back: string } | null>(RING(item.i, theme)) : null
-            await cdp.send('CSS.forcePseudoState', { nodeId, forcedPseudoClasses: [] })
-            const focusChange = diff(before, focused, true)
-            const focus = item.label || ring || focusChange.includes('boxShadow') || focusChange.some(p => p.startsWith('outline'))
-            const group = groups.get(item.key) || { key: item.key, count: 0, sample: item.sample, transition: item.transition, timings: new Set<string>(), hoverChange: [], focus, disabled: item.disabled, current: item.current, label: item.label }
-            // A group passes when any member shows it: the first of a row of
-            // tabs is often the selected one, which rightly does not change.
-            group.hoverChange = [...new Set([...group.hoverChange, ...diff(before, hovered)])]
-            group.focus = group.focus && focus
-            if (seen && (!group.ring || seen.ratio < group.ring.ratio)) group.ring = seen
-            group.transition = group.transition || item.transition
-            if (item.timing) group.timings.add(item.timing)
-            group.count++
-            groups.set(item.key, group)
-          }
-
-          for (const group of groups.values()) {
-            totalGroups++
-            const problems: string[] = []
-            const top = group.hoverChange.filter(p => !p.startsWith('child.'))
-            if (group.disabled) {
-              if (top.some(p => ['transform', 'translate', 'scale', 'boxShadow', 'backgroundColor'].includes(p))) problems.push(`disabled but hover changes ${top.join(',')}`)
-            }
-            else {
-              if (!group.transition) problems.push('no transition')
-              const off = [...group.timings].filter(t => !/^150ms (ease-in-out|cubic-bezier\(0\.42, 0, 0\.58, 1\)|cubic-bezier\(0\.4, 0, 0\.2, 1\))$/.test(t))
-              if (off.length) problems.push(`eases over ${off.join(' / ')}, not 150ms ease-in-out`)
-              if (!group.hoverChange.length && !group.current) problems.push('hover changes nothing')
-              else if (!group.current && group.hoverChange.every(p => p === 'borderTopColor')) problems.push('hover only swaps border-color')
-              if (!group.focus) problems.push('no focus-visible ring')
-              else if (group.ring && group.ring.ratio < 3) problems.push(`focus ring ${group.ring.ring} on ${group.ring.back} is ${group.ring.ratio}:1, under 3:1`)
-            }
-            const line = `${route} [${theme}] ${group.key} x${group.count} "${group.sample}"`
-            if (problems.length) failures.push(`${line}: ${problems.join('; ')}`)
-            else if (VERBOSE) console.log(`ok  ${line}: ${group.transition} | ${group.hoverChange.join(',')}`)
-          }
+          totalGroups += await measurePage(cdp, view.label, theme, failures)
         }
       }
     }
