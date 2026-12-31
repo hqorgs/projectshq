@@ -29,7 +29,7 @@ on:
         type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.event.inputs.tag || github.ref_name }}
@@ -97,6 +97,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 0
 
       - name: Detect macOS signing and registry capabilities
@@ -123,8 +124,9 @@ jobs:
 
       - name: Setup Pantry and Developer ID signing
         id: pantry_dev
-        uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
           apple-signing: ${{ steps.flags.outputs.has_dev_id }}
           apple-signing-application-certificate: ${{ secrets.DEVELOPER_ID_CERTIFICATE_BASE64 }}
@@ -209,8 +211,9 @@ jobs:
 
       - name: Publish signed macOS app to Pantry binary registry
         if: steps.flags.outputs.has_dev_id == 'true' && steps.flags.outputs.has_asc == 'true' && steps.flags.outputs.has_pantry_token == 'true' && needs.meta.outputs.publish_pantry == 'true'
-        uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
           token: ${{ secrets.PANTRY_TOKEN }}
           release-pantry: 'true'
@@ -222,8 +225,9 @@ jobs:
       - name: Setup Mac App Store signing via Pantry
         id: pantry_mas
         if: steps.flags.outputs.has_store_signing == 'true'
-        uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
           apple-signing: 'true'
           apple-signing-application-certificate: ${{ secrets.APPLE_APP_CERTIFICATE_BASE64 || secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 }}
@@ -258,8 +262,9 @@ jobs:
 
       - name: Deliver macOS .pkg to App Store Connect & TestFlight via Pantry
         if: steps.mas_pkg.outputs.pkg != '' && steps.flags.outputs.has_asc == 'true' && needs.meta.outputs.upload_stores == 'true'
-        uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
           release-app-store: 'true'
           release-app-store-platform: macos
@@ -268,6 +273,7 @@ jobs:
           release-app-store-version: ${{ needs.meta.outputs.marketing_version }}
           release-app-store-build-number: ${{ needs.meta.outputs.build_number }}
           release-app-store-validate-only: 'false'
+          release-app-store-retry-existing: 'true'
           release-app-store-testflight-group: Team
           release-app-store-whats-new: 'ProjectsHQ ${{ needs.meta.outputs.version }} (build ${{ needs.meta.outputs.build_number }})'
           release-app-store-api-key-id: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -290,6 +296,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 0
 
       - name: Detect iOS signing capabilities
@@ -314,8 +321,9 @@ jobs:
 
       - name: Setup Pantry and iOS signing
         id: pantry_ios
-        uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
           apple-signing: ${{ steps.flags.outputs.has_ios_signing }}
           apple-signing-application-certificate: ${{ secrets.APPLE_IOS_CERTIFICATE_BASE64 || secrets.APPLE_DISTRIBUTION_CERTIFICATE_BASE64 }}
@@ -400,8 +408,9 @@ jobs:
 
       - name: Deliver iOS IPA to App Store Connect & TestFlight via Pantry
         if: steps.archive.outputs.ipa != '' && steps.flags.outputs.has_asc == 'true' && needs.meta.outputs.upload_stores == 'true'
-        uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
           release-app-store: 'true'
           release-app-store-platform: ios
@@ -410,6 +419,7 @@ jobs:
           release-app-store-version: ${{ needs.meta.outputs.marketing_version }}
           release-app-store-build-number: ${{ needs.meta.outputs.build_number }}
           release-app-store-validate-only: 'false'
+          release-app-store-retry-existing: 'true'
           release-app-store-testflight-group: Team
           release-app-store-whats-new: 'ProjectsHQ ${{ needs.meta.outputs.version }} (build ${{ needs.meta.outputs.build_number }})'
           release-app-store-api-key-id: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
@@ -429,9 +439,12 @@ jobs:
     name: Publish GitHub Release via Pantry
     needs: [meta, macos, ios]
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
           fetch-depth: 0
 
       - name: Setup Bun
@@ -456,16 +469,16 @@ jobs:
         run: ls -lh release-artifacts/
 
       - name: Publish GitHub Release with Pantry Changelog
-        uses: pantry-pm/pantry/packages/action@77d4d9959781f47613657a9459e545c72efc77eb
+        uses: pantry-pm/pantry/packages/action@ef9d492ee366febb53b100ae6b69af84a805c7a0 # v0.11.239
         with:
+          version: '0.11.239'
           install: 'false'
           release: 'true'
           release-tag: ${{ needs.meta.outputs.tag }}
           release-prerelease: auto
           release-make-latest: auto
-          release-files: |
-            release-artifacts/*
+          release-files: release-artifacts/*
           release-checksums: 'true'
           release-changelog: auto
-          release-attach-changelog: 'true'
+          release-attach-changelog: section
           release-token: ${{ secrets.GITHUB_TOKEN }}

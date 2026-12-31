@@ -14,7 +14,7 @@ for arg in "$@"; do
 done
 
 export MACOS_APP_VERSION="${MACOS_APP_VERSION:-1.0.0}"
-export MACOS_APP_PRERELEASE="${MACOS_APP_PRERELEASE:-rc.5}"
+export MACOS_APP_PRERELEASE="${MACOS_APP_PRERELEASE:-rc.6}"
 export APPLE_BUILD_NUMBER="${APPLE_BUILD_NUMBER:-94}"
 
 APP_BUNDLE_SRC="$ROOT_DIR/storage/framework/desktop/macos/ProjectsHQ.app"
